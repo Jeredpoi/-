@@ -62,7 +62,10 @@ namespace Isle
                 var apple = new SpicyLyrics.Credit { Provider = "Apple Music" };
                 apple.Writers.Add("Sidney Gish");
                 Snap(LyricsScroller.Still(lines, TimeSpan.FromSeconds(10), 182, 220, cr), dir, "home-normal", 182, 220);
-                Snap(LyricsScroller.Still(lines, TimeSpan.FromSeconds(10), 182, 220, cr, 10000), dir, "home-footer-community", 182, 220);
+                var fc = LyricsScroller.Still(lines, TimeSpan.FromSeconds(10), 182, 220, cr, 10000);
+                log.AppendLine("still: " + fc.DebugState);
+                Snap(fc, dir, "home-footer-community", 182, 220);
+                log.AppendLine("after snap: " + fc.DebugState);
                 Snap(LyricsScroller.Still(lines, TimeSpan.FromSeconds(10), 182, 220, apple, 10000), dir, "home-footer-apple", 182, 220);
                 Snap(LyricsScroller.Still(lines, TimeSpan.FromSeconds(10), 182, 220, null, 10000), dir, "home-footer-lrclib", 182, 220);
                 Snap(LyricsScroller.Still(lines, TimeSpan.FromSeconds(10), 182, 220, cr, 60), dir, "home-browse", 182, 220);
