@@ -679,6 +679,9 @@ namespace Isle.Helpers
         /// <summary>Список сейчас листают колесом (слежение за строкой на паузе).</summary>
         public bool IsBrowsing => _browsing;
 
+        /// <summary>Для стенда: сдвиг, высота содержимого, окна, списка и подписи.</summary>
+        public string DebugState => $"y={_y:0.#} contentH={_contentH:0.#} viewH={_viewport.ActualHeight:0.#} stackH={_stack.ActualHeight:0.#} footerH={(_footer?.ActualHeight ?? -1):0.#} browsing={_browsing} browseY={_browseY:0.#}";
+
         /// <summary>Колесо: плавная прокрутка в пределах текста, слежение за строкой — на паузу.</summary>
         protected override void OnMouseWheel(MouseWheelEventArgs e)
         {
