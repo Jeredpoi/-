@@ -55,6 +55,11 @@ namespace Isle
                     L(26.2, 29, ("Last ", 26.2, 26.8), ("line ", 26.8, 27.4), ("here", 27.4, 29)),
                 };
                 lines[6].OppositeAligned = true;
+                // бэк-вокал у «Every single day»: (single day) 10.6–11.8
+                lines[2].BgWords = new List<LyricWord> {
+                    new LyricWord { At = TimeSpan.FromSeconds(10.6), End = TimeSpan.FromSeconds(11.1), Text = "(single" },
+                    new LyricWord { At = TimeSpan.FromSeconds(11.1), End = TimeSpan.FromSeconds(11.8), Text = "day)" } };
+                lines[2].BgText = "(single day)";
                 var cr = new SpicyLyrics.Credit { Provider = "Spicy Lyrics", Community = true,
                     Uploader = new SpicyLyrics.Person { Name = "spikerko", Url = "https://spicylyrics.org/uid/1" },
                     Maker = new SpicyLyrics.Person { Name = "@! </Ruytha> | ルイサ", Url = "https://spicylyrics.org/uid/2" } };
@@ -62,6 +67,8 @@ namespace Isle
                 var apple = new SpicyLyrics.Credit { Provider = "Apple Music" };
                 apple.Writers.Add("Sidney Gish");
                 Snap(LyricsScroller.Still(lines, TimeSpan.FromSeconds(10), 182, 220, cr), dir, "home-normal", 182, 220);
+                Snap(LyricsScroller.Still(lines, TimeSpan.FromSeconds(10.9), 182, 220, cr), dir, "home-bg1", 182, 220);
+                Snap(LyricsScroller.Still(lines, TimeSpan.FromSeconds(11.5), 182, 220, cr), dir, "home-bg2", 182, 220);
                 var fc = LyricsScroller.Still(lines, TimeSpan.FromSeconds(10), 182, 220, cr, 10000);
                 log.AppendLine("still: " + fc.DebugState);
                 Snap(fc, dir, "home-footer-community", 182, 220);
