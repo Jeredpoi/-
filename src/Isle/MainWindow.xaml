@@ -172,7 +172,7 @@
                                 <DockPanel Margin="0,1,0,0" LastChildFill="True">
                                     <h:Icon x:Name="DlArrow" DockPanel.Dock="Left" Kind="Download" Width="11" Height="11" StrokeWidth="2" Foreground="#ECECF1" Margin="0,0,4,0" VerticalAlignment="Center"/>
                                     <TextBlock x:Name="DlSpeed" DockPanel.Dock="Left" FontSize="11" FontWeight="SemiBold" Foreground="#ECECF1" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
-                                    <TextBlock x:Name="DlSub" FontSize="11" Foreground="#8B8B95" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
+                                    <TextBlock x:Name="DlSub" FontSize="11" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
                                 </DockPanel>
                             </StackPanel>
                             <Grid Grid.Column="2" VerticalAlignment="Center">
@@ -363,7 +363,7 @@
                     <!-- Карточка VPN при наведении на значок: внутри самой чёлки — не уходит под неё и в цветах Isle -->
                     <Border x:Name="VpnCard" Visibility="Collapsed" Opacity="0" IsHitTestVisible="False" Panel.ZIndex="50"
                             HorizontalAlignment="Left" VerticalAlignment="Top" Width="270"
-                            Background="#141417" BorderBrush="#26262B" BorderThickness="1" CornerRadius="14" Padding="14,12">
+                            Background="{DynamicResource Popup}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" CornerRadius="14" Padding="14,12">
                         <Border.Effect><DropShadowEffect Color="Black" BlurRadius="24" ShadowDepth="4" Opacity="0.6"/></Border.Effect>
                         <Border.RenderTransform><TranslateTransform x:Name="VpnCardT"/></Border.RenderTransform>
                         <StackPanel>
