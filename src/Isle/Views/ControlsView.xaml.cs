@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
@@ -466,14 +466,14 @@ namespace Isle.Views
             var muted = (Brush)FindResource("Muted");
             // сами подключить/отключить наушники или мышь программы не могут (у Windows нет такого открытого API) —
             // строка ведёт в Параметры → Bluetooth, где это одна кнопка
-            var btn = new Button { Style = (Style)FindResource("Bare"), HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 0, 0, 6), Cursor = Cursors.Hand,
+            // строка — сама карточка во всю ширину, как у Wi-Fi (кнопка «Bare» центрировала содержимое,
+            // и строки разной длины стояли посередине)
+            var card = new Border { CornerRadius = new CornerRadius(14), Padding = new Thickness(10, 8, 12, 8), Margin = new Thickness(0, 0, 0, 6), Cursor = Cursors.Hand,
                 ToolTip = d.Connected ? "Отключить — в Параметрах Bluetooth" : "Подключить — в Параметрах Bluetooth" };
-            var card = new Border { CornerRadius = new CornerRadius(14), Padding = new Thickness(10, 8, 12, 8) };
             card.SetResourceReference(Border.BackgroundProperty, "Plate");
-            btn.MouseEnter += (_, __) => card.SetResourceReference(Border.BackgroundProperty, "ChipHover");
-            btn.MouseLeave += (_, __) => card.SetResourceReference(Border.BackgroundProperty, "Plate");
-            btn.Click += (_, __) => BluetoothDevices.OpenSettings();
-            btn.Content = card;
+            card.MouseEnter += (_, __) => card.SetResourceReference(Border.BackgroundProperty, "ChipHover");
+            card.MouseLeave += (_, __) => card.SetResourceReference(Border.BackgroundProperty, "Plate");
+            card.MouseLeftButtonUp += (_, e) => { e.Handled = true; BluetoothDevices.OpenSettings(); };
 
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -506,7 +506,7 @@ namespace Isle.Views
                 Grid.SetColumn(bat, 2);
                 g.Children.Add(bat);
             }
-            return btn;
+            return card;
         }
 
         private static string KindIcon(BtKind k) => k switch
