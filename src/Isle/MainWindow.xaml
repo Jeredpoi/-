@@ -226,14 +226,22 @@
                                     <Ellipse x:Name="ToastRingTrack" Stroke="#55555F" StrokeThickness="2" Margin="-3" Visibility="Collapsed" IsHitTestVisible="False"/>
                                     <!-- Margin как у дорожки: кольцо шире плитки, и без него края дуги обрезались — выходил «полуквадрат» -->
                                     <Path x:Name="ToastRing" Margin="-3" Stroke="{DynamicResource Accent}" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+                                    <!-- уведомление с телефона: маленький телефон в углу значка приложения -->
+                                    <Border x:Name="ToastPhoneBadge" Width="17" Height="17" CornerRadius="6" Background="#2C2C33" BorderBrush="#141416" BorderThickness="1.5"
+                                            HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-5,-5" Visibility="Collapsed" IsHitTestVisible="False">
+                                        <h:Icon Kind="Phone" Width="10" Height="10" StrokeWidth="2" Foreground="#ECECF1"/>
+                                    </Border>
                                 </Grid>
                             </Border>
                             <Grid Grid.Column="1" VerticalAlignment="Center" Margin="12,0,0,0">
                                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                 <Grid Grid.Row="0">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <TextBlock x:Name="ToastTitle" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Typography.NumeralAlignment="Tabular"/>
                                     <TextBlock x:Name="ToastSpeed" Grid.Column="1" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" Margin="10,0,0,0"/>
+                                    <!-- уведомление: из какого приложения («Telegram», «3 новых · WhatsApp») -->
+                                    <TextBlock x:Name="ToastSource" Grid.Column="2" FontSize="12" Foreground="{DynamicResource Muted}" Margin="10,1,0,0" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="170" Visibility="Collapsed"/>
                                 </Grid>
                                 <Grid Grid.Row="1" Margin="0,2,0,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

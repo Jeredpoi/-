@@ -38,6 +38,12 @@ namespace Isle.Services
         public Action OnClick { get; set; }
         /// <summary>Уведомление другого приложения: его AppUserModelId — по клику открываем это приложение.</summary>
         public string LaunchAppId { get; set; }
+        /// <summary>Уведомление: из какого приложения («Telegram», «3 новых · WhatsApp») — серым справа от заголовка.</summary>
+        public string Source { get; set; }
+        /// <summary>Уведомление пришло с телефона («Связь с телефоном»): в углу значка — маленький телефон.</summary>
+        public bool FromPhone { get; set; }
+        /// <summary>Подпись — заглушка («Стикер», «Фото»): курсивом, текста у сообщения нет.</summary>
+        public bool SubtitlePlaceholder { get; set; }
         /// <summary>Подпись — личное (текст из буфера, распознанный, надиктованный, с телефона): в журнал не пишем.</summary>
         public bool Private { get; set; }
         /// <summary>Анимированный значок погоды вместо иконки (вид: sun, rain, thunder, snow… — см. WeatherGlyph).</summary>
@@ -55,11 +61,17 @@ namespace Isle.Services
 
     public static class ToastBus
     {
+        /// <summary>Заголовок для журнала: у чужих уведомлений — только приложение и длина, без текста.</summary>
+        public static string LogTitle(Toast t, int max = 80) =>
+            t == null ? "" : t.Kind == ToastKind.Notification
+                ? "(" + (string.IsNullOrEmpty(t.Source) ? "" : t.Source + ", ") + (t.Title?.Length ?? 0) + " симв.)"
+                : Journal.Short(t.Title, max);
+
         public static event Action<Toast> Raised;
 
         public static void Show(Toast t)
         {
-            Journal.Info("toast", t.Kind + (t.Warning ? "/внимание" : "") + (t.On.HasValue ? "/" + (t.On.Value ? "вкл" : "выкл") : "") + " " + Journal.Short(t.Title, 80)
+            Journal.Info("toast", t.Kind + (t.Warning ? "/внимание" : "") + (t.On.HasValue ? "/" + (t.On.Value ? "вкл" : "выкл") : "") + " " + LogTitle(t)
                 + (string.IsNullOrEmpty(t.Subtitle) ? "" : " · " + (t.Private || t.Kind == ToastKind.Notification ? "(" + t.Subtitle.Length + " симв. — не пишем)" : Journal.Short(t.Subtitle, 120))) + (t.ReplaceKey != null ? " key=" + t.ReplaceKey : "")
                 + (t.Progress.HasValue ? " " + (t.Progress.Value * 100).ToString("0") + "%" : "")
                 + (AppSettings.Current.DoNotDisturb && !t.Important ? " — скрыто («Не беспокоить»)" : ""));
