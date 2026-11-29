@@ -190,7 +190,7 @@ namespace Isle.Views
                 AddSun(width, cloudy ? 0.72 : 1.0);
             if (!weather.IsDay && weather.Code is 0 or 1 or 2) AddStars(width, height);
             if (cloudy) AddCloud(width, weather.Code);
-            if (weather.Code == 3 || rain || snow || IsThunder(weather.Code)) AddCloud(width - 64, weather.Code, 0.7, 62, 0.4); // пасмурно — второе облако, правее градусов
+            if (weather.Code == 3 || rain || snow || IsThunder(weather.Code)) AddCloud(width - 64, weather.Code, 0.55, 6, 0.4); // пасмурно — второе облако, тоже в полосе над градусами
             if (snow) AddSnow(width, height);
             else if (rain) AddRain(width, height);
             else if (weather.Code is 45 or 48) AddMist(width, height);
@@ -206,13 +206,15 @@ namespace Isle.Views
                 Fill = new RadialGradientBrush(Color.FromArgb(230, 0xFF, 0xD8, 0x8A), Color.FromArgb(0, 0xFF, 0xD8, 0x8A))
             };
             Canvas.SetLeft(sun, width - 115);
-            Canvas.SetTop(sun, 24);
+            Canvas.SetTop(sun, -30); // свечение из угла, над градусами, а не за ними
             WeatherFx.Children.Add(sun);
             var pulse = new DoubleAnimation(0.86, 1, TimeSpan.FromSeconds(3.2)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
             sun.BeginAnimation(OpacityProperty, pulse);
         }
 
-        private void AddCloud(double width, int code) => AddCloud(width, code, 1, 18, 0.55);
+        // Облака и солнце — только в верхней полосе карточки (над строкой «значок + градусы», она начинается ~с 48 px):
+        // карточка всего 240 px, и «правая половина» (x ≥ 120) приходится прямо на цифры — «−3°» налезал на облако.
+        private void AddCloud(double width, int code) => AddCloud(width, code, 0.8, -18, 0.55);
 
         /// <summary>Облако, которое медленно плывёт туда-сюда.</summary>
         private void AddCloud(double width, int code, double scale, double top, double opacity)
@@ -226,7 +228,7 @@ namespace Isle.Views
                 Fill = new SolidColorBrush(color),
                 Data = Geometry.Parse("M 16,54 C 7,54 2,47 2,39 C 2,31 8,25 16,24 C 19,11 30,4 43,4 C 55,4 64,11 68,22 C 72,18 78,16 84,16 C 97,16 107,25 109,37 C 120,37 128,44 128,53 C 128,61 122,64 113,64 L 17,64 C 8,64 3,60 3,55 Z")
             };
-            // облака — только в правой части карточки, слева крупные белые градусы
+            // облака — справа и сверху: ниже — крупные белые градусы
             Canvas.SetLeft(cloud, Math.Max(WeatherFx.ActualWidth * 0.5, width - 142 * scale)); Canvas.SetTop(cloud, top);
             cloud.CacheMode = new BitmapCache(); // облако рисуется один раз, дальше только сдвигается — плавно и без нагрузки
             WeatherFx.Children.Add(cloud);

@@ -14,6 +14,8 @@ namespace Isle.Services
         public string Time { get; set; }
         public string Temp { get; set; }
         public string Icon { get; set; }
+        /// <summary>Вид рисованного значка WeatherGlyph (sun, cloud, rain…) — в списке рисуем его, а не текстовый символ.</summary>
+        public string Kind { get; set; } = "cloud";
         public DateTime At { get; set; }
         public double Snowfall { get; set; }
         public int PrecipitationProbability { get; set; }
@@ -23,6 +25,8 @@ namespace Isle.Services
     {
         public string Name { get; set; }
         public string Icon { get; set; }
+        /// <summary>Вид рисованного значка WeatherGlyph на день (всегда дневной вариант).</summary>
+        public string Kind { get; set; } = "cloud";
         public double Min { get; set; }
         public double Max { get; set; }
         public double Precip { get; set; }
@@ -204,6 +208,7 @@ namespace Isle.Services
                 {
                     Time = weather.Hours.Count == 0 ? "Сейчас" : point.At.ToString("HH:mm"),
                     Temp = WeatherService.Deg(point.Temp) + "°", Icon = Glyph(point.Code, point.IsDay), At = point.At,
+                    Kind = Helpers.WeatherGlyph.KindFor(point.Code, point.IsDay, point.Temp, point.Wind),
                     Snowfall = IsSnow(point.Code) ? point.Precip : 0, PrecipitationProbability = point.Probability
                 });
             }
@@ -222,7 +227,9 @@ namespace Isle.Services
                 var day = new DayWeather
                 {
                     Name = group.Key == now.Date ? "Сегодня" : ru.TextInfo.ToTitleCase(group.Key.ToString("ddd", ru)),
-                    Icon = Glyph(noon.Code, noon.IsDay), Min = samples.Min(p => p.Temp), Max = samples.Max(p => p.Temp),
+                    // значок дня — всегда дневной: точка «около 13:00» у met.no бывает с суффиксом _night
+                    // (полярная ночь, 6-часовые интервалы дальних дней), и луна «☾» в строке читалась как буква «C»
+                    Icon = Glyph(noon.Code, true), Kind = Helpers.WeatherGlyph.KindFor(noon.Code, true, noon.Temp, noon.Wind), Min = samples.Min(p => p.Temp), Max = samples.Max(p => p.Temp),
                     Precip = samples.Sum(p => Math.Max(0, p.Precip))
                 };
                 day.Min = samples.Min(p => p.Min);
@@ -367,7 +374,7 @@ namespace Isle.Services
             >= 71 and <= 77 => "❄",
             85 or 86 => "❄",
             >= 95 => "⚡",
-            _ => "·"
+            _ => "☁"
         };
     }
 }
