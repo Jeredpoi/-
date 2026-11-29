@@ -9,9 +9,9 @@
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <Border CornerRadius="18" Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" Padding="0">
+        <Border CornerRadius="16" Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" Padding="0">
             <Grid ClipToBounds="True">
-                <Border x:Name="HeroBackground" CornerRadius="17" Background="#243246"/>
+                <Border x:Name="HeroBackground" CornerRadius="15" Background="#243246"/>
                 <!-- облака и осадки — фоном, приглушённо: не спорят с цифрами -->
                 <Canvas x:Name="WeatherFx" IsHitTestVisible="False" ClipToBounds="True" SizeChanged="OnWeatherFxSizeChanged" Opacity="0.6"/>
                 <DockPanel Margin="16">
@@ -19,7 +19,7 @@
                     <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="OnRefresh" ToolTip="Обновить">
                         <h:Icon Kind="Restart" Width="13" Height="13" Foreground="#A1A1AB"/>
                     </Button>
-                    <TextBlock x:Name="City" Text="—" FontSize="12" Foreground="#A1A1AB" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="City" Text="—" FontSize="12" Foreground="#A1A1AB" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                 </DockPanel>
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,8,0,0">
                     <h:WeatherGlyph x:Name="GlyphAnim" Width="54" Height="54" VerticalAlignment="Center"/>

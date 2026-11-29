@@ -285,6 +285,7 @@ namespace Isle.Services
 
         private static async Task Handle(TcpClient client)
         {
+            System.Net.Security.SslStream ssl = null;
             using (client)
             {
                 try
@@ -302,7 +303,7 @@ namespace Isle.Services
                     if (first[0] == 0x16)
                     {
                         if (PhoneTls.Context == null) return;
-                        var ssl = new System.Net.Security.SslStream(stream, false);
+                        ssl = new System.Net.Security.SslStream(stream, false);
                         using var hs = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                         await ssl.AuthenticateAsServerAsync(new System.Net.Security.SslServerAuthenticationOptions { ServerCertificateContext = PhoneTls.Context }, hs.Token);
                         stream = ssl;
@@ -348,6 +349,8 @@ namespace Isle.Services
                 }
                 catch (Exception ex) when (ex is IOException or ObjectDisposedException && !client.Connected) { } // закрыли молчащее соединение — это не ошибка
                 catch (Exception ex) { Journal.Debug("phone", "запрос не удался: " + ex.Message); }
+                // освобождаем сразу: телефон опрашивает каждые 2,5 с, и контексты TLS иначе копились до сборщика мусора
+                finally { try { ssl?.Dispose(); } catch { } }
             }
         }
 

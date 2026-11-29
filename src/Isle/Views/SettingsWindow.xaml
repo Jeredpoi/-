@@ -96,7 +96,7 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
 
-        <!-- ===== кнопки: высота 32, скругление 8 ===== -->
+        <!-- ===== кнопки: высота 36, скругление 10 ===== -->
         <Style x:Key="SBtnBase" TargetType="Button">
             <Setter Property="Foreground" Value="{StaticResource Fg}"/>
             <Setter Property="Background" Value="Transparent"/>
@@ -147,7 +147,7 @@
             <Setter Property="Padding" Value="16,0"/>
         </Style>
         <Style x:Key="SDanger" TargetType="Button" BasedOn="{StaticResource SBtnBase}">
-            <Setter Property="Foreground" Value="#F87171"/>
+            <Setter Property="Foreground" Value="{DynamicResource Danger}"/>
             <Setter Property="Padding" Value="10,0"/>
         </Style>
         <Style x:Key="SQuiet" TargetType="Button" BasedOn="{StaticResource SBtnBase}">

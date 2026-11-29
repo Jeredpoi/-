@@ -335,13 +335,28 @@ namespace Isle.Views
 
         private string _shownLyricsKey;
 
+        /// <summary>У текущей песни есть текст (или он ещё ищется после песни, у которой текст был).</summary>
+        private bool _lyricsShown = true;
+
+        /// <summary>
+        /// Колонка текста справа — только когда текст есть. Текста нет — колонки нет совсем, и плеер занимает
+        /// всю карточку (раньше оставалась пустая колонка с «Текст песни не найден»).
+        /// </summary>
+        private void UpdateLyricsColumn()
+        {
+            var st = AppSettings.Current;
+            bool col = st.LyricsEnabled && st.LyricsOnHome && _lyricsShown;
+            var w = col ? new GridLength(210) : new GridLength(0);
+            if (LyricsColumn.Width != w) LyricsColumn.Width = w;
+            var v = col ? Visibility.Visible : Visibility.Collapsed;
+            if (LyricsBorder.Visibility != v) LyricsBorder.Visibility = v;
+        }
+
         /// <summary>Вид плеера из настроек: мягкое зеркало, заливка или компактный; текст песни справа — по желанию.</summary>
         public void ApplyPlayerStyle()
         {
             var st = AppSettings.Current;
-            bool lyricsCol = st.LyricsEnabled && st.LyricsOnHome;
-            LyricsColumn.Width = lyricsCol ? new GridLength(210) : new GridLength(0);
-            LyricsBorder.Visibility = lyricsCol ? Visibility.Visible : Visibility.Collapsed;
+            UpdateLyricsColumn();
             switch (st.HomePlayer)
             {
                 case "fill":
@@ -412,13 +427,11 @@ namespace Isle.Views
             LyricsList.SetLines(has ? lyr : null);
             ShowLyricsSource(has && AppHost.Lyrics?.Source == LyricsState.SourceSpicy);
             LyrSource.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
-            if (!has)
-            {
-                LyrStatus.Text = AppHost.Media.Current.HasSession && !string.IsNullOrEmpty(AppHost.Media.Current.Title) ? "Текст песни не найден" : "";
-                LyrStatus.Visibility = Visibility.Visible;
-                return;
-            }
+            // текста нет — убираем колонку, плеер на всю карточку; нашёлся — колонка возвращается
+            _lyricsShown = has;
+            UpdateLyricsColumn();
             LyrStatus.Visibility = Visibility.Collapsed;
+            if (!has) return;
             // сразу ставим текущую строку на место, без «въезда» всего списка
             var m = AppHost.Media.Current;
             if (m.HasSession) LyricsList.Render(m.LivePosition, snap: true);

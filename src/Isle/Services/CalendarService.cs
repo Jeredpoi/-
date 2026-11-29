@@ -370,7 +370,8 @@ namespace Isle.Services
         // проверка раз в 5 секунд: плашка и звук в начале события — без заметной задержки
         private static readonly DispatcherTimer Ticker = new() { Interval = TimeSpan.FromSeconds(5) };
         private static readonly DispatcherTimer FeedTimer = new() { Interval = TimeSpan.FromMinutes(30) };
-        private static readonly HashSet<string> Fired = new();
+        /// <summary>Уже показанные напоминания: ключ → начало события (по нему старые записи убираются — Isle работает днями).</summary>
+        private static readonly Dictionary<string, DateTime> Fired = new();
 
         /// <summary>Запуск при старте Isle: загрузка, напоминания, обновление календарей раз в полчаса.</summary>
         public static void Start()
@@ -387,6 +388,9 @@ namespace Isle.Services
         {
             if (!AppSettings.Current.CalendarReminders) return;
             var now = DateTime.Now;
+            // прошедшие события больше не напомнят (окно — минута назад) — их ключи не копим бесконечно
+            if (Fired.Count > 500)
+                foreach (var k in Fired.Where(kv => kv.Value < now.AddDays(-2)).Select(kv => kv.Key).ToList()) Fired.Remove(k);
             foreach (var o in Between(now.AddMinutes(-1), now.AddHours(25)))
             {
                 if (o.Event.AllDay)
@@ -410,7 +414,7 @@ namespace Isle.Services
         private static void Fire(CalOccurrence o, string kind, string when, DateTime now)
         {
             var key = o.Key + "|" + kind;
-            if (!Fired.Add(key)) return;
+            if (!Fired.TryAdd(key, o.Start)) return;
             Journal.Info("calendar", "напоминание (" + kind + ")"); // название события в журнал не пишем
             ToastBus.Show(new Toast
             {

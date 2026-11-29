@@ -55,7 +55,7 @@
                     <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Padding="8,2" Click="OnStopRecord" ToolTip="Перестать сохранять в папку">
                         <TextBlock Text="Выключить" FontSize="11"/>
                     </Button>
-                    <Ellipse x:Name="RecordDot" Width="8" Height="8" Fill="#FF5A5F" VerticalAlignment="Center"/>
+                    <Ellipse x:Name="RecordDot" Width="8" Height="8" Fill="{DynamicResource Danger}" VerticalAlignment="Center"/>
                     <TextBlock x:Name="RecordText" FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
                 </DockPanel>
             </Border>
@@ -72,7 +72,7 @@
             </Border>
 
             <Grid DockPanel.Dock="Bottom" Margin="2,8,0,0">
-                <TextBlock x:Name="Hint" Style="{StaticResource MutedText}" FontSize="11"
+                <TextBlock x:Name="Hint" Style="{StaticResource MutedText}" FontSize="11" TextTrimming="CharacterEllipsis"
                            Text="Клик — вставить · Shift+клик — только скопировать · перетащи запись в папку слева или в другую программу"/>
                 <Border x:Name="UndoBar" Background="{DynamicResource ChipHover}" CornerRadius="10" Padding="12,5" Visibility="Collapsed" HorizontalAlignment="Left">
                     <StackPanel Orientation="Horizontal">

@@ -191,6 +191,8 @@ namespace Isle.Services
                     done += n;
                     if (total > 0) progress?.Report(done / (double)total);
                 }
+                // связь оборвалась посреди файла — недокачанный установщик не запускаем (Isle закрылся бы, а установка не прошла)
+                if (total > 0 && done < total) throw new IOException("загрузка оборвалась: " + done + " из " + total + " байт");
             }
             progress?.Report(1);
             // /VERYSILENT — без окон; установщик сам закроет Isle и запустит новую версию

@@ -207,7 +207,8 @@ namespace Isle.Services
                 if (!status.GetProperty("result").GetBoolean())
                     throw new Exception(status.TryGetProperty("comment", out var c) ? c.GetString() : "OBS отказал");
                 var result = rd.TryGetProperty("responseData", out var resp) ? resp.Clone() : JsonDocument.Parse("{}").RootElement.Clone();
-                try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None); } catch { }
+                // с тайм-аутом: OBS, не ответивший на закрытие, раньше подвешивал опрос навсегда (_polling не сбрасывался)
+                try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "", cts.Token); } catch { }
                 return result;
             }
             throw new Exception("OBS не ответил");
