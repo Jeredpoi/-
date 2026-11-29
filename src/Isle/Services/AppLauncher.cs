@@ -288,7 +288,8 @@ namespace Isle.Services
         }
 
         /// <summary>Если программа с этим exe уже запущена и у неё есть окно — вывести его вперёд.</summary>
-        private static bool FocusRunning(string exe)
+        /// <summary>Программа уже запущена — показать её окно (свёрнутое — развернуть). false — окна нет.</summary>
+        internal static bool FocusRunning(string exe)
         {
             try
             {
@@ -300,7 +301,7 @@ namespace Isle.Services
                     {
                         var h = p.MainWindowHandle;
                         if (h == IntPtr.Zero) continue;
-                        Win32.ShowWindow(h, 9); // SW_RESTORE — если свёрнуто
+                        if (Win32.IsIconic(h)) Win32.ShowWindow(h, 9); // SW_RESTORE — только если свёрнуто (иначе развёрнутое окно уменьшалось)
                         Win32.ForceForeground(h);
                         return true;
                     }
