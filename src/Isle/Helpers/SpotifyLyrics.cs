@@ -742,13 +742,17 @@ namespace Isle.Helpers
                 // «пролистали колесом» на manualOffset px вниз от текущей строки (в пределах текста)
                 s._browsing = true;
                 s._browseIdle = 0;
-                s._browseY = s.ClampScroll(s._y - manualOffset.Value);
+                double from = s._y;
                 s.UpdateEffects();
-                s.Render(pos, snap: true);
-                s.Measure(new Size(width, height));
-                s.Arrange(new Rect(0, 0, width, height));
-                s._browseY = s.ClampScroll(s._y - manualOffset.Value);
-                s.Render(pos, snap: true);
+                // несколько проходов: ширина списка и переносы подписи становятся известны не сразу
+                for (int i = 0; i < 3; i++)
+                {
+                    s._browseY = s.ClampScroll(from - manualOffset.Value);
+                    s.Render(pos, snap: true);
+                    s.Measure(new Size(width, height));
+                    s.Arrange(new Rect(0, 0, width, height));
+                    s.UpdateLayout();
+                }
             }
             s.Measure(new Size(width, height));
             s.Arrange(new Rect(0, 0, width, height));
