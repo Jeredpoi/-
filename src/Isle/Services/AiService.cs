@@ -135,7 +135,6 @@ namespace Isle.Services
             if (string.IsNullOrWhiteSpace(t)) return null;
             t = t.Split('\n')[0].Trim().Trim('"', '«', '»', '.', ' ', '*', '#');
             if (t.Length < 2 || t.Length > 60) return null;
-            Journal.Info("ai", "название чата: " + Journal.Short(t, 60));
             return t;
         }
 
@@ -182,13 +181,13 @@ namespace Isle.Services
             BusyChanged?.Invoke(true);
             var sw = System.Diagnostics.Stopwatch.StartNew();
             Journal.Info("ai", "запрос: сервис " + s.AiPreset + ", модель " + s.AiModel + ", сообщений " + history.Count
-                + ", последнее " + Journal.Short(history.Count > 0 ? history[^1].Text : "", 100));
+                + ", последнее " + (history.Count > 0 ? history[^1].Text?.Length ?? 0 : 0) + " симв."); // текст переписки в журнал не пишем
             try
             {
                 var answer = s.AiProvider == "anthropic"
                     ? await AnthropicAsync(history, s.AiKey, s.AiModel, ct)
                     : await OpenAiAsync(history, s.AiBaseUrl, s.AiKey, s.AiModel, ct);
-                Journal.Info("ai", "ответ за " + sw.ElapsedMilliseconds + " мс: " + Journal.Short(answer, 160));
+                Journal.Info("ai", "ответ за " + sw.ElapsedMilliseconds + " мс: " + (answer?.Length ?? 0) + " симв.");
                 return answer;
             }
             catch (Exception ex) { Journal.Error("ai", "ошибка за " + sw.ElapsedMilliseconds + " мс: " + ex.Message); throw; }
