@@ -451,6 +451,8 @@ namespace Isle.Services
             try { _sysWav?.Dispose(); _micWav?.Dispose(); } catch { }
             foreach (var p in new[] { _sysPath, _micPath, _videoTmp })
                 try { if (p != null && File.Exists(p)) File.Delete(p); } catch { }
+            // обёртки WinRT держат ссылку на устройство видеокарты — без Dispose оно жило до сборщика мусора после каждой записи
+            try { _device?.Dispose(); } catch { }
             try { _ctx?.Dispose(); _d3d?.Dispose(); } catch { }
         }
 

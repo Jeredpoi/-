@@ -309,6 +309,10 @@ namespace Isle.Services
             if (!shot.IsFrozen && shot.CanFreeze) shot.Freeze();
             _ownShot = shot.IsFrozen ? shot : null;
             _ownShotAt = DateTime.Now;
+            // нужен лишь 3 с (см. AddImageAsync) — потом отпускаем: иначе полноразмерный 4K-снимок (десятки МБ)
+            // висел в памяти до следующего снимка, хотя карточка уже держит только миниатюру
+            var mine = _ownShot;
+            if (mine != null) _ = Task.Delay(TimeSpan.FromSeconds(5)).ContinueWith(_ => Interlocked.CompareExchange(ref _ownShot, null, mine));
         }
 
         /// <summary>
