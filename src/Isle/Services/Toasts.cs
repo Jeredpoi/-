@@ -72,7 +72,9 @@ namespace Isle.Services
         public static void Show(Toast t)
         {
             Journal.Info("toast", t.Kind + (t.Warning ? "/внимание" : "") + (t.On.HasValue ? "/" + (t.On.Value ? "вкл" : "выкл") : "") + " " + LogTitle(t)
-                + (string.IsNullOrEmpty(t.Subtitle) ? "" : " · " + (t.Private || t.Kind == ToastKind.Notification ? "(" + t.Subtitle.Length + " симв. — не пишем)" : Journal.Short(t.Subtitle, 120))) + (t.ReplaceKey != null ? " key=" + t.ReplaceKey : "")
+                + (string.IsNullOrEmpty(t.Subtitle) ? "" : " · " + (t.Private || t.Kind == ToastKind.Notification ? "(" + t.Subtitle.Length + " симв. — не пишем)" : Journal.Short(t.Subtitle, 120)))
+                // ключ чужого уведомления — «notif|приложение|заголовок»: в заголовке имя отправителя или текст, в журнал не пишем
+                + (t.ReplaceKey != null ? " key=" + (t.Kind == ToastKind.Notification ? "(скрыт)" : t.ReplaceKey) : "")
                 + (t.Progress.HasValue ? " " + (t.Progress.Value * 100).ToString("0") + "%" : "")
                 + (AppSettings.Current.DoNotDisturb && !t.Important ? " — скрыто («Не беспокоить»)" : ""));
             if (AppSettings.Current.DoNotDisturb && !t.Important) return;

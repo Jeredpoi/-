@@ -196,6 +196,9 @@ namespace Isle.Helpers
             Flow.Children.Clear();
             _n = 0; _flat = true;
             GlowTarget = null; GlowOpacity = 0; ActiveRight = 0;
+            // свечение прошлой строки забываем: иначе первые кадры новой строки (пока ни один слог не поётся)
+            // отдавали GlowTarget — слог, уже убранный из Flow, а ActiveRight от него сдвигал пилюлю не туда
+            _glowSyl = null; _glowOp = 0;
             var text = line?.Text?.Trim() ?? "";
             if (text.Length == 0) return;
 
@@ -446,6 +449,7 @@ namespace Isle.Helpers
         public void Flat()
         {
             GlowTarget = null; GlowOpacity = 0;
+            _glowSyl = null; _glowOp = 0; // строка снова станет текущей (перемотка назад) — без «хвоста» старого свечения
             if (_flat) return;
             _flat = true;
             var full = _st.Pal.Full;
