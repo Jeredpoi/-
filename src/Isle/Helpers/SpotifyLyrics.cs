@@ -646,7 +646,8 @@ namespace Isle.Helpers
         private SpicyLyrics.Credit _credit;
         private bool _creditSet;
 
-        private static readonly Effect Blur1 = MakeBlur(1.2), Blur2 = MakeBlur(2.4);
+        // размытие нарастает с расстоянием от текущей строки, как в Spotify/Spicy Lyrics
+        private static readonly Effect[] Blurs = { null, MakeBlur(0.8), MakeBlur(1.8), MakeBlur(3.0), MakeBlur(4.2) };
         private readonly LinearGradientBrush _mask;
 
         /// <summary>Маска краёв — по высоте окна; меняется только при смене размера.</summary>
@@ -809,17 +810,31 @@ namespace Isle.Helpers
                     box.Children.Add(bgl.Flow);
                     fl = box;
                 }
+                // плашка под строкой — как в Spotify: при наведении проявляется полупрозрачный скруглённый фон.
+                // Отступы внутри одинаковы у всех строк, поэтому текст стоит ровно и без плашки.
+                var plateBrush = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)) { Opacity = 0 };
+                var plate = new Border { Child = fl, CornerRadius = new CornerRadius(10), Padding = new Thickness(6, 3, 6, 4), Background = plateBrush };
                 // запас по краю: подъём, свечение и выносные элементы букв не упираются в обрезку
-                fl.Margin = l.OppositeAligned ? new Thickness(8, 0, 2, LineGap) : new Thickness(0, 0, 8, LineGap);
+                plate.Margin = l.OppositeAligned ? new Thickness(4, 0, 0, LineGap - 7) : new Thickness(0, 0, 4, LineGap - 7);
                 var sc = new ScaleTransform(DimScale, DimScale);
-                fl.RenderTransformOrigin = new Point(l.OppositeAligned ? 1 : 0, 0.5);
-                fl.RenderTransform = sc;
-                var item = new Item { Elem = fl, Line = kl, Bg = bgl, Scale = sc, Start = l.At.TotalSeconds, End = (next ?? l.At + TimeSpan.FromSeconds(4)).TotalSeconds };
-                // щелчок по строке — перемотка на её начало; наведение — чуть ярче и «рука»
-                if (fl is Panel flp) flp.Background = Brushes.Transparent; // мышь ловится и в промежутках между словами
-                fl.Cursor = Cursors.Hand;
-                fl.MouseEnter += (_, __) => item.Hover = true;
-                fl.MouseLeave += (_, __) => item.Hover = false;
+                plate.RenderTransformOrigin = new Point(l.OppositeAligned ? 1 : 0, 0.5);
+                plate.RenderTransform = sc;
+                var item = new Item { Elem = plate, Line = kl, Bg = bgl, Scale = sc, Start = l.At.TotalSeconds, End = (next ?? l.At + TimeSpan.FromSeconds(4)).TotalSeconds };
+                // щелчок по строке — перемотка на её начало; наведение — плашка, без размытия, «рука»
+                plate.Cursor = Cursors.Hand;
+                plate.MouseEnter += (_, __) =>
+                {
+                    item.Hover = true;
+                    plateBrush.BeginAnimation(Brush.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(1, TimeSpan.FromMilliseconds(140)));
+                    if (plate.Effect != null) plate.Effect = null;
+                };
+                plate.MouseLeave += (_, __) =>
+                {
+                    item.Hover = false;
+                    plateBrush.BeginAnimation(Brush.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(200)));
+                    item.Fx = -1; UpdateEffects();
+                };
+                fl = plate;
                 fl.MouseLeftButtonDown += (_, e) => e.Handled = true;
                 fl.MouseLeftButtonUp += (_, e) => { e.Handled = true; OnLineClick(item); };
                 items.Add(item);
@@ -1016,7 +1031,7 @@ namespace Isle.Helpers
                         if (glowAt == null && it.Bg.GlowTarget != null) { glowAt = it.Bg.GlowTarget; glowOp = it.Bg.GlowOpacity * 0.8; }
                     }
                 }
-                top += it.Elem.ActualHeight + LineGap;
+                top += it.Elem.ActualHeight + it.Elem.Margin.Top + it.Elem.Margin.Bottom;
             }
             _glow.Move(glowAt, glowOp);
             // высота списка: по строкам + подпись; и не меньше, чем намерил сам список (подпись с переносами
@@ -1053,7 +1068,7 @@ namespace Isle.Helpers
             for (int i = 0; i < _items.Length; i++)
             {
                 var it = _items[i];
-                double h = it.Dots != null ? it.H : it.Elem.ActualHeight + LineGap;
+                double h = it.Dots != null ? it.H : it.Elem.ActualHeight + it.Elem.Margin.Top + it.Elem.Margin.Bottom;
                 bool show = yy + h >= from && yy <= to;
                 if (show != it.Shown) { it.Shown = show; it.Elem.Visibility = show ? Visibility.Visible : Visibility.Hidden; }
                 yy += h;
@@ -1069,10 +1084,11 @@ namespace Isle.Helpers
                 if (it.Line == null) continue;
                 int d = _cur < 0 ? i + 1 : Math.Abs(i - _cur);
                 // пока листают — размытия почти нет: только самые дальние чуть мягче
-                int fx = _browsing ? (d <= 4 ? 0 : 1) : d <= 1 ? 0 : d == 2 ? 1 : 2;
+                // пока листают — размытия почти нет: только самые дальние чуть мягче; под мышью — резко
+                int fx = it.Hover ? 0 : _browsing ? (d <= 5 ? 0 : 1) : Math.Clamp(d, 0, 4);
                 if (fx == it.Fx) continue;
                 it.Fx = fx;
-                it.Elem.Effect = fx switch { 1 => Blur1, 2 => Blur2, _ => null };
+                it.Elem.Effect = Blurs[fx];
             }
         }
     }
