@@ -15,6 +15,9 @@ namespace Isle.Services
         public List<LyricWord> Words;
         /// <summary>Строка второго голоса (дуэт, бэк-вокал) — в списке на «Главной» стоит справа, как в Spotify. Заполняет источник, если знает.</summary>
         public bool OppositeAligned;
+        /// <summary>Бэк-вокал поверх строки (Spicy Lyrics: Background) — слоги со своим временем; null — нет.</summary>
+        public List<LyricWord> BgWords;
+        public string BgText;
     }
 
     public class LyricWord
