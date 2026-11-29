@@ -160,6 +160,8 @@ namespace Isle.Services
                         return res;
                     }
 
+                // кэш живёт, пока работает программа (дни): тексты по слогам тяжёлые — не даём ему расти без конца
+                lock (Cache) if (Cache.Count >= 300) Cache.Clear();
                 var (status, body, error) = await GetAsync("lyrics/" + Uri.EscapeDataString(id), cts.Token);
                 Journal.Info("spicy", "запрос текста: " + status + (error != null ? " " + error : ""));
                 switch (status)

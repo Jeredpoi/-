@@ -62,7 +62,9 @@ namespace Isle.Services
             try
             {
                 var token = await SpotifyAuth.GetAccessTokenAsync();
-                if (token == null) { Off("нет токена"); return false; }
+                // токена нет — обновление не удалось (сеть, сбой Spotify): это временно, как и прочие сетевые сбои.
+                // Отозванный доступ GetAccessTokenAsync сам отвязывает — тогда Available и так станет false
+                if (token == null) { Journal.Info("spotify", "управление, " + what + ": нет токена"); return false; }
                 var (code, reason) = await RawAsync(method, path, token);
                 if (code == 401)
                 {
@@ -73,8 +75,9 @@ namespace Isle.Services
                 var line = "управление, " + what + ": " + code + (string.IsNullOrEmpty(reason) ? "" : " " + reason);
                 if (ok && quiet) Journal.Debug("spotify", line); else Journal.Info("spotify", line);
                 if (ok) return true;
-                // 429 и 5xx — временно: эта команда идёт через Windows, а Spotify пробуем снова со следующей
-                if (code == 429 || code >= 500) return false;
+                // 429 и 5xx — временно: эта команда идёт через Windows, а Spotify пробуем снова со следующей.
+                // 404 (NO_ACTIVE_DEVICE) — Spotify долго стоял на паузе и «уснул» как устройство; тоже временно
+                if (code == 429 || code >= 500 || code == 404) return false;
                 Off(reason == "PREMIUM_REQUIRED" ? "нужен Spotify Premium" : "статус " + code + (string.IsNullOrEmpty(reason) ? "" : " " + reason));
                 return false;
             }

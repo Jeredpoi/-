@@ -860,7 +860,7 @@ namespace Isle
             if (State == IslandState.Toast && !AlarmService.Ringing && _currentToast?.LaunchAppId is string appId
                 && FindParent<Button>(e.OriginalSource as DependencyObject) == null)
             {
-                NotificationService.LaunchApp(appId);
+                NotificationApps.Activate(appId); // окно уже запущенного приложения, иначе запуск; с телефона — «Связь с телефоном»
                 _toastTimer.Stop();
                 NextToast();
                 e.Handled = true;
@@ -1988,11 +1988,27 @@ namespace Isle
         /// <summary>Чужое уведомление сейчас будет видно в острове (панель не открыта, чёлка не спрятана над полноэкранным).</summary>
         public bool CanShowNotifications => State != IslandState.Expanded && !_fullscreenHidden;
 
+        /// <summary>
+        /// Стенд: показать образец плашки уведомления тем же путём, что и настоящие (минуя «Не беспокоить»).
+        /// appId — AUMID («Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_ph.telegra.Telegraph» — с телефона,
+        /// значок тогда подберётся сам: значок ПК-приложения или монограмма); icon — свой значок (иначе NotificationApps.IconFor).
+        /// Возвращает собранную плашку.
+        /// </summary>
+        public Toast ShowSampleNotification(string app, string title, string body, ImageSource icon = null, string appId = null, int count = 1)
+        {
+            bool phone = NotificationService.IsPhoneLink(app ?? "", appId);
+            string name = NotificationApps.DisplayName(app, appId);
+            icon ??= NotificationApps.IconFor(app, appId, null);
+            var t = NotificationService.BuildToast(name, appId, title, body, icon, phone, count);
+            EnqueueToast(t);
+            return t;
+        }
+
         private void EnqueueToast(Toast t)
         {
             if (t.Kind == ToastKind.Alarm && State == IslandState.Expanded && !_pinned) Collapse(); // будильник важнее открытой панели
-            if (State == IslandState.Expanded && !t.Important) { Journal.Debug("toast", "не показана (панель открыта): " + Journal.Short(t.Title, 60)); return; }
-            Journal.Debug("toast", "в очередь: " + Journal.Short(t.Title, 60) + ", сейчас " + State + (_currentToast != null ? " («" + Journal.Short(_currentToast.Title, 40) + "»)" : "") + ", в очереди " + _toasts.Count
+            if (State == IslandState.Expanded && !t.Important) { Journal.Debug("toast", "не показана (панель открыта): " + ToastBus.LogTitle(t, 60)); return; }
+            Journal.Debug("toast", "в очередь: " + ToastBus.LogTitle(t, 60) + ", сейчас " + State + (_currentToast != null ? " («" + ToastBus.LogTitle(_currentToast, 40) + "»)" : "") + ", в очереди " + _toasts.Count
                 + (_fullscreenHidden ? ", чёлка скрыта в полноэкранном режиме" : "") + (AppSettings.Current.DoNotDisturb ? ", «Не беспокоить»" : ""));
             if (_currentToast?.Kind == ToastKind.Download && t.Kind != ToastKind.Download)
             {
@@ -2108,7 +2124,7 @@ namespace Isle
             _currentToast = t;
             if (_fullscreenHidden && PeeksOverFullscreen(t))
             {
-                Journal.Debug("toast", "поверх полноэкранного: " + Journal.Short(t.Title, 60));
+                Journal.Debug("toast", "поверх полноэкранного: " + ToastBus.LogTitle(t, 60));
                 PeekOverFullscreen();
                 _peekForToast = true;
             }
@@ -2118,6 +2134,19 @@ namespace Isle
             ToastTitle.Text = t.Title;
             ToastSub.Text = t.Subtitle ?? "";
             ToastSub.Visibility = string.IsNullOrEmpty(t.Subtitle) ? Visibility.Collapsed : Visibility.Visible;
+            // чужое уведомление: отправитель жирным, справа серым — приложение; текст до двух строк с многоточием,
+            // «Стикер» / «Фото» без текста — курсивом
+            bool notification = t.Kind == ToastKind.Notification;
+            ToastTitle.FontWeight = notification ? FontWeights.Bold : FontWeights.SemiBold;
+            ToastSource.Text = notification ? t.Source ?? "" : "";
+            ToastSource.Visibility = notification && !string.IsNullOrEmpty(t.Source) ? Visibility.Visible : Visibility.Collapsed;
+            ToastSub.TextWrapping = notification ? TextWrapping.Wrap : TextWrapping.NoWrap;
+            ToastSub.LineStackingStrategy = notification ? LineStackingStrategy.BlockLineHeight : LineStackingStrategy.MaxHeight;
+            ToastSub.LineHeight = notification ? 17 : double.NaN;
+            ToastSub.MaxHeight = notification ? 34 : double.PositiveInfinity;
+            ToastSub.FontStyle = notification && t.SubtitlePlaceholder ? FontStyles.Italic : FontStyles.Normal;
+            ToastPhoneBadge.Visibility = notification && t.FromPhone && t.Image != null ? Visibility.Visible : Visibility.Collapsed;
+            ToastRow.Cursor = notification && t.LaunchAppId != null ? Cursors.Hand : null; // клик — открыть приложение
             ToastSpeed.Text = t.SpeedText ?? "";
             ToastSpeed.Visibility = string.IsNullOrEmpty(t.SpeedText) ? Visibility.Collapsed : Visibility.Visible;
             ToastEta.Text = t.EtaText ?? "";
@@ -2150,7 +2179,9 @@ namespace Isle
             // плитка-значок: скруглённый квадрат 36 (одна строка) / 40 (две строки) / 48 (пипетка), как в макете
             double tile = swatch ? 48 : download ? 40 : compact ? 36 : 40;
             ToastIconBox.Width = ToastIconBox.Height = tile;
-            ToastIconBox.CornerRadius = new CornerRadius(download || t.RoundImage ? tile / 2 : swatch ? 14 : 12);
+            // значок приложения в уведомлении — скруглённый квадрат с радиусом ~8, как значки в «Пуске»
+            bool appIcon = notification && t.Image != null;
+            ToastIconBox.CornerRadius = new CornerRadius(download || t.RoundImage ? tile / 2 : swatch ? 14 : appIcon ? 9 : 12);
             ToastIcon.Width = ToastIcon.Height = tile >= 40 ? 18 : 17;
             // по дорожке (она снаружи плитки); у кольца отступ −3, поэтому центр сдвинут на 3
             if (download) ToastRing.Data = ProgressArc(Math.Clamp(t.Progress.Value, 0, 1), tile / 2 + 3, tile / 2 + 3, tile / 2 + 2);
@@ -2179,11 +2210,19 @@ namespace Isle
             PlayToastStatus(t);
 
             double textLen = Math.Max(t.Title.Length + (t.SpeedText?.Length ?? 0) + 2, (t.Subtitle ?? "").Length * 0.86);
-            double w = Math.Clamp(tile + 64 + textLen * 8.3, compact ? 230 : 280, 600);
+            if (notification)
+            {
+                // заголовок + приложение в одной строке; длинный текст не растягивает плашку, а переносится на вторую строку
+                double head = t.Title.Length + (string.IsNullOrEmpty(t.Source) ? 0 : Math.Min(t.Source.Length, 22) * 0.8 + 2);
+                textLen = Math.Max(head, Math.Min((t.Subtitle ?? "").Length * 0.86, 44));
+            }
+            double w = Math.Clamp(tile + 64 + textLen * 8.3, compact ? 230 : 280, notification ? 460 : 600);
             if (t.Progress.HasValue) w = Math.Max(w, 360);
             if (ToastFolderButton.Visibility == Visibility.Visible || ToastEditButton.Visibility == Visibility.Visible) w += 38;
             if (alarmButtons) w = Math.Max(w, 250) + 128;
             double h = swatch ? 72 : compact ? 56 : 64;
+            // текст уведомления не влезает в строку — плашка выше на вторую строку
+            if (notification && !compact && (t.Subtitle ?? "").Length * 6.9 > w - 16 * 2 - tile - 12) h += 17;
             if (ToastFolderButton.Visibility == Visibility.Visible && ToastEditButton.Visibility == Visibility.Visible) h = Math.Max(h, 70);
             // запись голоса — вместо полоски волна, как в ChatGPT
             bool voiceWave = t.ReplaceKey == "voice" && AppHost.Voice?.Recording == true;

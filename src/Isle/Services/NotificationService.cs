@@ -90,33 +90,15 @@ namespace Isle.Services
                     var body = string.Join(" ", texts.Skip(1));
                     string appId = null;
                     try { appId = n.AppInfo?.AppUserModelId; } catch { }
-                    // «Связь с телефоном» Windows пересылает уведомления телефона по Bluetooth — показываем их как «с телефона»
-                    if (IsPhoneLink(app, appId))
-                    {
-                        PhoneLink.AddNotice(new PhoneNotice { App = app, Title = title, Body = body });
-                        ToastBus.Show(new Toast
-                        {
-                            Kind = ToastKind.Notification,
-                            Title = title,
-                            Subtitle = string.IsNullOrEmpty(body) ? "С телефона" : body,
-                            Icon = Icons.Phone,
-                            LaunchAppId = appId,
-                            Duration = TimeSpan.FromSeconds(5),
-                            ReplaceKey = updated ? "win-notification-" + n.Id : null
-                        });
-                    }
-                    else
-                    ToastBus.Show(new Toast
-                    {
-                        Kind = ToastKind.Notification,
-                        Title = string.IsNullOrEmpty(app) || app == title ? title : title + "  ·  " + app,
-                        Subtitle = body,
-                        Icon = Icons.Bell,
-                        Image = await AppLogoAsync(n, app), // значок приложения, которое прислало уведомление
-                        LaunchAppId = appId,                 // клик — открыть это приложение
-                        Duration = TimeSpan.FromSeconds(5),
-                        ReplaceKey = updated ? "win-notification-" + n.Id : null
-                    });
+                    bool phone = IsPhoneLink(app, appId);
+                    string name = NotificationApps.DisplayName(app, appId); // «Telegram», а не «Связь с телефоном»
+                    if (phone) PhoneLink.AddNotice(new PhoneNotice { App = name, Title = title, Body = body });
+                    // логотип пакета грузим только раз на приложение (дальше — из кэша NotificationApps)
+                    var icon = NotificationApps.IconFor(app, appId, NeedsPackageLogo(appId) ? await AppLogoAsync(n, app) : null);
+                    // повторы от того же отправителя подряд — одна плашка «3 новых», а не очередь одинаковых
+                    string group = (appId ?? app) + "|" + title;
+                    int count = updated ? CurrentCount(group) : CountRepeat(group);
+                    ToastBus.Show(BuildToast(name, appId, title, body, icon, phone, count));
                     if (BannersSuppressed && appId != null) SuppressBanner(appId); // следующие от этого приложения — без всплывашки Windows
                     // «только в острове»: убираем уведомление у Windows — плашка справа снизу исчезает (без дубля).
                     // В «Не беспокоить» остров уведомление не покажет — тогда оставляем его Windows, чтобы не потерялось.
@@ -124,7 +106,7 @@ namespace Isle.Services
                     // в центре уведомлений Windows: раньше такое уведомление терялось совсем
                     if (AppSettings.Current.NotificationsOnlyInIsland && !AppSettings.Current.DoNotDisturb && AppHost.Window?.CanShowNotifications == true)
                     {
-                        try { _listener.RemoveNotification(n.Id); Journal.Debug("notify", "убрано у Windows (только в острове): " + Journal.Short(app, 40)); }
+                        try { _listener.RemoveNotification(n.Id); Journal.Debug("notify", "убрано у Windows (только в острове): " + Journal.Short(name, 40)); }
                         catch (Exception ex) { Journal.Debug("notify", "не удалось убрать у Windows: " + ex.Message); }
                     }
                 }
@@ -144,6 +126,86 @@ namespace Isle.Services
             || (appId?.Contains("PhoneExperience", StringComparison.OrdinalIgnoreCase) ?? false)
             || app.Equals("Связь с телефоном", StringComparison.OrdinalIgnoreCase) || app.Equals("Phone Link", StringComparison.OrdinalIgnoreCase)
             || app.Equals("Ваш телефон", StringComparison.OrdinalIgnoreCase) || app.Equals("Your Phone", StringComparison.OrdinalIgnoreCase);
+
+        // ===== Плашка уведомления =====
+
+        /// <summary>Повторы в пределах этого окна от того же приложения и отправителя — одна плашка со счётчиком.</summary>
+        private static readonly TimeSpan GroupWindow = TimeSpan.FromSeconds(25);
+        private readonly Dictionary<string, (int count, DateTime last)> _groups = new();
+
+        private int CountRepeat(string group)
+        {
+            var now = DateTime.Now;
+            int count = _groups.TryGetValue(group, out var g) && now - g.last < GroupWindow ? g.count + 1 : 1;
+            _groups[group] = (count, now);
+            if (_groups.Count > 200)
+                foreach (var old in _groups.Where(x => now - x.Value.last > GroupWindow).Select(x => x.Key).ToList()) _groups.Remove(old);
+            return count;
+        }
+
+        private int CurrentCount(string group) => _groups.TryGetValue(group, out var g) && DateTime.Now - g.last < GroupWindow ? g.count : 1;
+
+        /// <summary>
+        /// Плашка чужого уведомления (её же можно собрать на стенде: NotificationService.BuildToast(...) → ToastBus.Show).
+        /// app — человеческое имя приложения («Telegram»), title — отправитель/заголовок, body — текст,
+        /// icon — значок (NotificationApps.IconFor / Monogram), count — сколько подряд от этого отправителя.
+        /// </summary>
+        public static Toast BuildToast(string app, string appId, string title, string body, System.Windows.Media.ImageSource icon,
+                                       bool fromPhone = false, int count = 1)
+        {
+            app ??= "";
+            title = string.IsNullOrWhiteSpace(title) ? app : title.Trim();
+            var placeholder = MediaPlaceholder(body);
+            string source = app.Equals(title, StringComparison.OrdinalIgnoreCase) ? "" : app;
+            if (count > 1) source = count + " " + NewWord(count) + (source.Length > 0 ? " · " + source : "");
+            return new Toast
+            {
+                Kind = ToastKind.Notification,
+                Title = title,
+                Subtitle = placeholder ?? body.Trim(),
+                SubtitlePlaceholder = placeholder != null,
+                Source = source,
+                Icon = fromPhone ? Icons.Phone : Icons.Bell, // если значка приложения нет
+                Image = icon,
+                FromPhone = fromPhone,
+                LaunchAppId = appId, // клик — открыть приложение (с телефона — «Связь с телефоном»)
+                Duration = TimeSpan.FromSeconds(count > 1 ? 6 : 5),
+                // одна плашка на отправителя: повтор обновляет её (или заменяет ждущую в очереди)
+                ReplaceKey = "notif|" + (appId ?? app) + "|" + title,
+            };
+        }
+
+        private static string NewWord(int n) => n % 10 == 1 && n % 100 != 11 ? "новое" : "новых";
+
+        /// <summary>
+        /// Сообщение без текста или только «Sticker» / «Photo» (часто с эмодзи) — аккуратная подпись вместо пустоты.
+        /// null — у сообщения обычный текст.
+        /// </summary>
+        public static string MediaPlaceholder(string body)
+        {
+            var t = (body ?? "").Trim();
+            if (t.Length == 0) return "Новое сообщение";
+            if (t.Length > 32) return null; // длинный текст — это текст, даже если в нём есть слово «фото»
+            // убираем эмодзи и знаки: «🖼 Photo», «Sticker 😀», «[Стикер]»
+            var letters = new System.Text.StringBuilder();
+            foreach (var ch in t) if (char.IsLetter(ch) || ch == ' ') letters.Append(char.ToLowerInvariant(ch));
+            var w = letters.ToString().Trim();
+            if (w.Length == 0) return null; // одни эмодзи — показываем как есть
+            static bool Is(string w, params string[] keys) => keys.Any(k => w == k || w.StartsWith(k + " ") || w.EndsWith(" " + k));
+            if (Is(w, "sticker", "стикер", "animated sticker", "video sticker")) return "Стикер";
+            if (Is(w, "photo", "фото", "фотография", "image", "picture", "изображение", "картинка")) return "Фото";
+            if (Is(w, "video", "видео", "video message", "видеосообщение")) return "Видео";
+            if (Is(w, "voice message", "голосовое сообщение", "voice", "голосовое", "audio", "аудио", "аудиосообщение")) return "Голосовое сообщение";
+            if (Is(w, "gif", "гиф")) return "GIF";
+            if (Is(w, "file", "файл", "document", "документ")) return "Файл";
+            if (Is(w, "location", "геопозиция", "местоположение")) return "Геопозиция";
+            if (Is(w, "contact", "контакт")) return "Контакт";
+            return null;
+        }
+
+        /// <summary>Логотип пакета нужен, только пока значок этого приложения ещё не в кэше (и не с телефона — там свой порядок).</summary>
+        private static bool NeedsPackageLogo(string appId) =>
+            NotificationApps.PhonePackage(appId) == null && !NotificationApps.HasIcon(appId);
 
         private static readonly Dictionary<string, System.Windows.Media.ImageSource> Logos = new();
 

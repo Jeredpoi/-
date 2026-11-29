@@ -17,6 +17,9 @@ namespace Isle.Helpers
         /// <summary>sun, moon, partly, partly-night, cloud, rain, shower, thunder, hail, snow, sleet, fog, wind, frost, heat.</summary>
         public string Kind { get => (string)GetValue(KindProperty); set => SetValue(KindProperty, value); }
 
+        /// <summary>false — статичный кадр без подписки на общий кадр (для строк прогноза: их много, а двигаться должен только главный значок).</summary>
+        public bool Animated { get; set; } = true;
+
         private double _t;
         private bool _subscribed;
 
@@ -41,7 +44,7 @@ namespace Isle.Helpers
             Unloaded += (_, __) => Unsubscribe();
         }
 
-        private void Subscribe() { if (_subscribed) return; _subscribed = true; FrameClock.Tick += OnFrame; }
+        private void Subscribe() { if (_subscribed || !Animated) return; _subscribed = true; FrameClock.Tick += OnFrame; }
         private void Unsubscribe() { if (!_subscribed) return; _subscribed = false; FrameClock.Tick -= OnFrame; }
         private void OnFrame(double dt) { if (FrameClock.Hidden) return; _t += dt; InvalidateVisual(); }
 
@@ -56,7 +59,7 @@ namespace Isle.Helpers
             if (code is >= 51 and <= 64) return "rain";
             if (code is 45 or 48) return "fog";
             if (wind >= 12) return "wind";
-            if (code == 3) return "cloud";
+            if (code is not (0 or 1 or 2)) return "cloud"; // пасмурно и любой неизвестный код — облако, а не солнце
             if (code is 1 or 2) return isDay ? "partly" : "partly-night";
             if (temp >= 30 && isDay) return "heat";
             if (temp <= -15) return "frost";
