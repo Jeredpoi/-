@@ -393,9 +393,9 @@ namespace Isle.Views
         private readonly DispatcherTimer _btTimer = new() { Interval = TimeSpan.FromSeconds(8) };
         private bool _btScanning, _btShownOnce;
 
-        private const string HeadphonesIcon = "M4 15.5V13a8 8 0 0 1 16 0v2.5M4 15.5A1.5 1.5 0 0 1 5.5 14H7a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5.5A1.5 1.5 0 0 1 4 18.5v-3zM20 15.5A1.5 1.5 0 0 0 18.5 14H17a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h1.5a1.5 1.5 0 0 0 1.5-1.5v-3z";
-        private const string MouseIcon = "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6zM12 7v3.5";
-        private const string GamepadIcon = "M7.5 8h9a4.5 4.5 0 0 1 4.4 5.5l-.8 3.6a2 2 0 0 1-3.5.8L15 16H9l-1.6 1.9a2 2 0 0 1-3.5-.8l-.8-3.6A4.5 4.5 0 0 1 7.5 8zM8 11v3M6.5 12.5h3M15.5 12h.01M17.5 13.5h.01";
+        private const string HeadphonesIcon = Icons.Headphones;
+        private const string MouseIcon = Icons.Mouse;
+        private const string GamepadIcon = Icons.Gamepad;
 
         private async void ScanBt()
         {

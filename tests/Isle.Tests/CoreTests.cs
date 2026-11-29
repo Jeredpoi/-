@@ -826,4 +826,27 @@ namespace Isle.Tests
             Assert.Equal(2, ch);
         }
     }
+
+    public class DeviceBatteryThresholdTests
+    {
+        /// <summary>20 → 10 → 5 по одному разу; зарядка или >30 % — сброс; между 20 и 30 — без сброса.</summary>
+        [Fact]
+        public void NotifiesOncePerThresholdAndResets()
+        {
+            int st = 0;
+            Assert.Null(DeviceBattery.NextThreshold(st, 50, false, false, out st));
+            Assert.Equal(20, DeviceBattery.NextThreshold(st, 19, false, false, out st));
+            Assert.Null(DeviceBattery.NextThreshold(st, 18, false, false, out st));
+            Assert.Null(DeviceBattery.NextThreshold(st, 25, false, false, out st)); // гистерезис
+            Assert.Equal(20, st);
+            Assert.Equal(10, DeviceBattery.NextThreshold(st, 9, false, false, out st));
+            Assert.Equal(5, DeviceBattery.NextThreshold(st, 4, false, false, out st));
+            Assert.Null(DeviceBattery.NextThreshold(st, 3, false, false, out st));
+            Assert.Null(DeviceBattery.NextThreshold(st, 3, true, false, out st)); // зарядка — сброс
+            Assert.Equal(0, st);
+            Assert.Equal(5, DeviceBattery.NextThreshold(st, 5, false, false, out st)); // сразу 5 % — один показ
+            Assert.Null(DeviceBattery.NextThreshold(st, 31, false, false, out st));
+            Assert.Equal(20, DeviceBattery.NextThreshold(st, 28, false, true, out st)); // флаг «мало» от устройства
+        }
+    }
 }

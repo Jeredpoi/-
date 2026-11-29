@@ -55,6 +55,8 @@ namespace Isle.Services
         public bool LayoutToasts { get; set; } = true;
         public bool CapsToasts { get; set; } = true;
         public bool BatteryToasts { get; set; } = true;
+        /// <summary>Предупреждать, когда садятся беспроводные мышь, наушники, клавиатура (Bluetooth, G HUB).</summary>
+        public bool DeviceBatteryToasts { get; set; } = true;
         public bool NotificationToasts { get; set; } = true;
         /// <summary>Убирать плашку Windows: уведомление видно только в острове (без дублей справа снизу).</summary>
         public bool NotificationsOnlyInIsland { get; set; }
