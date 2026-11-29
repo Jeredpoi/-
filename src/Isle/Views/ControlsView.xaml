@@ -65,6 +65,33 @@
             <Setter Property="HorizontalAlignment" Value="Right"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
+        <!-- пилюля «Сети ›» / «Список ›» справа от названия плитки: всегда видна, в цветах бейджа -->
+        <Style x:Key="ListPill" TargetType="Button">
+            <Setter Property="Foreground" Value="{StaticResource Fg}"/>
+            <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Bottom"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="b" Height="26" CornerRadius="13" Padding="10,0" Background="{DynamicResource ChipBg}"
+                                BorderBrush="{DynamicResource CardBorder}" BorderThickness="1">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="b" Property="Background" Value="{DynamicResource ChipHover}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="b" Property="Opacity" Value="0.8"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="Power" TargetType="Button" BasedOn="{StaticResource Flat}">
             <Setter Property="Padding" Value="0"/>
             <Setter Property="FontSize" Value="13"/>
@@ -89,40 +116,49 @@
                         <Border x:Name="NetDot" Width="48" Height="48" CornerRadius="14" Background="{DynamicResource Plate}" HorizontalAlignment="Left">
                             <h:Icon Kind="Wifi" Width="22" Height="22"/>
                         </Border>
-                        <Border x:Name="NetBadge" Style="{StaticResource Badge}" Margin="0,0,30,0">
+                        <Border x:Name="NetBadge" Style="{StaticResource Badge}" Margin="0">
                             <TextBlock x:Name="NetBadgeText" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
                         </Border>
                     </Grid>
                     <StackPanel VerticalAlignment="Bottom">
-                        <TextBlock x:Name="NetName" Text="Сеть" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="NetName" Text="Сеть" Margin="0,0,78,0" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                         <TextBlock x:Name="NetStatus" Text="—" FontSize="13" Foreground="{DynamicResource Muted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                 </DockPanel>
             </Button>
-                <!-- список доступных сетей Wi-Fi -->
-                <Button x:Name="WifiListBtn" Style="{StaticResource Ghost}" Width="28" Height="28" Padding="0" Margin="0,28,14,0"
-                        HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnWifiList" ToolTip="Сети Wi-Fi рядом">
-                    <h:Icon Kind="Next" Width="12" Height="12" RenderTransformOrigin="0.5,0.5">
-                        <h:Icon.RenderTransform><RotateTransform Angle="90"/></h:Icon.RenderTransform>
-                    </h:Icon>
+                <!-- список сетей: видимая пилюля «Сети ›» в углу плитки (раньше — шеврон, заметный только при наведении) -->
+                <Button x:Name="WifiListBtn" Style="{StaticResource ListPill}" Margin="0,0,19,37" Click="OnWifiList" ToolTip="Сети Wi-Fi рядом">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Сети" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <h:Icon Kind="ChevRight" Width="11" Height="11" StrokeWidth="2.2" Margin="3,0,-2,0" VerticalAlignment="Center"/>
+                    </StackPanel>
                 </Button>
             </Grid>
-            <Button x:Name="BtTile" Style="{StaticResource Tile}" Margin="5,0" Click="OnBluetooth" ToolTip="Включить / выключить Bluetooth">
-                <DockPanel>
-                    <Grid DockPanel.Dock="Top">
-                        <Border x:Name="BtDot" Width="48" Height="48" CornerRadius="14" Background="{DynamicResource Plate}" HorizontalAlignment="Left">
-                            <h:Icon x:Name="BtIcon" Kind="Bluetooth" Width="22" Height="22"/>
-                        </Border>
-                        <Border x:Name="BtBadge" Style="{StaticResource Badge}" Margin="0">
-                            <TextBlock x:Name="BtBadgeText" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
-                        </Border>
-                    </Grid>
-                    <StackPanel VerticalAlignment="Bottom">
-                        <TextBlock Text="Bluetooth" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="BtStatus" Text="—" FontSize="13" Foreground="{DynamicResource Muted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+            <Grid x:Name="BtWrap" Margin="5,0">
+                <Button x:Name="BtTile" Style="{StaticResource Tile}" Margin="0" Click="OnBluetooth" ToolTip="Включить / выключить Bluetooth">
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Top">
+                            <Border x:Name="BtDot" Width="48" Height="48" CornerRadius="14" Background="{DynamicResource Plate}" HorizontalAlignment="Left">
+                                <h:Icon x:Name="BtIcon" Kind="Bluetooth" Width="22" Height="22"/>
+                            </Border>
+                            <Border x:Name="BtBadge" Style="{StaticResource Badge}" Margin="0">
+                                <TextBlock x:Name="BtBadgeText" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <StackPanel VerticalAlignment="Bottom">
+                            <TextBlock Text="Bluetooth" Margin="0,0,78,0" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="BtStatus" Text="—" FontSize="13" Foreground="{DynamicResource Muted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Button>
+                <!-- список сопряжённых устройств -->
+                <Button x:Name="BtListBtn" Style="{StaticResource ListPill}" Margin="0,0,19,37" Click="OnBtList" ToolTip="Устройства Bluetooth">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Список" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <h:Icon Kind="ChevRight" Width="11" Height="11" StrokeWidth="2.2" Margin="3,0,-2,0" VerticalAlignment="Center"/>
                     </StackPanel>
-                </DockPanel>
-            </Button>
+                </Button>
+            </Grid>
             <Button x:Name="ThemeTile" Style="{StaticResource Tile}" Margin="5,0" Click="OnTheme" ToolTip="Тёмная / светлая тема Windows">
                 <DockPanel>
                     <Grid DockPanel.Dock="Top">
@@ -231,7 +267,7 @@
             </Button>
         </UniformGrid>
 
-        <!-- Сети Wi-Fi прямо в чёлке: «Подключить», для новой защищённой сети — поле пароля и «Войти» -->
+        <!-- Список прямо в чёлке: сети Wi-Fi («Подключить», для новой защищённой сети — пароль и «Войти») или устройства Bluetooth -->
         <Border x:Name="WifiPanel" Grid.RowSpan="5" Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1"
                 CornerRadius="18" Padding="14,12,14,12" Visibility="Collapsed" RenderTransformOrigin="0.9,0.1">
             <Border.RenderTransform><ScaleTransform x:Name="WifiPanelScale" ScaleX="1" ScaleY="1"/></Border.RenderTransform>
@@ -244,15 +280,24 @@
                         </h:Icon>
                     </Button>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
-                        <TextBlock Text="Wi-Fi" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource Fg}"/>
+                        <TextBlock x:Name="PanelTitle" Text="Wi-Fi" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource Fg}"/>
                         <TextBlock x:Name="WifiHint" FontSize="12" Foreground="{DynamicResource Muted}" Margin="10,2,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
-                    <Button x:Name="WifiRescanBtn" Grid.Column="2" Style="{StaticResource Ghost}" Width="30" Height="30" Padding="0" Click="OnWifiRescan" ToolTip="Обновить список">
+                    <Button x:Name="WifiRescanBtn" Grid.Column="2" Style="{StaticResource Ghost}" Width="30" Height="30" Padding="0" Click="OnPanelRescan" ToolTip="Обновить список">
                         <h:Icon x:Name="WifiRescanIcon" Kind="Restart" Width="14" Height="14" RenderTransformOrigin="0.5,0.5">
                             <h:Icon.RenderTransform><RotateTransform/></h:Icon.RenderTransform>
                         </h:Icon>
                     </Button>
                 </Grid>
+                <!-- у Bluetooth внизу — ссылка на Параметры (подключение наушников и мышей Windows доверяет только им) -->
+                <Button x:Name="BtSettingsLink" DockPanel.Dock="Bottom" Style="{StaticResource Bare}" HorizontalAlignment="Left" Margin="4,6,0,0"
+                        Click="OnBtSettings" Visibility="Collapsed" Cursor="Hand">
+                    <StackPanel Orientation="Horizontal">
+                        <h:Icon Kind="Gear" Width="13" Height="13" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+                        <TextBlock Text="Настройки Bluetooth" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                        <h:Icon Kind="External" Width="11" Height="11" Foreground="{DynamicResource Muted}" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel x:Name="WifiList"/>
                 </ScrollViewer>

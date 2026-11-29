@@ -337,6 +337,7 @@ namespace Isle.Views
             Layout.IsChecked = S.LayoutToasts;
             Caps.IsChecked = S.CapsToasts;
             Battery.IsChecked = S.BatteryToasts;
+            DevBattery.IsChecked = S.DeviceBatteryToasts;
             Notif.IsChecked = S.NotificationToasts;
             NotifOnly.IsChecked = S.NotificationsOnlyInIsland;
             RefreshHotkeyNotes();
@@ -375,6 +376,7 @@ namespace Isle.Views
             S.LayoutToasts = Layout.IsChecked == true;
             S.CapsToasts = Caps.IsChecked == true;
             S.BatteryToasts = Battery.IsChecked == true;
+            S.DeviceBatteryToasts = DevBattery.IsChecked == true;
             S.NotificationToasts = Notif.IsChecked == true;
             S.NotificationsOnlyInIsland = NotifOnly.IsChecked == true;
             S.VpnStatus = Vpn.IsChecked == true;

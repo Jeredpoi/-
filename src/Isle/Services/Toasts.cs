@@ -46,6 +46,8 @@ namespace Isle.Services
         public bool SubtitlePlaceholder { get; set; }
         /// <summary>Подпись — личное (текст из буфера, распознанный, надиктованный, с телефона): в журнал не пишем.</summary>
         public bool Private { get; set; }
+        /// <summary>В заголовке имя устройства (наушники, мышь…) — в журнал заголовок не пишем.</summary>
+        public bool PrivateTitle { get; set; }
         /// <summary>Анимированный значок погоды вместо иконки (вид: sun, rain, thunder, snow… — см. WeatherGlyph).</summary>
         public string WeatherKind { get; set; }
         public double? Progress { get; set; }
@@ -63,7 +65,7 @@ namespace Isle.Services
     {
         /// <summary>Заголовок для журнала: у чужих уведомлений — только приложение и длина, без текста.</summary>
         public static string LogTitle(Toast t, int max = 80) =>
-            t == null ? "" : t.Kind == ToastKind.Notification
+            t == null ? "" : t.PrivateTitle ? "(заголовок не пишем)" : t.Kind == ToastKind.Notification
                 ? "(" + (string.IsNullOrEmpty(t.Source) ? "" : t.Source + ", ") + (t.Title?.Length ?? 0) + " симв.)"
                 : Journal.Short(t.Title, max);
 
@@ -158,6 +160,10 @@ namespace Isle.Services
         public const string Battery2 = Battery;
         public const string MapPin = "M12 21s6.5-5.8 6.5-11a6.5 6.5 0 0 0-13 0c0 5.2 6.5 11 6.5 11zM12 7.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5";
         public const string MicOff = "M12 3.5a3 3 0 0 0-3 3V12a3 3 0 0 0 5.1 2.1M15 9.5V6.5a3 3 0 0 0-5.8-1.1M18 11.5a6 6 0 0 1-9.6 4.8M12 17.5v3M4.5 4.5l15 15";
+        // типы беспроводных устройств: список Bluetooth и плашка «садится заряд»
+        public const string Headphones = "M4 15.5V13a8 8 0 0 1 16 0v2.5M4 15.5A1.5 1.5 0 0 1 5.5 14H7a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5.5A1.5 1.5 0 0 1 4 18.5v-3zM20 15.5A1.5 1.5 0 0 0 18.5 14H17a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h1.5a1.5 1.5 0 0 0 1.5-1.5v-3z";
+        public const string Mouse = "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6zM12 7v3.5";
+        public const string Gamepad = "M7.5 8h9a4.5 4.5 0 0 1 4.4 5.5l-.8 3.6a2 2 0 0 1-3.5.8L15 16H9l-1.6 1.9a2 2 0 0 1-3.5-.8l-.8-3.6A4.5 4.5 0 0 1 7.5 8zM8 11v3M6.5 12.5h3M15.5 12h.01M17.5 13.5h.01";
         public const string Mic = "M12 3.5a3 3 0 0 0-3 3V12a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3M18 11.5a6 6 0 0 1-12 0M12 17.5v3";
     }
 }

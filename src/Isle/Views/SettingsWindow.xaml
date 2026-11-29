@@ -882,6 +882,15 @@
                             </DockPanel>
                             <Border Style="{StaticResource SepIcon}"/>
                             <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="DevBattery" Click="OnToggle"/>
+                                <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Mouse" Width="15" Height="15"/></Border>
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Предупреждать о низком заряде устройств"/>
+                                    <TextBlock Style="{StaticResource RowNote}" TextWrapping="Wrap" Text="Мышь, наушники, клавиатура по Bluetooth; мыши Logitech на приёмнике — если запущен G HUB"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource SepIcon}"/>
+                            <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="Vpn" Click="OnToggle"/>
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Shield" Width="15" Height="15"/></Border>
                                 <TextBlock Style="{StaticResource RowTitle}" Text="VPN и страна"/>

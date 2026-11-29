@@ -1,4 +1,5 @@
-using System;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -31,7 +32,12 @@ namespace Isle.Views
         {
             InitializeComponent();
             _load.Tick += (_, __) => ShowLoad();
-            IsVisibleChanged += (_, __) => { if (IsVisible) { ShowLoad(); _load.Start(); } else _load.Stop(); };
+            IsVisibleChanged += (_, __) =>
+            {
+                if (IsVisible) { ShowLoad(); _load.Start(); if (_panel == "bt") _btTimer.Start(); }
+                else { _load.Stop(); _btTimer.Stop(); } // вкладка скрыта — никакого опроса устройств
+            };
+            _btTimer.Tick += (_, __) => { if (_panel == "bt" && IsVisible) ScanBt(); else _btTimer.Stop(); };
             _disarm.Tick += (_, __) => Disarm();
             AppHost.Audio.VolumeChanged += (_, __) => SyncVolume();
             AppHost.Audio.DeviceChanged += () => { SyncVolume(); FillDevices(); };
@@ -41,6 +47,8 @@ namespace Isle.Views
         {
             WifiPanel.BeginAnimation(OpacityProperty, null);
             WifiPanel.Visibility = Visibility.Collapsed; // вкладка всегда открывается с плитками
+            _panel = null;
+            _btTimer.Stop();
             Cascade();
             Refresh();
         }
@@ -110,7 +118,7 @@ namespace Isle.Views
         /// <summary>Плитки, строка громкости и кнопки питания появляются каскадом: сдвиг 12 px снизу, шаг 70 мс.</summary>
         private void Cascade()
         {
-            var items = new FrameworkElement[] { WifiTile, BtTile, ThemeTile, TaskTile, VolumeCard, PowerRow };
+            var items = new FrameworkElement[] { WifiTile, BtWrap, ThemeTile, TaskTile, VolumeCard, PowerRow };
             var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
             for (int i = 0; i < items.Length; i++)
             {
@@ -132,22 +140,41 @@ namespace Isle.Views
         private bool _wifiScanning;
         private string _wifiOpenSsid; // у какой сети сейчас раскрыто поле пароля
 
-        private void OnWifiList(object s, RoutedEventArgs e) => ShowWifiPanel(true);
-        private void OnWifiBack(object s, RoutedEventArgs e) => ShowWifiPanel(false);
-        private void OnWifiRescan(object s, RoutedEventArgs e) => ScanWifi();
+        // какой список открыт поверх плиток: "wifi", "bt" или null
+        private string _panel;
+        private bool _bench;
 
-        /// <summary>Панель сетей раскрывается из шеврона плитки Wi-Fi (масштаб + прозрачность) и закрывается обратно.</summary>
-        private void ShowWifiPanel(bool show)
+        private void OnWifiList(object s, RoutedEventArgs e) => ShowPanel("wifi");
+        private void OnBtList(object s, RoutedEventArgs e) => ShowPanel("bt");
+        private void OnWifiBack(object s, RoutedEventArgs e) => ShowPanel(null);
+        private void OnPanelRescan(object s, RoutedEventArgs e) { if (_panel == "bt") ScanBt(); else ScanWifi(); }
+        private void OnBtSettings(object s, RoutedEventArgs e) => BluetoothDevices.OpenSettings();
+
+        /// <summary>Список раскрывается из пилюли плитки (масштаб + прозрачность) и закрывается обратно кнопкой «‹».</summary>
+        private void ShowPanel(string mode)
         {
+            bool show = mode != null;
+            _panel = mode;
+            if (show)
+            {
+                WifiList.Children.Clear();
+                _btShownOnce = false;
+                PanelTitle.Text = mode == "bt" ? "Bluetooth" : "Wi-Fi";
+                BtSettingsLink.Visibility = mode == "bt" ? Visibility.Visible : Visibility.Collapsed;
+                WifiPanel.RenderTransformOrigin = mode == "bt" ? new Point(0.4, 0.1) : new Point(0.15, 0.1);
+            }
+            _btTimer.Stop();
             var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
             var dur = TimeSpan.FromMilliseconds(show ? 320 : 200);
             if (show)
             {
                 WifiPanel.Visibility = Visibility.Visible;
+                if (_bench) return; // снимок стенда — сразу в конечном виде, без анимации и сканирования
                 WifiPanel.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, dur));
                 WifiPanelScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.92, 1, dur) { EasingFunction = ease });
                 WifiPanelScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.92, 1, dur) { EasingFunction = ease });
-                ScanWifi();
+                if (mode == "bt") { ScanBt(); _btTimer.Start(); }
+                else ScanWifi();
             }
             else
             {
@@ -171,7 +198,19 @@ namespace Isle.Views
             try
             {
                 var (nets, error) = await SystemControls.WifiNetworksAsync();
-                var current = SystemControls.Network().status;
+                if (_panel != "wifi") return; // пока искали, открыли другой список или закрыли
+                ShowWifiNets(nets, SystemControls.Network().status, error);
+            }
+            finally
+            {
+                rot.BeginAnimation(RotateTransform.AngleProperty, null);
+                _wifiScanning = false;
+            }
+        }
+
+        private void ShowWifiNets(List<SystemControls.WifiNet> nets, string current, string error)
+        {
+            {
                 // подключённая — первой
                 // согласованное сравнение: прежнее (x, x) → −1 при 17+ сетях роняло Sort, и список застревал на «ищу сети…»
                 nets = nets.OrderByDescending(n => n.Ssid == current).ThenByDescending(n => n.Signal).ToList();
@@ -181,23 +220,21 @@ namespace Isle.Views
                     WifiList.Children.Add(new TextBlock { Text = error, TextWrapping = TextWrapping.Wrap, FontSize = 13, Foreground = (Brush)FindResource("Muted"), Margin = new Thickness(4, 6, 4, 0) });
                 int i = 0;
                 foreach (var n in nets)
-                {
-                    var row = WifiRow(n, n.Ssid == current);
-                    WifiList.Children.Add(row);
-                    // строки въезжают каскадом, как плитки
-                    var tt = new TranslateTransform(0, 8);
-                    row.RenderTransform = tt;
-                    row.Opacity = 0;
-                    var begin = TimeSpan.FromMilliseconds(Math.Min(i++, 10) * 35);
-                    tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(320)) { BeginTime = begin, EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut } });
-                    row.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)) { BeginTime = begin });
-                }
+                    AddRow(WifiRow(n, n.Ssid == current), i++, true);
             }
-            finally
-            {
-                rot.BeginAnimation(RotateTransform.AngleProperty, null);
-                _wifiScanning = false;
-            }
+        }
+
+        /// <summary>Строка списка; при первом показе въезжает каскадом, как плитки (при обновлении — без анимации).</summary>
+        private void AddRow(FrameworkElement row, int i, bool animate)
+        {
+            WifiList.Children.Add(row);
+            if (!animate || _bench) return;
+            var tt = new TranslateTransform(0, 8);
+            row.RenderTransform = tt;
+            row.Opacity = 0;
+            var begin = TimeSpan.FromMilliseconds(Math.Min(i, 10) * 35);
+            tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(320)) { BeginTime = begin, EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut } });
+            row.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)) { BeginTime = begin });
         }
 
         /// <summary>
@@ -349,6 +386,190 @@ namespace Isle.Views
             foreach (var (t, x) in new[] { (0, 0.0), (60, -7.0), (120, 6.0), (180, -4.0), (240, 3.0), (300, -1.0), (360, 0.0) })
                 a.KeyFrames.Add(new EasingDoubleKeyFrame(x, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(t))));
             tt.BeginAnimation(TranslateTransform.XProperty, a);
+        }
+
+        // ===== Устройства Bluetooth прямо в чёлке =====
+        // пока список открыт и вкладка видна — тихо обновляем раз в 8 с (подключилось / отключилось); иначе таймер стоит
+        private readonly DispatcherTimer _btTimer = new() { Interval = TimeSpan.FromSeconds(8) };
+        private bool _btScanning, _btShownOnce;
+
+        private const string HeadphonesIcon = Icons.Headphones;
+        private const string MouseIcon = Icons.Mouse;
+        private const string GamepadIcon = Icons.Gamepad;
+
+        private async void ScanBt()
+        {
+            if (_btScanning) return;
+            _btScanning = true;
+            bool first = !_btShownOnce;
+            if (first) WifiHint.Text = "ищу устройства…";
+            var rot = (RotateTransform)WifiRescanIcon.RenderTransform;
+            rot.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(800)) { RepeatBehavior = RepeatBehavior.Forever });
+            try
+            {
+                var radio = await SystemControls.GetRadio(Radios.RadioKind.Bluetooth);
+                var list = radio == true ? await BluetoothDevices.PairedAsync() : new List<BtDevice>();
+                if (_panel != "bt") return;
+                ShowBtDevices(list, radio, first);
+                _btShownOnce = true;
+            }
+            catch (Exception ex) { Journal.Debug("bluetooth", "список: " + ex.GetType().Name); } // async void — исключение не должно уйти в диспетчер
+            finally
+            {
+                rot.BeginAnimation(RotateTransform.AngleProperty, null);
+                _btScanning = false;
+            }
+        }
+
+        /// <summary>Сопряжённые устройства: подключённые сверху, у каждого — значок типа, состояние и заряд (если известен).</summary>
+        private void ShowBtDevices(List<BtDevice> list, bool? radio, bool animate)
+        {
+            var muted = (Brush)FindResource("Muted");
+            WifiList.Children.Clear();
+            if (radio != true)
+            {
+                WifiHint.Text = radio == null ? "нет адаптера" : "выключен";
+                var box = new StackPanel { Margin = new Thickness(4, 8, 4, 0) };
+                box.Children.Add(new TextBlock { Text = radio == null ? "Bluetooth-адаптер не найден" : "Bluetooth выключен — включи, чтобы увидеть устройства",
+                    TextWrapping = TextWrapping.Wrap, FontSize = 13, Foreground = muted });
+                if (radio == false)
+                {
+                    var on = PillButton("Включить Bluetooth", true);
+                    on.HorizontalAlignment = HorizontalAlignment.Left;
+                    on.Margin = new Thickness(0, 10, 0, 0);
+                    on.Click += async (_, __) =>
+                    {
+                        on.IsEnabled = false;
+                        var r = await SystemControls.ToggleRadio(Radios.RadioKind.Bluetooth);
+                        if (r == null) BluetoothDevices.OpenSettings();
+                        _btShownOnce = false;
+                        ScanBt();
+                    };
+                    box.Children.Add(on);
+                }
+                WifiList.Children.Add(box);
+                return;
+            }
+            int connected = list.Count(d => d.Connected);
+            WifiHint.Text = list.Count == 0 ? "нет сопряжённых устройств"
+                : connected > 0 ? connected + " из " + list.Count + " подключено" : list.Count + " " + Plural(list.Count, "устройство", "устройства", "устройств");
+            if (list.Count == 0)
+                WifiList.Children.Add(new TextBlock { Text = "Сопряги устройство в Параметрах Windows — оно появится здесь", TextWrapping = TextWrapping.Wrap,
+                    FontSize = 13, Foreground = muted, Margin = new Thickness(4, 6, 4, 0) });
+            int i = 0;
+            foreach (var d in list) AddRow(BtRow(d), i++, animate);
+        }
+
+        /// <summary>Строка устройства: значок типа (белый — подключено), имя, «Подключено»/«Не подключено», заряд.</summary>
+        private FrameworkElement BtRow(BtDevice d)
+        {
+            var fg = (Brush)FindResource("Fg");
+            var muted = (Brush)FindResource("Muted");
+            // сами подключить/отключить наушники или мышь программы не могут (у Windows нет такого открытого API) —
+            // строка ведёт в Параметры → Bluetooth, где это одна кнопка
+            // строка — сама карточка во всю ширину, как у Wi-Fi (кнопка «Bare» центрировала содержимое,
+            // и строки разной длины стояли посередине)
+            var card = new Border { CornerRadius = new CornerRadius(14), Padding = new Thickness(10, 8, 12, 8), Margin = new Thickness(0, 0, 0, 6), Cursor = Cursors.Hand,
+                ToolTip = d.Connected ? "Отключить — в Параметрах Bluetooth" : "Подключить — в Параметрах Bluetooth" };
+            card.SetResourceReference(Border.BackgroundProperty, "Plate");
+            card.MouseEnter += (_, __) => card.SetResourceReference(Border.BackgroundProperty, "ChipHover");
+            card.MouseLeave += (_, __) => card.SetResourceReference(Border.BackgroundProperty, "Plate");
+            card.MouseLeftButtonUp += (_, e) => { e.Handled = true; BluetoothDevices.OpenSettings(); };
+
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            card.Child = g;
+
+            var dot = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(11), Margin = new Thickness(0, 0, 10, 0) };
+            if (d.Connected) dot.Background = On; else dot.SetResourceReference(Border.BackgroundProperty, "ChipBg");
+            dot.Child = new Helpers.Icon { Data = KindIcon(d.Kind), Width = 17, Height = 17, Foreground = d.Connected ? Brushes.Black : fg };
+            g.Children.Add(dot);
+
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(text, 1);
+            text.Children.Add(new TextBlock { Text = d.Name, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = fg, TextTrimming = TextTrimming.CharacterEllipsis });
+            text.Children.Add(new TextBlock { Text = (d.Connected ? "Подключено" : "Не подключено") + KindLabel(d.Kind), FontSize = 12, Foreground = muted,
+                Margin = new Thickness(0, 1, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
+            g.Children.Add(text);
+
+            if (d.Battery is int b)
+            {
+                bool low = b <= 20;
+                var bat = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0),
+                    ToolTip = "Заряд " + b + " %" };
+                bat.Children.Add(new Helpers.Icon { Data = Icons.Battery, Width = 16, Height = 16, Foreground = low ? DangerFg : muted, VerticalAlignment = VerticalAlignment.Center });
+                var pct = new TextBlock { Text = b + "%", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = low ? DangerFg : fg,
+                    Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+                pct.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
+                bat.Children.Add(pct);
+                Grid.SetColumn(bat, 2);
+                g.Children.Add(bat);
+            }
+            return card;
+        }
+
+        private static string KindIcon(BtKind k) => k switch
+        {
+            BtKind.Audio => HeadphonesIcon,
+            BtKind.Mouse => MouseIcon,
+            BtKind.Keyboard => Icons.Keyboard,
+            BtKind.Phone => Icons.Phone,
+            BtKind.Computer => Icons.Monitor,
+            BtKind.Gamepad => GamepadIcon,
+            _ => Icons.Bluetooth
+        };
+
+        private static string KindLabel(BtKind k) => k switch
+        {
+            BtKind.Audio => " · звук",
+            BtKind.Mouse => " · мышь",
+            BtKind.Keyboard => " · клавиатура",
+            BtKind.Phone => " · телефон",
+            BtKind.Computer => " · компьютер",
+            BtKind.Gamepad => " · геймпад",
+            _ => ""
+        };
+
+        /// <summary>
+        /// Для снимков стенда: вкладка «Управление» с вымышленными данными, без обращения к Wi-Fi/Bluetooth.
+        /// showList: "bt" — открыт список Bluetooth, "wifi" — список сетей, null — только плитки.
+        /// </summary>
+        public static ControlsView BenchStill(string showList = null)
+        {
+            var v = new ControlsView { _bench = true };
+            v.Width = 868; v.Height = 400; // место вкладки в развёрнутом острове (900×470 минус поля и строка вкладок)
+            v.NetName.Text = "Wi-Fi"; v.NetStatus.Text = "Home-5G";
+            SetTile(v.NetBtn, v.NetDot, null, true); SetBadge(v.NetBadgeText, "Вкл");
+            v.BtStatus.Text = "WH-1000XM4";
+            SetTile(v.BtTile, v.BtDot, v.BtIcon, true); SetBadge(v.BtBadgeText, "Вкл");
+            v.ThemeStatus.Text = "Включена"; SetTile(v.ThemeTile, v.ThemeDot, v.ThemeIcon, true); SetBadge(v.ThemeBadgeText, "Вкл");
+            SetBadge(v.TaskBadgeText, "Задачи"); v.LoadText.Text = "ЦП 12% · ОЗУ 48%";
+            v.SyncVolume(); v.FillDevices();
+            if (showList == "bt")
+            {
+                v.ShowPanel("bt");
+                v.ShowBtDevices(new List<BtDevice>
+                {
+                    new() { Name = "WH-1000XM4", Kind = BtKind.Audio, Connected = true, Battery = 80 },
+                    new() { Name = "MX Master 3S", Kind = BtKind.Mouse, Connected = true, Battery = 15 },
+                    new() { Name = "Keychron K2", Kind = BtKind.Keyboard, Connected = false },
+                    new() { Name = "Pixel 8", Kind = BtKind.Phone, Connected = false },
+                    new() { Name = "Xbox Wireless Controller", Kind = BtKind.Gamepad, Connected = false },
+                }, true, false);
+            }
+            else if (showList == "wifi")
+            {
+                v.ShowPanel("wifi");
+                v.ShowWifiNets(new List<SystemControls.WifiNet>
+                {
+                    new() { Ssid = "Home-5G", Signal = 92, Secured = true, Auth = "WPA2-Personal" },
+                    new() { Ssid = "Cafe Free", Signal = 55, Secured = false, Auth = "Open" },
+                    new() { Ssid = "Neighbors", Signal = 30, Secured = true, Auth = "WPA3-Personal" },
+                }, "Home-5G", null);
+            }
+            return v;
         }
 
         private async void OnBluetooth(object s, RoutedEventArgs e)
