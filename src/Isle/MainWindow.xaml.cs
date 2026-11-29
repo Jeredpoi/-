@@ -319,6 +319,8 @@ namespace Isle
                 ApplyOledMode();
                 UpdateService.StartAutoCheck();
                 ObsService.StartMonitor();
+                // заряд беспроводных мышей и наушников: Bluetooth и G HUB, раз в 5 минут в фоне
+                try { DeviceBattery.Start(); } catch (Exception ex) { Journal.Warn("devbattery", "старт: " + ex.GetType().Name); }
                 ObsService.Changed += () => Dispatcher.InvokeAsync(UpdateRecChip);
                 // встроенная запись области: красная точка и таймер в чёлке, клик по ним — стоп
                 RegionRecorder.StateChanged += () => Dispatcher.InvokeAsync(UpdateRecChip);
@@ -2279,7 +2281,7 @@ namespace Isle
             }
             else if (t.Icon == Icons.Moon)
                 Swing(10, 1200, new RepeatBehavior(2), new Point(0.5, 0.5));
-            else if (t.Kind == ToastKind.Error && t.Icon == Icons.Battery)
+            else if (t.Kind == ToastKind.Error && (t.Icon == Icons.Battery || (t.ReplaceKey?.StartsWith("devbat:") ?? false))) // садится ноутбук или мышь/наушники
             {
                 var pulse = new DoubleAnimation(1, 0.82, TimeSpan.FromMilliseconds(500)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
                 scale.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);

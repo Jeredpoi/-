@@ -50,6 +50,30 @@ namespace Isle.Services
             return list.OrderByDescending(d => d.Connected).ThenBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         });
 
+        /// <summary>
+        /// Только подключённые устройства, заряд читаем лишь у них (для фонового слежения за зарядом).
+        /// Нет подключённых — дальше перечисления не идём.
+        /// </summary>
+        public static Task<List<BtDevice>> ConnectedAsync() => Task.Run(async () =>
+        {
+            var byKey = new Dictionary<string, BtDevice>(StringComparer.OrdinalIgnoreCase);
+            await Collect(BluetoothDevice.GetDeviceSelectorFromPairingState(true), false, new[] { IsConnected, CodMajor, CodMinor, AepContainer }, byKey).ConfigureAwait(false);
+            await Collect(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true), true, new[] { IsConnected, LeAppearance, AepContainer }, byKey).ConfigureAwait(false);
+            var list = byKey.Values.Where(d => d.Connected).ToList();
+            foreach (var d in list)
+                d.Battery = await BatteryAsync(d.ContainerId).ConfigureAwait(false);
+            return list;
+        });
+
+        /// <summary>Наблюдатель за сопряжёнными устройствами (подключение/отключение) — для фонового слежения за зарядом.</summary>
+        internal static DeviceWatcher CreateConnectionWatcher(bool le) =>
+            DeviceInformation.CreateWatcher(
+                le ? BluetoothLEDevice.GetDeviceSelectorFromPairingState(true) : BluetoothDevice.GetDeviceSelectorFromPairingState(true),
+                new[] { IsConnected }, DeviceInformationKind.AssociationEndpoint);
+
+        internal static bool? ConnectedOf(DeviceInformationUpdate u) =>
+            u.Properties.TryGetValue(IsConnected, out var v) && v is bool b ? b : (bool?)null;
+
         private static async Task Collect(string selector, bool le, string[] props, Dictionary<string, BtDevice> byKey)
         {
             try
