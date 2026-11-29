@@ -413,6 +413,7 @@ namespace Isle.Views
                 ShowBtDevices(list, radio, first);
                 _btShownOnce = true;
             }
+            catch (Exception ex) { Journal.Debug("bluetooth", "список: " + ex.GetType().Name); } // async void — исключение не должно уйти в диспетчер
             finally
             {
                 rot.BeginAnimation(RotateTransform.AngleProperty, null);

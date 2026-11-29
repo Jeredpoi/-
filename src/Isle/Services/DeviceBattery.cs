@@ -63,6 +63,17 @@ namespace Isle.Services
             catch (Exception ex) { Journal.Info("devbattery", "наблюдатель Bluetooth не запустился: " + ex.GetType().Name); }
         }
 
+        /// <summary>Выход из приложения: остановить наблюдатели Bluetooth и таймеры.</summary>
+        public static void Stop()
+        {
+            _started = false;
+            foreach (var w in new[] { _btWatch, _leWatch })
+                try { if (w != null && (w.Status == DeviceWatcherStatus.Started || w.Status == DeviceWatcherStatus.EnumerationCompleted)) w.Stop(); } catch { }
+            _btWatch = _leWatch = null;
+            var k = _kick; _kick = null; k?.Dispose();
+            var t = _timer; _timer = null; t?.Dispose();
+        }
+
         /// <summary>Подключилось / отключилось Bluetooth-устройство — проверить заряд через 20 с (Windows публикует его не сразу).</summary>
         private static DeviceWatcher Watch(bool le)
         {
@@ -273,7 +284,14 @@ namespace Isle.Services
                             if (root.ValueKind != JsonValueKind.Object) continue;
                             var path = Str(root, "path") ?? "";
                             if (root.TryGetProperty("result", out var res) && res.ValueKind == JsonValueKind.Object
-                                && Str(res, "code") is string code && !code.Equals("SUCCESS", StringComparison.OrdinalIgnoreCase)) continue;
+                                && Str(res, "code") is string code && !code.Equals("SUCCESS", StringComparison.OrdinalIgnoreCase))
+                            {
+                                // отказ по заряду (устройство без батареи / не на связи) — больше не ждём его до таймаута
+                                var em = Regex.Match(path, "^/battery/([^/]+)/state$");
+                                if (em.Success) asked.Remove(em.Groups[1].Value);
+                                if (gotList && asked.All(batteries.ContainsKey)) break;
+                                continue;
+                            }
                             if (!root.TryGetProperty("payload", out var pl) || pl.ValueKind != JsonValueKind.Object) continue;
 
                             if (path == "/devices/list")
@@ -309,7 +327,7 @@ namespace Isle.Services
                                 bool low = Bool(pl, "critical") || Bool(pl, "isLow") || Bool(pl, "low");
                                 batteries[id] = new Reading { Key = "ghub:" + id, Percent = pct.Value, Charging = charging, LowFlag = low };
                             }
-                            if (gotList && asked.Count > 0 && asked.All(batteries.ContainsKey)) break; // все ответили
+                            if (gotList && asked.All(batteries.ContainsKey)) break; // все ответили (или отказались)
                         }
                     }
                 }
