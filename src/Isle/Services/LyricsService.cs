@@ -95,6 +95,7 @@ namespace Isle.Services
             }
             LastFailed = false;
             if (result == null) Journal.Info("lyrics", "«" + title + "»: текста в lrclib нет");
+            if (Cache.Count >= 300) Cache.Clear(); // программа работает днями — не копим тексты всех песен подряд
             Cache[key] = result;
             return result;
         }
@@ -197,6 +198,8 @@ namespace Isle.Services
         private string _spicyRetryKey;
         private int _spicyRetries;
         private bool _spicyBusy, _wasPlaying;
+        /// <summary>Трек, для которого загрузка уже закончилась «текста нет» (не из-за сети) — повторно не ищем.</summary>
+        private string _doneKey;
 
         public LyricsState(MediaService media)
         {
@@ -220,6 +223,7 @@ namespace Isle.Services
         {
             Key = null;
             Loading = false;
+            _doneKey = null;
             _ = LoadAsync(_media.Current);
         }
 
@@ -227,7 +231,10 @@ namespace Isle.Services
         {
             if (!AppSettings.Current.LyricsEnabled || m == null || string.IsNullOrEmpty(m.Title)) { Set(null, ""); return; }
             var key = m.Artist + "|" + m.Title;
-            if (key == Key && (Lines != null || Loading)) return;
+            // TrackChanged приходит для того же трека ещё раз (догрузилась обложка, перепроверка через 0,8 с): у трека
+            // без текста это запускало поиск заново — лишний запрос к Spicy (лимит), сброс счётчика повторов и мигание
+            // «Ищу текст песни…» в колонке
+            if (key == Key && (Lines != null || Loading || key == _doneKey)) return;
             Key = key;
             Lines = null;
             Loading = true;
@@ -263,6 +270,7 @@ namespace Isle.Services
             if (Source == SourceSpicy && Lines != null) return; // пока ждали LRCLIB, повтор Spicy уже подставил текст
             Loading = false;
             Set(lyr, key, SourceLrclib);
+            _doneKey = lyr == null && LyricsService.LastFailed ? null : key; // сеть подвела — при следующем поводе попробуем снова
             if (spicy?.Outcome == SpicyLyrics.Outcome.Queued) _ = RetryQueuedAsync(m, key);
         }
 
