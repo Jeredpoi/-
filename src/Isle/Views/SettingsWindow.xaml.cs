@@ -729,13 +729,14 @@ namespace Isle.Views
                 var tab = IslandTabs.Get(order[i]);
                 int index = i;
                 bool isHome = tab.Id == "home", visible = !hidden.Contains(tab.Id);
-                if (i > 0) TabsList.Children.Add(new Border { Style = (Style)FindResource("Sep") });
+                // значок — в той же плитке 28×28 (стиль Tile, значок 15), что и у строк остальных страниц; разделитель — от текста
+                if (i > 0) TabsList.Children.Add(new Border { Style = (Style)FindResource("SepIcon") });
                 var row = new Grid { Margin = new Thickness(16, 0, 16, 0), Height = 44 };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 var fg = (Brush)FindResource(visible ? "Fg" : "Muted");
-                row.Children.Add(new Icon { Kind = tab.Icon, Width = 16, Height = 16, Foreground = fg, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left });
+                row.Children.Add(new Border { Style = (Style)FindResource("Tile"), Child = new Icon { Kind = tab.Icon, Width = 15, Height = 15, Foreground = fg } });
                 var title = new TextBlock { Text = tab.Title + (isHome ? "  · всегда" : ""), Foreground = fg, VerticalAlignment = VerticalAlignment.Center, FontSize = 13.5, FontWeight = FontWeights.Medium };
                 Grid.SetColumn(title, 1); row.Children.Add(title);
                 var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };

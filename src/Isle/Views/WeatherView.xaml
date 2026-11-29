@@ -59,7 +59,7 @@
                         <DataTemplate>
                             <StackPanel HorizontalAlignment="Center">
                                 <TextBlock Text="{Binding Time}" Style="{StaticResource MutedText}" FontSize="10" HorizontalAlignment="Center"/>
-                                <TextBlock Text="{Binding Icon}" FontSize="16" HorizontalAlignment="Center" Margin="0,4"/>
+                                <h:WeatherGlyph Kind="{Binding Kind}" Animated="False" Width="20" Height="20" HorizontalAlignment="Center" Margin="0,3"/>
                                 <TextBlock Text="{Binding Temp}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </DataTemplate>
@@ -76,14 +76,14 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="72"/>
                                         <ColumnDefinition Width="28"/>
-                                        <ColumnDefinition Width="40"/>
+                                        <ColumnDefinition Width="44"/>
                                         <ColumnDefinition Width="170"/>
-                                        <ColumnDefinition Width="40"/>
+                                        <ColumnDefinition Width="44"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="{Binding Name}" FontSize="12"/>
-                                    <TextBlock Grid.Column="1" Text="{Binding Icon}" FontSize="13"/>
-                                    <TextBlock Grid.Column="2" Text="{Binding MinText}" FontSize="12" Foreground="{DynamicResource Muted}" TextAlignment="Right" Margin="0,0,8,0"/>
+                                    <TextBlock Text="{Binding Name}" FontSize="12" VerticalAlignment="Center"/>
+                                    <h:WeatherGlyph Grid.Column="1" Kind="{Binding Kind}" Animated="False" Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding MinText}" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" TextAlignment="Right" Margin="0,0,8,0"/>
                                     <Grid Grid.Column="3" VerticalAlignment="Center" Height="4" Width="160" HorizontalAlignment="Left">
                                         <Border CornerRadius="2" Background="{DynamicResource Track}"/>
                                         <Canvas>
@@ -97,8 +97,8 @@
                                             </Border>
                                         </Canvas>
                                     </Grid>
-                                    <TextBlock Grid.Column="4" Text="{Binding MaxText}" FontSize="12" Margin="8,0,0,0"/>
-                                    <TextBlock Grid.Column="5" Text="{Binding PrecipText}" FontSize="11" Foreground="{DynamicResource Muted}" HorizontalAlignment="Right"/>
+                                    <TextBlock Grid.Column="4" Text="{Binding MaxText}" FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                    <TextBlock Grid.Column="5" Text="{Binding PrecipText}" FontSize="11" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" HorizontalAlignment="Right"/>
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>

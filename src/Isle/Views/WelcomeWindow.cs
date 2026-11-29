@@ -387,18 +387,20 @@ namespace Isle.Views
 
         private StackPanel Page(string title, string text, bool buddy = false)
         {
-            var sp = new StackPanel { Margin = new Thickness(44, 48, 44, 6), VerticalAlignment = VerticalAlignment.Center };
+            // Заголовок на одной высоте у всех шагов: страница прижата к верху (а не по центру — тогда заголовок
+            // «прыгал» вслед за высотой содержимого), и Клоди стоит под заголовком, а не над ним.
+            var sp = new StackPanel { Margin = new Thickness(44, 48, 44, 6), VerticalAlignment = VerticalAlignment.Top };
+            var t = Txt(title, 26, "Fg", FontWeights.SemiBold);
+            t.TextAlignment = TextAlignment.Center;
+            t.HorizontalAlignment = HorizontalAlignment.Center;
+            sp.Children.Add(t);
             if (buddy)
             {
                 // Клоди один на всё окно: переносим его со старого шага на новый
                 if (_buddy.Parent is Panel old) old.Children.Remove(_buddy);
+                _buddy.Margin = new Thickness(0, 12, 0, 0);
                 sp.Children.Add(_buddy);
             }
-            var t = Txt(title, 26, "Fg", FontWeights.SemiBold);
-            t.TextAlignment = TextAlignment.Center;
-            t.HorizontalAlignment = HorizontalAlignment.Center;
-            t.Margin = new Thickness(0, buddy ? 10 : 0, 0, 0);
-            sp.Children.Add(t);
             if (!string.IsNullOrEmpty(text))
             {
                 var d = Txt(text, 14.5, "Muted");
