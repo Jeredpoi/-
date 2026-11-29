@@ -11,8 +11,19 @@
             </Grid.ColumnDefinitions>
             <!-- история разговоров — один кружок: буква текущего разговора (у нового — значок часов); клик — панель над ним -->
             <Border x:Name="HistoryBadge" Width="44" Height="44" CornerRadius="22" VerticalAlignment="Bottom" Cursor="Hand"
-                    Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1"
+                    BorderBrush="{DynamicResource CardBorder}" BorderThickness="1"
                     MouseLeftButtonUp="OnHistory" ToolTip="Разговоры · Ctrl+N — новый">
+                <!-- фон — в стиле, а не напрямую: иначе подсветка при наведении не срабатывает -->
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Background" Value="{DynamicResource Card}"/>
+                        <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource CardHover}"/>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
                 <Grid>
                     <TextBlock x:Name="BadgeLetter" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                     <h:Icon x:Name="BadgeIcon" Kind="History" Width="15" Height="15" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -152,7 +163,7 @@
                                 </DataTrigger>
                                 <DataTrigger Binding="{Binding HasPending}" Value="True">
                                     <Setter TargetName="actionRow" Property="Visibility" Value="Visible"/>
-                                    <Setter TargetName="bubble" Property="BorderBrush" Value="#F87171"/>
+                                    <Setter TargetName="bubble" Property="BorderBrush" Value="{DynamicResource Danger}"/>
                                     <Setter TargetName="bubble" Property="BorderThickness" Value="1"/>
                                 </DataTrigger>
                                 <DataTrigger Binding="{Binding IsUser}" Value="True">
