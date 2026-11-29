@@ -441,6 +441,38 @@ namespace Isle.Services
         /// подряд без пробела); Line → строки со временем начала и конца; Static → null (берём LRCLIB).
         /// Время у Spicy Lyrics в секундах. Фоновые голоса (Background) не показываем — только основной.
         /// </summary>
+        /// <summary>Бэк-вокал строки: все фоновые фразы подряд (между фразами — пробел), со временем каждого слога.</summary>
+        private static void ReadBackground(JsonNode bg, LyricLine line)
+        {
+            if (bg is not JsonArray groups || groups.Count == 0) return;
+            var words = new List<LyricWord>();
+            var text = new StringBuilder();
+            foreach (var g in groups)
+            {
+                if (g?["Syllables"] is not JsonArray syl) continue;
+                if (text.Length > 0 && text[^1] != ' ') text.Append(' ');
+                foreach (var s in syl)
+                {
+                    var t = Str(s?["Text"]) ?? "";
+                    if (t.Trim().Length == 0) continue;
+                    double st = Num(s["StartTime"]), en = Num(s["EndTime"]);
+                    if (double.IsNaN(st)) continue;
+                    words.Add(new LyricWord { At = TimeSpan.FromSeconds(st), End = double.IsNaN(en) || en <= st ? null : TimeSpan.FromSeconds(en), Text = t });
+                    text.Append(t);
+                    bool partOfWord = s["IsPartOfWord"] is JsonValue pv && pv.GetValueKind() == JsonValueKind.True;
+                    if (!partOfWord) text.Append(' ');
+                }
+            }
+            if (words.Count == 0) return;
+            words.Sort((a, b) => a.At.CompareTo(b.At));
+            line.BgWords = words;
+            // бэк-вокал может звучать дольше основной строки — строка «живёт», пока не допет и он
+            // (иначе между строками вставлялись точки проигрыша поверх бэк-вокала)
+            var bgEnd = words[^1].End ?? words[^1].At;
+            if (line.End == null || bgEnd > line.End.Value) line.End = bgEnd;
+            line.BgText = System.Text.RegularExpressions.Regex.Replace(text.ToString(), @"\s+", " ").Trim();
+        }
+
         public static List<LyricLine> Map(JsonNode lyrics)
         {
             if (lyrics is not JsonObject o) return null;
@@ -483,6 +515,7 @@ namespace Isle.Services
                         OppositeAligned = vg["OppositeAligned"] is JsonValue oa && oa.GetValueKind() == JsonValueKind.True,
                     };
                     if (!double.IsNaN(le)) line.End = TimeSpan.FromSeconds(le);
+                    ReadBackground(vg["Background"], line);
                     list.Add(line);
                 }
             }

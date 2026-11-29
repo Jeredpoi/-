@@ -609,10 +609,13 @@ namespace Isle.Helpers
         private readonly TranslateTransform _shift = new();
         private readonly MovingGlow _glow;
 
+        private KaraokeStyle _bgStyle;
+
         private sealed class Item
         {
             public FrameworkElement Elem;
             public KaraokeLine Line;      // строка с текстом
+            public KaraokeLine Bg;        // бэк-вокал под ней (мельче), если есть
             public GapDots Dots;          // или проигрыш
             public ScaleTransform Scale;
             public double Start, End;     // время, с (End ≤ Start — неизвестно)
@@ -773,6 +776,7 @@ namespace Isle.Helpers
             _footer = null; // старую подпись убрал Clear; новую построим под новые строки
             _pal = LyricPalette.FromTheme(this);
             _style = new KaraokeStyle { FontSize = LineFontSize, Weight = FontWeights.Bold, Lift = 1.5, Pal = _pal };
+            _bgStyle = null;
             if (lines == null || lines.Count == 0) { _items = Array.Empty<Item>(); return; }
 
             // длинное вступление — сверху точки, как у Spotify перед первой строкой
@@ -790,15 +794,29 @@ namespace Isle.Helpers
                 }
                 var kl = new KaraokeLine(_style, noWrap: false, right: l.OppositeAligned);
                 kl.Build(l, next);
-                var fl = kl.Flow;
+                FrameworkElement fl = kl.Flow;
+                KaraokeLine bgl = null;
+                if (l.BgWords != null && l.BgWords.Count > 0 && !string.IsNullOrWhiteSpace(l.BgText))
+                {
+                    // бэк-вокал — мельче и тише под основной строкой, со своей заливкой по слогам (как в Spicy Lyrics)
+                    _bgStyle ??= new KaraokeStyle { FontSize = Math.Round(LineFontSize * 0.74), Weight = FontWeights.SemiBold, Lift = 0.8, Dim = 0.3, Pal = _pal };
+                    bgl = new KaraokeLine(_bgStyle, noWrap: false, right: l.OppositeAligned);
+                    var bgLine = new LyricLine { At = l.BgWords[0].At, Text = l.BgText, Words = l.BgWords, End = l.BgWords[^1].End };
+                    bgl.Build(bgLine, next);
+                    bgl.Flow.Margin = new Thickness(0, 3, 0, 0);
+                    var box = new StackPanel();
+                    box.Children.Add(kl.Flow);
+                    box.Children.Add(bgl.Flow);
+                    fl = box;
+                }
                 // запас по краю: подъём, свечение и выносные элементы букв не упираются в обрезку
                 fl.Margin = l.OppositeAligned ? new Thickness(8, 0, 2, LineGap) : new Thickness(0, 0, 8, LineGap);
                 var sc = new ScaleTransform(DimScale, DimScale);
                 fl.RenderTransformOrigin = new Point(l.OppositeAligned ? 1 : 0, 0.5);
                 fl.RenderTransform = sc;
-                var item = new Item { Elem = fl, Line = kl, Scale = sc, Start = l.At.TotalSeconds, End = (next ?? l.At + TimeSpan.FromSeconds(4)).TotalSeconds };
+                var item = new Item { Elem = fl, Line = kl, Bg = bgl, Scale = sc, Start = l.At.TotalSeconds, End = (next ?? l.At + TimeSpan.FromSeconds(4)).TotalSeconds };
                 // щелчок по строке — перемотка на её начало; наведение — чуть ярче и «рука»
-                fl.Background = Brushes.Transparent; // мышь ловится и в промежутках между словами
+                if (fl is Panel flp) flp.Background = Brushes.Transparent; // мышь ловится и в промежутках между словами
                 fl.Cursor = Cursors.Hand;
                 fl.MouseEnter += (_, __) => item.Hover = true;
                 fl.MouseLeave += (_, __) => item.Hover = false;
@@ -922,7 +940,7 @@ namespace Isle.Helpers
             if (ci != _cur)
             {
                 // ушедшая строка ещё немного дозаливается и оседает, потом становится ровной
-                if (_settle >= 0 && _settle < _items.Length) _items[_settle].Line?.Flat();
+                if (_settle >= 0 && _settle < _items.Length) { _items[_settle].Line?.Flat(); _items[_settle].Bg?.Flat(); }
                 _settle = _cur >= 0 && _cur < _items.Length && _items[_cur].Line != null ? _cur : -1;
                 _settleLeft = snap ? 0 : SettleTime;
                 _cur = ci;
@@ -950,7 +968,9 @@ namespace Isle.Helpers
             {
                 _settleLeft -= dt;
                 var sl = _items[_settle].Line;
-                if (_settleLeft > 0) sl.Paint(now, false, 0); else { sl.Flat(); _settle = -1; }
+                var sb = _items[_settle].Bg;
+                if (_settleLeft > 0) { sl.Paint(now, false, 0); sb?.Paint(now, false, 0); }
+                else { sl.Flat(); sb?.Flat(); _settle = -1; }
             }
 
             double viewH = _viewport.ActualHeight, top = 0, curTop = 0;
@@ -989,6 +1009,12 @@ namespace Isle.Helpers
                 {
                     it.Line.Paint(now, true, _activeFor);
                     glowAt = it.Line.GlowTarget; glowOp = it.Line.GlowOpacity;
+                    if (it.Bg != null)
+                    {
+                        it.Bg.Paint(now, true, _activeFor);
+                        // основная строка молчит, а поёт бэк-вокал — свечение у него
+                        if (glowAt == null && it.Bg.GlowTarget != null) { glowAt = it.Bg.GlowTarget; glowOp = it.Bg.GlowOpacity * 0.8; }
+                    }
                 }
                 top += it.Elem.ActualHeight + LineGap;
             }
