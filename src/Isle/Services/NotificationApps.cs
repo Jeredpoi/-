@@ -466,6 +466,12 @@ namespace Isle.Services
             {
                 var exe = ShellAppExe(appId);
                 if (exe != null && AppLauncher.FocusRunning(exe)) { Journal.Info("notify", "клик по уведомлению → окно " + Path.GetFileName(exe)); return true; }
+                if (exe != null)
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = true });
+                    Journal.Info("notify", "клик по уведомлению → запуск " + Path.GetFileName(exe));
+                    return true;
+                }
             }
             catch { }
             Journal.Info("notify", "клик по уведомлению → запуск приложения");

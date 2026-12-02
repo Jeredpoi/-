@@ -397,7 +397,9 @@ namespace Isle.Views
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 g.Children.Add(new Border { Width = 32, Height = 32, CornerRadius = new CornerRadius(10), Background = (Brush)FindResource("Plate"), VerticalAlignment = VerticalAlignment.Top,
-                    Child = new Icon { Kind = "Phone", Width = 15, Height = 15, Foreground = (Brush)FindResource("Muted") } });
+                    Child = n.Logo != null
+                        ? new Image { Source = n.Logo, Width = 32, Height = 32, Stretch = System.Windows.Media.Stretch.UniformToFill }
+                        : new Icon { Kind = "Phone", Width = 15, Height = 15, Foreground = (Brush)FindResource("Muted") } });
                 var info = new StackPanel { Margin = new Thickness(12, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
                 info.Children.Add(new TextBlock { Text = n.Title, FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
                 if (n.Body.Length > 0) info.Children.Add(new TextBlock { Text = n.Body.Replace('\n', ' '), Style = (Style)FindResource("MutedText"), FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 34, TextWrapping = TextWrapping.Wrap });
@@ -440,7 +442,7 @@ namespace Isle.Views
                 catch (Exception ex) { Journal.Warn("phone", "не открылось " + target + ": " + ex.Message); return false; }
             }
             bool ok = installed
-                ? Run("shell:AppsFolder\\" + PhoneLinkFamily + "!App") || Run("ms-phone:")
+                ? NotificationService.LaunchApp(NotificationApps.PhoneLinkAumid) || Run("ms-phone:")
                 : Run("ms-windows-store://pdp/?productid=9NMPJ99VJBWV");
             if (!ok) ok = Run("ms-settings:mobile-devices");
             if (!ok) ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Не открылась «Связь с телефоном»", Subtitle = "Найди её в меню «Пуск»", Icon = Icons.Phone, Important = true, Duration = TimeSpan.FromSeconds(3) });
