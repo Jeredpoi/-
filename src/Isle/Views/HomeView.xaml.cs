@@ -643,11 +643,9 @@ namespace Isle.Views
                 var small = new TransformedBitmap(cover, new ScaleTransform(8.0 / cover.PixelWidth, 8.0 / cover.PixelHeight));
                 var px = ScreenTools.Bgra(small, out _, out _);
                 var samples = new List<(double R, double G, double B, double Weight)>(64);
-                bool hasAlpha = cover.Format.HasAlpha;
                 for (int i = 0; i < px.Length; i += 4)
                 {
                     double blue = px[i], green = px[i + 1], red = px[i + 2];
-                    if (hasAlpha && px[i + 3] < 24) continue;
                     double chroma = Math.Max(red, Math.Max(green, blue)) - Math.Min(red, Math.Min(green, blue));
                     samples.Add((red, green, blue, 0.35 + chroma / 255.0));
                 }
