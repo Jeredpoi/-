@@ -660,7 +660,7 @@ namespace Isle.Views
             double c = (1 - Math.Abs(2 * l - 1)) * s, x = c * (1 - Math.Abs(h / 60 % 2 - 1)), m = l - c / 2;
             (double r, double g, double b) = h switch
             {
-                < 60 => (c, x, 0), < 120 => (x, c, 0), < 180 => (0, c, x), < 240 => (0, x, c), < 300 => (x, 0, c), _ => (c, 0, x)
+                < 60 => (c, x, 0.0), < 120 => (x, c, 0.0), < 180 => (0.0, c, x), < 240 => (0.0, x, c), < 300 => (x, 0.0, c), _ => (c, 0.0, x)
             };
             return Color.FromRgb((byte)Math.Round((r + m) * 255), (byte)Math.Round((g + m) * 255), (byte)Math.Round((b + m) * 255));
         }
