@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -19,6 +22,22 @@ namespace Isle.Helpers
             public int Layer; public bool Star;
         }
 
+        private sealed class WindowLedge
+        {
+            public IntPtr Hwnd;
+            public double Left, Top, Width, Depth;
+            public Geometry Cap;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRect { public int Left, Top, Right, Bottom; }
+        private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr hwnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int max);
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
+
         private sealed record LayerDef(double Share, double RMin, double RMax, double VMin, double VMax, double AMin, double AMax,
                                        double SwayMin, double SwayMax, double WindK, double TauX, double FallMin, double FallMax);
 
@@ -33,8 +52,10 @@ namespace Isle.Helpers
         private readonly Flake[] _f = new Flake[Max + 48];
         private int _n, _stars;
         private readonly Random _rnd = new();
+        private readonly List<WindowLedge> _windowLedges = new();
         private double _next = 0.3, _acc, _t, _rampIn;
         private bool _subscribed;
+        private DateTime _nextLedgeScan;
 
         /// <summary>Остров, из-под нижнего края которого сыплется снег.</summary>
         public FrameworkElement Source { get; set; }
@@ -67,8 +88,9 @@ namespace Isle.Helpers
         /// <summary>Убрать все снежинки сразу (остров спрятался — снег не должен висеть в воздухе).</summary>
         public void Clear()
         {
-            if (_n == 0) return;
+            if (_n == 0 && _windowLedges.Count == 0) return;
             _n = 0; _stars = 0;
+            _windowLedges.Clear();
             InvalidateVisual();
             Sync();
         }
@@ -161,6 +183,12 @@ namespace Isle.Helpers
             _wind = Wind(dt);
             bool hasEdge = TryEdge(out var edge, out double cr);
 
+            if (Active && hasEdge && DateTime.UtcNow >= _nextLedgeScan)
+            {
+                _nextLedgeScan = DateTime.UtcNow.AddSeconds(2);
+                RefreshWindowLedges(edge.Bottom);
+            }
+
             if (Active && hasEdge)
             {
                 _rampIn = Math.Min(1, _rampIn + dt / 2);
@@ -194,16 +222,96 @@ namespace Isle.Helpers
                 f.Kick *= Math.Exp(-dt / 1.5);
                 f.Vx += (_wind * d.WindK + f.Kick - f.Vx) * (1 - Math.Exp(-dt / d.TauX));
                 f.Vy += (f.VTerm * (1 + .12 * Math.Sin(2 * f.Phase + 1.3)) - f.Vy) * (1 - Math.Exp(-dt / .35));
+                double oldY = f.Y;
                 f.X += f.Vx * dt; f.Y += f.Vy * dt;
                 f.Phase += f.PhaseW * (1 + .2 * VN(f.Phase * .3 + i)) * dt;
                 f.Rot += f.RotW * dt; f.Tilt += f.TiltW * dt;
+                if (Active && TryLandOnWindow(ref f, oldY)) { Remove(i); continue; }
                 if (f.Y - f.Y0 > f.Fall || f.Y > h || f.X < -20 || f.X > w + 20) Remove(i);
             }
 
             // выше 75 Гц перерисовываем через кадр: глаз разницы не видит, процессору легче
             bool fast = dt < 1 / 80.0;
             if (!fast || (++_frameSkip & 1) == 0) InvalidateVisual();
-            if (!Active && _n == 0) Sync();
+            if (!Active && _n == 0 && _subscribed)
+            {
+                FrameClock.Tick -= OnFrame;
+                _subscribed = false;
+                InvalidateVisual(); // удерживаем готовые сугробы без постоянного цикла кадров
+            }
+        }
+
+        /// <summary>Собирает только верхние края видимых окон за Isle, с которыми снег может физически столкнуться.</summary>
+        private void RefreshWindowLedges(double sourceBottom)
+        {
+            try
+            {
+                var host = Window.GetWindow(this);
+                if (host == null) return;
+                IntPtr own = new WindowInteropHelper(host).Handle;
+                bool belowIsland = false;
+                var found = new List<WindowLedge>();
+                EnumWindows((hwnd, _) =>
+                {
+                    if (hwnd == own) { belowIsland = true; return true; }
+                    if (!belowIsland || !IsWindowVisible(hwnd) || GetWindowTextLength(hwnd) == 0 || !GetWindowRect(hwnd, out var native)) return true;
+                    int w = native.Right - native.Left, h = native.Bottom - native.Top;
+                    if (w < 120 || h < 90) return true;
+                    var cls = new System.Text.StringBuilder(64);
+                    GetClassName(hwnd, cls, cls.Capacity);
+                    if (cls.ToString() is "Progman" or "WorkerW" or "Shell_TrayWnd") return true;
+                    try
+                    {
+                        Point a = PointFromScreen(new Point(native.Left, native.Top));
+                        Point b = PointFromScreen(new Point(native.Right, native.Top));
+                        double left = Math.Max(0, a.X), right = Math.Min(ActualWidth, b.X), top = a.Y;
+                        if (right - left < 80 || top < sourceBottom - 3 || top > sourceBottom + Fall) return true;
+                        double depth = _windowLedges.Find(x => x.Hwnd == hwnd)?.Depth ?? 0;
+                        found.Add(new WindowLedge { Hwnd = hwnd, Left = left, Top = top, Width = right - left, Depth = depth });
+                    }
+                    catch { }
+                    return found.Count < 28;
+                }, IntPtr.Zero);
+                foreach (var ledge in found)
+                    if (ledge.Depth > 0) ledge.Cap = BuildSnowCap(ledge.Left, ledge.Top, ledge.Width, ledge.Depth);
+                _windowLedges.Clear();
+                _windowLedges.AddRange(found);
+            }
+            catch { _windowLedges.Clear(); }
+        }
+
+        private bool TryLandOnWindow(ref Flake flake, double oldY)
+        {
+            for (int i = 0; i < _windowLedges.Count; i++)
+            {
+                var ledge = _windowLedges[i];
+                if (flake.X < ledge.Left - 2 || flake.X > ledge.Left + ledge.Width + 2 || oldY > ledge.Top + 2 || flake.Y < ledge.Top - 2) continue;
+                ledge.Depth = Math.Min(12, ledge.Depth + 0.42 + flake.R * 0.08);
+                ledge.Cap = BuildSnowCap(ledge.Left, ledge.Top, ledge.Width, ledge.Depth);
+                return true;
+            }
+            return false;
+        }
+
+        private static Geometry BuildSnowCap(double left, double top, double width, double depth)
+        {
+            var geo = new StreamGeometry();
+            using (var ctx = geo.Open())
+            {
+                ctx.BeginFigure(new Point(left, top + 2), true, true);
+                ctx.LineTo(new Point(left, top), true, false);
+                double x = left, step = 24;
+                while (x < left + width)
+                {
+                    double next = Math.Min(left + width, x + step);
+                    double bump = depth * (0.45 + 0.35 * Math.Sin((x - left) * 0.11) + 0.12 * Math.Sin((x - left) * 0.31));
+                    ctx.QuadraticBezierTo(new Point((x + next) / 2, top - Math.Max(0.4, bump)), new Point(next, top), true, false);
+                    x = next;
+                }
+                ctx.LineTo(new Point(left + width, top + 3), true, false);
+            }
+            geo.Freeze();
+            return geo;
         }
 
         private void Remove(int i)
@@ -248,6 +356,8 @@ namespace Isle.Helpers
         // ---------- отрисовка ----------
         protected override void OnRender(DrawingContext dc)
         {
+            foreach (var ledge in _windowLedges)
+                if (ledge.Cap != null) dc.DrawGeometry(Brushes.White, null, ledge.Cap);
             if (_n == 0) return;
             EnsureSprites();
             for (int i = 0; i < _n; i++)

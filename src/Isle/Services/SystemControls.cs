@@ -112,6 +112,10 @@ namespace Isle.Services
             var nets = new System.Collections.Generic.List<WifiNet>();
             try
             {
+                // `show networks` отдаёт текущий кэш WLAN и без нового поиска мог показывать только одну сеть.
+                // Попросим драйвер обновить кэш и дадим сканированию закончиться в фоне, не блокируя UI.
+                RunNetsh("wlan scan", out _);
+                System.Threading.Thread.Sleep(1800);
                 // Глобальный результат — страховка на случай, если Windows/драйвер не понимает interface=.
                 // Затем дополняем сетями каждого настоящего WLAN-интерфейса, найденного самим netsh.
                 var global = RunNetsh("wlan show networks mode=bssid", out _);

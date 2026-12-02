@@ -22,6 +22,7 @@ namespace Isle
             if (_capturing) return null; // повторное нажатие PrintScreen во время выделения — не открываем второй слой
             _capturing = true;
             bool restoreExpanded = AppHost.Window.State == IslandState.Expanded;
+            bool restoreActive = AppHost.Window.IsActive;
             try
             {
                 // «Показывать остров на скриншотах»: снимаем экран вместе со свёрнутой чёлкой, и только потом прячем её под слоем выделения
@@ -41,14 +42,12 @@ namespace Isle
                 else await HideIslandAsync();
                 return await CaptureOverlay.Run(mode, shot);
             }
-            finally { RestoreIsland(restoreExpanded); _capturing = false; }
+            finally { RestoreIsland(restoreExpanded, restoreActive); _capturing = false; }
         }
 
-        private static void RestoreIsland(bool expanded)
+        private static void RestoreIsland(bool expanded, bool active)
         {
-            var w = AppHost.Window;
-            w.Visibility = Visibility.Visible;
-            if (expanded) w.Expand(null);
+            AppHost.Window.RestoreAfterCapture(expanded, active);
         }
 
         private static void FlushCaptureFrame()
@@ -84,6 +83,7 @@ namespace Isle
             ClipboardService.NoteShotApp(); // весь экран тоже относится к приложению, которое было впереди
             BitmapSource bmp;
             bool restoreExpanded = AppHost.Window.State == IslandState.Expanded;
+            bool restoreActive = AppHost.Window.IsActive;
             try
             {
                 if (restoreExpanded)
@@ -99,7 +99,7 @@ namespace Isle
                     bmp = ScreenTools.CaptureAll();
                 }
             }
-            finally { RestoreIsland(restoreExpanded); }
+            finally { RestoreIsland(restoreExpanded, restoreActive); }
             Done(bmp);
         }
 

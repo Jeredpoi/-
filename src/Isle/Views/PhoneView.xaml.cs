@@ -468,7 +468,7 @@ namespace Isle.Views
             catch (Exception ex) { Journal.Debug("phone", "не удалось проверить «Связь с телефоном»: " + ex.Message); return true; }
         }
 
-        private void OnOpenPhoneLink(object s, RoutedEventArgs e)
+        private async void OnOpenPhoneLink(object s, RoutedEventArgs e)
         {
             // «Связь с телефоном» — приложение Windows. Нет её — открываем страницу в Microsoft Store, а если и он не открылся — «Мобильные устройства» в параметрах
             bool installed = PhoneLinkInstalled();
@@ -478,9 +478,27 @@ namespace Isle.Views
                 try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true }); return true; }
                 catch (Exception ex) { Journal.Warn("phone", "не открылось " + target + ": " + ex.Message); return false; }
             }
-            bool ok = installed
-                ? NotificationService.LaunchApp(NotificationApps.PhoneLinkAumid) || Run("ms-phone:")
-                : Run("ms-windows-store://pdp/?productid=9NMPJ99VJBWV");
+            bool ok = false;
+            if (installed)
+            {
+                try
+                {
+                    // Launch the package's actual Start-menu entry. This also raises an existing Phone Link window;
+                    // a stale hard-coded AUMID can report success while leaving no visible window on some builds.
+                    var packages = new Windows.Management.Deployment.PackageManager().FindPackagesForUser("", PhoneLinkFamily);
+                    foreach (var package in packages)
+                    {
+                        var entries = await package.GetAppListEntriesAsync();
+                        var entry = entries.FirstOrDefault(x => string.Equals(x.AppUserModelId, NotificationApps.PhoneLinkAumid, StringComparison.OrdinalIgnoreCase))
+                            ?? entries.FirstOrDefault();
+                        if (entry != null && await entry.LaunchAsync()) { ok = true; break; }
+                    }
+                }
+                catch (Exception ex) { Journal.Warn("phone", "не удалось запустить пункт меню «Связь с телефоном»: " + ex.Message); }
+                if (!ok) ok = NotificationService.LaunchApp(NotificationApps.PhoneLinkAumid);
+                if (!ok) ok = Run("ms-phone:");
+            }
+            else ok = Run("ms-windows-store://pdp/?productid=9NMPJ99VJBWV");
             if (!ok) ok = Run("ms-settings:mobile-devices");
             if (!ok) ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Не открылась «Связь с телефоном»", Subtitle = "Найди её в меню «Пуск»", Icon = Icons.Phone, Important = true, Duration = TimeSpan.FromSeconds(3) });
             AppHost.Window.Collapse();

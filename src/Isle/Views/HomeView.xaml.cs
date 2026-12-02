@@ -567,7 +567,7 @@ namespace Isle.Views
                 double wave = 0.5 + 0.5 * Math.Sin(phase + 0.8);
                 _glowScale[i].ScaleX = 0.94 + wave * 0.30;
                 _glowScale[i].ScaleY = 1.02 - wave * 0.16;
-                _glowBlobs[i].Opacity = 0.56 + wave * 0.28;
+                _glowBlobs[i].Opacity = 0.48 + wave * 0.26;
             }
         }
 
@@ -589,7 +589,7 @@ namespace Isle.Views
         {
             double width = GlowField.ActualWidth, height = GlowField.ActualHeight;
             if (width < 10 || height < 10) return;
-            double blobWidth = Math.Max(330, width * 0.76), blobHeight = Math.Max(230, height * 1.18);
+            double blobWidth = Math.Max(380, width * 1.18), blobHeight = Math.Max(290, height * 1.65);
             double[] x = { 0.14, 0.48, 0.82 }, y = { 0.62, 0.38, 0.60 };
             for (int i = 0; i < _glowBlobs.Length; i++)
             {

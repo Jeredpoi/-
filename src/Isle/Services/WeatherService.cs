@@ -30,6 +30,7 @@ namespace Isle.Services
         public double Min { get; set; }
         public double Max { get; set; }
         public double Precip { get; set; }
+        public int PrecipProbability { get; set; }
         public string MinText => WeatherService.Deg(Min) + "°";
         public string MaxText => WeatherService.Deg(Max) + "°";
         public string PrecipText => Precip >= 0.1 ? Precip.ToString("0.#", CultureInfo.CurrentCulture) + " мм" : "";
@@ -44,7 +45,9 @@ namespace Isle.Services
     public class WeatherNow
     {
         public string City = "";
-        public double Temp, Feels, Wind, WindDeg, Precip, TodayMin, TodayMax;
+        public double Temp, Feels, Wind, WindDeg, Precip, Pressure, TodayMin, TodayMax;
+        public double WindGust = -1;
+        public double CloudCover = -1;
         /// <summary>Откуда дует ветер: С, СВ, В, ЮВ, Ю, ЮЗ, З, СЗ.</summary>
         public string WindFrom => new[] { "С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ" }[(int)Math.Round(((WindDeg % 360) + 360) % 360 / 45.0) % 8];
         public int Humidity, Code;
@@ -90,7 +93,7 @@ namespace Isle.Services
         private static readonly SemaphoreSlim ForecastLock = new(1, 1);
         private static readonly Dictionary<string, ForecastCache> Forecasts = new(StringComparer.Ordinal);
         /// <summary>Сырой прогноз храним целиком: «сейчас», почасовой и предупреждения пересчитываются от текущего времени при каждом обращении.</summary>
-        private sealed record ForecastCache(WeatherNow Weather, DateTimeOffset RefreshAfter, DateTimeOffset? LastModified, string Json);
+        private sealed record ForecastCache(WeatherNow Weather, DateTimeOffset RefreshAfter, string ETag, string Json, bool OpenMeteo);
 
         /// <summary>Прогноз из кэша, но «сейчас» — настоящее (а не время скачивания: оно бывает 3 часа назад).</summary>
         private static WeatherNow Fresh(ForecastCache cached, string city)
@@ -99,7 +102,7 @@ namespace Isle.Services
             {
                 if (string.IsNullOrEmpty(cached.Json)) { cached.Weather.City = city; return cached.Weather; }
                 using var doc = JsonDocument.Parse(cached.Json);
-                var w = ParseLocationForecast(doc.RootElement, city);
+                var w = cached.OpenMeteo ? ParseOpenMeteo(doc.RootElement, city) : ParseLocationForecast(doc.RootElement, city);
                 w.Sunrise = cached.Weather.Sunrise;
                 w.Sunset = cached.Weather.Sunset;
                 return w;
@@ -135,31 +138,139 @@ namespace Isle.Services
                 Forecasts.TryGetValue(key, out var cached);
                 if (cached != null && now < cached.RefreshAfter) return Fresh(cached, city);
 
-                var url = "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=" + lat.ToString("0.####", inv) + "&lon=" + lon.ToString("0.####", inv);
-                using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                if (cached?.LastModified is { } lastModified) request.Headers.IfModifiedSince = lastModified;
-                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-                if (response.StatusCode == System.Net.HttpStatusCode.NotModified && cached != null)
-                {
-                    var renewed = response.Content.Headers.Expires ?? now + MinimumRefreshInterval(lat, lon);
-                    cached = cached with { RefreshAfter = Max(renewed, now + MinimumRefreshInterval(lat, lon)) };
-                    Forecasts[key] = cached;
-                    return Fresh(cached, city);
-                }
-                response.EnsureSuccessStatusCode();
-                var json = await response.Content.ReadAsStringAsync();
-                using var doc = JsonDocument.Parse(json);
-                var weather = ParseLocationForecast(doc.RootElement, city);
-                await LoadSunAsync(lat, lon, weather);
-
                 var minInterval = MinimumRefreshInterval(lat, lon);
-                var expires = response.Content.Headers.Expires ?? now;
-                var refreshAfter = Max(expires, now + minInterval);
-                var modified = response.Content.Headers.LastModified;
-                Forecasts[key] = new ForecastCache(weather, refreshAfter, modified, json);
-                return weather;
+                var url = "https://api.open-meteo.com/v1/forecast?latitude=" + lat.ToString("0.####", inv) + "&longitude=" + lon.ToString("0.####", inv) +
+                    "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover,surface_pressure" +
+                    "&hourly=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation_probability,precipitation,snowfall,weather_code,is_day,wind_speed_10m,wind_direction_10m" +
+                    "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,sunrise,sunset" +
+                    "&timezone=auto&wind_speed_unit=ms&forecast_days=7";
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                    if (!string.IsNullOrWhiteSpace(cached?.ETag)) request.Headers.TryAddWithoutValidation("If-None-Match", cached.ETag);
+                    using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+                    if (response.StatusCode == System.Net.HttpStatusCode.NotModified && cached != null)
+                    {
+                        cached = cached with { RefreshAfter = now + minInterval };
+                        Forecasts[key] = cached;
+                        return Fresh(cached, city);
+                    }
+                    response.EnsureSuccessStatusCode();
+                    var json = await response.Content.ReadAsStringAsync();
+                    using var doc = JsonDocument.Parse(json);
+                    var weather = ParseOpenMeteo(doc.RootElement, city);
+                    Forecasts[key] = new ForecastCache(weather, now + minInterval, response.Headers.ETag?.ToString(), json, true);
+                    return weather;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException)
+                {
+                    // При временной ошибке сети оставляем уже показанный прогноз. Если кэша ещё нет,
+                    // используем MET Norway как запасной источник вместо пустого окна погоды.
+                    if (cached != null)
+                    {
+                        cached = cached with { RefreshAfter = now + TimeSpan.FromMinutes(10) };
+                        Forecasts[key] = cached;
+                        Journal.Warn("weather", "Open-Meteo недоступен, показываю кэш: " + ex.GetType().Name);
+                        return Fresh(cached, city);
+                    }
+                    var fallbackUrl = "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=" + lat.ToString("0.####", inv) + "&lon=" + lon.ToString("0.####", inv);
+                    using var fallbackResponse = await Http.GetAsync(fallbackUrl);
+                    fallbackResponse.EnsureSuccessStatusCode();
+                    var fallbackJson = await fallbackResponse.Content.ReadAsStringAsync();
+                    using var fallbackDoc = JsonDocument.Parse(fallbackJson);
+                    var fallbackWeather = ParseLocationForecast(fallbackDoc.RootElement, city);
+                    await LoadSunAsync(lat, lon, fallbackWeather);
+                    Forecasts[key] = new ForecastCache(fallbackWeather, now + minInterval, null, fallbackJson, false);
+                    Journal.Warn("weather", "Open-Meteo недоступен, использован резервный MET Norway");
+                    return fallbackWeather;
+                }
             }
             finally { ForecastLock.Release(); }
+        }
+
+        /// <summary>Open-Meteo объединяет подходящие модели для координат; локальные часы приходят с часовым поясом места.</summary>
+        private static WeatherNow ParseOpenMeteo(JsonElement root, string city)
+        {
+            var current = root.GetProperty("current");
+            int utcOffset = root.TryGetProperty("utc_offset_seconds", out var offset) && offset.ValueKind == JsonValueKind.Number ? offset.GetInt32() : 0;
+            DateTime now = DateTime.SpecifyKind(DateTime.UtcNow.AddSeconds(utcOffset), DateTimeKind.Unspecified);
+            var times = root.GetProperty("hourly").GetProperty("time");
+            var hourly = root.GetProperty("hourly");
+            int count = times.GetArrayLength();
+            var daily = root.GetProperty("daily");
+            var dayTimes = daily.GetProperty("time");
+            var dayRows = new Dictionary<DateTime, (double min, double max)>();
+            for (int i = 0; i < dayTimes.GetArrayLength(); i++)
+            {
+                var date = DateTime.Parse(dayTimes[i].GetString(), CultureInfo.InvariantCulture).Date;
+                dayRows[date] = (ArrayNumber(daily.GetProperty("temperature_2m_min"), i), ArrayNumber(daily.GetProperty("temperature_2m_max"), i));
+            }
+            var points = new List<ForecastPoint>(count);
+            for (int i = 0; i < count; i++)
+            {
+                DateTime at = DateTime.SpecifyKind(DateTimeOffset.Parse(times[i].GetString(), CultureInfo.InvariantCulture).DateTime, DateTimeKind.Unspecified);
+                double temp = ArrayNumber(hourly.GetProperty("temperature_2m"), i);
+                dayRows.TryGetValue(at.Date, out var range);
+                points.Add(new ForecastPoint(at, temp, range.min == 0 && range.max == 0 ? temp : range.min, range.min == 0 && range.max == 0 ? temp : range.max,
+                    ArrayNumber(hourly.GetProperty("relative_humidity_2m"), i), ArrayNumber(hourly.GetProperty("wind_speed_10m"), i), ArrayNumber(hourly.GetProperty("wind_direction_10m"), i),
+                    ArrayNumber(hourly.GetProperty("precipitation"), i), (int)Math.Round(ArrayNumber(hourly.GetProperty("precipitation_probability"), i)),
+                    (int)ArrayNumber(hourly.GetProperty("weather_code"), i), ArrayNumber(hourly.GetProperty("is_day"), i, at.Hour is >= 6 and < 20 ? 1 : 0) > 0));
+            }
+            if (points.Count == 0) throw new JsonException("Open-Meteo returned no hourly forecast.");
+
+            double GetCurrent(string name, double fallback = 0) => current.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetDouble() : fallback;
+            var nearest = points.OrderBy(p => Math.Abs((p.At - now).TotalMinutes)).First();
+            var weather = new WeatherNow
+            {
+                City = city, ForecastNow = now, Temp = GetCurrent("temperature_2m", nearest.Temp), Feels = GetCurrent("apparent_temperature", nearest.Temp),
+                Humidity = (int)Math.Round(GetCurrent("relative_humidity_2m", nearest.Humidity)), Code = (int)GetCurrent("weather_code", nearest.Code),
+                Wind = GetCurrent("wind_speed_10m", nearest.Wind), WindDeg = GetCurrent("wind_direction_10m", nearest.WindDeg),
+                WindGust = GetCurrent("wind_gusts_10m", -1), Precip = GetCurrent("precipitation", nearest.Precip),
+                Pressure = GetCurrent("surface_pressure"), CloudCover = GetCurrent("cloud_cover", -1), IsDay = GetCurrent("is_day", nearest.IsDay ? 1 : 0) > 0,
+                Sunrise = DailyTime(daily, "sunrise", now.Date), Sunset = DailyTime(daily, "sunset", now.Date)
+            };
+            foreach (var point in points.Where(p => p.At >= now.AddMinutes(-60)))
+            {
+                if (!weather.NextSnowAt.HasValue && point.At > now && IsSnow(point.Code)) weather.NextSnowAt = point.At;
+                if (weather.Hours.Count >= 8) continue;
+                weather.Hours.Add(new HourWeather
+                {
+                    Time = weather.Hours.Count == 0 ? "Сейчас" : point.At.ToString("HH:mm"), Temp = Deg(point.Temp) + "°", At = point.At,
+                    Icon = Glyph(point.Code, point.IsDay), Kind = Helpers.WeatherGlyph.KindFor(point.Code, point.IsDay, point.Temp, point.Wind),
+                    Snowfall = ArrayNumber(hourly.GetProperty("snowfall"), points.IndexOf(point)), PrecipitationProbability = point.Probability
+                });
+            }
+            weather.NextAlert = FindAlert(points, nearest, now);
+            var ru = new CultureInfo("ru-RU");
+            double globalMin = dayRows.Values.Min(x => x.min), globalMax = dayRows.Values.Max(x => x.max);
+            for (int i = 0; i < dayTimes.GetArrayLength(); i++)
+            {
+                DateTime date = DateTime.Parse(dayTimes[i].GetString(), CultureInfo.InvariantCulture).Date;
+                int dayCode = (int)ArrayNumber(daily.GetProperty("weather_code"), i);
+                double min = ArrayNumber(daily.GetProperty("temperature_2m_min"), i), max = ArrayNumber(daily.GetProperty("temperature_2m_max"), i);
+                int probability = (int)Math.Round(ArrayNumber(daily.GetProperty("precipitation_probability_max"), i));
+                weather.Days.Add(new DayWeather
+                {
+                    Name = date == now.Date ? "Сегодня" : ru.TextInfo.ToTitleCase(date.ToString("ddd", ru)), Kind = Helpers.WeatherGlyph.KindFor(dayCode, true, (min + max) / 2, nearest.Wind),
+                    Icon = Glyph(dayCode, true), Min = min, Max = max, Precip = ArrayNumber(daily.GetProperty("precipitation_sum"), i), PrecipProbability = probability,
+                    BarLeft = (min - globalMin) / Math.Max(1, globalMax - globalMin) * 210,
+                    BarWidth = Math.Max(6, (max - min) / Math.Max(1, globalMax - globalMin) * 210)
+                });
+                if (date == now.Date) { weather.TodayMin = min; weather.TodayMax = max; }
+            }
+            return weather;
+        }
+
+        private static double ArrayNumber(JsonElement array, int index, double fallback = 0) =>
+            array.ValueKind == JsonValueKind.Array && index >= 0 && index < array.GetArrayLength() && array[index].ValueKind == JsonValueKind.Number ? array[index].GetDouble() : fallback;
+
+        private static DateTime DailyTime(JsonElement daily, string name, DateTime date)
+        {
+            var times = daily.GetProperty(name);
+            for (int i = 0; i < times.GetArrayLength(); i++)
+                if (DateTime.Parse(daily.GetProperty("time")[i].GetString(), CultureInfo.InvariantCulture).Date == date)
+                    return DateTime.SpecifyKind(DateTimeOffset.Parse(times[i].GetString(), CultureInfo.InvariantCulture).DateTime, DateTimeKind.Unspecified);
+            return default;
         }
 
         private sealed record ForecastPoint(DateTime At, double Temp, double Min, double Max, double Humidity, double Wind, double WindDeg, double Precip, int Probability, int Code, bool IsDay);
@@ -230,7 +341,7 @@ namespace Isle.Services
                     // значок дня — всегда дневной: точка «около 13:00» у met.no бывает с суффиксом _night
                     // (полярная ночь, 6-часовые интервалы дальних дней), и луна «☾» в строке читалась как буква «C»
                     Icon = Glyph(noon.Code, true), Kind = Helpers.WeatherGlyph.KindFor(noon.Code, true, noon.Temp, noon.Wind), Min = samples.Min(p => p.Temp), Max = samples.Max(p => p.Temp),
-                    Precip = samples.Sum(p => Math.Max(0, p.Precip))
+                    Precip = samples.Sum(p => Math.Max(0, p.Precip)), PrecipProbability = samples.Max(p => p.Probability)
                 };
                 day.Min = samples.Min(p => p.Min);
                 day.Max = samples.Max(p => p.Max);
@@ -330,11 +441,7 @@ namespace Isle.Services
             catch { }
         }
 
-        private static TimeSpan MinimumRefreshInterval(double lat, double lon)
-        {
-            bool nordic = (lat >= 54 && lat <= 72 && lon >= 4 && lon <= 32) || (lat >= 63 && lat <= 67 && lon >= -25 && lon <= -13);
-            return TimeSpan.FromMinutes(nordic ? 30 : 180);
-        }
+        private static TimeSpan MinimumRefreshInterval(double lat, double lon) => TimeSpan.FromMinutes(30);
 
         private static DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b) => a > b ? a : b;
 

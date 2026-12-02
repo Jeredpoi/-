@@ -76,8 +76,12 @@ namespace Isle.Views
             Temp.Text = WeatherService.Deg(w.Temp) + "°";
             Desc.Text = w.Description;
             Snow.Text = w.AlertForecast; // ближайшее явление: гроза, дождь, снег, туман, ветер, мороз, жара
-            Feels.Text = "По ощущениям ≈ " + WeatherService.Deg(ApparentTemperature(w)) + "°";
+            Feels.Text = "По ощущениям ≈ " + WeatherService.Deg(w.Feels) + "°";
             Feels.ToolTip = "Примерная температура с учётом ветра и влажности";
+            PressureText.Text = w.Pressure > 0 ? Math.Round(w.Pressure).ToString("0", CultureInfo.CurrentCulture) + " гПа" : "—";
+            CloudText.Text = w.CloudCover < 0 ? "—" : Math.Clamp((int)Math.Round(w.CloudCover), 0, 100) + "%";
+            GustText.Text = w.WindGust < 0 ? "—" : w.WindGust.ToString("0.#", CultureInfo.CurrentCulture) + " м/с";
+            TodayRange.Text = "Сегодня: " + WeatherService.Deg(w.TodayMin) + "° … " + WeatherService.Deg(w.TodayMax) + "°";
             Wind.Text = w.Wind.ToString("0.#", CultureInfo.CurrentCulture) + " м/с " + w.WindFrom;
             Hum.Text = w.Humidity + "%";
             Prec.Text = w.Precip.ToString("0.#", CultureInfo.CurrentCulture) + " мм";
@@ -93,7 +97,8 @@ namespace Isle.Views
                     Name = day.Name,
                     DateText = w.ForecastNow.Date.AddDays(i).ToString("dd.MM", CultureInfo.CurrentCulture),
                     Kind = day.Kind, MinText = day.MinText, MaxText = day.MaxText,
-                    PrecipText = day.PrecipText, BarLeft = day.BarLeft, BarWidth = day.BarWidth
+                    PrecipText = day.PrecipText, PrecipProbabilityText = day.PrecipProbability > 0 ? "· " + day.PrecipProbability + "%" : "",
+                    BarLeft = day.BarLeft, BarWidth = day.BarWidth
                 });
             }
             Days.ItemsSource = days;
@@ -120,7 +125,7 @@ namespace Isle.Views
             CountUp(Wind, w.Wind, 0, v => v.ToString("0.#", c) + " м/с " + w.WindFrom, 1050);
             CountUp(Hum, w.Humidity, 0, v => Math.Round(v) + "%", 1050);
             CountUp(Prec, w.Precip, 0, v => v.ToString("0.#", c) + " мм", 1050);
-            CountUp(Feels, ApparentTemperature(w), 0, v => "По ощущениям ≈ " + WeatherService.Deg(v) + "°", 1050);
+            CountUp(Feels, w.Feels, 0, v => "По ощущениям ≈ " + WeatherService.Deg(v) + "°", 1050);
 
             var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
             if (GlyphAnim.RenderTransform is not ScaleTransform gs)
@@ -151,23 +156,6 @@ namespace Isle.Views
             }), System.Windows.Threading.DispatcherPriority.Loaded);
         }
 
-        /// <summary>Оценка ощущаемой температуры по текущей температуре, ветру и влажности.</summary>
-        private static double ApparentTemperature(WeatherNow w)
-        {
-            double t = w.Temp;
-            if (t <= 10 && w.Wind >= 4.8)
-            {
-                double v = w.Wind * 3.6;
-                return 13.12 + 0.6215 * t - 11.37 * Math.Pow(v, 0.16) + 0.3965 * t * Math.Pow(v, 0.16);
-            }
-            if (t >= 20)
-            {
-                double vaporPressure = (w.Humidity / 100.0) * 6.105 * Math.Exp(17.27 * t / (237.7 + t));
-                return t + 0.33 * vaporPressure - 0.70 * w.Wind - 4.0;
-            }
-            return t;
-        }
-
         private sealed class DayRow
         {
             public string Name { get; set; }
@@ -176,6 +164,7 @@ namespace Isle.Views
             public string MinText { get; set; }
             public string MaxText { get; set; }
             public string PrecipText { get; set; }
+            public string PrecipProbabilityText { get; set; }
             public double BarLeft { get; set; }
             public double BarWidth { get; set; }
         }
@@ -256,9 +245,10 @@ namespace Isle.Views
             if (weather.IsDay && (weather.Code == 0 || weather.Code is 1 or 2))
                 AddSun(width, cloudy ? 0.72 : 1.0);
             if (!weather.IsDay && weather.Code is 0 or 1 or 2) AddStars(width, height);
-            if (cloudy) AddCloud(width, weather.Code);
-            if (weather.Code == 3 || rain || snow || IsThunder(weather.Code)) AddCloud(width - 64, weather.Code, 0.55, 6, 0.4); // пасмурно — второе облако, тоже в полосе над градусами
-            if (snow) AddSnow(width, height);
+            Rect cloudSource = default;
+            if (cloudy) cloudSource = AddCloud(width, weather.Code);
+            if (weather.Code == 3 || rain || snow || IsThunder(weather.Code)) AddCloud(width - 64, weather.Code, 0.55, 4, 0.72);
+            if (snow) AddSnow(width, height, cloudSource);
             else if (rain) AddRain(width, height);
             else if (weather.Code is 45 or 48) AddMist(width, height);
             if (IsThunder(weather.Code)) AddLightning(width, height);
@@ -281,44 +271,49 @@ namespace Isle.Views
 
         // Облака и солнце — только в верхней полосе карточки (над строкой «значок + градусы», она начинается ~с 48 px):
         // карточка всего 240 px, и «правая половина» (x ≥ 120) приходится прямо на цифры — «−3°» налезал на облако.
-        private void AddCloud(double width, int code) => AddCloud(width, code, 0.8, -18, 0.55);
+        private Rect AddCloud(double width, int code) => AddCloud(width, code, 0.82, -16, 0.96);
 
         /// <summary>Облако, которое медленно плывёт туда-сюда.</summary>
-        private void AddCloud(double width, int code, double scale, double top, double opacity)
+        private Rect AddCloud(double width, int code, double scale, double top, double opacity)
         {
-            var color = code >= 95 ? Color.FromRgb(0x8E, 0x95, 0xAC) : Color.FromRgb(0xB4, 0xC3, 0xD4); // приглушённые, чтобы белые градусы читались
-            // One continuous silhouette avoids visible seams between translucent lobes.
+            var color = code >= 95 ? Color.FromRgb(0xE2, 0xE2, 0xFF) : code is >= 51 and <= 67 or >= 80 and <= 82
+                ? Color.FromRgb(0xD1, 0xED, 0xFF) : Color.FromRgb(0xF5, 0xFA, 0xFF);
+            double left = Math.Max(WeatherFx.ActualWidth * 0.48, width - 142 * scale);
+            double cloudWidth = 130 * scale, cloudHeight = 64 * scale;
             var cloud = new System.Windows.Shapes.Path
             {
-                Width = 130 * scale, Height = 64 * scale, Opacity = opacity, RenderTransform = new TranslateTransform(),
+                Width = cloudWidth, Height = cloudHeight, Opacity = opacity, RenderTransform = new TranslateTransform(),
                 Stretch = Stretch.Fill,
                 Fill = new SolidColorBrush(color),
-                Data = Geometry.Parse("M 16,54 C 7,54 2,47 2,39 C 2,31 8,25 16,24 C 19,11 30,4 43,4 C 55,4 64,11 68,22 C 72,18 78,16 84,16 C 97,16 107,25 109,37 C 120,37 128,44 128,53 C 128,61 122,64 113,64 L 17,64 C 8,64 3,60 3,55 Z")
+                Data = Geometry.Parse("M 3,58 L 10,43 L 26,38 L 34,24 L 51,25 L 63,10 L 81,14 L 92,29 L 108,30 L 119,39 L 128,43 L 130,58 Z")
             };
-            // облака — справа и сверху: ниже — крупные белые градусы
-            Canvas.SetLeft(cloud, Math.Max(WeatherFx.ActualWidth * 0.5, width - 142 * scale)); Canvas.SetTop(cloud, top);
+            Canvas.SetLeft(cloud, left); Canvas.SetTop(cloud, top);
             cloud.CacheMode = new BitmapCache(); // облако рисуется один раз, дальше только сдвигается — плавно и без нагрузки
             WeatherFx.Children.Add(cloud);
             var drift = new DoubleAnimation(-14, 10, TimeSpan.FromSeconds(7 + _weatherRandom.NextDouble() * 4))
             { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
             ((TranslateTransform)cloud.RenderTransform).BeginAnimation(TranslateTransform.XProperty, drift);
+            return new Rect(left, top, cloudWidth, cloudHeight);
         }
 
-        private void AddSnow(double width, double height)
+        private void AddSnow(double width, double height, Rect cloud)
         {
-            int count = (int)Math.Clamp(width / 7, 18, 30);
+            int count = (int)Math.Clamp(width / 9, 14, 24);
+            double left = cloud.IsEmpty ? width * 0.54 : cloud.Left + cloud.Width * 0.18;
+            double span = cloud.IsEmpty ? width * 0.34 : cloud.Width * 0.64;
+            double cloudBottom = cloud.IsEmpty ? 30 : cloud.Bottom - 3;
             for (int i = 0; i < count; i++)
             {
-                double size = 2 + _weatherRandom.NextDouble() * 3.2;
-                var flake = new Ellipse { Width = size, Height = size, Fill = Brushes.White, Opacity = 0.42 + _weatherRandom.NextDouble() * 0.42, RenderTransform = new TranslateTransform() };
-                Canvas.SetLeft(flake, _weatherRandom.NextDouble() * width);
-                Canvas.SetTop(flake, -_weatherRandom.NextDouble() * height);
+                double size = 2 + _weatherRandom.NextDouble() * 2.8;
+                var flake = new Ellipse { Width = size, Height = size, Fill = Brushes.White, Opacity = 0.68 + _weatherRandom.NextDouble() * 0.30, RenderTransform = new TranslateTransform() };
+                Canvas.SetLeft(flake, left + _weatherRandom.NextDouble() * span);
+                Canvas.SetTop(flake, cloudBottom + _weatherRandom.NextDouble() * 22);
                 WeatherFx.Children.Add(flake);
-                var fall = new DoubleAnimation(-8, height + 12, TimeSpan.FromSeconds(5 + _weatherRandom.NextDouble() * 6))
+                var fall = new DoubleAnimation(-2, Math.Max(15, height - cloudBottom + 10), TimeSpan.FromSeconds(3.2 + _weatherRandom.NextDouble() * 3.5))
                 {
-                    BeginTime = TimeSpan.FromSeconds(_weatherRandom.NextDouble() * 6), RepeatBehavior = RepeatBehavior.Forever
+                    BeginTime = TimeSpan.FromSeconds(_weatherRandom.NextDouble() * 2.5), RepeatBehavior = RepeatBehavior.Forever
                 };
-                var drift = new DoubleAnimation(-9, 9, TimeSpan.FromSeconds(2 + _weatherRandom.NextDouble() * 2)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
+                var drift = new DoubleAnimation(-7, 7, TimeSpan.FromSeconds(2.4 + _weatherRandom.NextDouble() * 1.6)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
                 ((TranslateTransform)flake.RenderTransform).BeginAnimation(TranslateTransform.YProperty, fall);
                 ((TranslateTransform)flake.RenderTransform).BeginAnimation(TranslateTransform.XProperty, drift);
             }
@@ -407,14 +402,14 @@ namespace Isle.Views
 
         private static (Color top, Color bottom) Palette(int code, bool day) => code switch
         {
-            0 when day => (Color.FromRgb(0x24, 0x4B, 0x78), Color.FromRgb(0x40, 0x78, 0x99)),
-            0 => (Color.FromRgb(0x16, 0x1D, 0x38), Color.FromRgb(0x34, 0x35, 0x60)),
-            >= 71 and <= 77 or 85 or 86 => (Color.FromRgb(0x26, 0x3B, 0x59), Color.FromRgb(0x4C, 0x68, 0x7C)),
-            >= 95 => (Color.FromRgb(0x25, 0x25, 0x48), Color.FromRgb(0x40, 0x43, 0x67)),
-            >= 51 and <= 67 or >= 80 and <= 82 => (Color.FromRgb(0x1A, 0x2C, 0x45), Color.FromRgb(0x35, 0x50, 0x69)),
-            45 or 48 => (Color.FromRgb(0x36, 0x40, 0x4A), Color.FromRgb(0x57, 0x64, 0x6E)),
-            1 or 2 or 3 => (Color.FromRgb(0x2C, 0x3D, 0x55), Color.FromRgb(0x4A, 0x5A, 0x68)),
-            _ => (Color.FromRgb(0x24, 0x32, 0x46), Color.FromRgb(0x3B, 0x4B, 0x5C))
+            0 when day => (Color.FromRgb(0x16, 0x70, 0xB8), Color.FromRgb(0xF0, 0x8C, 0x5C)),
+            0 => (Color.FromRgb(0x1C, 0x25, 0x5B), Color.FromRgb(0x68, 0x42, 0x88)),
+            >= 71 and <= 77 or 85 or 86 => (Color.FromRgb(0x35, 0x76, 0xA8), Color.FromRgb(0x83, 0xBD, 0xCF)),
+            >= 95 => (Color.FromRgb(0x3D, 0x38, 0x7D), Color.FromRgb(0xC2, 0x5C, 0x82)),
+            >= 51 and <= 67 or >= 80 and <= 82 => (Color.FromRgb(0x16, 0x56, 0x80), Color.FromRgb(0x43, 0xA0, 0xAC)),
+            45 or 48 => (Color.FromRgb(0x4A, 0x61, 0x75), Color.FromRgb(0x88, 0xA2, 0xA8)),
+            1 or 2 or 3 => (Color.FromRgb(0x3B, 0x5A, 0x91), Color.FromRgb(0x80, 0x78, 0xA7)),
+            _ => (Color.FromRgb(0x2D, 0x55, 0x7E), Color.FromRgb(0x62, 0x94, 0xA6))
         };
 
         private async void OnRefresh(object s, RoutedEventArgs e)
