@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -24,6 +25,8 @@ namespace Isle.Views
         private int _seenNotices;
         private bool _wasOnline;
         private readonly DispatcherTimer _status = new() { Interval = TimeSpan.FromSeconds(1) };
+        private readonly DispatcherTimer _windowsPhoneTimer = new() { Interval = TimeSpan.FromSeconds(30) };
+        private bool _windowsPhoneBusy;
         private static bool _hooked;
 
         public PhoneView()
@@ -31,11 +34,18 @@ namespace Isle.Views
             InitializeComponent();
             PhoneLink.Changed += () => Dispatcher.InvokeAsync(Refresh);
             _status.Tick += (_, __) => UpdateStatus();
+            _windowsPhoneTimer.Tick += async (_, __) => await RefreshWindowsPhoneStatus();
             IsVisibleChanged += (_, __) =>
             {
                 PhoneLink.KeepAlive = IsVisible;
                 if (!IsVisible) _lastFit = -1;
-                if (IsVisible) { PhoneLink.Start(); _status.Start(); Refresh(); } else _status.Stop();
+                if (IsVisible)
+                {
+                    PhoneLink.Start(); _status.Start(); Refresh();
+                    _windowsPhoneTimer.Start();
+                    _ = RefreshWindowsPhoneStatus();
+                }
+                else { _status.Stop(); _windowsPhoneTimer.Stop(); }
             };
             Hook();
             PhoneLink.PairedNow += () => Dispatcher.InvokeAsync(() => DispatcherTimerOnce(2600, () => ShowPaired(true)));
@@ -137,14 +147,14 @@ namespace Isle.Views
         {
             bool online = PhoneLink.PhoneOnline;
             StatusDot.Fill = new SolidColorBrush(online ? Green : Color.FromRgb(0x6F, 0x6F, 0x79));
-            StatusText.Text = !PhoneLink.Running ? "Сервер не запущен" : _ip == null ? "Нет общей сети" : online ? "Телефон на связи" : "Ждёт телефон";
+            StatusText.Text = !PhoneLink.Running ? "QR-передача не запущена" : _ip == null ? "Нет сети для QR" : online ? "QR-страница активна" : "Ждёт QR-страницу";
             StatusText.Foreground = online ? new SolidColorBrush(Green) : (Brush)FindResource("Muted");
             if (online) StatusPill.Background = new SolidColorBrush(Color.FromRgb(0x0F, 0x24, 0x18));
             else StatusPill.SetResourceReference(Border.BackgroundProperty, "Plate");
             if (PhoneLink.Paired)
             {
                 PairedName.Text = PhoneLink.PairedName;
-                PairedState.Text = online ? "на связи" : "открой страничку из закладок";
+                PairedState.Text = online ? "страница открыта" : "страница закрыта";
                 PairedDot.Fill = new SolidColorBrush(online ? Green : Color.FromRgb(0x6F, 0x6F, 0x79));
             }
             if (online != _wasOnline)
@@ -168,6 +178,33 @@ namespace Isle.Views
                 }
                 UpdateBreath();
             }
+        }
+
+        /// <summary>Состояние Bluetooth-телефона из Windows. Не зависит от локальной QR-страницы Isle.</summary>
+        private async Task RefreshWindowsPhoneStatus()
+        {
+            if (!IsVisible || _windowsPhoneBusy) return;
+            _windowsPhoneBusy = true;
+            try
+            {
+                var devices = await BluetoothDevices.PairedAsync();
+                var phone = devices
+                    .Where(d => d.Kind == BtKind.Phone || (d.Name?.Contains("iPhone", StringComparison.OrdinalIgnoreCase) ?? false))
+                    .OrderByDescending(d => d.Connected)
+                    .FirstOrDefault();
+                if (phone == null)
+                {
+                    WindowsPhoneStatus.Visibility = Visibility.Collapsed;
+                    return;
+                }
+
+                WindowsPhoneName.Text = string.IsNullOrWhiteSpace(phone.Name) ? "Телефон" : phone.Name;
+                string connection = phone.Connected ? "Bluetooth подключён" : "Bluetooth не подключён";
+                WindowsPhoneState.Text = phone.Battery is int charge ? connection + " · " + charge + "%" : connection + " · заряд неизвестен";
+                WindowsPhoneStatus.Visibility = Visibility.Visible;
+            }
+            catch (Exception ex) { Journal.Debug("phone", "статус Bluetooth-телефона: " + ex.Message); }
+            finally { _windowsPhoneBusy = false; }
         }
 
         // ---------- привязка ----------
