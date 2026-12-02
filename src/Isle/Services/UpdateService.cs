@@ -30,6 +30,7 @@ namespace Isle.Services
     {
         private const string Repo = "Jeredpoi/-";
         private static readonly HttpClient Http = CreateClient();
+        private static readonly System.Threading.SemaphoreSlim CheckGate = new(1, 1);
         /// <summary>Отдельный клиент для скачивания файла: заголовок GitHub API тут мешает.</summary>
         private static readonly HttpClient Download = Helpers.Net.Client(TimeSpan.FromMinutes(10));
         private static readonly DispatcherTimer Timer = new() { Interval = TimeSpan.FromMinutes(30) }; // GitHub без ключа даёт 60 запросов в час — 2 в час с запасом
@@ -50,7 +51,8 @@ namespace Isle.Services
 
         private static HttpClient CreateClient()
         {
-            var c = Helpers.Net.Client(TimeSpan.FromMinutes(5));
+            // Проверка релиза — маленький API-ответ; долгий таймаут выглядел как вечное зависание кнопки.
+            var c = Helpers.Net.Client(TimeSpan.FromSeconds(20));
             c.DefaultRequestHeaders.UserAgent.ParseAdd("Isle-Updater");
             c.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
             return c;
@@ -69,6 +71,8 @@ namespace Isle.Services
         public static async Task<UpdateInfo> CheckAsync(bool quiet = false)
         {
             if (quiet && !AppSettings.Current.AutoUpdateCheck) return null;
+            // Ручная проверка, таймер и проверка при запуске могут совпасть. Не запускаем запросы параллельно.
+            await CheckGate.WaitAsync();
             try
             {
                 using var doc = JsonDocument.Parse(await Http.GetStringAsync("https://api.github.com/repos/" + Repo + "/releases/latest"));
@@ -106,9 +110,12 @@ namespace Isle.Services
             catch (Exception ex)
             {
                 if (!quiet) throw new Exception(ex is HttpRequestException hre && hre.StatusCode == System.Net.HttpStatusCode.NotFound
-                    ? "релизов пока нет" : ex.Message);
+                    ? "релизов пока нет"
+                    : ex is TaskCanceledException or TimeoutException ? "GitHub не ответил за 20 секунд — попробуй ещё раз"
+                    : ex.Message);
                 return null;
             }
+            finally { CheckGate.Release(); }
         }
 
         /// <summary>Плашка «есть новая версия»: клик по ней — сразу скачать и установить.</summary>
