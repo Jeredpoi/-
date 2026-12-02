@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Threading;
 using Mgmt = Windows.UI.Notifications.Management;
@@ -92,9 +93,9 @@ namespace Isle.Services
                     try { appId = n.AppInfo?.AppUserModelId; } catch { }
                     bool phone = IsPhoneLink(app, appId);
                     string name = NotificationApps.DisplayName(app, appId); // «Telegram», а не «Связь с телефоном»
-                    if (phone) PhoneLink.AddNotice(new PhoneNotice { App = name, Title = title, Body = body });
                     // логотип пакета грузим только раз на приложение (дальше — из кэша NotificationApps)
                     var icon = NotificationApps.IconFor(app, appId, NeedsPackageLogo(appId) ? await AppLogoAsync(n, app) : null);
+                    if (phone) PhoneLink.AddNotice(new PhoneNotice { App = name, Title = title, Body = body, Logo = icon });
                     // повторы от того же отправителя подряд — одна плашка «3 новых», а не очередь одинаковых
                     string group = (appId ?? app) + "|" + title;
                     int count = updated ? CurrentCount(group) : CountRepeat(group);
@@ -241,16 +242,45 @@ namespace Isle.Services
             return result;
         }
 
-        /// <summary>Открыть приложение по его AppUserModelId (через shell:AppsFolder — так же, как из меню «Пуск»).</summary>
+        [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
+        private class ApplicationActivationManager { }
+
+        [ComImport, Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IApplicationActivationManager
+        {
+            [PreserveSig]
+            int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+                                    [MarshalAs(UnmanagedType.LPWStr)] string arguments,
+                                    uint options, out uint processId);
+        }
+
+        /// <summary>Открыть приложение по его AUMID через штатный API активации Windows.</summary>
         public static bool LaunchApp(string appId)
         {
             if (string.IsNullOrWhiteSpace(appId)) return false;
+            object manager = null;
             try
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "shell:AppsFolder\\" + appId) { UseShellExecute = true });
+                manager = new ApplicationActivationManager();
+                int hr = ((IApplicationActivationManager)manager).ActivateApplication(appId, null, 0, out _);
+                if (hr >= 0) return true;
+                Journal.Warn("notify", "Windows не активировала приложение по AUMID (0x" + hr.ToString("X8") + "): " + appId);
+            }
+            catch (Exception ex) { Journal.Warn("notify", "активация приложения по AUMID: " + ex.Message); }
+            finally { if (manager != null && Marshal.IsComObject(manager)) Marshal.ReleaseComObject(manager); }
+
+            // Резервный способ через обработчик shell:AppsFolder. Не запускаем Explorer с аргументом командной строки:
+            // на части систем это оставляет открытое окно Проводника вместо активации выбранного приложения.
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "shell:AppsFolder\\" + appId,
+                    UseShellExecute = true,
+                });
                 return true;
             }
-            catch { return false; }
+            catch (Exception ex) { Journal.Warn("notify", "резервный запуск приложения: " + ex.Message); return false; }
         }
 
         // ===== Всплывающие баннеры Windows =====
