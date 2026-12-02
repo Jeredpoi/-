@@ -173,6 +173,8 @@ namespace Isle.Services
         public string PhonePairedName { get; set; }
         /// <summary>Снег из-под чёлки: «auto» — с 1 декабря по 14 января и когда за окном снег, «on» — всегда, «off» — никогда.</summary>
         public string WinterSnow { get; set; } = "auto";
+        /// <summary>Экспериментальные сугробы на окнах; можно выключить отдельно от снегопада.</summary>
+        public bool WindowSnowPiles { get; set; } = true;
         /// <summary>Тема: «dark» — чёрная, «sunset» — закат (неон, размытые пальмы за матовым стеклом).</summary>
         public string Theme { get; set; } = "dark";
         public bool FirstRunDone { get; set; } = false;

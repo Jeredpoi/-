@@ -657,6 +657,19 @@
                                     <TextBlock x:Name="SnowWhy" Style="{StaticResource RowNote}" MaxWidth="300"/>
                                 </StackPanel>
                             </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="WindowSnowPiles" Click="OnWindowSnowPiles"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="Сугробы на окнах"/>
+                                        <Border Background="#302D8BFA" CornerRadius="5" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="БЕТА" FontSize="9" FontWeight="Bold" Foreground="#FF8CCBFF"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Собираются снежинками; проведи курсором, чтобы сдуть"/>
+                                </StackPanel>
+                            </DockPanel>
                         </StackPanel>
                     </Border>
 

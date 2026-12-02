@@ -29,8 +29,14 @@ namespace Isle.Services
     public static class UpdateService
     {
         private const string Repo = "Jeredpoi/-";
-        private static readonly HttpClient Http = CreateClient();
-        private static readonly System.Threading.SemaphoreSlim CheckGate = new(1, 1);
+        private static readonly HttpClient Http = CreateClient(useProxy: true);
+        // Если локальный VPN-прокси открыт, но завис на GitHub, параллельный прямой запрос не даёт
+        // ждать весь таймаут прокси. Победит первый полученный ответ; оба запроса ограничены 8 секундами.
+        private static readonly HttpClient DirectHttp = CreateClient(useProxy: false);
+        private static readonly object CheckSync = new();
+        private static Task<UpdateInfo> _activeCheck;
+        private static string _etag;
+        private static UpdateInfo _lastResult;
         /// <summary>Отдельный клиент для скачивания файла: заголовок GitHub API тут мешает.</summary>
         private static readonly HttpClient Download = Helpers.Net.Client(TimeSpan.FromMinutes(10));
         private static readonly DispatcherTimer Timer = new() { Interval = TimeSpan.FromMinutes(30) }; // GitHub без ключа даёт 60 запросов в час — 2 в час с запасом
@@ -49,10 +55,11 @@ namespace Isle.Services
             }
         }
 
-        private static HttpClient CreateClient()
+        private static HttpClient CreateClient(bool useProxy)
         {
-            // Проверка релиза — маленький API-ответ; долгий таймаут выглядел как вечное зависание кнопки.
-            var c = Helpers.Net.Client(TimeSpan.FromSeconds(20));
+            var c = useProxy
+                ? Helpers.Net.Client(TimeSpan.FromSeconds(8))
+                : new HttpClient(new SocketsHttpHandler { UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(5) }) { Timeout = TimeSpan.FromSeconds(8) };
             c.DefaultRequestHeaders.UserAgent.ParseAdd("Isle-Updater");
             c.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
             return c;
@@ -71,11 +78,72 @@ namespace Isle.Services
         public static async Task<UpdateInfo> CheckAsync(bool quiet = false)
         {
             if (quiet && !AppSettings.Current.AutoUpdateCheck) return null;
-            // Ручная проверка, таймер и проверка при запуске могут совпасть. Не запускаем запросы параллельно.
-            await CheckGate.WaitAsync();
+            // Проверка при запуске, таймер и клик по кнопке могут прийти одновременно. Все используют один запрос.
+            Task<UpdateInfo> request;
+            lock (CheckSync) request = _activeCheck ??= FetchLatestAsync();
             try
             {
-                using var doc = JsonDocument.Parse(await Http.GetStringAsync("https://api.github.com/repos/" + Repo + "/releases/latest"));
+                var result = await request;
+                if (quiet && result != null && _notified != result.Version?.ToString())
+                {
+                    _notified = result.Version?.ToString();
+                    ShowAvailableToast();
+                }
+                return result;
+            }
+            catch (Exception ex)
+            {
+                if (quiet) return null;
+                throw new Exception(ex is TaskCanceledException or TimeoutException
+                    ? "GitHub не ответил за 8 секунд. Проверь интернет/VPN и попробуй ещё раз"
+                    : ex is HttpRequestException hre && hre.StatusCode == System.Net.HttpStatusCode.NotFound
+                        ? "релизов пока нет" : ex.Message);
+            }
+            finally
+            {
+                lock (CheckSync)
+                    if (ReferenceEquals(_activeCheck, request)) _activeCheck = null;
+            }
+        }
+
+        private static async Task<UpdateInfo> FetchLatestAsync()
+        {
+            using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var proxyTask = SendReleaseRequestAsync(Http, timeout.Token);
+            var directTask = SendReleaseRequestAsync(DirectHttp, timeout.Token);
+            var pending = new System.Collections.Generic.List<Task<HttpResponseMessage>> { proxyTask, directTask };
+            HttpResponseMessage response = null;
+            Exception failure = null;
+            try
+            {
+                while (pending.Count > 0)
+                {
+                    var finished = await Task.WhenAny(pending);
+                    pending.Remove(finished);
+                    try
+                    {
+                        var candidate = await finished;
+                        if (candidate.StatusCode != System.Net.HttpStatusCode.NotModified && !candidate.IsSuccessStatusCode)
+                        {
+                            failure = new HttpRequestException("GitHub вернул " + (int)candidate.StatusCode, null, candidate.StatusCode);
+                            candidate.Dispose();
+                            continue;
+                        }
+                        response = candidate;
+                        break;
+                    }
+                    catch (Exception ex) { failure = ex; }
+                }
+                if (response == null) throw failure ?? new TimeoutException();
+                using (response)
+                {
+                if (response.StatusCode == System.Net.HttpStatusCode.NotModified)
+                {
+                    LastCheck = DateTime.Now;
+                    return _lastResult;
+                }
+                response.EnsureSuccessStatusCode();
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
                 var r = doc.RootElement;
                 var tag = r.GetProperty("tag_name").GetString() ?? "";
                 if (!Version.TryParse(tag.TrimStart('v', 'V'), out var ver)) return null;
@@ -83,9 +151,11 @@ namespace Isle.Services
                 var asset = r.GetProperty("assets").EnumerateArray()
                     .FirstOrDefault(a => (a.GetProperty("name").GetString() ?? "").Equals("Isle-Setup.exe", StringComparison.OrdinalIgnoreCase));
                 LastCheck = DateTime.Now;
+                _etag = response.Headers.ETag?.ToString() ?? _etag;
                 if (asset.ValueKind != JsonValueKind.Object || ver <= Current)
                 {
                     Available = null;
+                    _lastResult = null;
                     Changed?.Invoke();
                     return null;
                 }
@@ -98,24 +168,24 @@ namespace Isle.Services
                     Size = asset.TryGetProperty("size", out var s) ? s.GetInt64() : 0,
                     Published = r.TryGetProperty("published_at", out var p) && p.ValueKind == JsonValueKind.String ? p.GetDateTime().ToLocalTime() : DateTime.Now
                 };
+                _lastResult = Available;
                 Changed?.Invoke();
-                // проверка теперь раз в полчаса: про одну и ту же версию напоминаем один раз, про более новую — снова
-                if (quiet && _notified != Available.Version?.ToString())
-                {
-                    _notified = Available.Version?.ToString();
-                    ShowAvailableToast();
+                    return Available;
                 }
-                return Available;
             }
-            catch (Exception ex)
+            finally
             {
-                if (!quiet) throw new Exception(ex is HttpRequestException hre && hre.StatusCode == System.Net.HttpStatusCode.NotFound
-                    ? "релизов пока нет"
-                    : ex is TaskCanceledException or TimeoutException ? "GitHub не ответил за 20 секунд — попробуй ещё раз"
-                    : ex.Message);
-                return null;
+                timeout.Cancel();
+                foreach (var task in pending)
+                    try { using var ignored = await task; } catch { }
             }
-            finally { CheckGate.Release(); }
+        }
+
+        private static async Task<HttpResponseMessage> SendReleaseRequestAsync(HttpClient client, System.Threading.CancellationToken token)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/" + Repo + "/releases/latest");
+            if (!string.IsNullOrEmpty(_etag)) request.Headers.TryAddWithoutValidation("If-None-Match", _etag);
+            return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         }
 
         /// <summary>Плашка «есть новая версия»: клик по ней — сразу скачать и установить.</summary>

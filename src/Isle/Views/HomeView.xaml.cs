@@ -35,6 +35,8 @@ namespace Isle.Views
         private readonly Ellipse[] _glowBlobs = new Ellipse[3];
         private readonly TranslateTransform[] _glowDrift = new TranslateTransform[3];
         private readonly ScaleTransform[] _glowScale = new ScaleTransform[3];
+        private readonly RadialGradientBrush[] _glowBrushes = new RadialGradientBrush[3];
+        private readonly GradientStop[][] _glowStops = new GradientStop[3][];
         private Color[] _glowColors = { Color.FromRgb(0xE8, 0x54, 0xBC), Color.FromRgb(0x5D, 0x7B, 0xFF), Color.FromRgb(0xFF, 0x9B, 0x5E) };
         private string _glowKey = "";
         private double _glowPhase, _glowFrame;
@@ -613,11 +615,22 @@ namespace Isle.Views
             for (int i = 0; i < _glowBlobs.Length; i++)
             {
                 Color c = colors[i];
-                var brush = new RadialGradientBrush { Center = new Point(0.5, 0.5), GradientOrigin = new Point(0.38, 0.36), RadiusX = 0.5, RadiusY = 0.5 };
-                brush.GradientStops.Add(new GradientStop(Color.FromArgb(220, c.R, c.G, c.B), 0));
-                brush.GradientStops.Add(new GradientStop(Color.FromArgb(95, c.R, c.G, c.B), 0.48));
-                brush.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 1));
-                _glowBlobs[i].Fill = brush;
+                Color[] target = { Color.FromArgb(220, c.R, c.G, c.B), Color.FromArgb(95, c.R, c.G, c.B), Color.FromArgb(0, c.R, c.G, c.B) };
+                if (_glowBrushes[i] == null)
+                {
+                    var brush = _glowBrushes[i] = new RadialGradientBrush { Center = new Point(0.5, 0.5), GradientOrigin = new Point(0.38, 0.36), RadiusX = 0.5, RadiusY = 0.5 };
+                    _glowStops[i] = new[] { new GradientStop(target[0], 0), new GradientStop(target[1], 0.48), new GradientStop(target[2], 1) };
+                    foreach (var stop in _glowStops[i]) brush.GradientStops.Add(stop);
+                    _glowBlobs[i].Fill = brush;
+                }
+                else
+                {
+                    var transition = new Duration(TimeSpan.FromMilliseconds(850));
+                    for (int stop = 0; stop < target.Length; stop++)
+                        _glowStops[i][stop].BeginAnimation(GradientStop.ColorProperty,
+                            new System.Windows.Media.Animation.ColorAnimation(target[stop], transition)
+                            { EasingFunction = new System.Windows.Media.Animation.QuadraticEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseInOut } });
+                }
             }
         }
 
@@ -627,42 +640,54 @@ namespace Isle.Views
             try
             {
                 if (cover == null || cover.PixelWidth < 1 || cover.PixelHeight < 1) return fallback;
-                var small = new TransformedBitmap(cover, new ScaleTransform(24.0 / cover.PixelWidth, 24.0 / cover.PixelHeight));
+                var small = new TransformedBitmap(cover, new ScaleTransform(8.0 / cover.PixelWidth, 8.0 / cover.PixelHeight));
                 var px = ScreenTools.Bgra(small, out _, out _);
-                double r = 0, g = 0, b = 0, total = 0;
+                var samples = new List<(double R, double G, double B, double Weight)>(64);
                 for (int i = 0; i < px.Length; i += 4)
                 {
                     double blue = px[i], green = px[i + 1], red = px[i + 2];
-                    double max = Math.Max(red, Math.Max(green, blue)), min = Math.Min(red, Math.Min(green, blue));
-                    double weight = Math.Pow(max <= 0 ? 0 : (max - min) / max, 2) * (max / 255.0) + 0.02;
-                    r += red * weight; g += green * weight; b += blue * weight; total += weight;
+                    double chroma = Math.Max(red, Math.Max(green, blue)) - Math.Min(red, Math.Min(green, blue));
+                    samples.Add((red, green, blue, 0.35 + chroma / 255.0));
                 }
-                if (total <= 0) return fallback;
-                double rr = r / total / 255, gg = g / total / 255, bb = b / total / 255;
-                double maxc = Math.Max(rr, Math.Max(gg, bb)), minc = Math.Min(rr, Math.Min(gg, bb));
-                double delta = maxc - minc, h = 0, l = (maxc + minc) / 2;
-                double sat = delta == 0 ? 0 : delta / (1 - Math.Abs(2 * l - 1));
-                if (delta > 0)
+                if (samples.Count == 0) return fallback;
+
+                // Три кластера из пикселей обложки сохраняют её реальные оттенки; не вращаем средний тон в искусственные цвета.
+                static double Distance((double R, double G, double B, double Weight) a, (double R, double G, double B, double Weight) b)
                 {
-                    if (maxc == rr) h = 60 * (((gg - bb) / delta) % 6);
-                    else if (maxc == gg) h = 60 * ((bb - rr) / delta + 2);
-                    else h = 60 * ((rr - gg) / delta + 4);
+                    double dr = a.R - b.R, dg = a.G - b.G, db = a.B - b.B;
+                    return dr * dr + dg * dg + db * db;
                 }
+
+                var centers = new (double R, double G, double B, double Weight)[3];
+                centers[0] = samples.OrderByDescending(p => p.Weight).First();
+                centers[1] = samples.OrderByDescending(p => Distance(p, centers[0])).First();
+                centers[2] = samples.OrderByDescending(p => Math.Min(Distance(p, centers[0]), Distance(p, centers[1]))).First();
+                for (int pass = 0; pass < 5; pass++)
+                {
+                    var sums = new double[3, 4];
+                    foreach (var sample in samples)
+                    {
+                        int best = 0;
+                        for (int c = 1; c < 3; c++) if (Distance(sample, centers[c]) < Distance(sample, centers[best])) best = c;
+                        double weight = sample.Weight;
+                        sums[best, 0] += sample.R * weight; sums[best, 1] += sample.G * weight;
+                        sums[best, 2] += sample.B * weight; sums[best, 3] += weight;
+                    }
+                    for (int c = 0; c < 3; c++)
+                        if (sums[c, 3] > 0) centers[c] = (sums[c, 0] / sums[c, 3], sums[c, 1] / sums[c, 3], sums[c, 2] / sums[c, 3], centers[c].Weight);
+                }
+
                 var palette = new Color[3];
-                for (int i = 0; i < palette.Length; i++) palette[i] = HslColor((h + i * 120 + 360) % 360, Math.Max(0.62, sat), Math.Clamp(l + 0.04, 0.40, 0.64));
+                for (int i = 0; i < palette.Length; i++)
+                {
+                    // Приглушаем только яркость, чтобы получились фоновые тона, сохраняя исходные цвета обложки.
+                    const double shade = 0.78;
+                    palette[i] = Color.FromRgb((byte)Math.Clamp(centers[i].R * shade, 0, 255),
+                        (byte)Math.Clamp(centers[i].G * shade, 0, 255), (byte)Math.Clamp(centers[i].B * shade, 0, 255));
+                }
                 return palette;
             }
             catch { return fallback; }
-        }
-
-        private static Color HslColor(double h, double s, double l)
-        {
-            double c = (1 - Math.Abs(2 * l - 1)) * s, x = c * (1 - Math.Abs(h / 60 % 2 - 1)), m = l - c / 2;
-            (double r, double g, double b) = h switch
-            {
-                < 60 => (c, x, 0.0), < 120 => (x, c, 0.0), < 180 => (0.0, c, x), < 240 => (0.0, x, c), < 300 => (x, 0.0, c), _ => (c, 0.0, x)
-            };
-            return Color.FromRgb((byte)Math.Round((r + m) * 255), (byte)Math.Round((g + m) * 255), (byte)Math.Round((b + m) * 255));
         }
 
         private static string Fmt(TimeSpan t) => t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : ((int)t.TotalMinutes) + ":" + t.Seconds.ToString("00");
