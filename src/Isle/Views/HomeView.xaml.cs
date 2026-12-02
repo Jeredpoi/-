@@ -7,6 +7,9 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using Isle.Services;
 
@@ -27,6 +30,14 @@ namespace Isle.Views
         private string _lyricsKey = "";
         private bool _fillingDevices;
         private bool _settingVolume;
+        private ContextMenu _sourceMenu;
+        private bool _sourceMenuLoading;
+        private readonly Ellipse[] _glowBlobs = new Ellipse[3];
+        private readonly TranslateTransform[] _glowDrift = new TranslateTransform[3];
+        private readonly ScaleTransform[] _glowScale = new ScaleTransform[3];
+        private Color[] _glowColors = { Color.FromRgb(0xE8, 0x54, 0xBC), Color.FromRgb(0x5D, 0x7B, 0xFF), Color.FromRgb(0xFF, 0x9B, 0x5E) };
+        private string _glowKey = "";
+        private double _glowPhase, _glowFrame;
         private static readonly Regex MathRx = new(@"^[\d\s+\-*/().,%]+$", RegexOptions.Compiled);
 
         /// <summary>Скруглённая обрезка содержимого карточки плеера: отступ 14 минус рамка 1, радиус 16 − 1.</summary>
@@ -40,6 +51,7 @@ namespace Isle.Views
         public HomeView()
         {
             InitializeComponent();
+            InitializeGlow();
             AppHost.Media.Changed += Refresh;
             AppHost.Lyrics.Changed += OnLyricsChanged;
             // щелчок по строке текста — перемотка тем же путём, что и ползунок (через Spotify Web API, где он рулит)
@@ -300,6 +312,7 @@ namespace Isle.Views
             Artist.Text = m.Artist;
             Cover.Source = m.Cover;
             CoverGlow.Source = m.Cover;
+            UpdateGlowPalette(m);
             PlayIcon.Kind = m.IsPlaying ? "Pause" : "Play";
             DurText.Text = Fmt(m.Duration);
             TickPosition();
@@ -312,25 +325,46 @@ namespace Isle.Views
 
         private async void OnSources(object s, RoutedEventArgs e)
         {
+            if (_sourceMenu?.IsOpen == true) { _sourceMenu.IsOpen = false; return; }
+            if (_sourceMenuLoading) return;
+            _sourceMenuLoading = true;
             var menu = new ContextMenu { PlacementTarget = SourceBtn, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+            _sourceMenu = menu;
             AppHost.Window.SuppressAutoCollapse = true;
-            menu.Closed += (_, __) => AppHost.Window.SuppressAutoCollapse = false;
-            var auto = new MenuItem { Header = "Автоматически — что играет", IsCheckable = true, IsChecked = AppHost.Media.PreferredSource == null };
-            auto.Click += (_, __) => AppHost.Media.ChooseSource(null);
-            menu.Items.Add(auto);
-            menu.Items.Add(new Separator());
-            foreach (var src in await AppHost.Media.SourcesAsync())
+            menu.Closed += (_, __) =>
             {
-                var item = new MenuItem
-                {
-                    Header = (src.Playing ? "▶ " : "") + src.Name + (string.IsNullOrEmpty(src.Title) ? "" : "  ·  " + src.Title),
-                    IsCheckable = true, IsChecked = AppHost.Media.PreferredSource == src.Id
-                };
-                var id = src.Id;
-                item.Click += (_, __) => AppHost.Media.ChooseSource(id);
-                menu.Items.Add(item);
-            }
+                AppHost.Window.SuppressAutoCollapse = false;
+                if (ReferenceEquals(_sourceMenu, menu)) _sourceMenu = null;
+            };
+            menu.Items.Add(new MenuItem { Header = "Загружаю источники…", IsEnabled = false });
             menu.IsOpen = true;
+            try
+            {
+                var sources = await AppHost.Media.SourcesAsync();
+                if (!menu.IsOpen) return; // меню закрыли, пока источники загружались
+                menu.Items.Clear();
+                var auto = new MenuItem { Header = "Автоматически — что играет", IsCheckable = true, IsChecked = AppHost.Media.PreferredSource == null };
+                auto.Click += (_, __) => AppHost.Media.ChooseSource(null);
+                menu.Items.Add(auto);
+                menu.Items.Add(new Separator());
+                foreach (var src in sources)
+                {
+                    var item = new MenuItem
+                    {
+                        Header = (src.Playing ? "▶ " : "") + src.Name + (string.IsNullOrEmpty(src.Title) ? "" : "  ·  " + src.Title),
+                        IsCheckable = true, IsChecked = AppHost.Media.PreferredSource == src.Id
+                    };
+                    var id = src.Id;
+                    item.Click += (_, __) => AppHost.Media.ChooseSource(id);
+                    menu.Items.Add(item);
+                }
+            }
+            catch (Exception ex)
+            {
+                Journal.Debug("media", "список источников: " + ex.GetType().Name);
+                if (menu.IsOpen) { menu.Items.Clear(); menu.Items.Add(new MenuItem { Header = "Не удалось загрузить источники", IsEnabled = false }); }
+            }
+            finally { _sourceMenuLoading = false; }
         }
 
         private string _shownLyricsKey;
@@ -356,12 +390,32 @@ namespace Isle.Views
         public void ApplyPlayerStyle()
         {
             var st = AppSettings.Current;
+            string mode = st.HomePlayer ?? "glow";
             UpdateLyricsColumn();
-            switch (st.HomePlayer)
+            switch (mode)
             {
+                case "glow":
+                    Grid.SetColumnSpan(CoverGlow, 2);
+                    Grid.SetColumnSpan(GlowField, 2);
+                    Grid.SetColumnSpan(FillShade, 2);
+                    CoverGlow.Visibility = Visibility.Collapsed;
+                    GlowField.Visibility = Visibility.Visible;
+                    CoverGlow.Opacity = 0.55;
+                    CoverGlow.Margin = new Thickness(-30, -40, -10, -40);
+                    CoverGlow.ClearValue(UIElement.OpacityMaskProperty);
+                    LyricsBorder.Background = System.Windows.Media.Brushes.Transparent;
+                    FillShade.Background = new SolidColorBrush(Color.FromArgb(0x30, 0, 0, 0));
+                    FillShade.Visibility = Visibility.Visible;
+                    PositionGlow();
+                    SetGlowPalette(_glowColors);
+                    break;
                 case "fill":
                     Grid.SetColumnSpan(CoverGlow, 2);
+                    Grid.SetColumnSpan(GlowField, 2);
                     Grid.SetColumnSpan(FillShade, 2);
+                    GlowField.Visibility = Visibility.Collapsed;
+                    CoverGlow.Visibility = Visibility.Visible;
+                    FillShade.Background = new SolidColorBrush(Color.FromArgb(0x59, 0, 0, 0));
                     LyricsBorder.Background = System.Windows.Media.Brushes.Transparent;
                     CoverGlow.Margin = new Thickness(-60);
                     CoverGlow.Opacity = 0.85;
@@ -369,12 +423,17 @@ namespace Isle.Views
                     FillShade.Visibility = Visibility.Visible;
                     break;
                 case "compact":
+                    GlowField.Visibility = Visibility.Collapsed;
+                    CoverGlow.Visibility = Visibility.Collapsed;
                     LyricsBorder.Background = System.Windows.Media.Brushes.Transparent;
                     CoverGlow.Opacity = 0;
                     FillShade.Visibility = Visibility.Collapsed;
                     break;
                 default:
+                    GlowField.Visibility = Visibility.Collapsed;
+                    CoverGlow.Visibility = Visibility.Visible;
                     Grid.SetColumnSpan(CoverGlow, 1);
+                    Grid.SetColumnSpan(GlowField, 1);
                     Grid.SetColumnSpan(FillShade, 1);
                     LyricsBorder.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "Card"); // ровный фон под текстом, следует за темой
                     CoverGlow.Margin = new Thickness(-30, -40, -10, -40);
@@ -386,7 +445,7 @@ namespace Isle.Views
                     FillShade.Visibility = Visibility.Collapsed;
                     break;
             }
-            bool compact = st.HomePlayer == "compact";
+            bool compact = mode == "compact";
             CoverHeader.Orientation = compact ? Orientation.Horizontal : Orientation.Vertical;
             CoverHeader.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Center;
             CoverBox.Width = CoverBox.Height = compact ? 72 : 84;
@@ -492,16 +551,118 @@ namespace Isle.Views
             LyricsList.Render(m.LivePosition, dt);
         }
 
-        // Мягко двигаем размытый арт обложки, как живую цветную подложку. Цвет сам меняется при смене альбома;
-        // эффект не включает отдельный аудиозахват и почти не добавляет работы на кадр.
-        private double _glowPhase;
+        // Не запускаем WASAPI спектр ради оформления: 3 мягких градиента обновляются максимум 24 раза/с.
         private void PlayerFrame(double dt)
         {
-            if (PlayerPanel.Visibility != Visibility.Visible || !AppHost.Media.Current.IsPlaying || AppSettings.Current.HomePlayer == "compact") return;
-            _glowPhase += dt * 0.55;
-            double wave = 0.5 + 0.5 * Math.Sin(_glowPhase);
-            CoverGlowScale.ScaleX = 1.035 + wave * 0.09;
-            CoverGlowScale.ScaleY = 1.125 - wave * 0.09;
+            if (PlayerPanel.Visibility != Visibility.Visible || GlowField.Visibility != Visibility.Visible || !AppHost.Media.Current.IsPlaying) return;
+            _glowFrame += dt;
+            if (_glowFrame < 1.0 / 24) return;
+            _glowPhase += _glowFrame;
+            _glowFrame = 0;
+            for (int i = 0; i < _glowBlobs.Length; i++)
+            {
+                double phase = _glowPhase * (0.32 + i * 0.045) + i * 2.094;
+                _glowDrift[i].X = Math.Sin(phase) * 46;
+                _glowDrift[i].Y = Math.Cos(phase * 0.82) * 28;
+                double wave = 0.5 + 0.5 * Math.Sin(phase + 0.8);
+                _glowScale[i].ScaleX = 0.94 + wave * 0.30;
+                _glowScale[i].ScaleY = 1.02 - wave * 0.16;
+                _glowBlobs[i].Opacity = 0.56 + wave * 0.28;
+            }
+        }
+
+        private void InitializeGlow()
+        {
+            for (int i = 0; i < _glowBlobs.Length; i++)
+            {
+                var transforms = new TransformGroup();
+                transforms.Children.Add(_glowScale[i] = new ScaleTransform(1, 1));
+                transforms.Children.Add(_glowDrift[i] = new TranslateTransform());
+                var blob = _glowBlobs[i] = new Ellipse { RenderTransform = transforms, RenderTransformOrigin = new Point(0.5, 0.5), Opacity = 0.7, IsHitTestVisible = false };
+                GlowField.Children.Add(blob);
+            }
+            GlowField.SizeChanged += (_, __) => PositionGlow();
+            SetGlowPalette(_glowColors);
+        }
+
+        private void PositionGlow()
+        {
+            double width = GlowField.ActualWidth, height = GlowField.ActualHeight;
+            if (width < 10 || height < 10) return;
+            double blobWidth = Math.Max(330, width * 0.76), blobHeight = Math.Max(230, height * 1.18);
+            double[] x = { 0.14, 0.48, 0.82 }, y = { 0.62, 0.38, 0.60 };
+            for (int i = 0; i < _glowBlobs.Length; i++)
+            {
+                _glowBlobs[i].Width = blobWidth; _glowBlobs[i].Height = blobHeight;
+                Canvas.SetLeft(_glowBlobs[i], width * x[i] - blobWidth / 2);
+                Canvas.SetTop(_glowBlobs[i], height * y[i] - blobHeight / 2);
+            }
+        }
+
+        private void UpdateGlowPalette(MediaInfo media)
+        {
+            string key = media.SourceAppId + "|" + media.Title + "|" + media.Artist;
+            if (key == _glowKey) return;
+            _glowKey = key;
+            SetGlowPalette(ExtractGlowPalette(media.Cover));
+        }
+
+        private void SetGlowPalette(Color[] colors)
+        {
+            _glowColors = colors;
+            for (int i = 0; i < _glowBlobs.Length; i++)
+            {
+                Color c = colors[i];
+                var brush = new RadialGradientBrush { Center = new Point(0.5, 0.5), GradientOrigin = new Point(0.38, 0.36), RadiusX = 0.5, RadiusY = 0.5 };
+                brush.GradientStops.Add(new GradientStop(Color.FromArgb(220, c.R, c.G, c.B), 0));
+                brush.GradientStops.Add(new GradientStop(Color.FromArgb(95, c.R, c.G, c.B), 0.48));
+                brush.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 1));
+                _glowBlobs[i].Fill = brush;
+            }
+        }
+
+        private static Color[] ExtractGlowPalette(BitmapSource cover)
+        {
+            var fallback = new[] { Color.FromRgb(0xE8, 0x54, 0xBC), Color.FromRgb(0x5D, 0x7B, 0xFF), Color.FromRgb(0xFF, 0x9B, 0x5E) };
+            try
+            {
+                if (cover == null || cover.PixelWidth < 1 || cover.PixelHeight < 1) return fallback;
+                var small = new TransformedBitmap(cover, new ScaleTransform(24.0 / cover.PixelWidth, 24.0 / cover.PixelHeight));
+                var px = ScreenTools.Bgra(small, out _, out _);
+                double r = 0, g = 0, b = 0, total = 0;
+                for (int i = 0; i < px.Length; i += 4)
+                {
+                    double blue = px[i], green = px[i + 1], red = px[i + 2];
+                    double max = Math.Max(red, Math.Max(green, blue)), min = Math.Min(red, Math.Min(green, blue));
+                    double weight = Math.Pow(max <= 0 ? 0 : (max - min) / max, 2) * (max / 255.0) + 0.02;
+                    r += red * weight; g += green * weight; b += blue * weight; total += weight;
+                }
+                if (total <= 0) return fallback;
+                double rr = r / total / 255, gg = g / total / 255, bb = b / total / 255;
+                double maxc = Math.Max(rr, Math.Max(gg, bb)), minc = Math.Min(rr, Math.Min(gg, bb));
+                double delta = maxc - minc, h = 0, l = (maxc + minc) / 2;
+                double sat = delta == 0 ? 0 : delta / (1 - Math.Abs(2 * l - 1));
+                if (delta > 0)
+                {
+                    if (maxc == rr) h = 60 * (((gg - bb) / delta) % 6);
+                    else if (maxc == gg) h = 60 * ((bb - rr) / delta + 2);
+                    else h = 60 * ((rr - gg) / delta + 4);
+                }
+                var palette = new Color[3];
+                for (int i = 0; i < palette.Length; i++) palette[i] = HslColor((h + i * 120 + 360) % 360, Math.Max(0.62, sat), Math.Clamp(l + 0.04, 0.40, 0.64));
+                return palette;
+            }
+            catch { return fallback; }
+        }
+
+        private static Color HslColor(double h, double s, double l)
+        {
+            double c = (1 - Math.Abs(2 * l - 1)) * s, x = c * (1 - Math.Abs(h / 60 % 2 - 1)), m = l - c / 2;
+            (double r, double g, double b) = h switch
+            {
+                < 60 => (c, x, 0), < 120 => (x, c, 0), < 180 => (0, c, x), < 240 => (0, x, c), < 300 => (x, 0, c), _ => (c, 0, x)
+            };
+            return Color.FromRgb((byte)Math.Round((r + m) * 255), (byte)Math.Round((g + m) * 255), (byte)Math.Round((b + m) * 255));
         }
 
         private static string Fmt(TimeSpan t) => t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : ((int)t.TotalMinutes) + ":" + t.Seconds.ToString("00");

@@ -16,23 +16,44 @@ namespace Isle.Views
         // на каждом шаге, и анимации дёргались. Теперь перерисовываем, когда размер устоялся, и только если что-то изменилось.
         private readonly System.Windows.Threading.DispatcherTimer _fxRedraw = new() { Interval = TimeSpan.FromMilliseconds(180) };
         private string _fxKey;
+        private bool _animateWhenShown;
 
         public WeatherView()
         {
             InitializeComponent();
-            _fxRedraw.Tick += (_, __) => { _fxRedraw.Stop(); if (IsVisible && AppHost.Weather is { } w) DrawWeatherBackdrop(w); };
+            _fxRedraw.Tick += (_, __) =>
+            {
+                _fxRedraw.Stop();
+                var w = AppHost.Weather;
+                if (!IsVisible || w == null) return;
+                DrawWeatherBackdrop(w);
+                if (_animateWhenShown) { _animateWhenShown = false; Animate(w); }
+            };
             AppHost.WeatherChanged += Render;
             // бесконечные анимации снега/дождя крутятся, даже когда вкладка закрыта, и держат отрисовку окна —
             // убираем их, пока погоду не видно, и рисуем заново при показе
             IsVisibleChanged += (_, __) =>
             {
-                if (!IsVisible) { WeatherFx.Children.Clear(); _fxKey = null; _fxRedraw.Stop(); }
+                if (!IsVisible)
+                {
+                    WeatherFx.Children.Clear(); _fxKey = null; _fxRedraw.Stop();
+                    foreach (var t in _counters.Values) t.Stop();
+                    _counters.Clear();
+                }
                 else { _fxRedraw.Stop(); _fxRedraw.Start(); }
             };
             Render();
         }
 
-        public void OnShown() => Render(animate: true); // открыли вкладку — цифры «набегают», строки поднимаются
+        public void OnShown()
+        {
+            if (!IsVisible || AppHost.Weather == null)
+            {
+                _animateWhenShown = true; // MainWindow может вызвать до фактического показа/загрузки погоды
+                if (IsVisible) Render();
+            }
+            else Render(animate: true);
+        }
 
         private void Render() => Render(false);
 
@@ -55,16 +76,33 @@ namespace Isle.Views
             Temp.Text = WeatherService.Deg(w.Temp) + "°";
             Desc.Text = w.Description;
             Snow.Text = w.AlertForecast; // ближайшее явление: гроза, дождь, снег, туман, ветер, мороз, жара
-            Feels.Text = "Сегодня " + WeatherService.Deg(w.TodayMin) + "°…" + WeatherService.Deg(w.TodayMax) + "°";
+            Feels.Text = "По ощущениям ≈ " + WeatherService.Deg(ApparentTemperature(w)) + "°";
+            Feels.ToolTip = "Примерная температура с учётом ветра и влажности";
             Wind.Text = w.Wind.ToString("0.#", CultureInfo.CurrentCulture) + " м/с " + w.WindFrom;
             Hum.Text = w.Humidity + "%";
             Prec.Text = w.Precip.ToString("0.#", CultureInfo.CurrentCulture) + " мм";
             Sun.Text = "Восход " + w.Sunrise.ToString("HH:mm") + " · закат " + w.Sunset.ToString("HH:mm");
             Sun.Visibility = w.Sunrise == default && w.Sunset == default ? Visibility.Collapsed : Visibility.Visible;
             Hours.ItemsSource = w.Hours;
-            Days.ItemsSource = w.Days;
-            DrawWeatherBackdrop(w);
-            if (animate) Animate(w);
+            var days = new System.Collections.Generic.List<DayRow>();
+            for (int i = 0; i < w.Days.Count; i++)
+            {
+                var day = w.Days[i];
+                days.Add(new DayRow
+                {
+                    Name = day.Name,
+                    DateText = w.ForecastNow.Date.AddDays(i).ToString("dd.MM", CultureInfo.CurrentCulture),
+                    Kind = day.Kind, MinText = day.MinText, MaxText = day.MaxText,
+                    PrecipText = day.PrecipText, BarLeft = day.BarLeft, BarWidth = day.BarWidth
+                });
+            }
+            Days.ItemsSource = days;
+            if (IsVisible)
+            {
+                DrawWeatherBackdrop(w);
+                if (animate || _animateWhenShown) { _animateWhenShown = false; Animate(w); }
+            }
+            else if (animate) _animateWhenShown = true;
         }
 
         // ===================== оживление при открытии вкладки =====================
@@ -82,7 +120,7 @@ namespace Isle.Views
             CountUp(Wind, w.Wind, 0, v => v.ToString("0.#", c) + " м/с " + w.WindFrom, 1050);
             CountUp(Hum, w.Humidity, 0, v => Math.Round(v) + "%", 1050);
             CountUp(Prec, w.Precip, 0, v => v.ToString("0.#", c) + " мм", 1050);
-            CountUp(Feels, w.TodayMax, 0, v => "Сегодня " + WeatherService.Deg(w.TodayMin) + "°…" + WeatherService.Deg(v) + "°", 1050);
+            CountUp(Feels, ApparentTemperature(w), 0, v => "По ощущениям ≈ " + WeatherService.Deg(v) + "°", 1050);
 
             var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
             if (GlyphAnim.RenderTransform is not ScaleTransform gs)
@@ -111,6 +149,35 @@ namespace Isle.Views
                             new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(950)) { BeginTime = TimeSpan.FromMilliseconds(180 + i * 90), EasingFunction = ease });
                     }
             }), System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+
+        /// <summary>Оценка ощущаемой температуры по текущей температуре, ветру и влажности.</summary>
+        private static double ApparentTemperature(WeatherNow w)
+        {
+            double t = w.Temp;
+            if (t <= 10 && w.Wind >= 4.8)
+            {
+                double v = w.Wind * 3.6;
+                return 13.12 + 0.6215 * t - 11.37 * Math.Pow(v, 0.16) + 0.3965 * t * Math.Pow(v, 0.16);
+            }
+            if (t >= 20)
+            {
+                double vaporPressure = (w.Humidity / 100.0) * 6.105 * Math.Exp(17.27 * t / (237.7 + t));
+                return t + 0.33 * vaporPressure - 0.70 * w.Wind - 4.0;
+            }
+            return t;
+        }
+
+        private sealed class DayRow
+        {
+            public string Name { get; set; }
+            public string DateText { get; set; }
+            public string Kind { get; set; }
+            public string MinText { get; set; }
+            public string MaxText { get; set; }
+            public string PrecipText { get; set; }
+            public double BarLeft { get; set; }
+            public double BarWidth { get; set; }
         }
 
         /// <summary>Число «набегает» от start до target за ms миллисекунд (с замедлением к концу).</summary>

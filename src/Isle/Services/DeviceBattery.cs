@@ -142,7 +142,7 @@ namespace Isle.Services
                 _ghubListCache = readings.Select(r => new BtDevice
                 {
                     Id = r.Key, Name = r.Name, Kind = r.Kind, Connected = true,
-                    Battery = r.Percent >= 0 ? r.Percent : null, Source = "Logitech G HUB"
+                    Battery = r.Percent >= 0 ? r.Percent : null, Charging = r.Charging, Source = "Logitech G HUB"
                 }).Where(d => !string.IsNullOrWhiteSpace(d.Name)).ToList();
                 _ghubListAt = DateTime.UtcNow;
                 return CopyGHubList();
@@ -152,7 +152,7 @@ namespace Isle.Services
 
         private static List<BtDevice> CopyGHubList() => _ghubListCache.Select(d => new BtDevice
         {
-            Id = d.Id, Name = d.Name, Kind = d.Kind, Connected = d.Connected, Battery = d.Battery, Source = d.Source
+            Id = d.Id, Name = d.Name, Kind = d.Kind, Connected = d.Connected, Battery = d.Battery, Charging = d.Charging, Source = d.Source
         }).ToList();
 
         /// <summary>

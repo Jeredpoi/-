@@ -112,36 +112,68 @@ namespace Isle.Services
             var nets = new System.Collections.Generic.List<WifiNet>();
             try
             {
-                // Запрос без interface= иногда возвращает только сети основного Wi-Fi адаптера.
-                // Собираем результат каждого беспроводного интерфейса и объединяем одинаковые SSID.
-                var interfaces = NetworkInterface.GetAllNetworkInterfaces()
-                    .Where(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
-                    .Select(n => n.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                if (interfaces.Count == 0) interfaces.Add(null); // запасной путь: пусть netsh вернёт понятную ошибку
+                // Глобальный результат — страховка на случай, если Windows/драйвер не понимает interface=.
+                // Затем дополняем сетями каждого настоящего WLAN-интерфейса, найденного самим netsh.
+                var global = RunNetsh("wlan show networks mode=bssid", out _);
+                if (NeedsLocation(global))
+                    return (nets, "Windows не даёт список сетей без доступа к расположению — включи его в Параметрах → Конфиденциальность");
+                MergeNetworks(nets, ParseNetworks(global));
+
+                var interfaces = new System.Collections.Generic.List<string>();
+                var interfaceText = RunNetsh("wlan show interfaces", out _);
+                foreach (var raw in interfaceText.Split('\n'))
+                {
+                    int colon = raw.IndexOf(':');
+                    if (colon < 0) continue;
+                    string label = raw.Substring(0, colon).Trim();
+                    if (label.Equals("Name", StringComparison.OrdinalIgnoreCase) || label.Equals("Имя", StringComparison.OrdinalIgnoreCase)
+                        || label.Equals("Interface name", StringComparison.OrdinalIgnoreCase) || label.Equals("Имя интерфейса", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string name = raw.Substring(colon + 1).Trim();
+                        if (!string.IsNullOrWhiteSpace(name) && !interfaces.Contains(name, StringComparer.OrdinalIgnoreCase)) interfaces.Add(name);
+                    }
+                }
+                // Старый netsh/локализация: используем только активные физические Wi-Fi интерфейсы, не десятки виртуальных.
+                if (interfaces.Count == 0)
+                    interfaces.AddRange(NetworkInterface.GetAllNetworkInterfaces()
+                        .Where(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211
+                            && n.OperationalStatus == OperationalStatus.Up
+                            && !n.Description.Contains("virtual", StringComparison.OrdinalIgnoreCase)
+                            && !n.Description.Contains("hyper-v", StringComparison.OrdinalIgnoreCase))
+                        .Select(n => n.Name).Where(n => !string.IsNullOrWhiteSpace(n))
+                        .Distinct(StringComparer.OrdinalIgnoreCase));
                 foreach (var name in interfaces)
                 {
-                    string args = "wlan show networks" + (name == null ? "" : " interface=\"" + name.Replace("\"", "") + "\"") + " mode=bssid";
+                    string args = "wlan show networks interface=\"" + name.Replace("\"", "") + "\" mode=bssid";
                     var text = RunNetsh(args, out _);
-                    if (text.IndexOf("location", StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("расположен", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (NeedsLocation(text))
                         return (nets, "Windows не даёт список сетей без доступа к расположению — включи его в Параметрах → Конфиденциальность");
-                    foreach (var found in ParseNetworks(text))
-                    {
-                        var same = nets.FirstOrDefault(n => string.Equals(n.Ssid, found.Ssid, StringComparison.Ordinal));
-                        if (same == null) nets.Add(found);
-                        else if (found.Signal > same.Signal)
-                        {
-                            same.Signal = found.Signal;
-                            same.Auth = found.Auth;
-                            same.Cipher = found.Cipher;
-                            same.Secured = found.Secured;
-                        }
-                    }
+                    MergeNetworks(nets, ParseNetworks(text));
                 }
                 nets.Sort((a, b) => b.Signal.CompareTo(a.Signal));
                 return (nets, null);
             }
             catch (Exception ex) { return (nets, "Не удалось получить список сетей: " + ex.Message); }
         });
+
+        private static bool NeedsLocation(string text) =>
+            text.IndexOf("location", StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("расположен", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        private static void MergeNetworks(System.Collections.Generic.List<WifiNet> target, System.Collections.Generic.List<WifiNet> found)
+        {
+            foreach (var net in found)
+            {
+                var same = target.FirstOrDefault(n => string.Equals(n.Ssid, net.Ssid, StringComparison.Ordinal));
+                if (same == null) target.Add(net);
+                else if (net.Signal > same.Signal)
+                {
+                    same.Signal = net.Signal;
+                    same.Auth = net.Auth;
+                    same.Cipher = net.Cipher;
+                    same.Secured = net.Secured;
+                }
+            }
+        }
 
         /// <summary>Разбор вывода «netsh wlan show networks mode=bssid» (английская и русская Windows).</summary>
         public static System.Collections.Generic.List<WifiNet> ParseNetworks(string text)
