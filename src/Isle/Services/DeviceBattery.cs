@@ -30,6 +30,9 @@ namespace Isle.Services
         private static int _busy;
         private static bool _started;
         private static DeviceWatcher _btWatch, _leWatch;
+        private static readonly SemaphoreSlim GHubListGate = new(1, 1);
+        private static List<BtDevice> _ghubListCache = new();
+        private static DateTime _ghubListAt;
 
         /// <summary>Какой порог уже показан для устройства: 20, 10, 5 (0 — ничего). Только в памяти.</summary>
         private static readonly Dictionary<string, int> Notified = new(StringComparer.OrdinalIgnoreCase);
@@ -127,6 +130,30 @@ namespace Isle.Services
                 .Select(d => new Reading { Key = "bt:" + (d.ContainerId ?? d.Id), Name = d.Name, Kind = d.Kind, Percent = d.Battery.Value })
                 .ToList();
         }
+
+        /// <summary>Устройства Logitech Lightspeed из G HUB, включая те, что не сопряжены в Windows Bluetooth.</summary>
+        internal static async Task<List<BtDevice>> GHubDevicesAsync()
+        {
+            await GHubListGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (DateTime.UtcNow - _ghubListAt < TimeSpan.FromSeconds(30)) return CopyGHubList();
+                var readings = await GHub.ReadAsync(includeDevices: true).ConfigureAwait(false);
+                _ghubListCache = readings.Select(r => new BtDevice
+                {
+                    Id = r.Key, Name = r.Name, Kind = r.Kind, Connected = true,
+                    Battery = r.Percent >= 0 ? r.Percent : null, Source = "Logitech G HUB"
+                }).Where(d => !string.IsNullOrWhiteSpace(d.Name)).ToList();
+                _ghubListAt = DateTime.UtcNow;
+                return CopyGHubList();
+            }
+            finally { GHubListGate.Release(); }
+        }
+
+        private static List<BtDevice> CopyGHubList() => _ghubListCache.Select(d => new BtDevice
+        {
+            Id = d.Id, Name = d.Name, Kind = d.Kind, Connected = d.Connected, Battery = d.Battery, Source = d.Source
+        }).ToList();
 
         /// <summary>
         /// Порог: ≤20 % (или флаг «мало» от устройства) — один раз, ≤10 % — ещё раз, ≤5 % — ещё раз.
@@ -249,7 +276,7 @@ namespace Isle.Services
 
             private sealed class Dev { public string Name; public BtKind Kind; public bool Active = true; }
 
-            public static async Task<List<Reading>> ReadAsync()
+            public static async Task<List<Reading>> ReadAsync(bool includeDevices = false)
             {
                 var result = new List<Reading>();
                 if (!Running()) return result;
@@ -357,6 +384,12 @@ namespace Isle.Services
                     kv.Value.Kind = d?.Kind ?? BtKind.Other;
                     result.Add(kv.Value);
                 }
+                if (includeDevices)
+                    foreach (var pair in devices)
+                    {
+                        if (!pair.Value.Active || result.Any(r => r.Key == "ghub:" + pair.Key)) continue;
+                        result.Add(new Reading { Key = "ghub:" + pair.Key, Name = pair.Value.Name, Kind = pair.Value.Kind, Percent = -1 });
+                    }
                 return result;
             }
 

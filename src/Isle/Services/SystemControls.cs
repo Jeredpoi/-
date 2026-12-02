@@ -112,10 +112,33 @@ namespace Isle.Services
             var nets = new System.Collections.Generic.List<WifiNet>();
             try
             {
-                var text = RunNetsh("wlan show networks mode=bssid", out _);
-                if (text.IndexOf("location", StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("расположен", StringComparison.OrdinalIgnoreCase) >= 0)
-                    return (nets, "Windows не даёт список сетей без доступа к расположению — включи его в Параметрах → Конфиденциальность");
-                return (ParseNetworks(text), null);
+                // Запрос без interface= иногда возвращает только сети основного Wi-Fi адаптера.
+                // Собираем результат каждого беспроводного интерфейса и объединяем одинаковые SSID.
+                var interfaces = NetworkInterface.GetAllNetworkInterfaces()
+                    .Where(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
+                    .Select(n => n.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (interfaces.Count == 0) interfaces.Add(null); // запасной путь: пусть netsh вернёт понятную ошибку
+                foreach (var name in interfaces)
+                {
+                    string args = "wlan show networks" + (name == null ? "" : " interface=\"" + name.Replace("\"", "") + "\"") + " mode=bssid";
+                    var text = RunNetsh(args, out _);
+                    if (text.IndexOf("location", StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("расположен", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return (nets, "Windows не даёт список сетей без доступа к расположению — включи его в Параметрах → Конфиденциальность");
+                    foreach (var found in ParseNetworks(text))
+                    {
+                        var same = nets.FirstOrDefault(n => string.Equals(n.Ssid, found.Ssid, StringComparison.Ordinal));
+                        if (same == null) nets.Add(found);
+                        else if (found.Signal > same.Signal)
+                        {
+                            same.Signal = found.Signal;
+                            same.Auth = found.Auth;
+                            same.Cipher = found.Cipher;
+                            same.Secured = found.Secured;
+                        }
+                    }
+                }
+                nets.Sort((a, b) => b.Signal.CompareTo(a.Signal));
+                return (nets, null);
             }
             catch (Exception ex) { return (nets, "Не удалось получить список сетей: " + ex.Message); }
         });

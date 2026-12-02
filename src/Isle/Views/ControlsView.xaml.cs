@@ -409,6 +409,17 @@ namespace Isle.Views
             {
                 var radio = await SystemControls.GetRadio(Radios.RadioKind.Bluetooth);
                 var list = radio == true ? await BluetoothDevices.PairedAsync() : new List<BtDevice>();
+                if (radio == true)
+                {
+                    var ghub = await DeviceBattery.GHubDevicesAsync();
+                    foreach (var d in ghub)
+                    {
+                        var existing = list.FirstOrDefault(b => string.Equals(b.Name, d.Name, StringComparison.OrdinalIgnoreCase));
+                        if (existing == null) list.Add(d);
+                        else if (existing.Battery == null) existing.Battery = d.Battery;
+                    }
+                    list = list.OrderByDescending(d => d.Connected).ThenBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+                }
                 if (_panel != "bt") return;
                 ShowBtDevices(list, radio, first);
                 _btShownOnce = true;
@@ -490,7 +501,7 @@ namespace Isle.Views
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(text, 1);
             text.Children.Add(new TextBlock { Text = d.Name, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = fg, TextTrimming = TextTrimming.CharacterEllipsis });
-            text.Children.Add(new TextBlock { Text = (d.Connected ? "Подключено" : "Не подключено") + KindLabel(d.Kind), FontSize = 12, Foreground = muted,
+            text.Children.Add(new TextBlock { Text = (d.Connected ? "Подключено" : "Не подключено") + KindLabel(d.Kind) + (string.IsNullOrEmpty(d.Source) ? "" : " · " + d.Source), FontSize = 12, Foreground = muted,
                 Margin = new Thickness(0, 1, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
             g.Children.Add(text);
 

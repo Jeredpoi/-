@@ -21,6 +21,7 @@ namespace Isle
         {
             if (_capturing) return null; // повторное нажатие PrintScreen во время выделения — не открываем второй слой
             _capturing = true;
+            bool restoreExpanded = AppHost.Window.State == IslandState.Expanded;
             try
             {
                 // «Показывать остров на скриншотах»: снимаем экран вместе со свёрнутой чёлкой, и только потом прячем её под слоем выделения
@@ -31,10 +32,16 @@ namespace Isle
                     App.Trace("снимок: остров попадёт в снимок (настройка «видно на скриншотах»)");
                 }
                 await HideIslandAsync();
-                try { return await CaptureOverlay.Run(mode, shot); }
-                finally { AppHost.Window.Visibility = Visibility.Visible; }
+                return await CaptureOverlay.Run(mode, shot);
             }
-            finally { _capturing = false; }
+            finally { RestoreIsland(restoreExpanded); _capturing = false; }
+        }
+
+        private static void RestoreIsland(bool expanded)
+        {
+            var w = AppHost.Window;
+            w.Visibility = Visibility.Visible;
+            if (expanded) w.Expand(null);
         }
 
         /// <summary>
@@ -64,10 +71,17 @@ namespace Isle
         {
             ClipboardService.NoteShotApp(); // весь экран тоже относится к приложению, которое было впереди
             BitmapSource bmp;
-            if (AppSettings.Current.ShowInCaptures) { bmp = await ShotWithIslandAsync(); Done(bmp); return; }
-            await HideIslandAsync();
-            try { bmp = ScreenTools.CaptureAll(); }
-            finally { AppHost.Window.Visibility = Visibility.Visible; }
+            bool restoreExpanded = AppHost.Window.State == IslandState.Expanded;
+            try
+            {
+                if (AppSettings.Current.ShowInCaptures) bmp = await ShotWithIslandAsync();
+                else
+                {
+                    await HideIslandAsync();
+                    bmp = ScreenTools.CaptureAll();
+                }
+            }
+            finally { RestoreIsland(restoreExpanded); }
             Done(bmp);
         }
 

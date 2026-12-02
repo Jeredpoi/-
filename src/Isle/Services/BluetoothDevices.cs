@@ -20,6 +20,8 @@ namespace Isle.Services
         /// <summary>Заряд в процентах или null — не все устройства сообщают его Windows.</summary>
         public int? Battery;
         public bool LowEnergy;
+        /// <summary>Источник, если устройство обнаружено через дополнительный интегратор (например Logitech G HUB).</summary>
+        public string Source;
         internal string ContainerId;
     }
 

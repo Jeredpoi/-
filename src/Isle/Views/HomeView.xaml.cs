@@ -64,8 +64,8 @@ namespace Isle.Views
             {
                 // OnShown зовётся ещё до того, как вкладка стала видимой, — SyncAppVolume там ничего не делал,
                 // и крутилка ждала секундного тика; синхронизируем сразу, как только видно
-                if (IsVisible) { _tick.Start(); Helpers.FrameClock.Tick += LyricsFrame; SyncAppVolume(); }
-                else { _tick.Stop(); Helpers.FrameClock.Tick -= LyricsFrame; }
+                if (IsVisible) { _tick.Start(); Helpers.FrameClock.Tick += LyricsFrame; Helpers.FrameClock.Tick += PlayerFrame; SyncAppVolume(); }
+                else { _tick.Stop(); Helpers.FrameClock.Tick -= LyricsFrame; Helpers.FrameClock.Tick -= PlayerFrame; }
             };
             foreach (var p in AppSettings.Current.Launcher) _launch.Add(new LauncherItem { Path = p });
             Launcher.ItemsSource = _launch;
@@ -490,6 +490,18 @@ namespace Isle.Views
             var m = AppHost.Media.Current;
             if (!m.HasSession) return;
             LyricsList.Render(m.LivePosition, dt);
+        }
+
+        // Мягко двигаем размытый арт обложки, как живую цветную подложку. Цвет сам меняется при смене альбома;
+        // эффект не включает отдельный аудиозахват и почти не добавляет работы на кадр.
+        private double _glowPhase;
+        private void PlayerFrame(double dt)
+        {
+            if (PlayerPanel.Visibility != Visibility.Visible || !AppHost.Media.Current.IsPlaying || AppSettings.Current.HomePlayer == "compact") return;
+            _glowPhase += dt * 0.55;
+            double wave = 0.5 + 0.5 * Math.Sin(_glowPhase);
+            CoverGlowScale.ScaleX = 1.035 + wave * 0.09;
+            CoverGlowScale.ScaleY = 1.125 - wave * 0.09;
         }
 
         private static string Fmt(TimeSpan t) => t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : ((int)t.TotalMinutes) + ":" + t.Seconds.ToString("00");

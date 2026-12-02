@@ -72,6 +72,7 @@
                 </Grid.ColumnDefinitions>
                 <!-- размытое цветное свечение обложки на фоне -->
                 <Image x:Name="CoverGlow" Grid.ColumnSpan="2" Stretch="UniformToFill" Margin="-30,-40,180,-40" Opacity="0.55" IsHitTestVisible="False">
+                    <Image.RenderTransform><ScaleTransform x:Name="CoverGlowScale" ScaleX="1.04" ScaleY="1.04"/></Image.RenderTransform>
                     <Image.Effect><BlurEffect Radius="70" KernelType="Gaussian" RenderingBias="Performance"/></Image.Effect>
                     <Image.OpacityMask>
                         <RadialGradientBrush GradientOrigin="0.5,0.45" Center="0.5,0.45" RadiusX="0.55" RadiusY="0.6">
