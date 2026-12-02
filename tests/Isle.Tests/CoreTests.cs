@@ -1,6 +1,8 @@
 using System.Linq;
 using System;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Isle.Helpers;
 using Isle.Services;
@@ -9,6 +11,20 @@ using Xunit;
 
 namespace Isle.Tests
 {
+    public class UpdateIntegrityTests
+    {
+        [Fact]
+        public void GitHubSha256DigestMustMatchDownloadedInstaller()
+        {
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes("abc"));
+
+            Assert.True(UpdateService.Sha256Matches("sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", hash));
+            Assert.False(UpdateService.Sha256Matches("sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ac", hash));
+            Assert.False(UpdateService.Sha256Matches("invalid", hash));
+            Assert.False(UpdateService.Sha256Matches("sha256:xyz", hash));
+        }
+    }
+
     public class WeatherForecastParsingTests
     {
         [Fact]

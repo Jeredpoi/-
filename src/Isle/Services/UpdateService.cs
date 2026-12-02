@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Threading;
@@ -16,6 +17,7 @@ namespace Isle.Services
         public string Tag = "";
         public string Notes = "";
         public string SetupUrl = "";
+        public string Sha256 = "";
         public long Size;
         public DateTime Published;
     }
@@ -88,6 +90,7 @@ namespace Isle.Services
                     Version = ver, Tag = tag,
                     Notes = r.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "",
                     SetupUrl = asset.GetProperty("browser_download_url").GetString(),
+                    Sha256 = asset.TryGetProperty("digest", out var digest) && digest.ValueKind == JsonValueKind.String ? digest.GetString() ?? "" : "",
                     Size = asset.TryGetProperty("size", out var s) ? s.GetInt64() : 0,
                     Published = r.TryGetProperty("published_at", out var p) && p.ValueKind == JsonValueKind.String ? p.GetDateTime().ToLocalTime() : DateTime.Now
                 };
@@ -173,32 +176,65 @@ namespace Isle.Services
 
         private static async Task DownloadAndRunAsync(UpdateInfo info, IProgress<double> progress)
         {
+            byte[] expectedHash = ParseSha256(info?.Sha256);
+            if (expectedHash == null)
+                throw new InvalidDataException("GitHub не предоставил корректный SHA-256 установщика; запуск отменён.");
+
             var path = Path.Combine(Path.GetTempPath(), "Isle-Setup-" + info.Version.ToString(3) + ".exe");
-            Download.DefaultRequestHeaders.UserAgent.Clear();
-            Download.DefaultRequestHeaders.UserAgent.ParseAdd("Isle-Updater");
-            using (var resp = await Download.GetAsync(info.SetupUrl, HttpCompletionOption.ResponseHeadersRead))
+            try
             {
-                resp.EnsureSuccessStatusCode();
-                long total = resp.Content.Headers.ContentLength ?? info.Size;
-                await using var src = await resp.Content.ReadAsStreamAsync();
-                await using var dst = File.Create(path);
-                var buf = new byte[81920];
+                Download.DefaultRequestHeaders.UserAgent.Clear();
+                Download.DefaultRequestHeaders.UserAgent.ParseAdd("Isle-Updater");
                 long done = 0;
-                int n;
-                while ((n = await src.ReadAsync(buf)) > 0)
+                using (var resp = await Download.GetAsync(info.SetupUrl, HttpCompletionOption.ResponseHeadersRead))
                 {
-                    await dst.WriteAsync(buf.AsMemory(0, n));
-                    done += n;
-                    if (total > 0) progress?.Report(done / (double)total);
+                    resp.EnsureSuccessStatusCode();
+                    long total = resp.Content.Headers.ContentLength ?? info.Size;
+                    await using var src = await resp.Content.ReadAsStreamAsync();
+                    await using var dst = File.Create(path);
+                    var buf = new byte[81920];
+                    int n;
+                    while ((n = await src.ReadAsync(buf)) > 0)
+                    {
+                        await dst.WriteAsync(buf.AsMemory(0, n));
+                        done += n;
+                        if (total > 0) progress?.Report(done / (double)total);
+                    }
+                    // Связь оборвалась посреди файла — недокачанный установщик не запускаем.
+                    if (total > 0 && done < total) throw new IOException("загрузка оборвалась: " + done + " из " + total + " байт");
                 }
-                // связь оборвалась посреди файла — недокачанный установщик не запускаем (Isle закрылся бы, а установка не прошла)
-                if (total > 0 && done < total) throw new IOException("загрузка оборвалась: " + done + " из " + total + " байт");
+                if (info.Size > 0 && done != info.Size)
+                    throw new IOException("размер установщика не совпал с релизом: " + done + " из " + info.Size + " байт");
+
+                await using var file = File.OpenRead(path);
+                var actualHash = await SHA256.HashDataAsync(file);
+                if (!CryptographicOperations.FixedTimeEquals(expectedHash, actualHash))
+                    throw new InvalidDataException("SHA-256 установщика не совпал с данными релиза GitHub.");
             }
+            catch { try { File.Delete(path); } catch { } throw; }
             progress?.Report(1);
             // /VERYSILENT — без окон; установщик сам закроет Isle и запустит новую версию
             Process.Start(new ProcessStartInfo(path, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART") { UseShellExecute = true });
             await Task.Delay(500);
             System.Windows.Application.Current.Shutdown();
+        }
+
+        internal static bool Sha256Matches(string digest, byte[] actualHash)
+        {
+            var expectedHash = ParseSha256(digest);
+            return expectedHash != null && actualHash != null && actualHash.Length == 32
+                && CryptographicOperations.FixedTimeEquals(expectedHash, actualHash);
+        }
+
+        private static byte[] ParseSha256(string digest)
+        {
+            if (string.IsNullOrWhiteSpace(digest) || !digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) return null;
+            try
+            {
+                var bytes = Convert.FromHexString(digest.Substring(7));
+                return bytes.Length == 32 ? bytes : null;
+            }
+            catch (FormatException) { return null; }
         }
     }
 }

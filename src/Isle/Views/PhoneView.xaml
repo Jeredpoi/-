@@ -64,6 +64,18 @@
                             <TextBlock x:Name="StatusText" FontSize="11" FontWeight="SemiBold" Margin="7,0,0,0" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Border>
+                    <!-- Отдельно от QR-сайта: подключение телефона к Windows по Bluetooth и заряд, если Windows его сообщает. -->
+                    <Border x:Name="WindowsPhoneStatus" HorizontalAlignment="Center" Margin="0,7,0,0" CornerRadius="11" Padding="10,5"
+                            Background="{DynamicResource Plate}" Visibility="Collapsed"
+                            ToolTip="Состояние Bluetooth из Windows — отдельно от передачи файлов по QR">
+                        <StackPanel Orientation="Horizontal">
+                            <h:Icon Kind="Bluetooth" Width="13" Height="13" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+                            <StackPanel Margin="7,0,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="WindowsPhoneName" FontSize="11" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="WindowsPhoneState" FontSize="10" Foreground="{DynamicResource Muted}"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </DockPanel>
             <!-- «Не открывается?» — подсказка прямо в карточке (раньше всплывала окошком и уходила под чёлку) -->
