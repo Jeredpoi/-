@@ -45,6 +45,8 @@ namespace Isle
         private readonly DispatcherTimer _peekTimer = new();
         private readonly DispatcherTimer _topmost = new() { Interval = TimeSpan.FromSeconds(2) };
         private bool _pinned;
+        private bool _collapseAfterCaptureRestore;
+        private readonly DispatcherTimer _captureRestore = new() { Interval = TimeSpan.FromMilliseconds(720) };
         private string _currentTab = "home";
         /// <summary>Какая вкладка панели выбрана (id: home, clip, …) — знакомство по ней понимает, что открыт буфер.</summary>
         public string CurrentTab => _currentTab;
@@ -190,6 +192,15 @@ namespace Isle
             AppHost.WeatherChanged += UpdateWeatherMini;
 
             _toastTimer.Tick += (_, __) => { _toastTimer.Stop(); NextToast(); };
+            _captureRestore.Tick += (_, __) =>
+            {
+                _captureRestore.Stop();
+                // Временное скрытие на время выделения иногда теряет MouseLeave: после снимка
+                // проверяем позицию явно, чтобы незакреплённая панель не оставалась раскрытой.
+                if (State != IslandState.Expanded || _pinned || SuppressAutoCollapse || !_collapseAfterCaptureRestore) return;
+                if (CursorNearIsland(14) || CursorOverOurPopup()) { _captureRestore.Start(); return; }
+                Collapse();
+            };
             _clock.Tick += (_, __) => Clock();
             _ungrow.Tick += (_, __) =>
             {
@@ -1021,6 +1032,21 @@ namespace Isle
                 ScheduleOledHide(TimeSpan.FromSeconds(1.2));
             };
             ExpandedView.BeginAnimation(OpacityProperty, fade);
+        }
+
+        /// <summary>Возвращает остров к состоянию до снимка и восстанавливает обычное автосворачивание.</summary>
+        public void RestoreAfterCapture(bool wasExpanded, bool wasActive)
+        {
+            Visibility = Visibility.Visible;
+            _captureRestore.Stop();
+            _collapseAfterCaptureRestore = !wasActive;
+            if (!wasExpanded)
+            {
+                if (State == IslandState.Expanded) Collapse();
+                return;
+            }
+            Expand(null);
+            _captureRestore.Start();
         }
 
         private void ShowCollapsedContent(bool onlyIfChanged)
