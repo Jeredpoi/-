@@ -768,6 +768,7 @@
                             <DockPanel Style="{StaticResource Row}">
                                 <Border DockPanel.Dock="Right" Style="{StaticResource SSegBox}">
                                     <StackPanel Orientation="Horizontal">
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="hp" x:Name="HpGlow" Content="Свечение" Tag="glow" Click="OnHomePlayer"/>
                                         <RadioButton Style="{StaticResource SSegment}" GroupName="hp" x:Name="HpMirror" Content="Зеркало" Tag="mirror" Click="OnHomePlayer"/>
                                         <RadioButton Style="{StaticResource SSegment}" GroupName="hp" x:Name="HpFill" Content="Заливка" Tag="fill" Click="OnHomePlayer"/>
                                         <RadioButton Style="{StaticResource SSegment}" GroupName="hp" x:Name="HpCompact" Content="Компактный" Tag="compact" Click="OnHomePlayer"/>
@@ -775,7 +776,7 @@
                                 </Border>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Плеер на Главной"/>
-                                    <TextBlock Style="{StaticResource Info}" ToolTip="«Зеркало» — обложка по центру, вокруг её размытое свечение. «Заливка» — весь плеер в цветах обложки. «Компактный» — обложка слева, без свечения."/>
+                                    <TextBlock Style="{StaticResource Info}" ToolTip="«Свечение» — цветные пятна плавно движутся в оттенках обложки. «Зеркало» — прежний размытый фон. «Заливка» — весь плеер в цветах обложки. «Компактный» — обложка слева, без свечения."/>
                                 </StackPanel>
                             </DockPanel>
                         </StackPanel>

@@ -416,7 +416,12 @@ namespace Isle.Views
                     {
                         var existing = list.FirstOrDefault(b => string.Equals(b.Name, d.Name, StringComparison.OrdinalIgnoreCase));
                         if (existing == null) list.Add(d);
-                        else if (existing.Battery == null) existing.Battery = d.Battery;
+                        else
+                        {
+                            if (existing.Battery == null) existing.Battery = d.Battery;
+                            existing.Charging = d.Charging;
+                            existing.Source = d.Source;
+                        }
                     }
                     list = list.OrderByDescending(d => d.Connected).ThenBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
                 }
@@ -509,7 +514,9 @@ namespace Isle.Views
             {
                 bool low = b <= 20;
                 var bat = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0),
-                    ToolTip = "Заряд " + b + " %" };
+                    ToolTip = (d.Charging ? "Заряжается · " : "Заряд ") + b + " %" };
+                if (d.Charging)
+                    bat.Children.Add(new Helpers.Icon { Data = Icons.Bolt, Width = 13, Height = 13, Foreground = On, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 3, 0) });
                 bat.Children.Add(new Helpers.Icon { Data = Icons.Battery, Width = 16, Height = 16, Foreground = low ? DangerFg : muted, VerticalAlignment = VerticalAlignment.Center });
                 var pct = new TextBlock { Text = b + "%", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = low ? DangerFg : fg,
                     Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -517,6 +524,14 @@ namespace Isle.Views
                 bat.Children.Add(pct);
                 Grid.SetColumn(bat, 2);
                 g.Children.Add(bat);
+            }
+            else if (d.Charging)
+            {
+                var charging = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0), ToolTip = "Устройство заряжается" };
+                charging.Children.Add(new Helpers.Icon { Data = Icons.Bolt, Width = 13, Height = 13, Foreground = On, VerticalAlignment = VerticalAlignment.Center });
+                charging.Children.Add(new TextBlock { Text = "Заряжается", FontSize = 11.5, Foreground = muted, Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+                Grid.SetColumn(charging, 2);
+                g.Children.Add(charging);
             }
             return card;
         }

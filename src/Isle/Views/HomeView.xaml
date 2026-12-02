@@ -72,7 +72,6 @@
                 </Grid.ColumnDefinitions>
                 <!-- размытое цветное свечение обложки на фоне -->
                 <Image x:Name="CoverGlow" Grid.ColumnSpan="2" Stretch="UniformToFill" Margin="-30,-40,180,-40" Opacity="0.55" IsHitTestVisible="False">
-                    <Image.RenderTransform><ScaleTransform x:Name="CoverGlowScale" ScaleX="1.04" ScaleY="1.04"/></Image.RenderTransform>
                     <Image.Effect><BlurEffect Radius="70" KernelType="Gaussian" RenderingBias="Performance"/></Image.Effect>
                     <Image.OpacityMask>
                         <RadialGradientBrush GradientOrigin="0.5,0.45" Center="0.5,0.45" RadiusX="0.55" RadiusY="0.6">
@@ -81,6 +80,8 @@
                         </RadialGradientBrush>
                     </Image.OpacityMask>
                 </Image>
+                <!-- «Живое свечение» — лёгкие цветные пятна из палитры обложки, а не аудиозахват или тяжёлый blur. -->
+                <Canvas x:Name="GlowField" Grid.ColumnSpan="2" ClipToBounds="True" IsHitTestVisible="False" Visibility="Collapsed"/>
                 <Border x:Name="FillShade" Grid.ColumnSpan="2" Margin="-14" Background="#59000000" Visibility="Collapsed" IsHitTestVisible="False"/>
 
                 <!-- плеер по центру -->
@@ -222,7 +223,8 @@
             <Button Style="{StaticResource Flat}" Margin="0,4,4,0" HorizontalContentAlignment="Left" Click="OnRecord">
                 <StackPanel Orientation="Horizontal"><Border Style="{StaticResource IconChip}" Background="{DynamicResource Plate}"><h:Icon Kind="Record" Width="15" Height="15" StrokeWidth="2" Foreground="White"/></Border><TextBlock Text="Запись экрана" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold"/></StackPanel>
             </Button>
-            <Button Style="{StaticResource Flat}" Margin="4,4,0,0" HorizontalContentAlignment="Left" Click="OnCommandBtn">
+            <Button Style="{StaticResource Flat}" Margin="4,4,0,0" HorizontalContentAlignment="Left" Click="OnCommandBtn"
+                    ToolTip="Примеры: открой Spotify · 2+2*3 · таймер 10 · напомни … · ?поиск · &gt;cmd">
                 <StackPanel Orientation="Horizontal"><Border Style="{StaticResource IconChip}" Background="{DynamicResource Plate}"><h:Icon Kind="Terminal" Width="15" Height="15" StrokeWidth="2" Foreground="White"/></Border><TextBlock Text="Команда" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold"/></StackPanel>
             </Button>
         </UniformGrid>
@@ -260,7 +262,7 @@
                 </DockPanel>
             </Border>
             <Grid x:Name="CommandBox" Visibility="Collapsed">
-                <TextBox x:Name="Command" Tag="Команда: приложение, сайт, 2+2*3, «таймер 10», «напомни … через 20 минут», &gt;cmd, ?поиск — Enter · Esc — назад"
+                <TextBox x:Name="Command" Tag="Например: Spotify · 2+2*3 · таймер 10 · напомни … · ?поиск · &gt;cmd — Enter · Esc — назад"
                          KeyDown="OnCommandKey" Height="56" Padding="38,0,10,0" VerticalContentAlignment="Center" LostKeyboardFocus="OnCommandLostFocus"/>
                 <h:Icon Kind="Terminal" Width="15" Height="15" HorizontalAlignment="Left" Margin="14,0,0,0" Foreground="{DynamicResource Muted}" IsHitTestVisible="False"/>
                 <TextBlock x:Name="CommandResult" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" IsHitTestVisible="False"/>

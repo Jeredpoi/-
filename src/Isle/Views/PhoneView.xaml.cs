@@ -631,11 +631,27 @@ namespace Isle.Views
 
         private void OnDragEnter(object s, DragEventArgs e)
         {
-            if (e.Data.GetDataPresent(DataFormats.FileDrop)) { Drop.BorderBrush = new SolidColorBrush(Color.FromRgb(0x4A, 0xDE, 0x80)); e.Effects = DragDropEffects.Copy; }
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                Drop.BorderBrush = new SolidColorBrush(Green);
+                Drop.Background = new SolidColorBrush(Color.FromArgb(28, Green.R, Green.G, Green.B));
+                OutHint.Text = "Отпусти — файлы появятся на странице телефона";
+                OutHint.Foreground = new SolidColorBrush(Green);
+                e.Effects = DragDropEffects.Copy;
+            }
             e.Handled = true;
         }
 
-        private void OnDragLeave(object s, DragEventArgs e) => Drop.SetResourceReference(Border.BorderBrushProperty, "CardBorder");
+        private void OnDragLeave(object s, DragEventArgs e)
+        {
+            Drop.SetResourceReference(Border.BorderBrushProperty, "CardBorder");
+            Drop.SetResourceReference(Border.BackgroundProperty, "Card");
+            OutHint.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            OutHint.Text = PhoneLink.Outgoing.Count == 0 && PhoneLink.OutgoingText.Length == 0
+                ? "Перетащи сюда файлы — на странице телефона появится «Скачать»"
+                : "Ждут на странице телефона:";
+            e.Handled = true;
+        }
 
         private void OnDrop(object s, DragEventArgs e)
         {

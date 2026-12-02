@@ -26,12 +26,19 @@ namespace Isle
             {
                 // «Показывать остров на скриншотах»: снимаем экран вместе со свёрнутой чёлкой, и только потом прячем её под слоем выделения
                 BitmapSource shot = null;
-                if (AppSettings.Current.ShowInCaptures && mode == CaptureMode.Region)
+                if (!restoreExpanded && AppSettings.Current.ShowInCaptures && mode == CaptureMode.Region)
                 {
                     shot = await ShotWithIslandAsync();
                     App.Trace("снимок: остров попадёт в снимок (настройка «видно на скриншотах»)");
                 }
-                await HideIslandAsync();
+                if (restoreExpanded)
+                {
+                    // Оставляем раскрытую чёлку на месте: Windows исключит её из снимка по настройке,
+                    // а при включённом «Показывать на скриншотах» оставит в кадре. Выделение ляжет сверху.
+                    AppHost.Window.ApplyCaptureVisibility();
+                    FlushCaptureFrame();
+                }
+                else await HideIslandAsync();
                 return await CaptureOverlay.Run(mode, shot);
             }
             finally { RestoreIsland(restoreExpanded); _capturing = false; }
@@ -42,6 +49,11 @@ namespace Isle
             var w = AppHost.Window;
             w.Visibility = Visibility.Visible;
             if (expanded) w.Expand(null);
+        }
+
+        private static void FlushCaptureFrame()
+        {
+            try { Win32.DwmFlush(); Win32.DwmFlush(); } catch { }
         }
 
         /// <summary>
@@ -74,7 +86,13 @@ namespace Isle
             bool restoreExpanded = AppHost.Window.State == IslandState.Expanded;
             try
             {
-                if (AppSettings.Current.ShowInCaptures) bmp = await ShotWithIslandAsync();
+                if (restoreExpanded)
+                {
+                    AppHost.Window.ApplyCaptureVisibility();
+                    FlushCaptureFrame();
+                    bmp = ScreenTools.CaptureAll();
+                }
+                else if (AppSettings.Current.ShowInCaptures) bmp = await ShotWithIslandAsync();
                 else
                 {
                     await HideIslandAsync();

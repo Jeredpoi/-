@@ -329,6 +329,7 @@ namespace Isle.Views
             PillTitle.IsChecked = S.MusicPill == "title";
             PillMini.IsChecked = S.MusicPill == "mini";
             PillLyrics.IsChecked = S.MusicPill == "lyrics";
+            HpGlow.IsChecked = S.HomePlayer == "glow";
             HpMirror.IsChecked = S.HomePlayer == "mirror";
             HpFill.IsChecked = S.HomePlayer == "fill";
             HpCompact.IsChecked = S.HomePlayer == "compact";
