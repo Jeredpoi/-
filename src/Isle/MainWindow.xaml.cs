@@ -1757,6 +1757,7 @@ namespace Isle
 
         private void UpdateSnow(bool weatherSnow)
         {
+            Snow.WindowPilesEnabled = AppSettings.Current.WindowSnowPiles;
             var mode = AppSettings.Current.WinterSnow ?? "auto";
             var d = DateTime.Today;
             bool season = d.Month == 12 || (d.Month == 1 && d.Day <= 14);

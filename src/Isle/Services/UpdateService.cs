@@ -114,27 +114,29 @@ namespace Isle.Services
             var pending = new System.Collections.Generic.List<Task<HttpResponseMessage>> { proxyTask, directTask };
             HttpResponseMessage response = null;
             Exception failure = null;
-            while (pending.Count > 0)
+            try
             {
-                var finished = await Task.WhenAny(pending);
-                pending.Remove(finished);
-                try
+                while (pending.Count > 0)
                 {
-                    var candidate = await finished;
-                    if (candidate.StatusCode != System.Net.HttpStatusCode.NotModified && !candidate.IsSuccessStatusCode)
+                    var finished = await Task.WhenAny(pending);
+                    pending.Remove(finished);
+                    try
                     {
-                        failure = new HttpRequestException("GitHub вернул " + (int)candidate.StatusCode, null, candidate.StatusCode);
-                        candidate.Dispose();
-                        continue;
+                        var candidate = await finished;
+                        if (candidate.StatusCode != System.Net.HttpStatusCode.NotModified && !candidate.IsSuccessStatusCode)
+                        {
+                            failure = new HttpRequestException("GitHub вернул " + (int)candidate.StatusCode, null, candidate.StatusCode);
+                            candidate.Dispose();
+                            continue;
+                        }
+                        response = candidate;
+                        break;
                     }
-                    response = candidate;
-                    break;
+                    catch (Exception ex) { failure = ex; }
                 }
-                catch (Exception ex) { failure = ex; }
-            }
-            if (response == null) throw failure ?? new TimeoutException();
-            using (response)
-            {
+                if (response == null) throw failure ?? new TimeoutException();
+                using (response)
+                {
                 if (response.StatusCode == System.Net.HttpStatusCode.NotModified)
                 {
                     LastCheck = DateTime.Now;
@@ -168,7 +170,8 @@ namespace Isle.Services
                 };
                 _lastResult = Available;
                 Changed?.Invoke();
-                return Available;
+                    return Available;
+                }
             }
             finally
             {

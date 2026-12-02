@@ -73,6 +73,7 @@ namespace Isle.Helpers
         private Point _lastCursor;
         private bool _hasLastCursor;
         private double _idleBrushTime;
+        private bool _windowPilesEnabled = true;
 
         /// <summary>Остров, из-под нижнего края которого сыплется снег.</summary>
         public FrameworkElement Source { get; set; }
@@ -82,6 +83,17 @@ namespace Isle.Helpers
         public bool Active { get; set; }
         /// <summary>Сила снегопада, мм/ч осадков из прогноза (0 — снег «по сезону»).</summary>
         public double Intensity { get; set; }
+        /// <summary>Сугробы на окнах — экспериментальная функция, отдельно от обычного снегопада.</summary>
+        public bool WindowPilesEnabled
+        {
+            get => _windowPilesEnabled;
+            set
+            {
+                if (_windowPilesEnabled == value) return;
+                _windowPilesEnabled = value;
+                if (!value) ClearWindowPiles(); else Sync();
+            }
+        }
 
         public SnowFall()
         {
@@ -116,6 +128,16 @@ namespace Isle.Helpers
             _fallingCaps.Clear();
             UpdateFallingOverlay();
             _hasLastCursor = false;
+            InvalidateVisual();
+            Sync();
+        }
+
+        /// <summary>Выключает только сугробы и их плавающий слой, не трогая летящие снежинки.</summary>
+        private void ClearWindowPiles()
+        {
+            _windowLedges.Clear();
+            _fallingCaps.Clear();
+            UpdateFallingOverlay();
             InvalidateVisual();
             Sync();
         }
@@ -219,7 +241,7 @@ namespace Isle.Helpers
             _wind = Wind(dt);
             bool hasEdge = TryEdge(out var edge, out double cr);
 
-            if ((Active || HasSnow) && hasEdge && DateTime.UtcNow >= _nextLedgeScan)
+            if (WindowPilesEnabled && (Active || HasSnow) && hasEdge && DateTime.UtcNow >= _nextLedgeScan)
             {
                 _nextLedgeScan = DateTime.UtcNow.AddSeconds(2);
                 RefreshWindowLedges(edge.Bottom);
@@ -262,7 +284,7 @@ namespace Isle.Helpers
                 f.X += f.Vx * dt; f.Y += f.Vy * dt;
                 f.Phase += f.PhaseW * (1 + .2 * VN(f.Phase * .3 + i)) * dt;
                 f.Rot += f.RotW * dt; f.Tilt += f.TiltW * dt;
-                if (Active && TryLandOnWindow(ref f, oldY)) { Remove(i); continue; }
+                if (Active && WindowPilesEnabled && TryLandOnWindow(ref f, oldY)) { Remove(i); continue; }
                 if (f.Y - f.Y0 > f.Fall || f.Y > h || f.X < -20 || f.X > w + 20) Remove(i);
             }
 
@@ -341,7 +363,7 @@ namespace Isle.Helpers
                         double left = Math.Max(0, a.X), right = Math.Min(ActualWidth, b.X), top = a.Y;
                         if (right - left < 80 || top < sourceBottom - 3 || top > SystemParameters.PrimaryScreenHeight) return true;
                         var old = _windowLedges.Find(x => x.Hwnd == hwnd);
-                        int cells = Math.Clamp((int)Math.Ceiling((right - left) / 18), 4, 160);
+                        int cells = Math.Clamp((int)Math.Ceiling((right - left) / 10), 4, 180);
                         var depths = ResizeDepths(old?.Depths, cells);
                         found.Add(new WindowLedge { Hwnd = hwnd, Left = left, Top = top, Width = right - left, Depths = depths });
                     }
@@ -380,7 +402,7 @@ namespace Isle.Helpers
                 var ledge = _windowLedges[i];
                 if (flake.X < ledge.Left - 2 || flake.X > ledge.Left + ledge.Width + 2 || oldY > ledge.Top + 2 || flake.Y < ledge.Top - 2) continue;
                 int cell = Math.Clamp((int)((flake.X - ledge.Left) / ledge.Width * ledge.Depths.Length), 0, ledge.Depths.Length - 1);
-                ledge.Depths[cell] = Math.Min(12, ledge.Depths[cell] + 0.42 + flake.R * 0.08);
+                ledge.Depths[cell] = Math.Min(12, ledge.Depths[cell] + 1.0 + flake.R * 0.16);
                 ledge.Cap = BuildSnowCap(ledge.Left, ledge.Top, ledge.Width, ledge.Depths);
                 return true;
             }
@@ -450,8 +472,9 @@ namespace Isle.Helpers
                     ledge.Cap = BuildSnowCap(ledge.Left, ledge.Top, ledge.Width, ledge.Depths);
                 }
             }
-            foreach (var cap in _fallingCaps)
+            for (int capIndex = _fallingCaps.Count - 1; capIndex >= 0; capIndex--)
             {
+                var cap = _fallingCaps[capIndex];
                 double step = cap.Width / cap.Depths.Length;
                 double capTop = cap.Top + cap.Offset;
                 if (Math.Max(from.Y, now.Y) < capTop - 16 || Math.Min(from.Y, now.Y) > capTop + 12) continue;
@@ -466,7 +489,11 @@ namespace Isle.Helpers
                     cap.Depths[i] = Math.Max(0, depth - 1.8);
                     changedCap = changed = true;
                 }
-                if (changedCap) cap.Shape = BuildSnowCap(cap.Left, cap.Top, cap.Width, cap.Depths);
+                if (changedCap)
+                {
+                    if (HasDepth(cap.Depths)) cap.Shape = BuildSnowCap(cap.Left, cap.Top, cap.Width, cap.Depths);
+                    else _fallingCaps.RemoveAt(capIndex);
+                }
             }
             if (changed) Sync();
             return changed;
@@ -507,16 +534,27 @@ namespace Isle.Helpers
             var geo = new StreamGeometry();
             using (var ctx = geo.Open())
             {
-                ctx.BeginFigure(new Point(left, top + 2), true, true);
                 double step = width / depths.Length;
-                ctx.LineTo(new Point(left, top - depths[0]), true, false);
-                for (int i = 1; i <= depths.Length; i++)
+                int i = 0;
+                while (i < depths.Length)
                 {
-                    double x = left + Math.Min(width, i * step);
-                    double depth = depths[Math.Min(i, depths.Length - 1)];
-                    ctx.QuadraticBezierTo(new Point(x - step / 2, top - Math.Max(depths[i - 1], depth)), new Point(x, top - depth), true, false);
+                    while (i < depths.Length && depths[i] <= 0.05) i++;
+                    if (i >= depths.Length) break;
+                    int start = i;
+                    while (i + 1 < depths.Length && depths[i + 1] > 0.05) i++;
+                    int end = i;
+                    double x0 = left + start * step, x1 = left + (end + 1) * step;
+                    ctx.BeginFigure(new Point(x0, top + 2), true, true);
+                    ctx.LineTo(new Point(x0, top - depths[start]), true, false);
+                    for (int cell = start + 1; cell <= end; cell++)
+                    {
+                        double x = left + (cell + 1) * step;
+                        ctx.QuadraticBezierTo(new Point(x - step / 2, top - Math.Max(depths[cell - 1], depths[cell])),
+                            new Point(x, top - depths[cell]), true, false);
+                    }
+                    ctx.LineTo(new Point(x1, top + 2), true, false);
+                    i++;
                 }
-                ctx.LineTo(new Point(left + width, top + 3), true, false);
             }
             geo.Freeze();
             return geo;

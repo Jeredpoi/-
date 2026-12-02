@@ -53,6 +53,7 @@ namespace Isle.Helpers
                 if (Caps == null) return;
                 foreach (var cap in Caps)
                 {
+                    if (cap?.Shape == null) continue;
                     dc.PushTransform(new TranslateTransform(0, cap.Offset));
                     dc.DrawGeometry(Brushes.White, null, cap.Shape);
                     dc.Pop();
