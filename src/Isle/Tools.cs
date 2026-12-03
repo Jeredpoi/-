@@ -34,10 +34,8 @@ namespace Isle
                 }
                 if (restoreExpanded)
                 {
-                    // Оставляем раскрытую чёлку на месте: Windows исключит её из снимка по настройке,
-                    // а при включённом «Показывать на скриншотах» оставит в кадре. Выделение ляжет сверху.
-                    AppHost.Window.ApplyCaptureVisibility();
-                    FlushCaptureFrame();
+                    // Сначала даём чёлке штатно свернуться, затем убираем её из кадра снимка.
+                    await CollapseBeforeCaptureAsync();
                 }
                 else await HideIslandAsync();
                 return await CaptureOverlay.Run(mode, shot);
@@ -88,8 +86,7 @@ namespace Isle
             {
                 if (restoreExpanded)
                 {
-                    AppHost.Window.ApplyCaptureVisibility();
-                    FlushCaptureFrame();
+                    await CollapseBeforeCaptureAsync();
                     bmp = ScreenTools.CaptureAll();
                 }
                 else if (AppSettings.Current.ShowInCaptures) bmp = await ShotWithIslandAsync();
@@ -113,6 +110,17 @@ namespace Isle
             await Task.Delay(wasOpen ? 380 : 60); // сворачивание — пружина ~0,35 с
             try { Win32.DwmFlush(); Win32.DwmFlush(); } catch { }
             return ScreenTools.CaptureAll();
+        }
+
+        private static async Task CollapseBeforeCaptureAsync()
+        {
+            var w = AppHost.Window;
+            w.Collapse();
+            await w.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
+            await Task.Delay(380); // та же длительность, что у пружинной анимации чёлки
+            w.Visibility = Visibility.Hidden;
+            await w.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
+            FlushCaptureFrame();
         }
 
         /// <summary>Уменьшенная копия (не держит исходную картинку).</summary>
