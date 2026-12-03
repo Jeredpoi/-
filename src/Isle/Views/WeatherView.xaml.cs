@@ -285,7 +285,7 @@ namespace Isle.Views
                 Width = cloudWidth, Height = cloudHeight, Opacity = opacity, RenderTransform = new TranslateTransform(),
                 Stretch = Stretch.Fill,
                 Fill = new SolidColorBrush(color),
-                Data = Geometry.Parse("M 3,58 L 10,43 L 26,38 L 34,24 L 51,25 L 63,10 L 81,14 L 92,29 L 108,30 L 119,39 L 128,43 L 130,58 Z")
+                Data = Geometry.Parse("M 3,58 C 1,53 4,46 10,43 C 12,39 18,37 26,38 C 28,29 35,23 43,24 C 47,19 52,21 57,25 C 60,15 69,9 78,11 C 88,11 94,19 96,28 C 101,27 107,29 110,34 C 120,33 128,40 128,47 C 132,50 132,55 130,58 Z")
             };
             Canvas.SetLeft(cloud, left); Canvas.SetTop(cloud, top);
             cloud.CacheMode = new BitmapCache(); // облако рисуется один раз, дальше только сдвигается — плавно и без нагрузки

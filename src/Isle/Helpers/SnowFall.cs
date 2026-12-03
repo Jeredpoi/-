@@ -363,7 +363,7 @@ namespace Isle.Helpers
                         double left = Math.Max(0, a.X), right = Math.Min(ActualWidth, b.X), top = a.Y;
                         if (right - left < 80 || top < sourceBottom - 3 || top > SystemParameters.PrimaryScreenHeight) return true;
                         var old = _windowLedges.Find(x => x.Hwnd == hwnd);
-                        int cells = Math.Clamp((int)Math.Ceiling((right - left) / 10), 4, 180);
+                        int cells = Math.Clamp((int)Math.Ceiling((right - left) / 14), 4, 180);
                         var depths = ResizeDepths(old?.Depths, cells);
                         found.Add(new WindowLedge { Hwnd = hwnd, Left = left, Top = top, Width = right - left, Depths = depths });
                     }
@@ -402,7 +402,8 @@ namespace Isle.Helpers
                 var ledge = _windowLedges[i];
                 if (flake.X < ledge.Left - 2 || flake.X > ledge.Left + ledge.Width + 2 || oldY > ledge.Top + 2 || flake.Y < ledge.Top - 2) continue;
                 int cell = Math.Clamp((int)((flake.X - ledge.Left) / ledge.Width * ledge.Depths.Length), 0, ledge.Depths.Length - 1);
-                ledge.Depths[cell] = Math.Min(12, ledge.Depths[cell] + 1.0 + flake.R * 0.16);
+                // Нарастание должно быть заметным по снежинкам, но не превращаться в сплошную полосу.
+                ledge.Depths[cell] = Math.Min(7, ledge.Depths[cell] + 0.48 + flake.R * 0.08);
                 ledge.Cap = BuildSnowCap(ledge.Left, ledge.Top, ledge.Width, ledge.Depths);
                 return true;
             }
@@ -463,7 +464,7 @@ namespace Isle.Helpers
                     double x = ledge.Left + (i + .5) * step;
                     double y = ledge.Top - depth * .5;
                     if (DistanceToSegmentSquared(new Point(x, y), from, now) > 15 * 15) continue;
-                    ledge.Depths[i] = Math.Max(0, depth - 1.8);
+                    ledge.Depths[i] = Math.Max(0, depth - 0.72);
                     changedLedge = true;
                 }
                 if (changedLedge)
@@ -486,7 +487,7 @@ namespace Isle.Helpers
                     double depth = cap.Depths[i];
                     double x = cap.Left + (i + .5) * step;
                     if (depth <= .05 || DistanceToSegmentSquared(new Point(x, capTop - depth * .5), from, now) > 15 * 15) continue;
-                    cap.Depths[i] = Math.Max(0, depth - 1.8);
+                    cap.Depths[i] = Math.Max(0, depth - 0.72);
                     changedCap = changed = true;
                 }
                 if (changedCap)
@@ -531,28 +532,45 @@ namespace Isle.Helpers
         private static Geometry BuildSnowCap(double left, double top, double width, double[] depths)
         {
             if (!HasDepth(depths)) return null;
+            // Снежинки оседают в дискретных ячейках, но силуэт должен читаться как мягкий сугроб.
+            // Лёгкое сглаживание соседних ячеек убирает острые зубцы, сохраняя локальные пустоты.
+            var profile = (double[])depths.Clone();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var softened = new double[profile.Length];
+                for (int j = 0; j < profile.Length; j++)
+                {
+                    double before = profile[Math.Max(0, j - 1)];
+                    double after = profile[Math.Min(profile.Length - 1, j + 1)];
+                    softened[j] = before * 0.22 + profile[j] * 0.56 + after * 0.22;
+                }
+                profile = softened;
+            }
             var geo = new StreamGeometry();
             using (var ctx = geo.Open())
             {
-                double step = width / depths.Length;
+                double step = width / profile.Length;
                 int i = 0;
-                while (i < depths.Length)
+                while (i < profile.Length)
                 {
-                    while (i < depths.Length && depths[i] <= 0.05) i++;
-                    if (i >= depths.Length) break;
+                    while (i < profile.Length && profile[i] <= 0.05) i++;
+                    if (i >= profile.Length) break;
                     int start = i;
-                    while (i + 1 < depths.Length && depths[i + 1] > 0.05) i++;
+                    while (i + 1 < profile.Length && profile[i + 1] > 0.05) i++;
                     int end = i;
                     double x0 = left + start * step, x1 = left + (end + 1) * step;
                     ctx.BeginFigure(new Point(x0, top + 2), true, true);
-                    ctx.LineTo(new Point(x0, top - depths[start]), true, false);
+                    // Скруглённые края, чтобы небольшие порции снега не выглядели прямоугольными пятнами.
+                    double firstX = left + (start + 0.5) * step;
+                    ctx.QuadraticBezierTo(new Point(x0, top - profile[start] * 0.55),
+                        new Point(firstX, top - profile[start]), true, false);
                     for (int cell = start + 1; cell <= end; cell++)
                     {
-                        double x = left + (cell + 1) * step;
-                        ctx.QuadraticBezierTo(new Point(x - step / 2, top - Math.Max(depths[cell - 1], depths[cell])),
-                            new Point(x, top - depths[cell]), true, false);
+                        double x = left + (cell + 0.5) * step;
+                        ctx.QuadraticBezierTo(new Point(x - step / 2, top - (profile[cell - 1] + profile[cell]) * 0.5),
+                            new Point(x, top - profile[cell]), true, false);
                     }
-                    ctx.LineTo(new Point(x1, top + 2), true, false);
+                    ctx.QuadraticBezierTo(new Point(x1, top - profile[end] * 0.55), new Point(x1, top + 2), true, false);
                     i++;
                 }
             }
