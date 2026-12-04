@@ -148,6 +148,17 @@ namespace Isle.Services
                 Items.Add(new ShelfItem { Path = p });
         }
 
+        /// <summary>Читает полку и проверяет, что файлы ещё на месте (можно из фонового потока).</summary>
+        public List<ShelfItem> Read() =>
+            Storage.Load<ShelfData>("shelf.json").Paths.Where(p => File.Exists(p) || Directory.Exists(p)).Select(p => new ShelfItem { Path = p }).ToList();
+
+        /// <summary>Добавляет прочитанное на UI-потоке; то, что пользователь успел положить за это время, не дублируется.</summary>
+        public void Fill(List<ShelfItem> items)
+        {
+            foreach (var it in items)
+                if (Items.All(i => !string.Equals(i.Path, it.Path, StringComparison.OrdinalIgnoreCase))) Items.Add(it);
+        }
+
         public void Add(IEnumerable<string> paths)
         {
             foreach (var p in paths)

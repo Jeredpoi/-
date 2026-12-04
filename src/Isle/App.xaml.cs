@@ -63,13 +63,16 @@ namespace Isle
             Journal.Verbose = AppSettings.Current.DebugLog;
             LogSession();
             base.OnStartup(e);
+            Journal.Mark("журнал и настройки готовы");
 
             try
             {
                 var w = new MainWindow();
                 Trace("окно создано");
+                Journal.Mark("MainWindow создан");
                 AppHost.Window = w;
                 w.Show();
+                Journal.Mark("окно показано");
                 Trace("окно показано: " + w.Left + "," + w.Top + " " + w.Width + "×" + w.Height);
                 _started = true;
                 try { DebugProbe.Start(); } catch (Exception ex) { Log("debug probe: " + ex.Message); }
