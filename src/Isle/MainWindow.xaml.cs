@@ -159,10 +159,10 @@ namespace Isle
             AppHost.Media.Changed += () => { if (State == IslandState.Collapsed) ShowCollapsedContent(true); UpdateMini(); };
             AppHost.Timer.Changed += () =>
             {
-                MiniTimer.Text = (AppHost.Timer.Paused ? "пауза · " : "") + TimerService.Format(AppHost.Timer.Left);
-                MediaTimer.Text = (AppHost.Timer.Paused ? "❚❚ " : "") + TimerService.Format(AppHost.Timer.Left);
+                UpdateTimerPill();
                 if (State == IslandState.Collapsed) ShowCollapsedContent(true);
             };
+            AppHost.Timer.Finished += OnTimerFinished;
             AppHost.Audio.VolumeChanged += (v, muted) =>
             {
                 if (!AppSettings.Current.VolumeToasts) return;
@@ -913,7 +913,8 @@ namespace Isle
                     e.Handled = true;
                     return;
                 }
-                Expand(null);
+                // таймер в чёлке: раскрываем сразу на вкладке «Заметки и таймер»
+                Expand(TimerRow.Visibility == Visibility.Visible && !Helpers.IslandTabs.IsHidden("notes") ? "notes" : null);
                 e.Handled = true;
                 return;
             }
@@ -1073,8 +1074,9 @@ namespace Isle
             CollapsedView.Visibility = Visibility.Visible;
             ToastRow.Visibility = Visibility.Collapsed;
             var m = AppHost.Media?.Current;
-            bool timerRunning = AppHost.Timer != null && AppHost.Timer.Running;
+            bool timerRunning = AppHost.Timer != null && AppHost.Timer.Running || _benchTimer != null;
             bool timerPaused = AppHost.Timer != null && AppHost.Timer.Paused;
+            if (_timerDone) timerRunning = true; // «Готово» держится в чёлке пару секунд
             // своя запись важнее музыки, таймера и загрузки: её кнопки (пауза/стоп, звук, микрофон) должны оставаться в чёлке
             bool ownRec = RegionRecorder.Current != null;
             bool media = !ownRec && AppSettings.Current.MediaEnabled && m != null && m.HasSession && m.IsPlaying && !string.IsNullOrEmpty(m.Title);
@@ -3185,6 +3187,122 @@ namespace Isle
 
         // ===================== Таймеры =====================
 
+        // Пилюля таймера в свёрнутой чёлке: кольцо прогресса слева, время справа. Обновляется не чаще раза в секунду:
+        // ключ (секунды + флаги) не изменился — ничего не трогаем, ни строк, ни геометрии, ни анимаций.
+        private static readonly SolidColorBrush TimerWarnBrush = MakeFrozen(Color.FromRgb(0xF8, 0x71, 0x71)); // как «Danger»
+        private static SolidColorBrush MakeFrozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+        private (TimeSpan Value, bool Countdown, double Fraction)? _benchTimer; // стенд снимков: принудительное состояние
+        private bool _timerDone;
+        private DispatcherTimer _timerDoneTimer;
+        private long _pillKey = -1;
+        private bool _pillWarn, _pillPaused, _pillCountdown = true;
+
+        private void UpdateTimerPill()
+        {
+            var t = AppHost.Timer;
+            TimeSpan v; bool countdown, paused, running; double frac;
+            if (_benchTimer is { } b) { v = b.Value; countdown = b.Countdown; paused = false; running = true; frac = b.Fraction; }
+            else if (t != null) { v = t.Left; countdown = true; paused = t.Paused; running = t.Running; frac = t.Fraction; }
+            else return;
+            // обратный отсчёт округляем вверх (0:00 — только «Готово»), секундомер — вниз
+            long secs = countdown ? (long)Math.Ceiling(v.TotalSeconds) : (long)v.TotalSeconds;
+            bool done = _timerDone;
+            bool warn = countdown && running && !paused && !done && secs > 0 && secs <= 10; // последние 10 секунд
+            long key = secs * 16 + (paused ? 1 : 0) + (done ? 2 : 0) + (warn ? 4 : 0) + (countdown ? 8 : 0);
+            if (key == _pillKey) return;
+            _pillKey = key;
+
+            string time = TimerService.Format(TimeSpan.FromSeconds(secs));
+            MiniTimer.Text = done ? "Готово" : (paused ? "❚❚ " : "") + time;
+            MediaTimer.Text = (paused ? "❚❚ " : "") + time;
+            MiniTimer.MinWidth = secs >= 3600 ? 62 : 44; // ширина цифр у моноширинных (tabular) не прыгает, а смена формата — раз в час
+
+            if (countdown != _pillCountdown) { _pillCountdown = countdown; TimerLabel.Text = countdown ? "Таймер" : "Секундомер"; }
+            // дуга: у таймера — сколько осталось, у секундомера — секунды текущей минуты; «Готово» — полное кольцо
+            double f = done ? 1 : countdown ? frac : (secs % 60) / 60.0;
+            f = Math.Min(Math.Max(f, 0), 0.9999);
+            TimerArc.Visibility = f <= 0.001 ? Visibility.Collapsed : Visibility.Visible;
+            double a = f * Math.PI * 2;
+            TimerArcSeg.Point = new Point(12 + 11 * Math.Sin(a), 12 - 11 * Math.Cos(a)); // дуга — одна и та же, двигаем только конец
+            TimerArcSeg.IsLargeArc = f > 0.5;
+            TimerArc.Opacity = paused ? 0.5 : 1;
+
+            if (warn != _pillWarn || paused != _pillPaused)
+            {
+                bool wasWarn = _pillWarn;
+                _pillWarn = warn; _pillPaused = paused;
+                if (warn)
+                {
+                    MiniTimer.Foreground = TimerWarnBrush; TimerArc.Stroke = TimerWarnBrush; TimerRingIcon.Foreground = TimerWarnBrush;
+                    var pulse = new DoubleAnimation(1, 0.5, TimeSpan.FromMilliseconds(500)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase() };
+                    TimerRing.BeginAnimation(OpacityProperty, pulse);
+                    MiniTimer.BeginAnimation(OpacityProperty, pulse);
+                }
+                else
+                {
+                    if (wasWarn)
+                    {
+                        TimerRing.BeginAnimation(OpacityProperty, null); MiniTimer.BeginAnimation(OpacityProperty, null);
+                        TimerRing.Opacity = MiniTimer.Opacity = 1;
+                        TimerArc.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "Accent");
+                        TimerRingIcon.SetResourceReference(Helpers.Icon.ForegroundProperty, "Accent");
+                    }
+                    MiniTimer.SetResourceReference(TextBlock.ForegroundProperty, paused ? "Muted" : "Accent");
+                }
+            }
+        }
+
+        /// <summary>Время вышло: звонок и плашка «Время вышло» — как и раньше (AlarmService); в пилюле на пару секунд — «Готово».</summary>
+        private void OnTimerFinished()
+        {
+            _timerDone = true;
+            if (_timerDoneTimer == null)
+            {
+                _timerDoneTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+                _timerDoneTimer.Tick += (_, __) =>
+                {
+                    _timerDoneTimer.Stop(); _timerDone = false;
+                    UpdateTimerPill();
+                    if (State == IslandState.Collapsed) ShowCollapsedContent(false);
+                };
+            }
+            _timerDoneTimer.Stop(); _timerDoneTimer.Start();
+            UpdateTimerPill();
+        }
+
+        /// <summary>
+        /// Стенд снимков: принудительно показывает пилюлю таймера в свёрнутой чёлке (без настоящего таймера и звонка).
+        /// <paramref name="remaining"/> — сколько осталось (обратный отсчёт) или сколько прошло (секундомер);
+        /// <c>TimeSpan.Zero</c> с обратным отсчётом — кадр «Готово». Дуга считается от 5 минут. Сбросить: <see cref="BenchTimerPillClear"/>.
+        /// </summary>
+        public static void BenchTimerPill(TimeSpan remaining, bool countdown)
+        {
+            var w = AppHost.Window;
+            if (w == null) return;
+            w.Dispatcher.Invoke(() => w.ApplyBenchTimer(remaining, countdown));
+        }
+
+        public static void BenchTimerPillClear()
+        {
+            var w = AppHost.Window;
+            w?.Dispatcher.Invoke(() => { w._benchTimer = null; w._timerDone = false; w._pillKey = -1; w.UpdateTimerPill(); if (w.State == IslandState.Collapsed) w.ShowCollapsedContent(false); });
+        }
+
+        private void ApplyBenchTimer(TimeSpan remaining, bool countdown)
+        {
+            if (State == IslandState.Expanded) Collapse();
+            if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
+            _benchTimer = (remaining, countdown, Math.Min(1, remaining.TotalSeconds / 300.0));
+            _timerDone = countdown && remaining == TimeSpan.Zero;
+            _pillKey = -1;
+            _toastTimer.Stop(); _currentToast = null;
+            State = IslandState.Collapsed;
+            TimerCancel.Visibility = Visibility.Visible;
+            UpdateTimerPill();
+            ShowCollapsedContent(false);
+        }
+
+
         private void Clock()
         {
             var cs = AppSettings.Current;
@@ -3192,9 +3310,8 @@ namespace Isle
             ClockText.Visibility = cs.ShowClock ? Visibility.Visible : Visibility.Collapsed;
             if (AppHost.Timer != null)
             {
-                MiniTimer.Text = (AppHost.Timer.Paused ? "пауза · " : "") + TimerService.Format(AppHost.Timer.Left);
-                MediaTimer.Text = (AppHost.Timer.Paused ? "❚❚ " : "") + TimerService.Format(AppHost.Timer.Left);
-                TimerCancel.Visibility = AppHost.Timer.Running || AppHost.Timer.Paused ? Visibility.Visible : Visibility.Collapsed;
+                UpdateTimerPill();
+                TimerCancel.Visibility = AppHost.Timer.Running || AppHost.Timer.Paused || _benchTimer != null ? Visibility.Visible : Visibility.Collapsed;
             }
             var w = AppHost.Watchers;
             bool showBattery = w != null && w.HasBattery && w.BatteryPercent >= 0;
