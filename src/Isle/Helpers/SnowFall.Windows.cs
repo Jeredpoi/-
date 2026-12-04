@@ -432,9 +432,30 @@ namespace Isle.Helpers
             {
                 if (l.Cap == null) continue;
                 dc.PushTransform(l.At);
-                dc.DrawGeometry(Brushes.White, null, l.Cap);
+                // тень и тонкий голубоватый контур — снег видно и на белом заголовке окна
+                dc.PushTransform(PileShadowShift);
+                dc.DrawGeometry(PileShadow, null, l.Cap);
+                dc.Pop();
+                dc.DrawGeometry(PileFill, PileEdge, l.Cap);
                 dc.Pop();
             }
+        }
+
+        private static readonly TranslateTransform PileShadowShift = Frozen(new TranslateTransform(0, 1.2));
+        private static readonly Brush PileShadow = Frozen(new SolidColorBrush(Color.FromArgb(46, 20, 30, 50)));
+        private static readonly Brush PileFill = MakePileFill();
+        private static readonly Pen PileEdge = Frozen(new Pen(new SolidColorBrush(Color.FromArgb(70, 120, 150, 190)), 0.8));
+
+        private static T Frozen<T>(T f) where T : Freezable { f.Freeze(); return f; }
+
+        /// <summary>Снег сверху белый, книзу чуть голубоватый — объём, а не плоская белая полоса.</summary>
+        private static Brush MakePileFill()
+        {
+            var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+            b.GradientStops.Add(new GradientStop(Color.FromRgb(255, 255, 255), 0));
+            b.GradientStops.Add(new GradientStop(Color.FromRgb(232, 240, 250), 1));
+            b.Freeze();
+            return b;
         }
 
         private static double DistanceToSegmentSquared(Point p, Point a, Point b)

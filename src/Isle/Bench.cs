@@ -15,6 +15,17 @@ namespace Isle
     {
         [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
         private static StreamWriter _phases;
+        private static void Snap(FrameworkElement v, string dir, string name)
+        {
+            v.UpdateLayout();
+            double W = v.ActualWidth, H = v.ActualHeight;
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)W, (int)H, 96, 96, PixelFormats.Pbgra32);
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen()) dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(70, 90, 120)), null, new Rect(0, 0, W, H));
+            rtb.Render(dv); rtb.Render(v);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder(); enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+            using var fs = File.Create(Path.Combine(dir, name + ".png")); enc.Save(fs);
+        }
         private static void Phase(string name) { _phases.WriteLine(DateTime.UtcNow.ToString("O") + "\t" + name); _phases.Flush(); }
 
         private static void Fill(object snow, IntPtr hwnd, StringBuilder log)
@@ -55,24 +66,31 @@ namespace Isle
                 await Task.Delay(1300);
                 Fill(w.Snow, hwnd, log);
                 Phase("filled");
-                await Task.Delay(1200);
+                await Task.Delay(300);
+                Snap(w.Snow, dir, "pile-1-filled");
+                await Task.Delay(900);
                 Phase("slowmove");
-                for (int i = 0; i < 30; i++) { test.Left += 4; await Task.Delay(33); }
+                for (int i = 0; i < 30; i++) { test.Left += 4; await Task.Delay(33); if (i == 15) Snap(w.Snow, dir, "pile-2-moving"); }
                 Phase("slowmove-end");
                 await Task.Delay(700);
                 Phase("jerk");
                 for (int i = 0; i < 6; i++) { test.Left -= 50; await Task.Delay(16); }
                 Phase("jerk-end");
+                await Task.Delay(100);
+                Snap(w.Snow, dir, "pile-3-after-jerk");
                 await Task.Delay(1600);
                 Fill(w.Snow, hwnd, log);
                 Phase("refill");
-                await Task.Delay(900);
+                await Task.Delay(300);
+                Snap(w.Snow, dir, "pile-4-refill");
+                await Task.Delay(600);
                 Phase("blow");
                 // курсор: экранные пиксели; масштаб берём из PresentationSource
                 var src = PresentationSource.FromVisual(w);
                 double k = src?.CompositionTarget?.TransformToDevice.M11 ?? 1;
                 int y = (int)((test.Top - 3) * k);
                 for (int i = 0; i <= 30; i++) { SetCursorPos((int)((test.Left + 20 + i * 15) * k), y); await Task.Delay(20); }
+                Snap(w.Snow, dir, "pile-5-blown");
                 SetCursorPos(10, 900);
                 Phase("blow-end");
                 await Task.Delay(1500);
