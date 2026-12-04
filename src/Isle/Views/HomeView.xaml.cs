@@ -39,6 +39,7 @@ namespace Isle.Views
         private readonly GradientStop[][] _glowStops = new GradientStop[3][];
         private Color[] _glowColors = { Color.FromRgb(0xE8, 0x54, 0xBC), Color.FromRgb(0x5D, 0x7B, 0xFF), Color.FromRgb(0xFF, 0x9B, 0x5E) };
         private string _glowKey = "";
+        private BitmapSource _glowCover;
         private double _glowPhase, _glowFrame;
         private static readonly Regex MathRx = new(@"^[\d\s+\-*/().,%]+$", RegexOptions.Compiled);
 
@@ -604,8 +605,10 @@ namespace Isle.Views
         private void UpdateGlowPalette(MediaInfo media)
         {
             string key = media.SourceAppId + "|" + media.Title + "|" + media.Artist;
-            if (key == _glowKey) return;
+            // обложка приходит позже названия (MediaService грузит её отдельно) — сравниваем и сам объект обложки
+            if (key == _glowKey && ReferenceEquals(media.Cover, _glowCover)) return;
             _glowKey = key;
+            _glowCover = media.Cover;
             SetGlowPalette(ExtractGlowPalette(media.Cover));
         }
 
