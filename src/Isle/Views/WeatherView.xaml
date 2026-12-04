@@ -29,12 +29,13 @@
                     </Border.Background>
                 </Border>
                 <DockPanel Margin="16">
-                <DockPanel DockPanel.Dock="Top">
-                    <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="OnRefresh" ToolTip="Обновить">
+                <Grid DockPanel.Dock="Top" x:Name="HeaderRow" SizeChanged="OnHeaderSizeChanged">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Button Grid.Column="2" Style="{StaticResource Ghost}" Click="OnRefresh" ToolTip="Обновить">
                         <h:Icon Kind="Restart" Width="13" Height="13" Foreground="#A1A1AB"/>
                     </Button>
                     <!-- восход, закат и УФ — в строке с городом: видно сразу и высоту карточки не съедает -->
-                    <StackPanel DockPanel.Dock="Right" x:Name="SunRow" Orientation="Horizontal" Margin="8,0,4,0" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" x:Name="SunRow" Orientation="Horizontal" Margin="8,0,2,0" HorizontalAlignment="Right" VerticalAlignment="Center">
                         <StackPanel.Effect><DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="0" Opacity="0.8"/></StackPanel.Effect>
                         <Canvas Width="14" Height="16" VerticalAlignment="Center" Margin="0,0,5,0">
                             <Path Data="M1,12 A6,6 0 0 1 13,12 Z" Fill="#FFC857"/>
@@ -42,19 +43,18 @@
                             <Path Data="M7,5 L7,0 M5,2 L7,0 L9,2" Stroke="#FFC857" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                         </Canvas>
                         <TextBlock x:Name="SunriseText" FontSize="12" FontWeight="SemiBold" Foreground="#F2F2F5" VerticalAlignment="Center"/>
-                        <Border Width="10"/>
+                        <Border Width="8"/>
                         <Canvas Width="14" Height="16" VerticalAlignment="Center" Margin="0,0,5,0">
                             <Path Data="M1,12 A6,6 0 0 1 13,12 Z" Fill="#FF8A5C"/>
                             <Path Data="M0,14.5 L14,14.5" Stroke="#FF8A5C" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                             <Path Data="M7,0 L7,5 M5,3 L7,5 L9,3" Stroke="#FF8A5C" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                         </Canvas>
                         <TextBlock x:Name="SunsetText" FontSize="12" FontWeight="SemiBold" Foreground="#F2F2F5" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="Sun" FontSize="11" Foreground="#C9C9D1" VerticalAlignment="Center" Margin="10,0,0,0"/>
                     </StackPanel>
-                    <TextBlock x:Name="City" Text="—" FontSize="12" Foreground="#E4E4EA" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                    <TextBlock x:Name="City" Grid.Column="0" Text="—" FontSize="12" Foreground="#E4E4EA" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
                     <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect>
                 </TextBlock>
-                </DockPanel>
+                </Grid>
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,8,0,0">
                     <h:WeatherGlyph x:Name="GlyphAnim" Width="54" Height="54" VerticalAlignment="Center"/>
                     <TextBlock x:Name="Temp" Text="—" FontSize="50" FontWeight="SemiBold" Margin="10,0,0,0">
@@ -119,7 +119,7 @@
             </Border>
             <Border Style="{StaticResource CardBox}" Margin="0,10,0,0" Padding="14,10">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Bottom" Text="Прогноз Open-Meteo · модель по региону" Style="{StaticResource MutedText}" FontSize="9" HorizontalAlignment="Right"/>
+                    <TextBlock DockPanel.Dock="Bottom" Text="Прогноз Open-Meteo · модель по региону" Style="{StaticResource MutedText}" FontSize="9" HorizontalAlignment="Right" Margin="0,8,0,0"/>
                     <ItemsControl x:Name="Days">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -130,11 +130,11 @@
                                         <ColumnDefinition Width="44"/>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="44"/>
-                                        <ColumnDefinition Width="112"/>
+                                        <ColumnDefinition Width="120"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel VerticalAlignment="Center">
                                         <TextBlock Text="{Binding Name}" FontSize="12"/>
-                                        <TextBlock Text="{Binding DateText}" FontSize="9" Foreground="{DynamicResource Muted}" Margin="0,1,0,0"/>
+                                        <TextBlock Text="{Binding DateText}" FontSize="10" Foreground="#A4A4AF" Margin="0,1,0,0"/>
                                     </StackPanel>
                                     <h:WeatherGlyph Grid.Column="1" Kind="{Binding Kind}" Animated="False" Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Center"/>
                                     <TextBlock Grid.Column="2" Text="{Binding MinText}" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" TextAlignment="Right" Margin="0,0,8,0"/>
@@ -152,7 +152,7 @@
                                         </Canvas>
                                     </Grid>
                                     <TextBlock Grid.Column="4" Text="{Binding MaxText}" FontSize="12" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                                    <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                    <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,6,0">
                                         <TextBlock Text="{Binding PrecipText}" FontSize="11" Foreground="{DynamicResource Muted}"/>
                                         <TextBlock Text="{Binding PrecipProbabilityText}" FontSize="10" Foreground="{DynamicResource Muted}" Opacity="0.75" Margin="4,0,0,0"/>
                                     </StackPanel>

@@ -33,7 +33,7 @@ namespace Isle.Views
         public bool Muted { get => _muted; set { if (_muted == value) return; _muted = value; Raise(nameof(Muted)); Raise(nameof(MuteIcon)); Raise(nameof(Dim)); } }
         public double Peak { get => _peak; set { value = Math.Clamp(value, 0, 1); if (Math.Abs(value - _peak) < 0.005) return; _peak = value; Raise(nameof(Peak)); } }
         public bool Active { get => _active; set { _active = value; Raise(nameof(Dim)); } }
-        public string VolumeText => ((int)Math.Round(_vol)).ToString();
+        public string VolumeText => ((int)Math.Round(_vol)).ToString() + " %";
         public string MuteIcon => _muted || _vol < 0.5 ? "Mute" : "Volume";
         public double Dim => _muted ? 0.5 : _active ? 1 : 0.7;
 

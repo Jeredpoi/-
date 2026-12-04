@@ -96,9 +96,7 @@ namespace Isle.Views
             SunriseText.Text = w.Sunrise == default ? "—" : w.Sunrise.ToString("HH:mm");
             SunsetText.Text = w.Sunset == default ? "—" : w.Sunset.ToString("HH:mm");
             SunRow.Visibility = hasSun ? Visibility.Visible : Visibility.Collapsed;
-            Sun.Text = w.UvIndex >= 0 ? "УФ " + Math.Round(w.UvIndex).ToString("0") : "";
-            Sun.ToolTip = w.UvIndex >= 0 ? "УФ-индекс: " + w.UvText : null;
-            Sun.Visibility = w.UvIndex >= 0 ? Visibility.Visible : Visibility.Collapsed;
+            SunRow.ToolTip = w.UvIndex >= 0 ? "УФ-индекс: " + w.UvText : null;
             Hours.ItemsSource = w.Hours;
             var days = new System.Collections.Generic.List<DayRow>();
             for (int i = 0; i < w.Days.Count; i++)
@@ -107,7 +105,7 @@ namespace Isle.Views
                 days.Add(new DayRow
                 {
                     Name = day.Name,
-                    DateText = w.ForecastNow.Date.AddDays(i).ToString("dd.MM", CultureInfo.CurrentCulture),
+                    DateText = w.ForecastNow.Date.AddDays(i).ToString("dd.MM", CultureInfo.GetCultureInfo("ru-RU")),
                     Kind = day.Kind, MinText = day.MinText, MaxText = day.MaxText,
                     PrecipText = day.PrecipText, PrecipProbabilityText = day.PrecipProbability > 0 ? "· " + day.PrecipProbability + "%" : "",
                     BarLeft = day.BarLeft, BarWidth = day.BarWidth
@@ -489,6 +487,17 @@ namespace Isle.Views
             if (_cities.TryGetValue(CityKey(city), out var c) && DateTime.UtcNow - c.at < CityCacheTtl) { Render(true); return; }
             Render(); // «Загружаю…»
             _ = LoadSelectedAsync();
+        }
+
+        /// <summary>Город в шапке в приоритете: если восход/закат не помещаются рядом, прячем их целиком.</summary>
+        private void OnHeaderSizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            SunRow.Visibility = Visibility.Visible;
+            SunRow.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            City.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            double refresh = 28;
+            double need = City.DesiredSize.Width + SunRow.DesiredSize.Width + SunRow.Margin.Left + SunRow.Margin.Right + refresh;
+            SunRow.Visibility = need <= HeaderRow.ActualWidth ? Visibility.Visible : Visibility.Hidden;
         }
 
         private void BuildChips()

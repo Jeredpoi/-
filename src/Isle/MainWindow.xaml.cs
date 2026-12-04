@@ -3213,7 +3213,7 @@ namespace Isle
 
         // Пилюля таймера в свёрнутой чёлке: кольцо прогресса слева, время справа. Обновляется не чаще раза в секунду:
         // ключ (секунды + флаги) не изменился — ничего не трогаем, ни строк, ни геометрии, ни анимаций.
-        private static readonly SolidColorBrush TimerWarnBrush = MakeFrozen(Color.FromRgb(0xF8, 0x71, 0x71)); // как «Danger»
+        private static readonly SolidColorBrush TimerWarnBrush = MakeFrozen(Color.FromRgb(0xFF, 0x8A, 0x8A)); // светлее «Danger» — контраст на тёмной пилюле
         private static SolidColorBrush MakeFrozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
         private (TimeSpan Value, bool Countdown, double Fraction)? _benchTimer; // стенд снимков: принудительное состояние
         private bool _timerDone;
@@ -3239,7 +3239,7 @@ namespace Isle
             string time = TimerService.Format(TimeSpan.FromSeconds(secs));
             MiniTimer.Text = done ? "Готово" : (paused ? "❚❚ " : "") + time;
             MediaTimer.Text = (paused ? "❚❚ " : "") + time;
-            MiniTimer.MinWidth = secs >= 3600 ? 62 : 44; // ширина цифр у моноширинных (tabular) не прыгает, а смена формата — раз в час
+            MiniTimer.MinWidth = 62; // фиксированная колонка: «×» не прыгает между «4:59», «Готово» и «1:02:05»
 
             if (countdown != _pillCountdown) { _pillCountdown = countdown; TimerLabel.Text = countdown ? "Таймер" : "Секундомер"; }
             // дуга: у таймера — сколько осталось, у секундомера — секунды текущей минуты; «Готово» — полное кольцо

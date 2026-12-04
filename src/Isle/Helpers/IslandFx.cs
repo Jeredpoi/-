@@ -282,9 +282,10 @@ namespace Isle.Helpers
                 var cb = new SolidColorBrush(Color.FromRgb((byte)(0x24 + c.R * 0.08), (byte)(0x24 + c.G * 0.08), (byte)(0x28 + c.B * 0.08))); cb.Freeze();
                 lit[i] = lb; dim[i] = db; cap[i] = cb;
             }
-            var wb = new SolidColorBrush(Color.FromRgb(0x34, 0x34, 0x3C)); wb.Freeze();
-            var wp = new Pen(wb, 1.0) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }; wp.Freeze();
-            var ab = new SolidColorBrush(Color.FromRgb(0x4A, 0x4A, 0x54)); ab.Freeze();
+            // провод: тёмно-зелёный с серым оттенком, ~40% непрозрачности — виден и на чёрном, и на светлом фоне
+            var wb = new SolidColorBrush(Color.FromArgb(104, 0x6E, 0x9C, 0x7E)); wb.Freeze();
+            var wp = new Pen(wb, 1.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }; wp.Freeze();
+            var ab = new SolidColorBrush(Color.FromArgb(150, 0x7E, 0xA8, 0x8A)); ab.Freeze();
             var sp = new SolidColorBrush(Color.FromArgb(210, 255, 255, 255)); sp.Freeze();
             var sb = new SolidColorBrush(Color.FromArgb(235, 255, 255, 255)); sb.Freeze();
             var stp = new Pen(sb, 0.8) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }; stp.Freeze();
@@ -373,20 +374,24 @@ namespace Isle.Helpers
                     PieceAt(kind, k * span, w, h, r, out double x, out double y, out _, out _);
                     _anchB[_anchN++] = new Point(x, y);
                 }
-                // лампочки: на пролёт ≈ span/BulbStep штук, равномерно
-                int per = Math.Max(1, (int)Math.Round(span / BulbStep));
-                for (int k = 0; k < spans; k++)
-                    for (int j = 0; j < per && _bn < _bx.Length; j++)
-                    {
-                        double u = (j + 0.5) / per, s = (k + u) * span;
-                        PieceAt(kind, s, w, h, r, out double x, out double y, out double dx, out double dy);
-                        double d = sag * Cat(u);
-                        _bx[_bn] = x + dx * d; _by[_bn] = y + dy * d + 2.4; // свешивается вниз от провода
-                        _bs[_bn] = dist + s;
-                        _bph[_bn] = ((_bn * 0.6180339887) % 1.0) * 6.2831853;
-                        _bci[_bn] = _nextColor++ % Palette.Length;
-                        _bn++;
-                    }
+                // лампочки: равномерный шаг по длине дуги вдоль всего участка (не зависит от пролётов и углов)
+                int bulbs = Math.Max(1, (int)Math.Round(len / BulbStep));
+                double bstep = len / bulbs;
+                for (int j = 0; j < bulbs && _bn < _bx.Length; j++)
+                {
+                    double s = (j + 0.5) * bstep;
+                    int k = Math.Min(spans - 1, (int)(s / span));
+                    double u = s / span - k;
+                    PieceAt(kind, s, w, h, r, out double x, out double y, out double dx, out double dy);
+                    double d = sag * Cat(u);
+                    // свешивается вниз от провода; клампим, чтобы стекло и свечение не резались скруглёнными углами и нижним краем
+                    _bx[_bn] = Math.Clamp(x + dx * d, 3.6, w - 3.6);
+                    _by[_bn] = Math.Min(y + dy * d + 2.4, h - 3.4);
+                    _bs[_bn] = dist + s;
+                    _bph[_bn] = ((_bn * 0.6180339887) % 1.0) * 6.2831853;
+                    _bci[_bn] = _nextColor++ % Palette.Length;
+                    _bn++;
+                }
                 dist += len;
             }
             _wireGeoBase = null; // геометрия без деформации пересоберётся в DrawGarland
