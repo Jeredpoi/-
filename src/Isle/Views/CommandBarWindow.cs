@@ -136,7 +136,6 @@ namespace Isle.Views
             SizeToContent = SizeToContent.Height; Width = 560;
             FontFamily = Application.Current?.TryFindResource("UiFont") as FontFamily ?? new FontFamily("Segoe UI");
 
-            _box.Tag = "Приложение, действие, пример 2+2*3 или запрос…";
             _box.FontSize = 16; _box.Padding = new Thickness(14, 12, 14, 12);
             _box.Background = Brushes.Transparent; _box.BorderBrush = Brushes.Transparent;
             _box.BorderThickness = new Thickness(0);
@@ -145,7 +144,18 @@ namespace Isle.Views
             var line = Res("CardBorder", new SolidColorBrush(Color.FromArgb(0x12, 255, 255, 255)));
             _list.Margin = new Thickness(6);
             var stack = new StackPanel();
-            stack.Children.Add(_box);
+            // подсказка в пустом поле (Tag у TextBox сам не рисуется)
+            var hint = new TextBlock
+            {
+                Text = "Программа, действие, 2+2*3 или запрос…", FontSize = 16, IsHitTestVisible = false,
+                Margin = new Thickness(16, 12, 14, 12), VerticalAlignment = VerticalAlignment.Center,
+                Foreground = Res("Muted", new SolidColorBrush(Color.FromArgb(0x80, 255, 255, 255)))
+            };
+            _box.TextChanged += (_, __) => hint.Visibility = _box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var field = new Grid();
+            field.Children.Add(hint);
+            field.Children.Add(_box);
+            stack.Children.Add(field);
             stack.Children.Add(new Border { Height = 1, Background = line });
             stack.Children.Add(_list);
 
