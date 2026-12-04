@@ -32,7 +32,7 @@ namespace Isle
                 AppSettings.Current.WelcomeShown = true;
                 await Task.Delay(3000);
                 var home = new HomeView();
-                var win = new Window { Width = 780, Height = 360, WindowStyle = WindowStyle.None, Background = Brushes.Black, Foreground = Brushes.White, Content = new Border { Padding = new Thickness(14), Child = home }, Left = 0, Top = 0, ShowActivated = false };
+                var win = new Window { Width = 780, Height = 440, WindowStyle = WindowStyle.None, Background = Brushes.Black, Foreground = Brushes.White, Content = new Border { Padding = new Thickness(14), Child = home }, Left = 0, Top = 0, ShowActivated = false };
                 win.Show();
                 await Task.Delay(1500);
                 var m = AppHost.Media.Current;
