@@ -135,8 +135,21 @@
                         <Grid x:Name="TimerRow" Visibility="Collapsed" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
                                 <h:Character x:Name="BuddyTimer" Width="36" Height="26" VerticalAlignment="Center" Margin="-4,0,6,0" Visibility="Collapsed"/>
-                                <h:Icon Kind="Timer" Width="15" Height="15" Foreground="{DynamicResource Accent}"/>
-                                <TextBlock Text="Таймер" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                                <!-- кольцо прогресса: дуга — сколько осталось (у секундомера — полная), в центре значок -->
+                                <Grid x:Name="TimerRing" Width="24" Height="24" VerticalAlignment="Center">
+                                    <Ellipse Width="22" Height="22" Stroke="{DynamicResource Muted}" StrokeThickness="2" Opacity="0.35"/>
+                                    <Path x:Name="TimerArc" Stroke="{DynamicResource Accent}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                                        <Path.Data>
+                                            <PathGeometry>
+                                                <PathFigure x:Name="TimerArcFigure" StartPoint="12,1">
+                                                    <ArcSegment x:Name="TimerArcSeg" Point="12,1" Size="11,11" SweepDirection="Clockwise"/>
+                                                </PathFigure>
+                                            </PathGeometry>
+                                        </Path.Data>
+                                    </Path>
+                                    <h:Icon x:Name="TimerRingIcon" Kind="Timer" Width="11" Height="11" Foreground="{DynamicResource Accent}"/>
+                                </Grid>
+                                <TextBlock x:Name="TimerLabel" Text="Таймер" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Center"/>
                             </StackPanel>
                             <!-- «×» перед временем, в одном ряду: длинный текст («пауза · 4:59») на неё не налезает -->
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -144,7 +157,7 @@
                                         Style="{StaticResource Ghost}" Click="OnTimerCancel" ToolTip="Отменить таймер" Visibility="Collapsed">
                                     <h:Icon Kind="Close" Width="11" Height="11" Foreground="{DynamicResource Muted}"/>
                                 </Button>
-                                <TextBlock x:Name="MiniTimer" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="MiniTimer" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" MinWidth="44" TextAlignment="Right" Typography.NumeralAlignment="Tabular"/>
                             </StackPanel>
                         </Grid>
 
