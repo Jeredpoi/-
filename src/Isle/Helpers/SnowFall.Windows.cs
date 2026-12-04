@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -52,7 +52,7 @@ namespace Isle.Helpers
             public double[] Room;                 // своя «вместимость» у каждой ячейки — сугроб бугристый, а не ровная полоса
         }
 
-        private const double CellW = 12, MaxDepth = 15, MeltPerSec = 0.02, DustPerSec = 0.05;
+        private const double CellW = 12, MaxDepth = 15, MeltPerSec = 0.02, DustPerSec = 0.45;
         private const int FloorId = -1;
         private const int MaxClumps = 700, MaxPuffs = 400;
 
@@ -187,7 +187,9 @@ namespace Isle.Helpers
             {
                 if (!l.Visible[i]) continue;
                 double room = RoomAt(l, i);
-                if (l.Depths[i] < room) l.Depths[i] = Math.Min(room, l.Depths[i] + amount * (0.5 + Random.Shared.NextDouble()));
+                // где «вместимость» больше, там и копится быстрее — сразу видны бугры, а не ровная полоска
+                double k = room / l.Max; k *= k;
+                if (l.Depths[i] < room) l.Depths[i] = Math.Min(room, l.Depths[i] + amount * k * (0.6 + 0.8 * Random.Shared.NextDouble()));
             }
             l.Dirty = true;
         }
