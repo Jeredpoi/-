@@ -105,6 +105,7 @@ namespace Isle
                 await Task.Delay(1800);
                 Phase("idle");
                 await DanceSheets(dir);
+                MixerShot(dir);
                 Journal.Info("bench", "память перед уборкой: " + (Environment.WorkingSet >> 20) + " МБ, управляемая " + (GC.GetTotalMemory(false) >> 20) + " МБ");
                 Helpers.MemoryTrim.Now("стенд");
                 await Task.Delay(500);
@@ -128,6 +129,36 @@ namespace Isle
                 File.WriteAllText(Path.Combine(dir, "done.txt"), DateTime.UtcNow.ToString("O"));
                 Application.Current.Shutdown();
             }
+        }
+
+        /// <summary>Микшер громкости программ с выдуманными сессиями (без аудиосистемы) — mixer.png: проверить вид панели.</summary>
+        public static void MixerShot(string dir)
+        {
+            try
+            {
+                var panel = new Views.MixerPanel();
+                panel.ShowFake(new[]
+                {
+                    new Views.MixerItem { Key = "chrome", Name = "Браузер", Volume = 80, Peak = 0.62 },
+                    new Views.MixerItem { Key = "aimp", Name = "AIMP", Volume = 45, Peak = 0.35 },
+                    new Views.MixerItem { Key = "telegram", Name = "Telegram", Volume = 100, Peak = 0.0, Active = false },
+                    new Views.MixerItem { Key = "discord", Name = "Discord", Volume = 60, Muted = true, Peak = 0.0 },
+                    new Views.MixerItem { Key = "system", Name = "Системные звуки", Volume = 30 },
+                });
+                var card = new Border { Style = (Style)Application.Current.FindResource("CardBox"), Padding = new Thickness(14, 10, 14, 10), Child = panel, Width = 560, Height = 290 };
+                var host = new Grid { Background = (Brush)Application.Current.FindResource("Plate"), Width = 600, Height = 330 };
+                host.Children.Add(card);
+                host.Measure(new Size(600, 330));
+                host.Arrange(new Rect(0, 0, 600, 330));
+                host.UpdateLayout();
+                var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(1200, 660, 192, 192, PixelFormats.Pbgra32);
+                rtb.Render(host);
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                using var fs = File.Create(Path.Combine(dir, "mixer.png"));
+                enc.Save(fs);
+            }
+            catch (Exception ex) { File.WriteAllText(Path.Combine(dir, "mixer-error.txt"), ex.ToString()); }
         }
 
         /// <summary>Каждый танец Клоди — полоска из 10 кадров (по 120 мс) в dance-NN.png: проверить, как он выглядит.</summary>

@@ -133,6 +133,100 @@ namespace Isle.Services
             catch { return false; }
         }
 
+        // ---------- Микшер: все приложения, которые сейчас выводят звук ----------
+
+        [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(IntPtr h, int flags, System.Text.StringBuilder name, ref int size);
+
+        private static readonly Dictionary<string, string> NameCache = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> Browsers = new(StringComparer.OrdinalIgnoreCase)
+            { "chrome", "msedge", "firefox", "opera", "opera_gx", "brave", "vivaldi", "yandex", "browser" };
+
+        private static string PathOfProcess(int pid)
+        {
+            var h = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION — хватает и для чужих процессов
+            if (h == IntPtr.Zero) return null;
+            try
+            {
+                var sb = new System.Text.StringBuilder(1024);
+                int n = sb.Capacity;
+                return QueryFullProcessImageName(h, 0, sb, ref n) ? sb.ToString() : null;
+            }
+            finally { CloseHandle(h); }
+        }
+
+        /// <summary>Понятное имя программы: «Браузер» для браузеров, иначе описание из свойств exe, иначе имя файла.</summary>
+        private static string FriendlyName(string exe)
+        {
+            var file = System.IO.Path.GetFileNameWithoutExtension(exe);
+            if (Browsers.Contains(file)) return "Браузер";
+            if (NameCache.TryGetValue(exe, out var c)) return c;
+            string name = null;
+            try { name = System.Diagnostics.FileVersionInfo.GetVersionInfo(exe).FileDescription?.Trim(); } catch { }
+            if (string.IsNullOrEmpty(name)) name = file;
+            return NameCache[exe] = name;
+        }
+
+        /// <summary>Все звуковые сессии одной программы (у браузера их несколько) — для микшера.</summary>
+        public class AppAudioGroup
+        {
+            public string Key { get; init; }
+            public string Name { get; init; }
+            public string ExePath { get; init; }
+            public bool IsSystem { get; init; }
+            public bool Active { get; set; }
+            internal List<AudioSessionControl> Sessions { get; } = new();
+
+            public float Volume { get { try { return Sessions.Count == 0 ? 0 : Sessions.Max(x => x.SimpleAudioVolume.Volume); } catch { return 0; } } }
+            public bool Muted { get { try { return Sessions.Count > 0 && Sessions.All(x => x.SimpleAudioVolume.Mute); } catch { return false; } } }
+            public float Peak { get { try { return Sessions.Count == 0 ? 0 : Sessions.Max(x => x.AudioMeterInformation.MasterPeakValue); } catch { return 0; } } }
+            public void SetVolume(float v) { foreach (var s in Sessions) try { s.SimpleAudioVolume.Volume = Math.Clamp(v, 0f, 1f); } catch { } }
+            public void SetMuted(bool m) { foreach (var s in Sessions) try { s.SimpleAudioVolume.Mute = m; } catch { } }
+        }
+
+        /// <summary>Программы со звуковыми сессиями на текущем устройстве: играющие выше, «Системные звуки» — в конце.</summary>
+        public List<AppAudioGroup> AppSessions()
+        {
+            var groups = new Dictionary<string, AppAudioGroup>();
+            if (_device == null) return new List<AppAudioGroup>();
+            try
+            {
+                var mgr = _device.AudioSessionManager;
+                mgr.RefreshSessions();
+                var sessions = mgr.Sessions;
+                int me = Environment.ProcessId;
+                for (int i = 0; i < sessions.Count; i++)
+                {
+                    var ses = sessions[i];
+                    try
+                    {
+                        if (ses.State == AudioSessionState.AudioSessionStateExpired) continue;
+                        AppAudioGroup g;
+                        if (ses.IsSystemSoundsSession)
+                        {
+                            if (!groups.TryGetValue("system", out g)) groups["system"] = g = new AppAudioGroup { Key = "system", Name = "Системные звуки", IsSystem = true };
+                        }
+                        else
+                        {
+                            int pid = (int)ses.GetProcessID;
+                            if (pid == me || pid == 0) continue;
+                            var exe = PathOfProcess(pid);
+                            if (exe == null) { try { using var p = System.Diagnostics.Process.GetProcessById(pid); exe = p.ProcessName + ".exe"; } catch { continue; } }
+                            var key = System.IO.Path.GetFileNameWithoutExtension(exe).ToLowerInvariant();
+                            if (!groups.TryGetValue(key, out g)) groups[key] = g = new AppAudioGroup { Key = key, Name = FriendlyName(exe), ExePath = exe };
+                        }
+                        g.Sessions.Add(ses);
+                        if (ses.State == AudioSessionState.AudioSessionStateActive) g.Active = true;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return groups.Values.OrderBy(g => g.IsSystem).ThenByDescending(g => g.Active).ThenBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+
         public bool Muted
         {
             get { try { return _device?.AudioEndpointVolume.Mute ?? false; } catch { return false; } }
