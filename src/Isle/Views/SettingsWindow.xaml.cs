@@ -314,6 +314,7 @@ namespace Isle.Views
             VoiceModel.Text = S.VoiceModel;
             ShowVoiceKeyState();
             (S.MaxFps switch { 30 => Fps30, 120 => Fps120, 0 => FpsMax, _ => Fps60 }).IsChecked = true;
+            (S.GpuRender == "auto" ? GpuAuto : GpuAlways).IsChecked = true;
             VlAuto.IsChecked = string.IsNullOrEmpty(S.VoiceLanguage);
             VlRu.IsChecked = S.VoiceLanguage == "ru";
             VlEn.IsChecked = S.VoiceLanguage == "en";
@@ -1011,6 +1012,14 @@ namespace Isle.Views
             S.Save();
             VoiceKey.Password = "";
             ShowVoiceKeyState("Удалён · берётся из «ИИ»");
+        }
+
+        /// <summary>«Ускорение видеокартой»: always — остров всегда на видеокарте, auto — сам уходит на процессор при нагрузке.</summary>
+        private void OnGpuRender(object s, RoutedEventArgs e)
+        {
+            S.GpuRender = (string)((FrameworkElement)s).Tag == "auto" ? "auto" : "always";
+            S.Save();
+            AppHost.Window?.ApplyGpuRender();
         }
 
         private void OnFps(object s, RoutedEventArgs e)

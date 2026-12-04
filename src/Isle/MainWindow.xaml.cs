@@ -99,7 +99,12 @@ namespace Isle
 
             AppHost.Timer = new TimerService();
             AppHost.Shelf = new ShelfService();
-            AppHost.Shelf.Load();
+            // проверка путей полки (File.Exists) может висеть на сетевых и ещё не готовых при загрузке дисках — не на UI-потоке
+            _ = Task.Run(() =>
+            {
+                try { var items = AppHost.Shelf.Read(); Dispatcher.InvokeAsync(() => AppHost.Shelf.Fill(items)); }
+                catch (Exception ex) { Journal.Warn("shelf", "загрузка: " + ex.Message); }
+            });
             AppHost.Clipboard = new ClipboardService();
             AppHost.Reminders = new ReminderService();
             AppHost.Reminders.Start();
@@ -305,9 +310,11 @@ namespace Isle
             Island.Drop += OnDrop;
 
             _ready = true;
+            Journal.Mark("MainWindow: службы и обработчики готовы");
 
             Loaded += async (_, __) =>
             {
+                Journal.Mark("Loaded");
                 PlaceWindow();
                 App.Trace("остров на экране: " + Left + "," + Top + ", экран " + SystemParameters.PrimaryScreenWidth + "×" + SystemParameters.PrimaryScreenHeight);
                 Clock();
@@ -318,16 +325,20 @@ namespace Isle
                 Helpers.FrameClock.Tick += dt => { _frameDt = dt; Animate(); }; // общий кадр с Клоди и краем — в такт монитору
 
                 ApplyAppearance();
+                // отдаём кадр: остров рисуется первым, остальные службы запускаются следом
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                Journal.Mark("первый кадр отдан");
                 AppHost.Watchers.Start();
                 AppHost.Vpn.Start();
-                await AppHost.Media.InitAsync();
+                // Медиа и погода — сеть/WinRT: не ждём их, иначе всё ниже (вкладки, OLED, календарь) стояло бы в очереди за сетью, которой при загрузке Windows ещё нет
+                _ = AppHost.Media.InitAsync().ContinueWith(_ => Journal.Mark("медиа готово"), TaskScheduler.Default);
                 _ = AppHost.Notifications.StartAsync();
                 _weatherTimer.Start();
                 _steamTimer.Start();
                 _ = Task.Run(DownloadWatch.Start);
                 _ = Task.Run(() => SteamClientApi.Apply(AppSettings.Current.SteamExactSpeed)); // «точная скорость Steam» — тихо включает/выключает
                 RefreshSteamDownload();
-                await RefreshWeather();
+                _ = RefreshWeather().ContinueWith(_ => Journal.Mark("погода завершена (успех или ошибка)"));
                 ApplyOledMode();
                 UpdateService.StartAutoCheck();
                 ObsService.StartMonitor();
@@ -351,6 +362,7 @@ namespace Isle
                 try { if (Services.PhoneLink.Paired) { Views.PhoneView.Hook(); Services.PhoneLink.StartIfPaired(); } } catch (Exception ex) { Journal.Warn("phone", "старт: " + ex.Message); }
                 try { if (AppSettings.Current.CommandBarHotkey) Views.CommandBarWindow.Warmup(); } catch { }
                 App.Trace("все модули запущены");
+                Journal.Mark("все модули запущены");
                 // режим выреза: полоса сверху высотой со свёрнутую чёлку (в пикселях экрана)
                 Helpers.NotchBar.Height = () =>
                 {
@@ -609,8 +621,19 @@ namespace Isle
         /// <summary>Чёлка рисуется процессором — видеокарта занята (игра). Полёт снимка тогда тоже идёт процессором.</summary>
         public bool SoftRender => _softRender;
 
+        /// <summary>Применить настройку «Ускорение видеокартой»: «Всегда» — сразу вернуть отрисовку видеокартой.</summary>
+        public void ApplyGpuRender()
+        {
+            if (AppSettings.Current.GpuRender == "auto") return;
+            _softUntil = DateTime.MinValue;
+            _slowExpands = 0;
+            SetSoftRender(false, "настройка «Ускорение видеокартой: всегда»");
+        }
+
         private void SetSoftRender(bool soft, string why)
         {
+            // «Всегда»: никогда не уходим на программную отрисовку (она давала микрозависания)
+            if (soft && AppSettings.Current.GpuRender != "auto") return;
             // недавно было медленное раскрытие — держим процессор, пока не пройдут 10 минут
             if (!soft && DateTime.Now < _softUntil) return;
             if (soft == _softRender) return;

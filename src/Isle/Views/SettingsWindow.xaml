@@ -469,6 +469,20 @@
                                     <TextBlock Style="{StaticResource RowNote}" Text="Обычно остров на них не попадает"/>
                                 </StackPanel>
                             </DockPanel>
+                            <Border Style="{StaticResource SepIcon}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <Border DockPanel.Dock="Right" Style="{StaticResource SSegBox}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="gpu" x:Name="GpuAlways" Content="Всегда" Tag="always" Click="OnGpuRender"/>
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="gpu" x:Name="GpuAuto" Content="Авто" Tag="auto" Click="OnGpuRender"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Monitor" Width="15" Height="15"/></Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Ускорение видеокартой"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Если остров мигает или тормозит рядом с тяжёлыми играми — поставьте «Авто»" TextWrapping="Wrap" MaxWidth="360"/>
+                                </StackPanel>
+                            </DockPanel>
                         </StackPanel>
                     </Border>
 
