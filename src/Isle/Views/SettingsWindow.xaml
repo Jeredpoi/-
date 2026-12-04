@@ -659,6 +659,31 @@
                             </DockPanel>
                             <Border Style="{StaticResource Sep}"/>
                             <DockPanel Style="{StaticResource Row}">
+                                <Border DockPanel.Dock="Right" Style="{StaticResource SSegBox}">
+                                    <StackPanel x:Name="GarlandModes" Orientation="Horizontal">
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="garland" Content="Зимой" Click="OnGarlandMode" Tag="auto"/>
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="garland" Content="Всегда" Click="OnGarlandMode" Tag="on"/>
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="garland" Content="Выкл" Click="OnGarlandMode" Tag="off"/>
+                                    </StackPanel>
+                                </Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="Гирлянда на острове"/>
+                                        <TextBlock Style="{StaticResource Info}" ToolTip="Разноцветные огоньки вдоль нижнего края. «Зимой» — с 1 декабря по 14 января."/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="GarlandWhy" Style="{StaticResource RowNote}" MaxWidth="300"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="EdgeDance" Click="OnEdgeDance"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Край танцует под музыку"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Нижний край острова волнами откликается на звук, пока играет музыка"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="WindowSnowPiles" Click="OnWindowSnowPiles"/>
                                 <StackPanel VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal">
