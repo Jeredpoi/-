@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.IO;
 using System.Reflection;
@@ -22,6 +22,18 @@ namespace Isle
     /// </summary>
     public static class Bench
     {
+        private static void SnapAny(System.Windows.FrameworkElement v, string dir, string name)
+        {
+            v.UpdateLayout();
+            double W = v.ActualWidth, H = v.ActualHeight, k = 2;
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(W * k), (int)(H * k), 96 * k, 96 * k, System.Windows.Media.PixelFormats.Pbgra32);
+            var dv = new System.Windows.Media.DrawingVisual();
+            using (var dc = dv.RenderOpen()) dc.DrawRectangle(new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(150, 160, 175)), null, new System.Windows.Rect(0, 0, W, H));
+            rtb.Render(dv); rtb.Render(v);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder(); enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+            using var fs = System.IO.File.Create(System.IO.Path.Combine(dir, name + ".png")); enc.Save(fs);
+        }
+
         [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] private static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
         [DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -79,7 +91,7 @@ namespace Isle
                 win.Close();
             }
             catch (Exception ex) { Journal.Error("bench", ex); }
-            finally { Application.Current.Shutdown(); }
+            finally { }
         }
 
         private static void Snap(Window w, string path)
@@ -111,6 +123,26 @@ namespace Isle
 
         public static async Task RunAsync(MainWindow w, string dir)
         {
+            System.IO.Directory.CreateDirectory(dir);
+            await System.Threading.Tasks.Task.Delay(1200);
+            void Err(string n, System.Exception ex) => System.IO.File.WriteAllText(System.IO.Path.Combine(dir, n + "-error.txt"), ex.ToString());
+            try { MixerShot(dir); } catch (System.Exception ex) { Err("mixer", ex); }
+            try
+            {
+                var cv = Isle.Views.ControlsView.BenchLoad(23, 61, 18, 3.1 * 1024 * 1024, 0.4 * 1024 * 1024);
+                var host = new System.Windows.Window { WindowStyle = System.Windows.WindowStyle.None, AllowsTransparency = true, Background = System.Windows.Media.Brushes.Black, Width = 900, Height = 470, Content = cv, ShowActivated = false, Left = 0, Top = 300 };
+                host.Show(); await System.Threading.Tasks.Task.Delay(900);
+                SnapAny(cv, dir, "controls-load"); host.Close();
+                var pill = Isle.Helpers.LoadStrip.Still(new Isle.Services.LoadSnapshot(32, 61, 18, 2.6 * 1024 * 1024, 0));
+                var h2 = new System.Windows.Window { WindowStyle = System.Windows.WindowStyle.None, AllowsTransparency = true, Background = System.Windows.Media.Brushes.Gray, SizeToContent = System.Windows.SizeToContent.WidthAndHeight, Content = pill, ShowActivated = false, Left = 0, Top = 300 };
+                h2.Show(); await System.Threading.Tasks.Task.Delay(700);
+                SnapAny(pill, dir, "pill-load"); h2.Close();
+            }
+            catch (System.Exception ex) { Err("load", ex); }
+            try { await WeatherShotAsync(dir); } catch (System.Exception ex) { Err("weather", ex); }
+            await BenchSnow.RunAsync(w, dir);
+            return;
+
             Directory.CreateDirectory(dir);
             _phases = new StreamWriter(Path.Combine(dir, "bench-phases.txt"), false, new UTF8Encoding(false));
             try
