@@ -841,7 +841,7 @@ namespace Isle.Views
             _settingVolume = true;
             var v = AppHost.Audio.Volume * 100;
             Volume.Value = v;
-            VolText.Text = ((int)Math.Round(v)).ToString();
+            VolText.Text = ((int)Math.Round(v)).ToString() + " %";
             VolIcon.Kind = AppHost.Audio.Muted || v < 0.5 ? "Mute" : "Volume"; // как на «Управлении»: на нуле — перечёркнутый
             _settingVolume = false;
         }
@@ -849,7 +849,7 @@ namespace Isle.Views
         private void OnVolume(object s, RoutedPropertyChangedEventArgs<double> e)
         {
             if (VolText == null) return;
-            VolText.Text = ((int)Math.Round(e.NewValue)).ToString();
+            VolText.Text = ((int)Math.Round(e.NewValue)).ToString() + " %";
             if (_settingVolume) return;
             AppHost.Audio.Volume = (float)(e.NewValue / 100.0);
             if (AppHost.Audio.Muted && e.NewValue > 0) { AppHost.Audio.Muted = false; VolIcon.Kind = "Volume"; }
@@ -896,6 +896,7 @@ namespace Isle.Views
             Devices.ItemsSource = list;
             var cur = AppHost.Audio.DeviceId;
             Devices.SelectedItem = list.FirstOrDefault(d => d.Id == cur);
+            DevicesHint.Visibility = Devices.SelectedItem is AudioDevice { Name: { Length: > 0 } } ? Visibility.Collapsed : Visibility.Visible; // плейсхолдер вместо пустого поля
             _fillingDevices = false;
         }
 

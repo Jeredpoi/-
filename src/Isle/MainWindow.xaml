@@ -137,7 +137,7 @@
                                 <h:Character x:Name="BuddyTimer" Width="36" Height="26" VerticalAlignment="Center" Margin="-4,0,6,0" Visibility="Collapsed"/>
                                 <!-- кольцо прогресса: дуга — сколько осталось (у секундомера — полная), в центре значок -->
                                 <Grid x:Name="TimerRing" Width="24" Height="24" VerticalAlignment="Center">
-                                    <Ellipse Width="22" Height="22" Stroke="{DynamicResource Muted}" StrokeThickness="2" Opacity="0.35"/>
+                                    <Ellipse Width="22" Height="22" Stroke="{DynamicResource Muted}" StrokeThickness="2" Opacity="0.5"/>
                                     <Path x:Name="TimerArc" Stroke="{DynamicResource Accent}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
                                         <Path.Data>
                                             <PathGeometry>
@@ -157,7 +157,7 @@
                                         Style="{StaticResource Ghost}" Click="OnTimerCancel" ToolTip="Отменить таймер" Visibility="Collapsed">
                                     <h:Icon Kind="Close" Width="11" Height="11" Foreground="{DynamicResource Muted}"/>
                                 </Button>
-                                <TextBlock x:Name="MiniTimer" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" MinWidth="44" TextAlignment="Right" Typography.NumeralAlignment="Tabular"/>
+                                <TextBlock x:Name="MiniTimer" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" MinWidth="62" TextAlignment="Right" Typography.NumeralAlignment="Tabular"/>
                             </StackPanel>
                         </Grid>
 

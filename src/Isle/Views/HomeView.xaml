@@ -119,8 +119,8 @@
                     </StackPanel>
                     <Slider x:Name="Progress" Grid.Row="1" Style="{StaticResource Thin}" Margin="0,8,0,0" Minimum="0" Maximum="1" PreviewMouseLeftButtonUp="OnSeek"/>
                     <Grid Grid.Row="2" Margin="0,3,0,0">
-                        <TextBlock x:Name="PosText" Text="0:00" Style="{StaticResource MutedText}" FontSize="10"/>
-                        <TextBlock x:Name="DurText" Text="0:00" Style="{StaticResource MutedText}" FontSize="10" HorizontalAlignment="Right"/>
+                        <TextBlock x:Name="PosText" Text="0:00" Style="{StaticResource MutedText}" Foreground="#B4B4BF" FontSize="10"/>
+                        <TextBlock x:Name="DurText" Text="0:00" Style="{StaticResource MutedText}" Foreground="#B4B4BF" FontSize="10" HorizontalAlignment="Right"/>
                     </Grid>
                     <!-- Нижний ряд симметричный: перемешать слева, «назад / пауза / вперёд» строго по центру, повтор справа.
                          Боковые колонки равны (*), центр — по содержимому, поэтому ничего не обрезается и не прижимается вправо -->
@@ -201,11 +201,13 @@
                     <h:Icon x:Name="VolIcon" Kind="Volume" Width="16" Height="16"/>
                 </Button>
                 <Slider x:Name="Volume" Grid.Column="1" Minimum="0" Maximum="100" Margin="8,0" VerticalAlignment="Center" ValueChanged="OnVolume"/>
-                <TextBlock x:Name="VolText" Grid.Column="2" Text="0" Width="26" FontSize="12" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextAlignment="Right"/>
+                <TextBlock x:Name="VolText" Grid.Column="2" Text="0 %" Width="38" FontSize="12" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextAlignment="Right"/>
                 <Button Grid.Column="3" Style="{StaticResource Ghost}" Margin="6,0,0,0" Click="OnOpenMixer" ToolTip="Громкость программ">
                     <h:Icon Kind="Sliders" Width="16" Height="16"/>
                 </Button>
                 <ComboBox x:Name="Devices" Grid.Column="4" Width="190" Margin="10,0,0,0" SelectionChanged="OnDevice" DropDownOpened="OnDevicesOpen"/>
+                <!-- плейсхолдер, пока устройство не выбрано или без имени -->
+                <TextBlock x:Name="DevicesHint" Grid.Column="4" Text="Устройство вывода" Width="150" Margin="20,0,0,0" FontSize="12" Foreground="#A4A4AF" VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis"/>
             </Grid>
         </Border>
 
