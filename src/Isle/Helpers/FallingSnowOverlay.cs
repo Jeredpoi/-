@@ -51,7 +51,10 @@ namespace Isle.Helpers
             // запас и шаг 96 точек — чтобы окно не меняло размер на каждом кадре
             double top = Math.Clamp(Math.Floor((lo - 40) / 96) * 96, 0, h - 1);
             double bottom = Math.Clamp(Math.Ceiling((hi + 40) / 96) * 96, top + 1, h);
-            bool moved = Math.Abs(_layer.Shift.Y + top) > 0.5;
+            bool moved = Math.Abs(_layer.Shift.Y + top) > 0.5 || _layer.Shift.X != 0 || _layer.Extra != null;
+            _layer.Shift.X = 0;
+            _layer.Extra = null;
+            _layer.FloorAt.X = 0;
             if (Left != source.Left) Left = source.Left;
             if (Math.Abs(Top - (source.Top + top)) > 0.5) Top = source.Top + top;
             if (Math.Abs(Width - w) > 0.5) Width = w;
@@ -69,8 +72,39 @@ namespace Isle.Helpers
             if (redraw || !wasShown) _layer.InvalidateVisual();
         }
 
+        /// <summary>
+        /// Режим «снег на весь экран»: окно во весь основной экран, внутри — снежинки и сугробы окон (extra, в координатах
+        /// острова) плюс комья/пудра/намёт. Перерисовка только по redraw — пока ничего не двигается, слой не трогаем.
+        /// </summary>
+        public void PresentFull(Window host, SnowClump[] clumps, int count, SnowPuff[] puffs, int puffCount,
+                                Geometry floorCap, double floorTop, double floorLeft, Action<DrawingContext> extra, bool redraw)
+        {
+            double w = SystemParameters.PrimaryScreenWidth, h = SystemParameters.PrimaryScreenHeight;
+            if (Left != 0) Left = 0;
+            if (Top != 0) Top = 0;
+            if (Math.Abs(Width - w) > 0.5) Width = w;
+            if (Math.Abs(Height - h) > 0.5) Height = h;
+            // координаты снега — от окна острова; слою нужен сдвиг на его положение на экране
+            if (Math.Abs(_layer.Shift.X - host.Left) > 0.5 || Math.Abs(_layer.Shift.Y - host.Top) > 0.5)
+            {
+                _layer.Shift.X = host.Left; _layer.Shift.Y = host.Top; redraw = true;
+            }
+            _layer.Extra = extra;
+            _layer.Clumps = clumps;
+            _layer.Count = count;
+            _layer.Puffs = puffs;
+            _layer.PuffCount = puffCount;
+            _layer.FloorCap = floorCap;
+            _layer.FloorAt.X = floorLeft;
+            _layer.FloorAt.Y = double.IsNaN(floorTop) ? 0 : floorTop;
+            bool wasShown = IsVisible;
+            if (!wasShown) Show();
+            if (redraw || !wasShown) _layer.InvalidateVisual();
+        }
+
         private sealed class ClumpLayer : FrameworkElement
         {
+            public Action<DrawingContext> Extra;            // снежинки и сугробы окон (полноэкранный режим)
             public SnowClump[] Clumps;
             public int Count;
             public SnowPuff[] Puffs;
@@ -114,6 +148,7 @@ namespace Isle.Helpers
             protected override void OnRender(DrawingContext dc)
             {
                 dc.PushTransform(Shift);
+                Extra?.Invoke(dc);
                 if (FloorCap != null)
                 {
                     dc.PushTransform(FloorAt);

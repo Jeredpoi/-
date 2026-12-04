@@ -32,8 +32,12 @@ namespace Isle.Helpers
             new(.15, 2.0, 3.0, 28, 42, .90, 1.0, 6, 11, 1.2, .5, .90, 1.25),
         };
 
-        private const int Max = 200;
-        private readonly Flake[] _f = new Flake[Max + 48];
+        private const int MaxFlakes = 820;   // запас под 300% от полноэкранного потолка + порции «стряхивания»
+        private readonly Flake[] _f = new Flake[MaxFlakes];
+        private int _amount = 100;
+        private bool _full, _fullRedraw;
+        private double _spanL, _spanR, _spanT, _spanB;   // видимая область снега в координатах элемента: остров или весь основной экран
+        private Action<DrawingContext> _drawFull;
         private int _n, _stars;
         private readonly Random _rnd = new();
         private double _next = 0.3, _acc, _t, _rampIn;
@@ -58,6 +62,47 @@ namespace Isle.Helpers
                 _windowPilesEnabled = value;
                 if (!value) ClearWindowPiles(); else Sync();
             }
+        }
+
+        /// <summary>Количество снега, % (100–300): множитель частоты снежинок, их потолка и крупы на окнах.</summary>
+        public int Amount
+        {
+            get => _amount;
+            set => _amount = Math.Clamp(value, 100, 300);
+        }
+
+        /// <summary>Снег по всему экрану до низа (рисует прозрачный слой во весь экран). Переключение — всё начинается заново.</summary>
+        public bool FullScreen
+        {
+            get => _full;
+            set
+            {
+                if (_full == value) return;
+                _full = value;
+                _n = 0; _stars = 0;
+                ClearPiles();
+                _scanIn = 0; _floorIn = 0;
+                InvalidateVisual();
+                Sync();
+            }
+        }
+
+        private double AmountK => _amount / 100.0;
+        /// <summary>Потолок числа летящих снежинок: ~200 под островом, ~250 на весь экран, растёт с количеством снега.</summary>
+        private int MaxN => (int)((_full ? 250 : 200) * AmountK);
+
+        /// <summary>Границы снега: весь основной экран (в координатах элемента) или само окно острова.</summary>
+        private void UpdateSpan(double w, double h)
+        {
+            if (_full && Window.GetWindow(this) is { } host)
+            {
+                _spanL = -host.Left;
+                _spanR = SystemParameters.PrimaryScreenWidth - host.Left;
+                _spanT = -host.Top;
+                _spanB = SystemParameters.PrimaryScreenHeight - host.Top;
+                return;
+            }
+            _spanL = 0; _spanR = w; _spanT = 0; _spanB = h;
         }
 
         public SnowFall()
@@ -184,17 +229,28 @@ namespace Isle.Helpers
             if (FrameClock.Hidden) { Clear(); return; }
             double w = ActualWidth, h = ActualHeight;
             if (w <= 0 || h <= 0) return;
+            UpdateSpan(w, h);
             dt = Math.Min(dt, 0.1);
             _t += dt;
             _wind = Wind(dt);
             bool hasEdge = TryEdge(out var edge, out double cr);
 
-            if (Active && hasEdge)
+            int max = MaxN;
+            if (Active && (hasEdge || _full))
             {
                 _rampIn = Math.Min(1, _rampIn + dt / 2);
-                double widthK = Math.Pow(Math.Clamp(edge.Width / 220, 1, 4.5), 0.6);
-                double rate = (2.5 + 6 * Math.Sqrt(I)) * widthK * _rampIn;
-                if (_n > 0.8 * Max) rate *= Math.Max(0, (Max - _n) / (0.2 * Max));
+                double rate;
+                if (_full)
+                {
+                    // на весь экран: поток подбираем так, чтобы к низу экрана в воздухе было около потолка (пролёт ~24 т/с)
+                    rate = max * 0.9 / Math.Max(12, _spanB / 24) * ((2.5 + 6 * Math.Sqrt(I)) / 4.8) * _rampIn;
+                }
+                else
+                {
+                    double widthK = Math.Pow(Math.Clamp(edge.Width / 220, 1, 4.5), 0.6);
+                    rate = (2.5 + 6 * Math.Sqrt(I)) * widthK * _rampIn * AmountK;
+                }
+                if (_n > 0.8 * max) rate *= Math.Max(0, (max - _n) / (0.2 * max));
                 // пуассоновский поток, а не метроном: копим «ожидаемое число снежинок» и сравниваем со случайным порогом.
                 // Так плотность меняется плавно (разгон, раскрытие) — без многосекундной паузы в начале
                 _acc += rate * dt;
@@ -202,7 +258,8 @@ namespace Isle.Helpers
                 while (_acc >= _next && guard++ < 10)
                 {
                     _acc -= _next;
-                    Spawn(edge, cr, burst: false);
+                    if (_full) Spawn(new Rect(_spanL, _spanT - 1, _spanR - _spanL, 1), 0, burst: false, top: true);
+                    else Spawn(edge, cr, burst: false);
                     _next = -Math.Log(1 - _rnd.NextDouble());
                 }
             }
@@ -226,17 +283,23 @@ namespace Isle.Helpers
                 f.X += f.Vx * dt; f.Y += f.Vy * dt;
                 f.Phase += f.PhaseW * (1 + .2 * VN(f.Phase * .3 + i)) * dt;
                 f.Rot += f.RotW * dt; f.Tilt += f.TiltW * dt;
-                if (Active && WindowPilesEnabled && TryLandOnWindow(ref f, oldY)) { Remove(i); continue; }
-                if (f.Y - f.Y0 > f.Fall || f.Y > h || f.X < -20 || f.X > w + 20) Remove(i);
+                if (Active && WindowPilesEnabled && (TryLandOnWindow(ref f, oldY) || _full && TryLandOnFloor(ref f, oldY))) { Remove(i); continue; }
+                if (f.Y - f.Y0 > f.Fall || f.Y > _spanB || f.X < _spanL - 20 || f.X > _spanR + 20) Remove(i);
             }
-
-            // сугробы на окнах: едут с окнами, слетают при рывке, сдуваются курсором, тают без снегопада
-            bool piles = UpdateWindowPiles(dt, hasEdge ? edge.Bottom : double.NaN);
 
             // выше 75 Гц перерисовываем через кадр: глаз разницы не видит, процессору легче
             bool fast = dt < 1 / 80.0;
             bool moving = Active || _n > 0;
-            if (piles || moving && (!fast || (++_frameSkip & 1) == 0)) InvalidateVisual();
+            bool tick = moving && (!fast || (++_frameSkip & 1) == 0);
+            _fullRedraw = _full && tick;
+
+            // сугробы на окнах: едут с окнами, слетают при рывке, сдуваются курсором, тают без снегопада
+            bool piles = UpdateWindowPiles(dt, hasEdge ? edge.Bottom : double.NaN);
+
+            // на весь экран рисует слой-оверлей (перерисовка только если что-то сдвинулось); элемент острова молчит
+            if (!_full && (piles || tick)) InvalidateVisual();
+            // снегопад кончился и всё улеглось/растаяло в воздухе — полноэкранный слой прячем, не держим
+            if (_full && !Active && _n == 0 && _nc == 0 && _np == 0 && (_overlay != null || _ledges.Count > 0 || _floor != null)) ClearPiles();
             if (!Active && _n == 0 && _nc == 0 && _np == 0 && !HasSnow && _subscribed)
             {
                 FrameClock.Tick -= OnFrame;
@@ -253,9 +316,9 @@ namespace Isle.Helpers
         private double Rnd() => _rnd.NextDouble();
         private static double Lerp(double a, double b, double t) => a + (b - a) * t;
 
-        private void Spawn(Rect edge, double cr, bool burst)
+        private void Spawn(Rect edge, double cr, bool burst, bool top = false)
         {
-            if (_n >= Max + (burst ? 40 : 0) || _n >= _f.Length) return;
+            if (_n >= MaxN + (burst ? 40 : 0) || _n >= _f.Length) return;
             // слой: при сильном снеге ближних больше
             double nearShare = I > 2 ? .20 : .15, u = Rnd();
             int li = u < nearShare ? 2 : u < nearShare + .40 ? 1 : 0;
@@ -268,25 +331,39 @@ namespace Isle.Helpers
             if (f.Star) _stars++;
             f.R = f.Star ? Lerp(3.5, 5.5, Rnd()) : Lerp(d.RMin, d.RMax, Rnd());
             double cx = edge.Left + edge.Width / 2, half = Math.Max(4, edge.Width / 2 - cr);
-            f.X = Rnd() < .1 ? cx + Math.Sign(Rnd() - .5) * (half + Rnd() * cr * .7) : cx + (Rnd() * 2 - 1) * half;
+            f.X = top ? edge.Left + Rnd() * edge.Width : Rnd() < .1 ? cx + Math.Sign(Rnd() - .5) * (half + Rnd() * cr * .7) : cx + (Rnd() * 2 - 1) * half;
             f.Y0 = edge.Bottom; f.Y = f.Y0 - 2;
             f.VTerm = Lerp(d.VMin, d.VMax, Rnd()) * (I > 2 ? 1.15 : 1);
             f.Vy = burst ? Rnd() * 10 : 0;
             f.Vx = _wind * d.WindK;
-            f.Kick = (f.X - cx) / half * (burst ? Lerp(8, 25, Rnd()) : 6);
+            f.Kick = top ? 0 : (f.X - cx) / half * (burst ? Lerp(8, 25, Rnd()) : 6);
             f.Alpha0 = Lerp(d.AMin, d.AMax, Rnd());
             f.Sway = Lerp(d.SwayMin, d.SwayMax, Rnd());
             f.Phase = Rnd() * Math.PI * 2; f.PhaseW = Lerp(.5, 1.3, Rnd());
             f.RotW = (Rnd() < .5 ? -1 : 1) * Lerp(15, 45, Rnd());
             f.TiltW = Lerp(.8, 1.6, Rnd());
-            f.Fall = Fall * Lerp(d.FallMin, d.FallMax, Rnd());
-            f.Hang = !burst && li > 0 && Rnd() < .3 ? Lerp(.25, .6, Rnd()) : 0;
+            // на весь экран снежинка не тает в полёте — долетает до низа, окна или панели задач
+            f.Fall = _full ? Math.Max(600, _spanB * 3) : Fall * Lerp(d.FallMin, d.FallMax, Rnd());
+            f.Hang = !top && !burst && li > 0 && Rnd() < .3 ? Lerp(.25, .6, Rnd()) : 0;
         }
 
         // ---------- отрисовка ----------
         protected override void OnRender(DrawingContext dc)
         {
+            // в полноэкранном режиме сугробы и снежинки рисует оверлей (DrawFullLayer)
+            if (_full) return;
             DrawPiles(dc);
+            DrawFlakes(dc);
+        }
+
+        private void DrawFullLayer(DrawingContext dc)
+        {
+            DrawPiles(dc);
+            DrawFlakes(dc);
+        }
+
+        private void DrawFlakes(DrawingContext dc)
+        {
             if (_n == 0) return;
             EnsureSprites();
             for (int i = 0; i < _n; i++)
