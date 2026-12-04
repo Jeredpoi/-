@@ -272,13 +272,16 @@ namespace Isle.Helpers
                 // сколько снега слетает за этот кадр (доля): быстро в сторону, вниз (снег «отрывается»), рывок
                 double speed = Math.Sqrt(l.Vx * l.Vx + l.Vy * l.Vy);
                 double rate = 0;
-                if (speed > 260) rate += (speed - 260) / 700;
-                if (l.Vy > 140) rate += (l.Vy - 140) / 420;
+                // аккуратно (до ~200 точек/с) — снег лежит и едет с окном; обычное перетаскивание сбрасывает его
+                // примерно за секунду; окно вниз — снег «отрывается» быстрее (окно уходит из-под него)
+                if (speed > 200) rate += (speed - 200) / 260;
+                if (l.Vy > 120) rate += (l.Vy - 120) / 200;
                 double frac = Math.Min(1, rate * dt);
                 l.JoltCooldown -= dt;
-                if (jolt > 2600 && l.JoltCooldown <= 0 && (dx != 0 || dy != 0 || speed > 100))
+                if (jolt > 2000 && l.JoltCooldown <= 0 && (dx != 0 || dy != 0 || speed > 100))
                 {
-                    frac = Math.Min(1, frac + Math.Min(0.45, jolt / 12000));
+                    // рывок (резкий старт, остановка, смена направления) — разом слетает заметная часть
+                    frac = Math.Min(1, frac + Math.Min(0.7, jolt / 6000));
                     l.JoltCooldown = 0.15;
                 }
                 if (frac > 0.002) { Shed(l, frac); changed = true; }
