@@ -36,7 +36,8 @@ namespace Isle.Helpers
         }
 
         /// <summary>Встать поверх окна острова (те же координаты) до низа экрана и перерисовать комья.</summary>
-        public void Present(Window source, SnowClump[] clumps, int count, double screenBottom)
+        public void Present(Window source, SnowClump[] clumps, int count, SnowPuff[] puffs, int puffCount,
+                            Geometry floorCap, double floorTop, double screenBottom, bool redraw)
         {
             double w = source.ActualWidth > 0 ? source.ActualWidth : source.Width;
             double h = Math.Max(100, screenBottom);
@@ -46,15 +47,36 @@ namespace Isle.Helpers
             if (Math.Abs(Height - h) > 0.5) Height = h;
             _layer.Clumps = clumps;
             _layer.Count = count;
-            if (!IsVisible) Show();
-            _layer.InvalidateVisual();
+            _layer.Puffs = puffs;
+            _layer.PuffCount = puffCount;
+            _layer.FloorCap = floorCap;
+            _layer.FloorAt.Y = double.IsNaN(floorTop) ? 0 : floorTop;
+            bool wasShown = IsVisible;
+            if (!wasShown) Show();
+            if (redraw || !wasShown) _layer.InvalidateVisual();
         }
 
         private sealed class ClumpLayer : FrameworkElement
         {
             public SnowClump[] Clumps;
             public int Count;
+            public SnowPuff[] Puffs;
+            public int PuffCount;
+            public Geometry FloorCap;                       // намёт на панели задач, относительно (0, 0) его кромки
+            public readonly TranslateTransform FloorAt = new();
             private static readonly Brush Snow = MakeSnow(), Shadow = MakeShadow();
+            private static readonly Brush Spray = Frozen(new SolidColorBrush(Color.FromArgb(215, 255, 255, 255)));
+            private static readonly Brush[] PuffBrushes = MakePuffBrushes();
+
+            private static T Frozen<T>(T f) where T : Freezable { f.Freeze(); return f; }
+
+            // 8 уровней прозрачности для пылинок — чтобы не создавать кисти в кадре
+            private static Brush[] MakePuffBrushes()
+            {
+                var a = new Brush[8];
+                for (int i = 0; i < a.Length; i++) a[i] = Frozen(new SolidColorBrush(Color.FromArgb((byte)(40 + 200 * (i + 1) / 8), 246, 250, 255)));
+                return a;
+            }
 
             public ClumpLayer() => IsHitTestVisible = false;
 
@@ -77,13 +99,36 @@ namespace Isle.Helpers
 
             protected override void OnRender(DrawingContext dc)
             {
+                if (FloorCap != null)
+                {
+                    dc.PushTransform(FloorAt);
+                    dc.PushTransform(SnowFall.PileShadowShift);
+                    dc.DrawGeometry(SnowFall.PileShadow, null, FloorCap);
+                    dc.Pop();
+                    dc.DrawGeometry(SnowFall.PileFill, SnowFall.PileEdge, FloorCap);
+                    dc.Pop();
+                }
+                if (Puffs != null)
+                    for (int i = 0; i < PuffCount && i < Puffs.Length; i++)
+                    {
+                        var p = Puffs[i];
+                        double t = p.Age / p.Life;
+                        int lvl = Math.Clamp((int)((1 - t) * 8), 0, 7);
+                        double r = p.R * (1 + .5 * t);
+                        dc.DrawEllipse(PuffBrushes[lvl], null, new Point(p.X, p.Y), r, r);
+                    }
                 if (Clumps == null) return;
                 for (int i = 0; i < Count && i < Clumps.Length; i++)
                 {
                     var c = Clumps[i];
+                    // мелкие брызги (от курсора) — тонкие точки без тени
+                    if (c.R < .95) { dc.DrawEllipse(Spray, null, new Point(c.X, c.Y), c.R, c.R); continue; }
                     // мягкая тень под комом — его видно и на белом окне
                     dc.DrawEllipse(Shadow, null, new Point(c.X, c.Y + .7), c.R + 1.1, c.R + 1.1);
-                    dc.DrawEllipse(Snow, null, new Point(c.X, c.Y), c.R, c.R);
+                    // ком — не идеальный круг: слегка сплюснут и с бугорком сбоку
+                    dc.DrawEllipse(Snow, null, new Point(c.X, c.Y), c.R * (1 + .22 * c.Sq), c.R * (1 - .18 * c.Sq));
+                    if (c.R >= 1.4)
+                        dc.DrawEllipse(Snow, null, new Point(c.X + c.Sx * c.R * .55, c.Y + c.Sy * c.R * .4), c.R * .62, c.R * .62);
                 }
             }
         }

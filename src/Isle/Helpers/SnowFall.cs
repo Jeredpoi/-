@@ -77,7 +77,7 @@ namespace Isle.Helpers
         /// <summary>Подписка на кадры — только пока есть что рисовать.</summary>
         public void Sync()
         {
-            bool want = IsVisible && (Active || _n > 0 || _nc > 0 || HasSnow);
+            bool want = IsVisible && (Active || _n > 0 || _nc > 0 || _np > 0 || HasSnow);
             if (want && !_subscribed) { FrameClock.Tick += OnFrame; _subscribed = true; }
             else if (!want && _subscribed) { FrameClock.Tick -= OnFrame; _subscribed = false; InvalidateVisual(); }
             if (!Active) _rampIn = 0;
@@ -86,7 +86,7 @@ namespace Isle.Helpers
         /// <summary>Убрать все снежинки сразу (остров спрятался — снег не должен висеть в воздухе).</summary>
         public void Clear()
         {
-            if (_n == 0 && _ledges.Count == 0 && _nc == 0) return;
+            if (_n == 0 && _ledges.Count == 0 && _nc == 0 && _np == 0 && _floor == null) return;
             _n = 0; _stars = 0;
             ClearPiles();
             InvalidateVisual();
@@ -237,7 +237,7 @@ namespace Isle.Helpers
             bool fast = dt < 1 / 80.0;
             bool moving = Active || _n > 0;
             if (piles || moving && (!fast || (++_frameSkip & 1) == 0)) InvalidateVisual();
-            if (!Active && _n == 0 && _nc == 0 && !HasSnow && _subscribed)
+            if (!Active && _n == 0 && _nc == 0 && _np == 0 && !HasSnow && _subscribed)
             {
                 FrameClock.Tick -= OnFrame;
                 _subscribed = false;

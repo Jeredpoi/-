@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -11,7 +11,14 @@ namespace Isle.Helpers
     internal struct SnowClump
     {
         public double X, Y, Vx, Vy, R, Age;
+        public double Sx, Sy, Sq; // «неровность» кома: смещение второго бугорка и сплюснутость (-1..1)
         public IntPtr From; // с какого окна сорвался — на него же сразу обратно не оседает
+    }
+
+    /// <summary>Пылинка снежной пудры: короткое облачко там, где ком разбился о окно или сугроб.</summary>
+    internal struct SnowPuff
+    {
+        public double X, Y, Vx, Vy, R, Age, Life;
     }
 
     /// <summary>
@@ -38,14 +45,22 @@ namespace Isle.Helpers
             public double Vx, Vy;                 // сглаженная скорость окна, точек/с
             public double JoltCooldown;
             public bool Dirty;                    // силуэт нужно перестроить
+            public bool Settling;                 // снег ещё оседает (осыпается к естественному откосу)
+            public double[] Thr;                  // у каждой ячейки свой порог перепада высот до осыпания
+            public double Max = MaxDepth;         // потолок высоты сугроба
+            public double Slope = 2;              // средний допустимый перепад между соседями (угол естественного откоса)
         }
 
         private const double CellW = 12, MaxDepth = 7, MeltPerSec = 0.012;
-        private const int MaxClumps = 700;
+        private const int MaxClumps = 700, MaxPuffs = 400;
 
         private readonly List<WindowLedge> _ledges = new();
         private readonly SnowClump[] _clumps = new SnowClump[MaxClumps];
-        private int _nc;
+        private int _nc, _np;
+        private readonly SnowPuff[] _puffs = new SnowPuff[MaxPuffs];
+        private WindowLedge _floor;               // тонкий намёт на кромке панели задач (рисует оверлей)
+        private double _floorTop = double.NaN, _floorIn;
+        private bool _floorRedraw, _slumpFlip;
         private FallingSnowOverlay _overlay;
         private double _scanIn, _meltAcc, _screenBottom = 2000;
         private Point _cursor; private bool _hasCursor; private double _cursorDt;
@@ -72,6 +87,7 @@ namespace Isle.Helpers
         {
             get
             {
+                if (_floor != null && HasDepth(_floor.Depths)) return true;
                 foreach (var l in _ledges) if (HasDepth(l.Depths)) return true;
                 return false;
             }
@@ -80,7 +96,8 @@ namespace Isle.Helpers
         private void ClearPiles()
         {
             _ledges.Clear();
-            _nc = 0;
+            _nc = 0; _np = 0;
+            _floor = null; _floorRedraw = true;
             _hasCursor = false;
             UpdateOverlay();
         }
@@ -106,23 +123,22 @@ namespace Isle.Helpers
                 changed |= Rescan(sourceBottom, snowing);
             }
 
+            _floorIn -= dt;
+            if (_floorIn <= 0) { _floorIn = 0.5; RefreshFloor(); }
+
             // 2) каждый кадр — окна со снегом: снег едет с окном, слетает при рывке
             if (_ledges.Count > 0) changed |= Track(dt);
 
             // 3) снегопад кончился — сугробы потихоньку тают (перестраиваем силуэт раз в секунду)
-            if (!Active && _ledges.Count > 0)
+            if (!Active && (_ledges.Count > 0 || _floor != null))
             {
                 _meltAcc += dt;
                 if (_meltAcc >= 1)
                 {
                     double melt = MeltPerSec * _meltAcc;
                     _meltAcc = 0;
-                    foreach (var l in _ledges)
-                    {
-                        if (!HasDepth(l.Depths)) continue;
-                        for (int i = 0; i < l.Depths.Length; i++) l.Depths[i] = Math.Max(0, l.Depths[i] - melt);
-                        l.Dirty = true;
-                    }
+                    foreach (var l in _ledges) Melt(l, melt);
+                    if (_floor != null) Melt(_floor, melt);
                 }
             }
 
@@ -131,12 +147,71 @@ namespace Isle.Helpers
 
             // 5) комья летят и оседают
             if (_nc > 0) UpdateClumps(dt);
+            if (_np > 0) UpdatePuffs(dt);
+
+            // 6) сугробы оседают: слишком крутые перепады между ячейками сползают к естественному откосу
+            foreach (var l in _ledges)
+                if (l.Dirty || l.Settling) { l.Settling = Slump(l, dt); if (l.Settling) l.Dirty = true; }
+            if (_floor != null && (_floor.Dirty || _floor.Settling)) { _floor.Settling = Slump(_floor, dt); if (_floor.Settling) _floor.Dirty = true; }
 
             foreach (var l in _ledges)
                 if (l.Dirty) { l.Dirty = false; l.Cap = BuildSnowCap(l.Width, l.Depths, l.Visible); changed = true; }
+            if (_floor != null)
+            {
+                if (_floor.Dirty) { _floor.Dirty = false; _floor.Cap = BuildSnowCap(_floor.Width, _floor.Depths, _floor.Visible); _floorRedraw = true; }
+                if (!HasDepth(_floor.Depths)) { _floor = null; _floorRedraw = true; }
+            }
             _ledges.RemoveAll(l => !HasDepth(l.Depths) && !snowing);
             UpdateOverlay();
             return changed;
+        }
+
+        private static void Melt(WindowLedge l, double melt)
+        {
+            if (!HasDepth(l.Depths)) return;
+            for (int i = 0; i < l.Depths.Length; i++) l.Depths[i] = Math.Max(0, l.Depths[i] - melt);
+            l.Dirty = true;
+        }
+
+        /// <summary>
+        /// Естественный откос: если соседние ячейки отличаются больше порога, излишек сползает вниз по склону.
+        /// У краёв окна «соседом» считается пустота — там снег сходит на нет, и концы сугроба получаются покатыми.
+        /// Направление обхода чередуется, иначе сугроб перекашивало бы в одну сторону. true — снег ещё двигался.
+        /// </summary>
+        private bool Slump(WindowLedge l, double dt)
+        {
+            var d = l.Depths; var th = l.Thr;
+            int n = d.Length;
+            if (th == null || th.Length != n || n < 2) return false;
+            double k = Math.Min(0.5, 5 * dt) * 0.5, moved = 0;
+            _slumpFlip = !_slumpFlip;
+            for (int s = 0; s < n - 1; s++)
+            {
+                int i = _slumpFlip ? s : n - 2 - s;
+                double diff = d[i] - d[i + 1], ex = Math.Abs(diff) - th[i];
+                if (ex <= 0) continue;
+                double m = ex * k;
+                if (diff > 0) { d[i] -= m; d[i + 1] += m; } else { d[i] += m; d[i + 1] -= m; }
+                moved += m;
+            }
+            double e0 = d[0] - th[0] * 0.9, e1 = d[n - 1] - th[n - 2] * 0.9;
+            if (e0 > 0) { d[0] -= e0 * k; moved += e0 * k; }
+            if (e1 > 0) { d[n - 1] -= e1 * k; moved += e1 * k; }
+            return moved > 0.004;
+        }
+
+        /// <summary>Положение намёта на кромке панели задач (если остров на основном мониторе) и низ экрана.</summary>
+        private void RefreshFloor()
+        {
+            _floorTop = double.NaN;
+            var host = Window.GetWindow(this);
+            if (host == null) return;
+            _screenBottom = SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - host.Top;
+            if (!WindowPilesEnabled || ActualWidth < 20) return;
+            var wa = SystemParameters.WorkArea;
+            if (host.Left < 0 || host.Left >= SystemParameters.PrimaryScreenWidth || host.Top >= wa.Bottom) return;
+            _floorTop = wa.Bottom - host.Top;
+            if (_floor != null) Place(_floor, new Rect(0, _floorTop, ActualWidth, 1));
         }
 
         // ---------- окна ----------
@@ -221,6 +296,9 @@ namespace Isle.Helpers
                 var vis = new bool[cells];
                 Array.Fill(vis, true);
                 l.Visible = vis;
+                var thr = new double[cells];
+                for (int i = 0; i < cells; i++) thr[i] = l.Slope * (0.7 + 0.6 * Random.Shared.NextDouble());
+                l.Thr = thr;
                 l.Dirty = true;
             }
             l.Left = r.Left; l.Top = r.Top; l.Width = r.Width;
@@ -316,7 +394,7 @@ namespace Isle.Helpers
                 if (flake.X < l.Left || flake.X > l.Left + l.Width || oldY > l.Top + 2 || flake.Y < l.Top - 2) continue;
                 int cell = Math.Clamp((int)((flake.X - l.Left) / l.Width * l.Depths.Length), 0, l.Depths.Length - 1);
                 if (!l.Visible[cell]) continue; // эта часть края закрыта другим окном — снежинка летит дальше
-                l.Depths[cell] = Math.Min(MaxDepth, l.Depths[cell] + 0.48 + flake.R * 0.08);
+                l.Depths[cell] = Math.Min(l.Max, l.Depths[cell] + (0.48 + flake.R * 0.08) * Lerp(.7, 1.3, Rnd()));
                 l.Dirty = true;
                 return true;
             }
@@ -356,7 +434,7 @@ namespace Isle.Helpers
                     double take = Math.Min(d, 0.9);
                     l.Depths[i] = d - take;
                     // облачко: по ходу курсора и чуть вверх, мелкими хлопьями
-                    SpawnClumps(x, y, step, take, Math.Clamp(cvx * .35, -500, 500), Math.Clamp(cvy * .2, -200, 200) - Lerp(60, 160, Rnd()), l.Hwnd, .7, 1.6);
+                    SpawnClumps(x, y, step, take, Math.Clamp(cvx * .35, -500, 500), Math.Clamp(cvy * .2, -200, 200) - Lerp(60, 160, Rnd()), l.Hwnd, .35, .95);
                     l.Dirty = true;
                     changed = true;
                 }
@@ -368,15 +446,19 @@ namespace Isle.Helpers
 
         private void SpawnClumps(double x, double y, double spread, double amount, double vx, double vy, IntPtr from, double rMin, double rMax)
         {
-            int count = Math.Clamp((int)Math.Ceiling(amount * 1.3), 1, 6);
+            // rMax < 1.7 — мелкие брызги (курсор): много тонких частиц; иначе — комья, чуть неровные
+            bool spray = rMax < 1.7;
+            int count = spray ? Math.Clamp((int)Math.Ceiling(amount * 5), 2, 10) : Math.Clamp((int)Math.Ceiling(amount * 1.3), 1, 6);
+            double jv = spray ? 140 : 60;
             for (int k = 0; k < count && _nc < MaxClumps; k++)
             {
                 ref var c = ref _clumps[_nc++];
                 c.X = x + (Rnd() - .5) * spread;
                 c.Y = y - Rnd() * 2;
-                c.Vx = vx + (Rnd() - .5) * 60;
-                c.Vy = vy - Rnd() * 30;
-                c.R = Lerp(rMin, rMax, Rnd()) * (amount > 2 ? 1.15 : 1);
+                c.Vx = vx + (Rnd() - .5) * jv;
+                c.Vy = vy - Rnd() * (spray ? 60 : 30) + (spray ? (Rnd() - .5) * jv : 0);
+                c.R = Lerp(rMin, rMax, Rnd()) * (!spray && amount > 2 ? 1.15 : 1);
+                c.Sx = Rnd() * 2 - 1; c.Sy = Rnd() * 2 - 1; c.Sq = Rnd() * 2 - 1;
                 c.Age = 0;
                 c.From = from;
             }
@@ -397,6 +479,7 @@ namespace Isle.Helpers
 
                 // долетел до окна ниже — оседает на нём
                 bool landed = false;
+                double puffY = 0;
                 if (c.Vy > 0)
                     foreach (var l in _ledges)
                     {
@@ -404,25 +487,74 @@ namespace Isle.Helpers
                         if (c.X < l.Left || c.X > l.Left + l.Width || oldY > l.Top + 1 || c.Y < l.Top - 1) continue;
                         int cell = Math.Clamp((int)((c.X - l.Left) / l.Width * l.Depths.Length), 0, l.Depths.Length - 1);
                         if (!l.Visible[cell]) continue;
-                        l.Depths[cell] = Math.Min(MaxDepth, l.Depths[cell] + c.R * .35);
+                        l.Depths[cell] = Math.Min(l.Max, l.Depths[cell] + c.R * .35);
                         l.Dirty = true;
                         landed = true;
+                        puffY = l.Top - l.Depths[cell] * .6;
                         break;
                     }
+                // долетел до кромки панели задач — тонкий намёт
+                if (!landed && c.Vy > 0 && !double.IsNaN(_floorTop) && oldY <= _floorTop + 1 && c.Y >= _floorTop - 1 && c.X >= 0 && c.X <= ActualWidth)
+                {
+                    if (_floor == null)
+                    {
+                        _floor = new WindowLedge { Hwnd = IntPtr.Zero, Max = 3, Slope = .9 };
+                        Place(_floor, new Rect(0, _floorTop, ActualWidth, 1));
+                    }
+                    int cell = Math.Clamp((int)(c.X / Math.Max(1, _floor.Width) * _floor.Depths.Length), 0, _floor.Depths.Length - 1);
+                    _floor.Depths[cell] = Math.Min(_floor.Max, _floor.Depths[cell] + c.R * .18);
+                    _floor.Dirty = true;
+                    landed = true;
+                    puffY = _floorTop - _floor.Depths[cell] * .6;
+                }
+                if (landed) SpawnPuffs(c.X, puffY, c.R, c.Vx);
                 if (landed || c.Y > _screenBottom + 10 || c.X < -40 || c.X > ActualWidth + 40 || c.Age > 8)
                     _clumps[i] = _clumps[--_nc];
             }
         }
 
+        /// <summary>Пудра на месте падения: крупный ком даёт облачко пылинок, мелкая крошка — почти ничего.</summary>
+        private void SpawnPuffs(double x, double y, double r, double vx)
+        {
+            int n = r >= 1.4 ? 5 + (int)(r * 2) : r >= .95 ? 2 : 0;
+            for (int k = 0; k < n && _np < MaxPuffs; k++)
+            {
+                ref var p = ref _puffs[_np++];
+                p.X = x + (Rnd() - .5) * r * 2;
+                p.Y = y - Rnd() * 1.5;
+                p.Vx = vx * .25 + (Rnd() * 2 - 1) * (50 + r * 18);
+                p.Vy = -Lerp(25, 110, Rnd());
+                p.R = Lerp(.45, 1.05, Rnd());
+                p.Age = 0;
+                p.Life = Lerp(.35, .7, Rnd());
+            }
+        }
+
+        private void UpdatePuffs(double dt)
+        {
+            double kx = Math.Exp(-dt * 3.2), ky = Math.Exp(-dt * 1.5);
+            for (int i = _np - 1; i >= 0; i--)
+            {
+                ref var p = ref _puffs[i];
+                p.Age += dt;
+                if (p.Age >= p.Life) { _puffs[i] = _puffs[--_np]; continue; }
+                p.Vx *= kx;
+                p.Vy = p.Vy * ky + 380 * dt;
+                p.X += p.Vx * dt; p.Y += p.Vy * dt;
+            }
+        }
+
         private void UpdateOverlay()
         {
-            if (_nc == 0) { if (_overlay != null) CloseOverlay(); return; }
+            var floorCap = _floor?.Cap;
+            if (_nc == 0 && _np == 0 && floorCap == null) { if (_overlay != null) CloseOverlay(); _floorRedraw = false; return; }
             var host = Window.GetWindow(this);
             if (host == null) return;
             try
             {
                 _overlay ??= new FallingSnowOverlay();
-                _overlay.Present(host, _clumps, _nc, _screenBottom);
+                _overlay.Present(host, _clumps, _nc, _puffs, _np, floorCap, _floorTop, _screenBottom, _nc > 0 || _np > 0 || _floorRedraw);
+                _floorRedraw = false;
             }
             catch { CloseOverlay(); }
         }
@@ -444,10 +576,10 @@ namespace Isle.Helpers
             }
         }
 
-        private static readonly TranslateTransform PileShadowShift = Frozen(new TranslateTransform(0, 1.2));
-        private static readonly Brush PileShadow = Frozen(new SolidColorBrush(Color.FromArgb(46, 20, 30, 50)));
-        private static readonly Brush PileFill = MakePileFill();
-        private static readonly Pen PileEdge = Frozen(new Pen(new SolidColorBrush(Color.FromArgb(70, 120, 150, 190)), 0.8));
+        internal static readonly TranslateTransform PileShadowShift = Frozen(new TranslateTransform(0, 1.2));
+        internal static readonly Brush PileShadow = Frozen(new SolidColorBrush(Color.FromArgb(46, 20, 30, 50)));
+        internal static readonly Brush PileFill = MakePileFill();
+        internal static readonly Pen PileEdge = Frozen(new Pen(new SolidColorBrush(Color.FromArgb(70, 120, 150, 190)), 0.8));
 
         private static T Frozen<T>(T f) where T : Freezable { f.Freeze(); return f; }
 
