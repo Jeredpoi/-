@@ -10,8 +10,9 @@ namespace Isle.Helpers
 {
     /// <summary>
     /// Декор контура острова (рисуется поверх острова, клики пропускает; влезает за нижний край на <see cref="Pad"/> px):
-    /// 1) «Гирлянда» — тёплые лампочки на тонком проводе вдоль нижнего края и углов, провод провисает между креплениями,
-    ///    лампочки мерцают волнами (у каждой своя фаза), свечение — заранее запечённые радиальные спрайты;
+    /// 1) «Гирлянда» — лампочки на тонком проводе по боковым и нижнему краю (верх прижат к краю экрана — там её нет),
+    ///    провод провисает между креплениями; режимы: мигает / волна яркости вдоль провода / под музыку (по уровню звука);
+    ///    при танцующем крае провод и лампочки гнутся вместе с деформированным контуром;
     /// 2) «Край танцует под музыку» — нижний край острова превращается в мягкую волнистую линию (округлые выпуклости до 5 px),
     ///    которая бежит вбок и дышит в такт громкости; в цвете острова, так что читается как сам край.
     /// Рисует только пока виден (подписка на <see cref="FrameClock"/> снимается), без выделений памяти в кадре.
@@ -28,21 +29,25 @@ namespace Isle.Helpers
 
         // ---- принудительные режимы для записи видео (Bench) ----
         public static bool ForceGarland, ForceBeat;
+        /// <summary>Режим гирлянды при ForceGarland: «blink»/«wave»/«music»; null — как в настройках (а если там «off» — «blink»).</summary>
+        public static string ForceGarlandMode;
         public static double FakeBpm;      // > 0 — вместо звука ритм с таким темпом
         /// <summary>Танцующий край сейчас рисуется — жидкий край со спектром на это время молчит.</summary>
         public static bool DanceOn { get; private set; }
 
         private FrameworkElement _island;
         private bool _garland, _dance, _subscribed;
+        private string _gMode = "blink";
         private readonly DispatcherTimer _season = new() { Interval = TimeSpan.FromSeconds(30) };
 
         // ---- гирлянда: раскладка (пересчитывается только при смене размера) ----
         private double _lw, _lh, _lr;
-        private readonly Point[] _wire = new Point[MaxPts];
+        private readonly Point[] _wire = new Point[MaxPts];   // провод без деформации края
+        private readonly Point[] _anchB = new Point[256];     // крепления без деформации
         private int _wireN;
-        private Geometry _wireGeo;
         private readonly Point[] _anch = new Point[256];
         private int _anchN;
+        private const double TopY = 1.5;                       // провод стартует чуть ниже верха экрана
         private readonly double[] _bx = new double[640], _by = new double[640], _bph = new double[640], _bs = new double[640];
         private readonly int[] _bci = new int[640];
         private int _bn;
@@ -100,12 +105,15 @@ namespace Isle.Helpers
         {
             var s = AppSettings.Current;
             var d = DateTime.Today;
-            bool season = d.Month == 12 || (d.Month == 1 && d.Day <= 14);
-            var mode = s.Garland ?? "auto";
-            _garland = ForceGarland || mode == "on" || (mode == "auto" && season);
+            var mode = s.GarlandMode ?? "blink";
+            if (mode != "blink" && mode != "wave" && mode != "music" && mode != "off") mode = "blink";
+            bool holiday = AppSettings.HolidayActive(d); // «Новый год на острове»: по датам / всегда / нет
+            _garland = ForceGarland || (mode != "off" && holiday);
+            _gMode = ForceGarland ? (ForceGarlandMode ?? (mode == "off" ? "blink" : mode)) : mode;
             _dance = ForceBeat || s.EdgeDance;
-            GarlandReason = ForceGarland ? "включена принудительно" : mode == "off" ? "гирлянда выключена" : mode == "on" ? "горит всегда"
-                : season ? "горит — зима (1 декабря – 14 января)" : "не горит — не сезон";
+            var wm = s.WinterSnow ?? "auto";
+            GarlandReason = ForceGarland ? "включена принудительно" : mode == "off" ? "гирлянда выключена" : wm == "off" ? "не горит — праздники выключены"
+                : wm == "on" ? "горит всегда" : holiday ? "горит — сезон (" + AppSettings.SeasonText() + ")" : "не горит — не сезон";
             UpdateSubscription();
             InvalidateVisual();
         }
@@ -130,7 +138,8 @@ namespace Isle.Helpers
             _t += dt;
             bool redraw = false;
 
-            if (_dance)
+            bool music = _garland && _gMode == "music";
+            if (_dance || music)
             {
                 _pollAcc += dt; _beatT += dt;
                 if (FakeBpm > 0 && ForceBeat)
@@ -158,12 +167,17 @@ namespace Isle.Helpers
                 }
                 _level += (_target - _level) * FrameClock.Lerp(_target > _level ? 0.7 : 0.16);
                 if (_level < 0.004) _level = 0;
-                _wave1 += dt * (1.1 + _level * 2.2);
-                _wave2 += dt * (0.7 + _level * 1.3);
                 bool on = _playing || (ForceBeat && FakeBpm > 0);
-                DanceOn = on;
-                if (on || _bumpAmp > 0.02) { _bumpAmp = _level * 5; redraw = true; }
+                if (_dance)
+                {
+                    _wave1 += dt * (1.1 + _level * 2.2);
+                    _wave2 += dt * (0.7 + _level * 1.3);
+                    DanceOn = on;
+                    if (on || _bumpAmp > 0.02) { _bumpAmp = _level * 5; redraw = true; }
+                }
+                if (music) redraw = true;
             }
+            else if (DanceOn) { DanceOn = false; _bumpAmp = 0; }
 
             if (_garland) { _gAcc += dt; if (_gAcc >= 1.0 / 30) { _gAcc = 0; redraw = true; } }
             if (redraw) InvalidateVisual();
@@ -178,8 +192,9 @@ namespace Isle.Helpers
             if (w < 40 || h < 10) return;
             double r = Math.Min(isl.CornerRadius.BottomLeft, Math.Min(w, h) / 2);
 
-            if (_dance && DanceOn && _bumpAmp > 0.15) DrawBumps(dc, isl, w, h, r);
-            if (_garland) DrawGarland(dc, w, h, r);
+            bool bend = _dance && DanceOn && _bumpAmp > 0.15;
+            if (bend) DrawBumps(dc, isl, w, h, r);
+            if (_garland) DrawGarland(dc, w, h, r, bend);
         }
 
         // ---------------------------------------------------------------------- танцующий край
@@ -191,27 +206,34 @@ namespace Isle.Helpers
             int n = (int)Math.Clamp(len / 2.5, 8, 260);
             if (_bump == null || n != _bumpN) BuildBump(n);
 
-            double env = Math.Min(16, len / 2);
-            const double k1 = 2 * Math.PI / 21, k2 = 2 * Math.PI / 34, k3 = 2 * Math.PI / 130;
             _bumpFig.StartPoint = new Point(x0, h - 0.4);
             _bumpSegs[0].Point = new Point(x0, h);
             for (int i = 0; i <= n; i++)
             {
                 double x = x0 + len * i / n;
-                double a = 0.5 + 0.5 * Math.Sin(x * k1 - _wave1 * 2.6);
-                double b = 0.5 + 0.5 * Math.Sin(x * k2 + _wave2 * 2.0);
-                double c = 0.55 + 0.45 * Math.Sin(x * k3 - _wave2 * 0.9);        // медленная «огибающая»: громкие и тихие участки
-                double g = 0.62 * a + 0.38 * b;
-                g = g * g * (3 - 2 * g) * c;                                     // округлые бугры
-                double e = Math.Min(Math.Min(x - x0, x1 - x), env) / env;         // у углов плавно сводим к нулю
-                e = e * e * (3 - 2 * e);
-                _bumpSegs[i + 1].Point = new Point(x, h + _bumpAmp * g * e);
+                _bumpSegs[i + 1].Point = new Point(x, h + BumpOff(x, x0, x1));
             }
             _bumpSegs[n + 2].Point = new Point(x1, h - 0.4);
 
             var fill = isl.Background ?? Brushes.Black;
             _bumpPen ??= new Pen(new SolidColorBrush(Color.FromRgb(0x23, 0x23, 0x2A)), 1);
             dc.DrawGeometry(fill, _bumpPen, _bump);
+        }
+
+        /// <summary>Смещение нижнего края вниз в точке x (px): одна функция и для края, и для гирлянды — гнутся вместе.</summary>
+        private double BumpOff(double x, double x0, double x1)
+        {
+            const double k1 = 2 * Math.PI / 21, k2 = 2 * Math.PI / 34, k3 = 2 * Math.PI / 130;
+            double env = Math.Min(16, (x1 - x0) / 2);
+            if (env <= 0 || x <= x0 || x >= x1) return 0;
+            double a = 0.5 + 0.5 * Math.Sin(x * k1 - _wave1 * 2.6);
+            double b = 0.5 + 0.5 * Math.Sin(x * k2 + _wave2 * 2.0);
+            double c = 0.55 + 0.45 * Math.Sin(x * k3 - _wave2 * 0.9);        // медленная «огибающая»: громкие и тихие участки
+            double g = 0.62 * a + 0.38 * b;
+            g = g * g * (3 - 2 * g) * c;                                     // округлые бугры
+            double e = Math.Min(Math.Min(x - x0, x1 - x), env) / env;         // у углов плавно сводим к нулю
+            e = e * e * (3 - 2 * e);
+            return _bumpAmp * g * e;
         }
 
         private void BuildBump(int n)
@@ -280,16 +302,14 @@ namespace Isle.Helpers
         private double _pw, _ph, _pr; // размеры текущей раскладки (для PieceAt)
         private int _nextColor;
 
-        /// <summary>Длина участка контура: 0 — верх, 1 — правый бок, 2 — низ с углами, 3 — левый бок.</summary>
+        /// <summary>Длина участка контура: 0 — правый бок (сверху вниз), 1 — низ с углами (справа налево), 2 — левый бок (снизу вверх). Верха нет: он прижат к краю экрана.</summary>
         private double PieceLen(int kind, double w, double h, double r)
         {
             double rin = Math.Max(0, r - Inset);
             return kind switch
             {
-                0 => Math.Max(0, w - 2 * Inset),
-                1 => Math.Max(0, h - r - Inset),
-                2 => rin * Math.PI + Math.Max(0, w - 2 * r),
-                _ => Math.Max(0, h - r - Inset),
+                1 => rin * Math.PI + Math.Max(0, w - 2 * r),
+                _ => Math.Max(0, h - r - TopY),
             };
         }
 
@@ -299,9 +319,8 @@ namespace Isle.Helpers
             double rin = Math.Max(0, r - Inset);
             switch (kind)
             {
-                case 0: x = Inset + s; y = Inset; dx = 0; dy = 1; return;               // верх: провисает внутрь острова
-                case 1: x = w - Inset; y = Inset + s; dx = 1; dy = 0; return;            // правый бок: провисает наружу
-                case 2:
+                case 0: x = w - Inset; y = TopY + s; dx = 1; dy = 0; return;             // правый бок: провисает наружу
+                case 1:
                     {
                         double arc = rin * Math.PI / 2, line = Math.Max(0, w - 2 * r);
                         if (s < arc)
@@ -323,81 +342,130 @@ namespace Isle.Helpers
             }
         }
 
+        private readonly int[] _wireEnd = new int[3]; // индекс конца каждого участка провода в _wire
+        private Geometry _wireGeoBase;
+
         private void Layout(double w, double h, double r)
         {
             _lw = w; _lh = h; _lr = r;
             _wireN = 0; _anchN = 0; _bn = 0; _nextColor = 0;
-            double dist = 0;                    // пройденный путь вдоль провода — для бегущих волн мерцания
-            Point first = default; bool started = false;
+            double dist = 0;                    // пройденный путь вдоль провода — для бегущих волн
+            for (int kind = 0; kind < 3; kind++)
+            {
+                double len = PieceLen(kind, w, h, r);
+                if (len < 1) { _wireEnd[kind] = _wireN; continue; }
+                // одинаковый шаг креплений по всему периметру: число пролётов подбираем под длину участка
+                int spans = Math.Max(1, (int)Math.Round(len / Span));
+                double span = len / spans;
+                double sag = Math.Clamp(span * 0.13, 1.4, SagMax);
+                int n = (int)Math.Max(4, Math.Ceiling(len / 2));
+                for (int i = 0; i <= n && _wireN < MaxPts; i++)
+                {
+                    double s = len * i / n;
+                    int k = Math.Min(spans - 1, (int)(s / span));
+                    double d = sag * Cat(s / span - k);
+                    PieceAt(kind, s, w, h, r, out double x, out double y, out double dx, out double dy);
+                    _wire[_wireN++] = new Point(x + dx * d, y + dy * d);
+                }
+                _wireEnd[kind] = _wireN;
+                for (int k = 0; k <= spans && _anchN < _anchB.Length; k++)
+                {
+                    PieceAt(kind, k * span, w, h, r, out double x, out double y, out _, out _);
+                    _anchB[_anchN++] = new Point(x, y);
+                }
+                // лампочки: на пролёт ≈ span/BulbStep штук, равномерно
+                int per = Math.Max(1, (int)Math.Round(span / BulbStep));
+                for (int k = 0; k < spans; k++)
+                    for (int j = 0; j < per && _bn < _bx.Length; j++)
+                    {
+                        double u = (j + 0.5) / per, s = (k + u) * span;
+                        PieceAt(kind, s, w, h, r, out double x, out double y, out double dx, out double dy);
+                        double d = sag * Cat(u);
+                        _bx[_bn] = x + dx * d; _by[_bn] = y + dy * d + 2.4; // свешивается вниз от провода
+                        _bs[_bn] = dist + s;
+                        _bph[_bn] = ((_bn * 0.6180339887) % 1.0) * 6.2831853;
+                        _bci[_bn] = _nextColor++ % Palette.Length;
+                        _bn++;
+                    }
+                dist += len;
+            }
+            _wireGeoBase = null; // геометрия без деформации пересоберётся в DrawGarland
+        }
+
+        /// <summary>Провод одной ломаной (три участка подряд — стыки у креплений совпадают); bend — со сдвигом по танцующему краю.</summary>
+        private Geometry BuildWire(double x0, double x1, bool bend)
+        {
             var g = new StreamGeometry();
             using (var c = g.Open())
             {
-                for (int kind = 0; kind < 4; kind++)
+                bool first = true;
+                for (int i = 0; i < _wireN; i++)
                 {
-                    double len = PieceLen(kind, w, h, r);
-                    if (len < 1) continue;
-                    // одинаковый шаг креплений по всему периметру: число пролётов подбираем под длину участка
-                    int spans = Math.Max(1, (int)Math.Round(len / Span));
-                    double span = len / spans;
-                    double sag = Math.Clamp(span * 0.13, 1.4, SagMax);
-                    int n = (int)Math.Max(4, Math.Ceiling(len / 2));
-                    for (int i = 0; i <= n && _wireN < MaxPts; i++)
-                    {
-                        double s = len * i / n;
-                        int k = Math.Min(spans - 1, (int)(s / span));
-                        double d = sag * Cat(s / span - k);
-                        PieceAt(kind, s, w, h, r, out double x, out double y, out double dx, out double dy);
-                        var p = new Point(x + dx * d, y + dy * d);
-                        if (!started) { c.BeginFigure(p, false, false); first = p; started = true; }
-                        else if (i > 0 || kind > 0) c.LineTo(p, true, true);
-                        _wire[_wireN++] = p;
-                    }
-                    for (int k = 0; k <= spans && _anchN < _anch.Length; k++)
-                    {
-                        PieceAt(kind, k * span, w, h, r, out double x, out double y, out _, out _);
-                        _anch[_anchN++] = new Point(x, y);
-                    }
-                    // лампочки: на пролёт ≈ span/BulbStep штук, равномерно
-                    int per = Math.Max(1, (int)Math.Round(span / BulbStep));
-                    for (int k = 0; k < spans; k++)
-                        for (int j = 0; j < per && _bn < _bx.Length; j++)
-                        {
-                            double u = (j + 0.5) / per, s = (k + u) * span;
-                            PieceAt(kind, s, w, h, r, out double x, out double y, out double dx, out double dy);
-                            double d = sag * Cat(u);
-                            _bx[_bn] = x + dx * d; _by[_bn] = y + dy * d + 2.4; // свешивается вниз от провода
-                            _bs[_bn] = dist + s;
-                            _bph[_bn] = ((_bn * 0.6180339887) % 1.0) * 6.2831853;
-                            _bci[_bn] = _nextColor++ % Palette.Length;
-                            _bn++;
-                        }
-                    dist += len;
+                    var p = _wire[i];
+                    if (bend) p.Y += BumpOff(p.X, x0, x1);
+                    if (first) { c.BeginFigure(p, false, false); first = false; } else c.LineTo(p, true, true);
                 }
             }
-            _ = first;
-            g.Freeze(); _wireGeo = g;
+            g.Freeze();
+            return g;
         }
 
-        private void DrawGarland(DrawingContext dc, double w, double h, double r)
+        /// <summary>Яркость лампочки 0..1 по режиму.</summary>
+        private double Bright(int i, double t)
+        {
+            double ph = _bph[i];
+            switch (_gMode)
+            {
+                case "wave":
+                    {
+                        // яркая волна бежит вдоль провода, между гребнями лампочки тлеют
+                        double v = 0.5 + 0.5 * Math.Sin(t * 2.8 - _bs[i] * 0.06);
+                        return 0.14 + 0.86 * v * v;
+                    }
+                case "music":
+                    {
+                        if (!_playing && !(ForceBeat && FakeBpm > 0)) return 0.16 + 0.1 * Math.Sin(t * 1.3 + _bs[i] * 0.03);
+                        // у каждой лампочки свой порог: чем громче, тем больше горит; на сильном ударе вспыхивают все
+                        double thr = (ph / 6.2831853) * 0.85;
+                        double v = Math.Clamp((_level * 1.1 - thr) * 5, 0, 1);
+                        return Math.Min(1, 0.12 + 0.88 * v + _level * _level * 0.25);
+                    }
+                default:
+                    {
+                        // мигает: две группы по очереди, мягко
+                        double v = Math.Clamp(0.5 + 1.1 * Math.Sin(t * 3.4 + ((_bci[i] & 1) == 0 ? 0 : Math.PI)), 0, 1);
+                        return 0.12 + 0.88 * (v * v * (3 - 2 * v));
+                    }
+            }
+        }
+
+        private void DrawGarland(DrawingContext dc, double w, double h, double r, bool bend)
         {
             EnsureResources();
-            if (_wireGeo == null || Math.Abs(w - _lw) > 0.01 || Math.Abs(h - _lh) > 0.01 || Math.Abs(r - _lr) > 0.01) Layout(w, h, r);
+            if (_wireN == 0 || Math.Abs(w - _lw) > 0.01 || Math.Abs(h - _lh) > 0.01 || Math.Abs(r - _lr) > 0.01) Layout(w, h, r);
+            double x0 = r, x1 = w - r;
 
-            dc.DrawGeometry(null, _wirePen, _wireGeo);
-            for (int i = 0; i < _anchN; i++) dc.DrawEllipse(_anchorBrush, null, _anch[i], 1.3, 1.3);
+            // провод: без деформации — запечённая геометрия, при танцующем крае — пересобирается по тому же контуру
+            if (bend) dc.DrawGeometry(null, _wirePen, BuildWire(x0, x1, true));
+            else dc.DrawGeometry(null, _wirePen, _wireGeoBase ??= BuildWire(x0, x1, false));
+            for (int i = 0; i < _anchN; i++)
+            {
+                var a = _anchB[i];
+                if (bend) a.Y += BumpOff(a.X, x0, x1);
+                bool end = a.Y < TopY + 0.5; // концы провода у верха экрана — чуть крупнее (скобы)
+                dc.DrawEllipse(_anchorBrush, null, a, end ? 2.0 : 1.3, end ? 2.0 : 1.3);
+            }
 
             double t = _t;
             for (int i = 0; i < _bn; i++)
             {
                 int ci = _bci[i];
                 double x = _bx[i], y = _by[i], ph = _bph[i];
-                // мерцание: две мягкие волны, бегущие вдоль провода в разные стороны, + едва заметная своя фаза
-                double a = 0.5 + 0.5 * Math.Sin(t * 1.9 - _bs[i] * 0.045 + ph * 0.25);
-                double b = 0.5 + 0.5 * Math.Sin(t * 0.8 + _bs[i] * 0.021);
-                double tw = 0.3 + 0.7 * (0.65 * a + 0.35 * b);
+                if (bend) y += BumpOff(x, x0, x1);
+                double tw = Bright(i, t);
                 // редкая вспышка отдельной лампочки
                 double sv = Math.Sin(t * 0.37 + ph * 5.1);
-                double spark = sv > 0.965 ? (sv - 0.965) / 0.035 : 0;
+                double spark = _gMode != "music" && sv > 0.965 ? (sv - 0.965) / 0.035 : 0;
                 if (spark > 0) tw = Math.Min(1, tw + spark * 0.5);
 
                 dc.DrawRoundedRectangle(_cap[ci], null, new Rect(x - 1.25, y - 3.9, 2.5, 2.1), 0.6, 0.6); // цоколь
