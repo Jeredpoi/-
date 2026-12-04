@@ -19,11 +19,12 @@ namespace Isle.Helpers
     public sealed class IslandFx : FrameworkElement
     {
         public const double Pad = 14;      // запас под островом для лампочек и выпуклостей
-        private const double Out = 1.2;    // провод идёт на столько снаружи контура
-        private const double Lead = 10;    // «хвостики» провода вверх по бокам
-        private const double Span = 42;    // расстояние между креплениями
-        private const double Sag = 4.5;    // провисание провода
-        private const int MaxPts = 900;
+        private const double Inset = 2.4;  // провод идёт по контуру чуть внутри острова (верх прижат к краю экрана)
+        private const double Span = 30;    // примерное расстояние между креплениями (подгоняется под длину стороны)
+        private const double SagMax = 4;   // наибольшее провисание
+        private const double BulbStep = 12; // примерный шаг лампочек вдоль провода
+        private const double GlowSize = 22;
+        private const int MaxPts = 2400;
 
         // ---- принудительные режимы для записи видео (Bench) ----
         public static bool ForceGarland, ForceBeat;
@@ -40,9 +41,10 @@ namespace Isle.Helpers
         private readonly Point[] _wire = new Point[MaxPts];
         private int _wireN;
         private Geometry _wireGeo;
-        private readonly Point[] _anch = new Point[64];
+        private readonly Point[] _anch = new Point[256];
         private int _anchN;
-        private readonly double[] _bx = new double[256], _by = new double[256], _bph = new double[256];
+        private readonly double[] _bx = new double[640], _by = new double[640], _bph = new double[640], _bs = new double[640];
+        private readonly int[] _bci = new int[640];
         private int _bn;
 
         // ---- спрайты и кисти ----
@@ -52,9 +54,9 @@ namespace Isle.Helpers
             Color.FromRgb(0x3F, 0x9B, 0xFF), Color.FromRgb(0xFF, 0x5F, 0xB8),
         };
         private static ImageSource[] _glow;
-        private static Brush[] _lit, _dim;
-        private static Pen _wirePen;
-        private static Brush _socket, _spark, _anchorBrush;
+        private static Brush[] _lit, _dim, _cap;
+        private static Pen _wirePen, _starPen;
+        private static Brush _spark, _anchorBrush;
 
         // ---- анимация ----
         private double _t, _gAcc, _pollAcc, _wave1, _wave2, _level, _target, _ref, _beatT;
@@ -235,115 +237,145 @@ namespace Isle.Helpers
             var glow = new ImageSource[Palette.Length];
             var lit = new Brush[Palette.Length];
             var dim = new Brush[Palette.Length];
+            var cap = new Brush[Palette.Length];
             for (int i = 0; i < Palette.Length; i++)
             {
                 var c = Palette[i];
-                // спрайт свечения: 24×24 DIP при 2x плотности; запекается один раз
+                // спрайт свечения: 22×22 DIP при 2x плотности; запекается один раз
                 var vis = new DrawingVisual();
                 using (var d = vis.RenderOpen())
                 {
                     var br = new RadialGradientBrush();
-                    br.GradientStops.Add(new GradientStop(Color.FromArgb(235, c.R, c.G, c.B), 0));
-                    br.GradientStops.Add(new GradientStop(Color.FromArgb(120, c.R, c.G, c.B), 0.28));
-                    br.GradientStops.Add(new GradientStop(Color.FromArgb(40, c.R, c.G, c.B), 0.6));
+                    br.GradientStops.Add(new GradientStop(Color.FromArgb(215, c.R, c.G, c.B), 0));
+                    br.GradientStops.Add(new GradientStop(Color.FromArgb(105, c.R, c.G, c.B), 0.26));
+                    br.GradientStops.Add(new GradientStop(Color.FromArgb(34, c.R, c.G, c.B), 0.58));
                     br.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 1));
-                    d.DrawRectangle(br, null, new Rect(0, 0, 24, 24));
+                    d.DrawRectangle(br, null, new Rect(0, 0, GlowSize, GlowSize));
                 }
-                var rtb = new RenderTargetBitmap(48, 48, 192, 192, PixelFormats.Pbgra32);
+                var rtb = new RenderTargetBitmap((int)GlowSize * 2, (int)GlowSize * 2, 192, 192, PixelFormats.Pbgra32);
                 rtb.Render(vis); rtb.Freeze();
                 glow[i] = rtb;
-                var lb = new SolidColorBrush(Color.FromRgb((byte)(c.R + (255 - c.R) * 0.35), (byte)(c.G + (255 - c.G) * 0.35), (byte)(c.B + (255 - c.B) * 0.35))); lb.Freeze();
-                var db = new SolidColorBrush(Color.FromRgb((byte)(c.R * 0.32), (byte)(c.G * 0.32), (byte)(c.B * 0.32))); db.Freeze();
-                lit[i] = lb; dim[i] = db;
+                var lb = new SolidColorBrush(Color.FromRgb((byte)(c.R + (255 - c.R) * 0.4), (byte)(c.G + (255 - c.G) * 0.4), (byte)(c.B + (255 - c.B) * 0.4))); lb.Freeze();
+                var db = new SolidColorBrush(Color.FromRgb((byte)(c.R * 0.3), (byte)(c.G * 0.3), (byte)(c.B * 0.3))); db.Freeze();
+                var cb = new SolidColorBrush(Color.FromRgb((byte)(0x24 + c.R * 0.08), (byte)(0x24 + c.G * 0.08), (byte)(0x28 + c.B * 0.08))); cb.Freeze();
+                lit[i] = lb; dim[i] = db; cap[i] = cb;
             }
-            var wb = new SolidColorBrush(Color.FromRgb(0x2B, 0x2B, 0x31)); wb.Freeze();
-            var wp = new Pen(wb, 1.1) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }; wp.Freeze();
-            var ab = new SolidColorBrush(Color.FromRgb(0x3A, 0x3A, 0x42)); ab.Freeze();
-            var sk = new SolidColorBrush(Color.FromRgb(0x22, 0x22, 0x27)); sk.Freeze();
-            var sp = new SolidColorBrush(Color.FromArgb(200, 255, 255, 255)); sp.Freeze();
-            _lit = lit; _dim = dim; _wirePen = wp; _anchorBrush = ab; _socket = sk; _spark = sp;
+            var wb = new SolidColorBrush(Color.FromRgb(0x34, 0x34, 0x3C)); wb.Freeze();
+            var wp = new Pen(wb, 1.0) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }; wp.Freeze();
+            var ab = new SolidColorBrush(Color.FromRgb(0x4A, 0x4A, 0x54)); ab.Freeze();
+            var sp = new SolidColorBrush(Color.FromArgb(210, 255, 255, 255)); sp.Freeze();
+            var sb = new SolidColorBrush(Color.FromArgb(235, 255, 255, 255)); sb.Freeze();
+            var stp = new Pen(sb, 0.8) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }; stp.Freeze();
+            _lit = lit; _dim = dim; _cap = cap; _wirePen = wp; _anchorBrush = ab; _spark = sp; _starPen = stp;
             _glow = glow; // последним: по нему судим о готовности
         }
 
-        /// <summary>Точка контура (снаружи острова) по длине дуги s и внешняя нормаль.</summary>
-        private static void PointAt(double s, double w, double h, double r, double lead, double bottom, double arc, out double x, out double y, out double ny)
+        /// <summary>Провисание цепной линии: 0 в точках крепления (u = 0 и 1), 1 посередине.</summary>
+        private static double Cat(double u)
         {
-            double R = r + Out;
-            if (s < lead) { x = -Out; y = h - r - lead + s; ny = 0; return; }
-            s -= lead;
-            if (s < arc)
+            const double a = 1.7;
+            return (Math.Cosh(a) - Math.Cosh(a * (2 * u - 1))) / (Math.Cosh(a) - 1);
+        }
+
+        private double _pw, _ph, _pr; // размеры текущей раскладки (для PieceAt)
+        private int _nextColor;
+
+        /// <summary>Длина участка контура: 0 — верх, 1 — правый бок, 2 — низ с углами, 3 — левый бок.</summary>
+        private double PieceLen(int kind, double w, double h, double r)
+        {
+            double rin = Math.Max(0, r - Inset);
+            return kind switch
             {
-                // от левой стороны (θ = π) к низу (θ = π/2); экранная ось y вниз
-                double th = Math.PI - (s / Math.Max(arc, 1e-6)) * (Math.PI / 2);
-                double nx = Math.Cos(th); ny = Math.Sin(th);
-                x = r + R * nx; y = h - r + R * ny; return;
-            }
-            s -= arc;
-            if (s < bottom) { x = r + s; y = h + Out; ny = 1; return; }
-            s -= bottom;
-            if (s < arc)
+                0 => Math.Max(0, w - 2 * Inset),
+                1 => Math.Max(0, h - r - Inset),
+                2 => rin * Math.PI + Math.Max(0, w - 2 * r),
+                _ => Math.Max(0, h - r - Inset),
+            };
+        }
+
+        /// <summary>Точка провода без провисания; (dx, dy) — направление провисания (в сторону, где «вниз»).</summary>
+        private static void PieceAt(int kind, double s, double w, double h, double r, out double x, out double y, out double dx, out double dy)
+        {
+            double rin = Math.Max(0, r - Inset);
+            switch (kind)
             {
-                double th = Math.PI / 2 - (s / Math.Max(arc, 1e-6)) * (Math.PI / 2);
-                double nx = Math.Cos(th); ny = Math.Sin(th);
-                x = w - r + R * nx; y = h - r + R * ny; return;
+                case 0: x = Inset + s; y = Inset; dx = 0; dy = 1; return;               // верх: провисает внутрь острова
+                case 1: x = w - Inset; y = Inset + s; dx = 1; dy = 0; return;            // правый бок: провисает наружу
+                case 2:
+                    {
+                        double arc = rin * Math.PI / 2, line = Math.Max(0, w - 2 * r);
+                        if (s < arc)
+                        {
+                            double th = arc <= 0 ? 0 : s / arc * (Math.PI / 2);
+                            x = w - r + rin * Math.Cos(th); y = h - r + rin * Math.Sin(th);
+                            dx = Math.Cos(th) * 0.55; dy = Math.Sin(th); return;           // угол: плавно от «наружу» к «вниз»
+                        }
+                        s -= arc;
+                        if (s < line) { x = w - r - s; y = h - Inset; dx = 0; dy = 1; return; }
+                        s -= line;
+                        {
+                            double th = arc <= 0 ? Math.PI / 2 : Math.PI / 2 + s / arc * (Math.PI / 2);
+                            x = r + rin * Math.Cos(th); y = h - r + rin * Math.Sin(th);
+                            dx = Math.Cos(th) * 0.55; dy = Math.Sin(th); return;
+                        }
+                    }
+                default: x = Inset; y = h - r - s; dx = -1; dy = 0; return;               // левый бок: наружу
             }
-            s -= arc;
-            x = w + Out; y = h - r - s; ny = 0;
         }
 
         private void Layout(double w, double h, double r)
         {
             _lw = w; _lh = h; _lr = r;
-            double lead = Math.Max(0, Math.Min(Lead, h - r));
-            double bottom = Math.Max(0, w - 2 * r);
-            double arc = (r + Out) * Math.PI / 2;
-            double total = lead * 2 + arc * 2 + bottom;
-            double mid = total - 2 * lead;
-            int spans = Math.Clamp((int)Math.Round(mid / Span), 2, 60);
-            double span = mid / spans;
-
-            // провод: точки каждые ≈2 px, внутри пролёта опускаем вниз по параболе (только там, где контур смотрит вниз)
-            int n = (int)Math.Min(MaxPts - 1, Math.Max(8, Math.Ceiling(total / 2)));
-            _wireN = n + 1;
-            for (int i = 0; i <= n; i++)
-            {
-                double s = total * i / n;
-                PointAt(s, w, h, r, lead, bottom, arc, out double x, out double y, out double ny);
-                _wire[i] = new Point(x, y + Droop(s - lead, span, mid) * Math.Max(0, ny));
-            }
+            _wireN = 0; _anchN = 0; _bn = 0; _nextColor = 0;
+            double dist = 0;                    // пройденный путь вдоль провода — для бегущих волн мерцания
+            Point first = default; bool started = false;
             var g = new StreamGeometry();
             using (var c = g.Open())
             {
-                c.BeginFigure(_wire[0], false, false);
-                for (int i = 1; i < _wireN; i++) c.LineTo(_wire[i], true, true);
+                for (int kind = 0; kind < 4; kind++)
+                {
+                    double len = PieceLen(kind, w, h, r);
+                    if (len < 1) continue;
+                    // одинаковый шаг креплений по всему периметру: число пролётов подбираем под длину участка
+                    int spans = Math.Max(1, (int)Math.Round(len / Span));
+                    double span = len / spans;
+                    double sag = Math.Clamp(span * 0.13, 1.4, SagMax);
+                    int n = (int)Math.Max(4, Math.Ceiling(len / 2));
+                    for (int i = 0; i <= n && _wireN < MaxPts; i++)
+                    {
+                        double s = len * i / n;
+                        int k = Math.Min(spans - 1, (int)(s / span));
+                        double d = sag * Cat(s / span - k);
+                        PieceAt(kind, s, w, h, r, out double x, out double y, out double dx, out double dy);
+                        var p = new Point(x + dx * d, y + dy * d);
+                        if (!started) { c.BeginFigure(p, false, false); first = p; started = true; }
+                        else if (i > 0 || kind > 0) c.LineTo(p, true, true);
+                        _wire[_wireN++] = p;
+                    }
+                    for (int k = 0; k <= spans && _anchN < _anch.Length; k++)
+                    {
+                        PieceAt(kind, k * span, w, h, r, out double x, out double y, out _, out _);
+                        _anch[_anchN++] = new Point(x, y);
+                    }
+                    // лампочки: на пролёт ≈ span/BulbStep штук, равномерно
+                    int per = Math.Max(1, (int)Math.Round(span / BulbStep));
+                    for (int k = 0; k < spans; k++)
+                        for (int j = 0; j < per && _bn < _bx.Length; j++)
+                        {
+                            double u = (j + 0.5) / per, s = (k + u) * span;
+                            PieceAt(kind, s, w, h, r, out double x, out double y, out double dx, out double dy);
+                            double d = sag * Cat(u);
+                            _bx[_bn] = x + dx * d; _by[_bn] = y + dy * d + 2.4; // свешивается вниз от провода
+                            _bs[_bn] = dist + s;
+                            _bph[_bn] = ((_bn * 0.6180339887) % 1.0) * 6.2831853;
+                            _bci[_bn] = _nextColor++ % Palette.Length;
+                            _bn++;
+                        }
+                    dist += len;
+                }
             }
+            _ = first;
             g.Freeze(); _wireGeo = g;
-
-            _anchN = 0;
-            for (int k = 0; k <= spans && _anchN < _anch.Length; k++)
-            {
-                PointAt(lead + k * span, w, h, r, lead, bottom, arc, out double x, out double y, out _);
-                _anch[_anchN++] = new Point(x, y);
-            }
-
-            _bn = 0;
-            const int per = 3;
-            for (int k = 0; k < spans * per && _bn < _bx.Length; k++)
-            {
-                double s = lead + (k + 0.5) * span / per;
-                PointAt(s, w, h, r, lead, bottom, arc, out double x, out double y, out double ny);
-                y += Droop(s - lead, span, mid) * Math.Max(0, ny);
-                _bx[_bn] = x; _by[_bn] = y + 3.2; // свешивается вниз от провода
-                _bph[_bn] = ((k * 0.6180339887) % 1.0) * 6.2831853 * 0.55; // своя фаза мерцания
-                _bn++;
-            }
-        }
-
-        private static double Droop(double s, double span, double mid)
-        {
-            if (s <= 0 || s >= mid) return 0;
-            double u = (s % span) / span;
-            return Sag * 4 * u * (1 - u);
         }
 
         private void DrawGarland(DrawingContext dc, double w, double h, double r)
@@ -352,23 +384,37 @@ namespace Isle.Helpers
             if (_wireGeo == null || Math.Abs(w - _lw) > 0.01 || Math.Abs(h - _lh) > 0.01 || Math.Abs(r - _lr) > 0.01) Layout(w, h, r);
 
             dc.DrawGeometry(null, _wirePen, _wireGeo);
-            for (int i = 0; i < _anchN; i++) dc.DrawEllipse(_anchorBrush, null, _anch[i], 1.5, 1.5);
+            for (int i = 0; i < _anchN; i++) dc.DrawEllipse(_anchorBrush, null, _anch[i], 1.3, 1.3);
 
-            double wt = _t * 2.3;
+            double t = _t;
             for (int i = 0; i < _bn; i++)
             {
-                int ci = i % Palette.Length;
-                double x = _bx[i], y = _by[i];
-                // мерцание: бегущая вдоль провода волна + своя фаза; полностью не гаснет
-                double tw = 0.5 + 0.5 * Math.Sin(wt - x * 0.035 + _bph[i]);
-                tw = 0.28 + 0.72 * tw * tw * (3 - 2 * tw);
-                dc.DrawRoundedRectangle(_socket, null, new Rect(x - 1.5, y - 4.6, 3, 2.6), 0.8, 0.8); // цоколь
-                dc.DrawEllipse(_dim[ci], null, new Point(x, y), 2.3, 3.0);                             // погасшее стекло
+                int ci = _bci[i];
+                double x = _bx[i], y = _by[i], ph = _bph[i];
+                // мерцание: две мягкие волны, бегущие вдоль провода в разные стороны, + едва заметная своя фаза
+                double a = 0.5 + 0.5 * Math.Sin(t * 1.9 - _bs[i] * 0.045 + ph * 0.25);
+                double b = 0.5 + 0.5 * Math.Sin(t * 0.8 + _bs[i] * 0.021);
+                double tw = 0.3 + 0.7 * (0.65 * a + 0.35 * b);
+                // редкая вспышка отдельной лампочки
+                double sv = Math.Sin(t * 0.37 + ph * 5.1);
+                double spark = sv > 0.965 ? (sv - 0.965) / 0.035 : 0;
+                if (spark > 0) tw = Math.Min(1, tw + spark * 0.5);
+
+                dc.DrawRoundedRectangle(_cap[ci], null, new Rect(x - 1.25, y - 3.9, 2.5, 2.1), 0.6, 0.6); // цоколь
+                dc.DrawEllipse(_dim[ci], null, new Point(x, y), 1.9, 2.5);                              // погасшее стекло
                 dc.PushOpacity(tw);
-                dc.DrawImage(_glow[ci], new Rect(x - 12, y - 12, 24, 24));                              // свечение
-                dc.DrawEllipse(_lit[ci], null, new Point(x, y), 2.3, 3.0);                              // горящая лампочка
-                dc.DrawEllipse(_spark, null, new Point(x - 0.6, y - 1.0), 0.7, 0.9);                    // блик
+                dc.DrawImage(_glow[ci], new Rect(x - GlowSize / 2, y - GlowSize / 2, GlowSize, GlowSize)); // свечение
+                dc.DrawEllipse(_lit[ci], null, new Point(x, y), 1.9, 2.5);                              // горящее стекло
+                dc.DrawEllipse(_spark, null, new Point(x - 0.5, y - 0.8), 0.55, 0.8);                    // блик
                 dc.Pop();
+                if (spark > 0)
+                {
+                    dc.PushOpacity(Math.Min(1, spark));
+                    double L = 2.5 + 3.5 * spark;
+                    dc.DrawLine(_starPen, new Point(x - L, y), new Point(x + L, y));
+                    dc.DrawLine(_starPen, new Point(x, y - L), new Point(x, y + L));
+                    dc.Pop();
+                }
             }
         }
     }
