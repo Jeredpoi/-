@@ -39,7 +39,9 @@ namespace Isle.Helpers
             public IntPtr Hwnd;
             public double Left, Top, Width;       // верхний край окна в координатах элемента
             public double[] Depths;               // высота снега по ячейкам, точек
-            public bool[] Visible;                // ячейка не закрыта окном сверху
+            public bool[] Visible;                // ячейка не закрыта окном сверху (грубо — для посадки снега и курсора)
+            public List<(double A, double B)> Spans; // точные открытые участки края в локальных x (null — весь край); отрез ровно по краю чужого окна
+            public readonly List<Rect> Occ = new();  // окна выше по Z, перекрывающие строку верха этого окна (абсолютные координаты элемента)
             public Geometry Cap;                  // силуэт сугроба относительно (Left, Top)
             public readonly TranslateTransform At = new();
             public double Vx, Vy;                 // сглаженная скорость окна, точек/с
@@ -80,6 +82,22 @@ namespace Isle.Helpers
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string cls, string title);
         [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+        [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] private static extern int DwmGetWindowRect(IntPtr hwnd, int attr, out NativeRect value, int size);
+        [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hwnd);
+
+        /// <summary>
+        /// Видимая рамка окна (DWMWA_EXTENDED_FRAME_BOUNDS). GetWindowRect на Win10/11 включает невидимые границы
+        /// изменения размера (~7 px слева, справа и снизу) — по ним сугроб выезжал за окно.
+        /// </summary>
+        private static bool GetFrame(IntPtr hwnd, out NativeRect r)
+        {
+            try
+            {
+                if (DwmGetWindowRect(hwnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, out r, 16) == 0 && r.Right > r.Left && r.Bottom > r.Top) return true;
+            }
+            catch { }
+            return GetWindowRect(hwnd, out r);
+        }
 
         /// <summary>Окно «спрятано» системой (приостановленные приложения из Store, другие рабочие столы) — его как бы нет.</summary>
         private static bool IsCloaked(IntPtr hwnd)
@@ -167,10 +185,10 @@ namespace Isle.Helpers
             if (_floor != null && (_floor.Dirty || _floor.Settling)) { _floor.Settling = Slump(_floor, dt); if (_floor.Settling) _floor.Dirty = true; }
 
             foreach (var l in _ledges)
-                if (l.Dirty) { l.Dirty = false; l.Cap = BuildSnowCap(l.Width, l.Depths, l.Visible); changed = true; }
+                if (l.Dirty) { l.Dirty = false; l.Cap = BuildSnowCap(l.Width, l.Depths, l.Spans, true); changed = true; }
             if (_floor != null)
             {
-                if (_floor.Dirty) { _floor.Dirty = false; _floor.Cap = BuildSnowCap(_floor.Width, _floor.Depths, _floor.Visible); _floorRedraw = true; }
+                if (_floor.Dirty) { _floor.Dirty = false; _floor.Cap = BuildSnowCap(_floor.Width, _floor.Depths, null, false); _floorRedraw = true; }
                 if (!HasDepth(_floor.Depths)) { _floor = null; _floorRedraw = true; }
             }
             _ledges.RemoveAll(l => !HasDepth(l.Depths) && !snowing);
@@ -288,7 +306,7 @@ namespace Isle.Helpers
                     // свои окна (слой падающих комьев, всплывашки острова) не закрывают чужие и снег не держат
                     Isle.Native.Win32.GetWindowThreadProcessId(hwnd, out uint pid);
                     if (pid == _ownPid) return true;
-                    if (!below || !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsCloaked(hwnd) || !GetWindowRect(hwnd, out var n)) return true;
+                    if (!below || !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsCloaked(hwnd) || !GetFrame(hwnd, out var n)) return true;
                     if (n.Right - n.Left < 8 || n.Bottom - n.Top < 8) return true;
                     cls.Clear();
                     GetClassName(hwnd, cls, cls.Capacity);
@@ -298,8 +316,9 @@ namespace Isle.Helpers
                     try { r = ToLocal(n); } catch { return true; }
 
                     var ledge = _ledges.Find(x => x.Hwnd == hwnd);
+                    // развёрнутое окно упирается в верх экрана — сугробу там не место
                     bool candidate = c is not ("Shell_TrayWnd" or "Shell_SecondaryTrayWnd") && GetWindowTextLength(hwnd) > 0
-                        && r.Width >= 120 && r.Height >= 90
+                        && r.Width >= 120 && r.Height >= 90 && r.Top >= _spanT + 4 && !IsZoomed(hwnd)
                         && Math.Min(r.Right, _spanR) - Math.Max(r.Left, _spanL) >= 60
                         && (double.IsNaN(sourceBottom) || r.Top >= sourceBottom - 3) && r.Top < _spanB;
                     if (ledge == null && candidate && snowing)
@@ -366,20 +385,63 @@ namespace Isle.Helpers
             l.At.X = l.Left; l.At.Y = l.Top;
         }
 
-        /// <summary>Какие ячейки края закрыты окнами выше по Z. true — что-то поменялось.</summary>
+        /// <summary>Какие участки края закрыты окнами выше по Z. true — что-то поменялось.</summary>
         private static bool UpdateVisibility(WindowLedge l, List<Rect> above)
         {
-            bool changed = false;
-            double step = l.Width / l.Depths.Length, y = l.Top + 1;
+            l.Occ.Clear();
+            double y = l.Top + 1;
+            foreach (var r in above)
+                if (y >= r.Top && y <= r.Bottom && r.Right > l.Left && r.Left < l.Left + l.Width) l.Occ.Add(r);
+            return RecomputeVisibility(l);
+        }
+
+        /// <summary>Точные открытые участки (вычитаем перекрывающие окна по их настоящим краям) и грубая маска по ячейкам.</summary>
+        private static bool RecomputeVisibility(WindowLedge l)
+        {
+            List<(double A, double B)> spans = null;
+            double y = l.Top + 1;
+            if (l.Occ.Count > 0)
+            {
+                spans = new List<(double A, double B)> { (0, l.Width) };
+                foreach (var r in l.Occ)
+                {
+                    if (y < r.Top || y > r.Bottom) continue;
+                    double a = r.Left - l.Left, b = r.Right - l.Left;
+                    var next = new List<(double A, double B)>();
+                    foreach (var (sa, sb) in spans)
+                    {
+                        if (b <= sa || a >= sb) { next.Add((sa, sb)); continue; }
+                        if (a > sa) next.Add((sa, a));
+                        if (b < sb) next.Add((b, sb));
+                    }
+                    spans = next;
+                }
+            }
+            bool changed = !SameSpans(l.Spans, spans);
+            l.Spans = spans;
+
+            double step = l.Width / l.Depths.Length;
             for (int i = 0; i < l.Depths.Length; i++)
             {
-                double x = l.Left + (i + .5) * step;
+                double x = (i + .5) * step;
                 bool vis = true;
-                foreach (var r in above)
-                    if (x >= r.Left && x <= r.Right && y >= r.Top && y <= r.Bottom) { vis = false; break; }
+                if (spans != null)
+                {
+                    vis = false;
+                    foreach (var (sa, sb) in spans) if (x >= sa && x <= sb) { vis = true; break; }
+                }
                 if (vis != l.Visible[i]) { l.Visible[i] = vis; changed = true; }
             }
             return changed;
+        }
+
+        private static bool SameSpans(List<(double A, double B)> x, List<(double A, double B)> y)
+        {
+            if (x == null || y == null) return x == y;
+            if (x.Count != y.Count) return false;
+            for (int i = 0; i < x.Count; i++)
+                if (Math.Abs(x[i].A - y[i].A) > 0.4 || Math.Abs(x[i].B - y[i].B) > 0.4) return false;
+            return true;
         }
 
         /// <summary>Окна со снегом — каждый кадр: едут вместе со снегом; быстро, рывком или вниз — снег слетает.</summary>
@@ -390,7 +452,7 @@ namespace Isle.Helpers
             {
                 var l = _ledges[k];
                 if (!HasDepth(l.Depths)) continue;
-                if (!GetWindowRect(l.Hwnd, out var n) || IsIconic(l.Hwnd) || !IsWindowVisible(l.Hwnd))
+                if (!GetFrame(l.Hwnd, out var n) || IsIconic(l.Hwnd) || !IsWindowVisible(l.Hwnd) || IsZoomed(l.Hwnd))
                 {
                     ShedAll(l); _ledges.RemoveAt(k); changed = true; continue;
                 }
@@ -405,6 +467,7 @@ namespace Isle.Helpers
                 if (dx != 0 || dy != 0 || Math.Abs(l.Width - r.Width) > 0.5)
                 {
                     Place(l, r);
+                    if (RecomputeVisibility(l)) l.Dirty = true; // окно съехало относительно перекрывающих — отрезы пересчитать сразу
                     changed = true;
                 }
 
@@ -709,50 +772,85 @@ namespace Isle.Helpers
             return false;
         }
 
-        /// <summary>Мягкий силуэт сугроба относительно (0, 0) — верха окна; закрытые другими окнами ячейки не рисуются.</summary>
-        private static Geometry BuildSnowCap(double width, double[] depths, bool[] visible)
+        /// <summary>
+        /// Мягкий силуэт сугроба относительно (0, 0) — верха окна. Высота — гладкая функция от x (не ступеньки ячеек);
+        /// концы сходят на нет строго в [0, width] (у закруглённых углов окна), открытые участки (spans) режутся
+        /// ровно по краю чужого окна. taperEnds=false — для намёта на панели (концы там упираются в край экрана).
+        /// </summary>
+        private static Geometry BuildSnowCap(double width, double[] depths, List<(double A, double B)> spans, bool taperEnds)
         {
-            if (!HasDepth(depths)) return null;
-            var profile = new double[depths.Length];
-            for (int j = 0; j < depths.Length; j++) profile[j] = visible == null || visible[j] ? depths[j] : 0;
+            if (!HasDepth(depths) || width < 1) return null;
+            var prof = (double[])depths.Clone();
             // снежинки оседают в ячейках, а силуэт должен читаться как мягкий сугроб — сглаживаем соседей
             for (int pass = 0; pass < 2; pass++)
             {
-                var softened = new double[profile.Length];
-                for (int j = 0; j < profile.Length; j++)
-                {
-                    double before = profile[Math.Max(0, j - 1)], after = profile[Math.Min(profile.Length - 1, j + 1)];
-                    softened[j] = before * 0.22 + profile[j] * 0.56 + after * 0.22;
-                    if (visible != null && !visible[j]) softened[j] = 0; // у края чужого окна снег обрывается ровно
-                }
-                profile = softened;
+                var soft = new double[prof.Length];
+                for (int j = 0; j < prof.Length; j++)
+                    soft[j] = prof[Math.Max(0, j - 1)] * 0.22 + prof[j] * 0.56 + prof[Math.Min(prof.Length - 1, j + 1)] * 0.22;
+                prof = soft;
             }
+            int n = prof.Length;
+            double cell = width / n;
+            double edge = taperEnds ? Math.Min(14, width * 0.3) : 0;   // у Win11 радиус угла ~8 px — к краю снег сходит на нет заранее
+
+            double H(double x)
+            {
+                double t = x / cell - 0.5;
+                int i = (int)Math.Floor(t);
+                double f = t - i;
+                double a = prof[Math.Clamp(i, 0, n - 1)], b = prof[Math.Clamp(i + 1, 0, n - 1)];
+                double h = a + (b - a) * (f * f * (3 - 2 * f));   // плавный переход между ячейками
+                if (edge > 0)
+                {
+                    double u = Math.Clamp(Math.Min(x, width - x) / edge, 0, 1);
+                    h *= u * u * (3 - 2 * u);
+                }
+                return h;
+            }
+
             var geo = new StreamGeometry();
             using (var ctx = geo.Open())
             {
-                double step = width / profile.Length;
-                int i = 0;
-                while (i < profile.Length)
+                var pts = new List<Point>(256);
+                void Run(double a, double b)
                 {
-                    while (i < profile.Length && profile[i] <= 0.05) i++;
-                    if (i >= profile.Length) break;
-                    int start = i;
-                    while (i + 1 < profile.Length && profile[i + 1] > 0.05) i++;
-                    int end = i;
-                    double x0 = start * step, x1 = (end + 1) * step;
-                    ctx.BeginFigure(new Point(x0, 2), true, true);
-                    ctx.QuadraticBezierTo(new Point(x0, -profile[start] * 0.55), new Point((start + 0.5) * step, -profile[start]), true, false);
-                    for (int cell = start + 1; cell <= end; cell++)
+                    // участок [a, b] режем на куски, где снег реально есть (высота > порога) — без плоских полосок
+                    const double step = 2.5;
+                    bool open = false;
+                    pts.Clear();
+                    for (int k = 0; ; k++)
                     {
-                        double x = (cell + 0.5) * step;
-                        ctx.QuadraticBezierTo(new Point(x - step / 2, -(profile[cell - 1] + profile[cell]) * 0.5), new Point(x, -profile[cell]), true, false);
+                        double x = Math.Min(b, a + k * step);
+                        double h = H(x);
+                        bool has = h > 0.35;
+                        if (has) { open = true; pts.Add(new Point(x, -h)); }
+                        if (open && (!has || x >= b))
+                        {
+                            if (!has) pts.Add(new Point(x, 0));
+                            Emit(ctx, pts);
+                            open = false; pts.Clear();
+                        }
+                        if (x >= b) break;
                     }
-                    ctx.QuadraticBezierTo(new Point(x1, -profile[end] * 0.55), new Point(x1, 2), true, false);
-                    i++;
+                }
+                if (spans == null) Run(0, width);
+                else foreach (var (sa, sb) in spans)
+                {
+                    double a = Math.Max(0, sa), b = Math.Min(width, sb);
+                    if (b - a > 0.5) Run(a, b);
                 }
             }
             geo.Freeze();
             return geo;
+        }
+
+        private static void Emit(StreamGeometryContext ctx, List<Point> top)
+        {
+            if (top.Count < 2) return;
+            Point first = top[0], last = top[top.Count - 1];
+            ctx.BeginFigure(new Point(first.X, 2), true, true);
+            ctx.PolyLineTo(top, true, true);
+            ctx.LineTo(new Point(last.X, 2), true, false);
         }
     }
 }
