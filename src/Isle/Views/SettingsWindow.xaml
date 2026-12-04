@@ -1277,6 +1277,18 @@
                     <Border Style="{StaticResource Card}">
                         <StackPanel x:Name="KeysList"/>
                     </Border>
+
+                    <TextBlock Style="{StaticResource SectionLabel}" Margin="12,16,0,8" Text="КОМАНДНАЯ СТРОКА"/>
+                    <Border Style="{StaticResource Card}">
+                        <DockPanel Style="{StaticResource Row}">
+                            <CheckBox DockPanel.Dock="Right" x:Name="CmdBarKey" Click="OnCmdBarKey"/>
+                            <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Search" Width="15" Height="15"/></Border>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Style="{StaticResource RowTitle}" Text="Alt+Пробел"/>
+                                <TextBlock Style="{StaticResource RowNote}" Text="Приложения, действия острова, калькулятор и поиск"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
                 </StackPanel>
 
                 <!-- ============ О ПРОГРАММЕ ============ -->

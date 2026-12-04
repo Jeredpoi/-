@@ -288,6 +288,8 @@ namespace Isle.Services
         public string HotkeyVoice { get; set; } = "Ctrl+Alt+D";
         public string HotkeyVoiceCommand { get; set; } = "Ctrl+Alt+A";
         public string HotkeyCollapse { get; set; } = "Escape";
+        /// <summary>Командная строка по Alt+Пробел (приложения, действия острова, калькулятор, поиск).</summary>
+        public bool CommandBarHotkey { get; set; } = true;
         /// <summary>Запись выбранной области видео (встроенная запись).</summary>
         public string HotkeyRecord { get; set; } = "Ctrl+Alt+R";
         /// <summary>Чем записывать экран: «isle» — встроенная запись области, «obs» — через OBS.</summary>

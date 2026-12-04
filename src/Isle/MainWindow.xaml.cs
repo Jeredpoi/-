@@ -19,7 +19,7 @@ namespace Isle
 
     public partial class MainWindow : Window
     {
-        private const int HkToggle = 1, HkCommand = 2, HkClipboard = 3, HkShot = 4, HkVoice = 5, HkVoiceCmd = 6, HkPrint = 7, HkRecord = 8;
+        private const int HkToggle = 1, HkCommand = 2, HkClipboard = 3, HkShot = 4, HkVoice = 5, HkVoiceCmd = 6, HkPrint = 7, HkRecord = 8, HkBar = 9;
         private static readonly Size ExpandedSize = new(900, 470);
 
         private HwndSource _src;
@@ -348,6 +348,7 @@ namespace Isle
                 try { Services.CalendarService.Start(); } catch (Exception ex) { Journal.Warn("calendar", "старт: " + ex.Message); }
                 // привязанный телефон: страничка-закладка должна открываться сразу, без захода во вкладку
                 try { if (Services.PhoneLink.Paired) { Views.PhoneView.Hook(); Services.PhoneLink.StartIfPaired(); } } catch (Exception ex) { Journal.Warn("phone", "старт: " + ex.Message); }
+                try { if (AppSettings.Current.CommandBarHotkey) Views.CommandBarWindow.Warmup(); } catch { }
                 App.Trace("все модули запущены");
                 // режим выреза: полоса сверху высотой со свёрнутую чёлку (в пикселях экрана)
                 Helpers.NotchBar.Height = () =>
@@ -392,6 +393,9 @@ namespace Isle
             new(0, "collapse", s.HotkeyCollapse)
         };
 
+        /// <summary>Перерегистрировать горячие клавиши (например, после переключения Alt+Пробел в Настройках).</summary>
+        public void ReapplyHotkeys() => ApplyHotkeys();
+
         private void ApplyHotkeys()
         {
             foreach (var id in _registeredHotkeys) Win32.UnregisterHotKey(_hwnd, id);
@@ -399,6 +403,16 @@ namespace Isle
             foreach (var spec in HotkeySpecs(AppSettings.Current))
                 if (spec.Id != 0 && TryParseHotkey(spec.Value, out uint modifiers, out uint key) && Win32.RegisterHotKey(_hwnd, spec.Id, modifiers | Win32.MOD_NOREPEAT, key))
                     _registeredHotkeys.Add(spec.Id);
+            // командная строка: Alt+Пробел (занято другой программой — пишем в журнал и живём дальше)
+            if (AppSettings.Current.CommandBarHotkey)
+            {
+                try
+                {
+                    if (Win32.RegisterHotKey(_hwnd, HkBar, Win32.MOD_ALT | Win32.MOD_NOREPEAT, 0x20 /* VK_SPACE */)) _registeredHotkeys.Add(HkBar);
+                    else Journal.Warn("cmdbar", "Alt+Пробел не удалось зарегистрировать (занято другой программой)");
+                }
+                catch (Exception ex) { Journal.Error("cmdbar", ex); }
+            }
             ApplyPrintScreenHook();
         }
 
@@ -770,7 +784,7 @@ namespace Isle
                 Journal.Info("hotkey", "хоткей id=" + w.ToInt32() + (w.ToInt32() switch
                 {
                     HkToggle => " (показать/скрыть)", HkCommand => " (команда)", HkClipboard => " (буфер)", HkVoice => " (голос в текст)",
-                    HkVoiceCmd => " (голосовая команда)", HkShot => " (снимок)", HkPrint => " (PrintScreen)", HkRecord => " (запись видео)", _ => ""
+                    HkVoiceCmd => " (голосовая команда)", HkShot => " (снимок)", HkPrint => " (PrintScreen)", HkRecord => " (запись видео)", HkBar => " (командная строка)", _ => ""
                 }));
                 switch (w.ToInt32())
                 {
@@ -794,6 +808,9 @@ namespace Isle
                         break;
                     case HkRecord:
                         Tools.Record();
+                        break;
+                    case HkBar:
+                        Views.CommandBarWindow.Toggle();
                         break;
                     case HkShot:
                     case HkPrint:
