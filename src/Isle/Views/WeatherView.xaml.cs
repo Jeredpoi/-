@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using System.Windows;
 using System.Linq;
@@ -96,7 +96,8 @@ namespace Isle.Views
             SunriseText.Text = w.Sunrise == default ? "—" : w.Sunrise.ToString("HH:mm");
             SunsetText.Text = w.Sunset == default ? "—" : w.Sunset.ToString("HH:mm");
             SunRow.Visibility = hasSun ? Visibility.Visible : Visibility.Collapsed;
-            Sun.Text = w.UvIndex >= 0 ? "УФ-индекс " + Math.Round(w.UvIndex).ToString("0") + " · " + w.UvText : "";
+            Sun.Text = w.UvIndex >= 0 ? "УФ " + Math.Round(w.UvIndex).ToString("0") : "";
+            Sun.ToolTip = w.UvIndex >= 0 ? "УФ-индекс: " + w.UvText : null;
             Sun.Visibility = w.UvIndex >= 0 ? Visibility.Visible : Visibility.Collapsed;
             Hours.ItemsSource = w.Hours;
             var days = new System.Collections.Generic.List<DayRow>();
