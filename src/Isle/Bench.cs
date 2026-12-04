@@ -112,6 +112,29 @@ namespace Isle
         public static async Task RunAsync(MainWindow w, string dir)
         {
             Directory.CreateDirectory(dir);
+            try
+            {
+                await Task.Delay(2500);
+                var cd = Path.Combine(dir, "cmdbar"); Directory.CreateDirectory(cd);
+                var qs = new[] { "", "погода", "2+2*3", "блок", "скрин", "как сварить борщ" };
+                for (int i = 0; i < qs.Length; i++)
+                {
+                    Views.CommandBarWindow.Toggle();
+                    await Task.Delay(900);
+                    var bar = System.Linq.Enumerable.OfType<Views.CommandBarWindow>(Application.Current.Windows).GetEnumerator() is var en && en.MoveNext() ? en.Current : null;
+                    if (bar == null) { File.WriteAllText(Path.Combine(cd, "err.txt"), "no window " + i); break; }
+                    var box = (System.Windows.Controls.TextBox)typeof(Views.CommandBarWindow).GetField("_box", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(bar);
+                    box.Text = qs[i];
+                    await Task.Delay(700);
+                    if (i == 3) { bar.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(bar), 0, System.Windows.Input.Key.Down) { RoutedEvent = UIElement.PreviewKeyDownEvent }); await Task.Delay(200); }
+                    Snap(bar, Path.Combine(cd, $"q{i}.png"));
+                    File.AppendAllText(Path.Combine(cd, "info.txt"), $"{i} open={bar.IsVisible} active={bar.IsActive} h={bar.ActualHeight}\n");
+                    Views.CommandBarWindow.Toggle();
+                    await Task.Delay(400);
+                    File.AppendAllText(Path.Combine(cd, "info.txt"), $"{i} closed={System.Linq.Enumerable.OfType<Views.CommandBarWindow>(Application.Current.Windows).GetEnumerator().MoveNext()}\n");
+                }
+            }
+            catch (Exception ex) { File.WriteAllText(Path.Combine(dir, "cmdbar-err.txt"), ex.ToString()); }
             _phases = new StreamWriter(Path.Combine(dir, "bench-phases.txt"), false, new UTF8Encoding(false));
             try
             {
