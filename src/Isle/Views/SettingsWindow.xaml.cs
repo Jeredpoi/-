@@ -290,6 +290,9 @@ namespace Isle.Views
             BuildTabsList();
             foreach (var rb in SnowModes.Children.OfType<RadioButton>()) rb.IsChecked = (string)rb.Tag == (S.WinterSnow ?? "auto");
             WindowSnowPiles.IsChecked = S.WindowSnowPiles;
+            foreach (var rb in GarlandModes.Children.OfType<RadioButton>()) rb.IsChecked = (string)rb.Tag == (S.Garland ?? "auto");
+            EdgeDance.IsChecked = S.EdgeDance;
+            GarlandWhy.Text = "Сейчас: " + (AppHost.Window?.Fx.GarlandReason ?? "—");
             SnowWhy.Text = "Сейчас: " + (AppHost.Window?.SnowReason ?? "—");
             foreach (var rb in Themes.Children.OfType<RadioButton>()) rb.IsChecked = (string)rb.Tag == (S.Theme ?? "dark");
             ScaleSlider.Value = Math.Round(S.Scale * 100);
@@ -676,6 +679,21 @@ namespace Isle.Views
             S.WinterSnow = (string)((FrameworkElement)s).Tag;
             S.Save(); // чёлка подхватит на следующем кадре
             Dispatcher.InvokeAsync(() => SnowWhy.Text = "Сейчас: " + (AppHost.Window?.SnowReason ?? "—"), System.Windows.Threading.DispatcherPriority.Background);
+        }
+
+        private void OnGarlandMode(object s, RoutedEventArgs e)
+        {
+            S.Garland = (string)((FrameworkElement)s).Tag;
+            S.Save();
+            AppHost.Window?.Fx.Refresh();
+            GarlandWhy.Text = "Сейчас: " + (AppHost.Window?.Fx.GarlandReason ?? "—");
+        }
+
+        private void OnEdgeDance(object s, RoutedEventArgs e)
+        {
+            S.EdgeDance = EdgeDance.IsChecked == true;
+            S.Save();
+            AppHost.Window?.Fx.Refresh();
         }
 
         private void OnWindowSnowPiles(object s, RoutedEventArgs e)

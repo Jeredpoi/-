@@ -123,7 +123,7 @@ namespace Isle
             AppHost.Lyrics = new LyricsState(AppHost.Media);
             _ = AppHost.Lyrics.LoadAsync(AppHost.Media.Current); // трек мог играть ещё до запуска — его смену мы не увидим
             AppHost.Lyrics.Changed += () => { if (State == IslandState.Collapsed) ShowCollapsedContent(true); };
-            Edge.Spectrum = () => AppHost.Spectrum.Running ? AppHost.Spectrum.Snapshot() : null;
+            Edge.Spectrum = () => AppHost.Spectrum.Running && !Helpers.IslandFx.DanceOn ? AppHost.Spectrum.Snapshot() : null;
             // по Клоди в чёлке можно тыкнуть — курсор-«рука» подсказывает это
             Buddy.Cursor = BuddyMedia.Cursor = BuddyTimer.Cursor = Cursors.Hand;
             // плашка подсвечена (получилось / ошибка / внимание) — край, который тянется к курсору, того же цвета
@@ -289,6 +289,7 @@ namespace Isle
                 e.Handled = true;
             };
             Snow.Source = Island;
+            Fx.Attach(Island);
             TimerRow.Background = Brushes.Transparent; // чтобы клик ловился по всей строке
             TimerRow.ToolTip = "Клик — открыть · кнопка × — отменить · средняя кнопка мыши — пауза";
 
@@ -1750,6 +1751,18 @@ namespace Isle
             // во время своей записи остров в видео не попадает (даже если включено «видно на скриншотах»)
             if (_hwnd != IntPtr.Zero) Win32.SetWindowDisplayAffinity(_hwnd, own || !AppSettings.Current.ShowInCaptures ? 0x11u : 0u);
             if (State == IslandState.Collapsed) ShowCollapsedContent(false);
+        }
+
+        /// <summary>
+        /// Для записи видео: принудительно включить декор контура. garland — гирлянда; beat — «танцующий край» с поддельным ритмом
+        /// fakeBeatBpm (уд/мин; 0 — не подделывать, брать настоящий звук). Вызывать из любого потока; BenchFx(false, false) — вернуть как в настройках.
+        /// </summary>
+        public static void BenchFx(bool garland, bool beat, double fakeBeatBpm = 120)
+        {
+            Helpers.IslandFx.ForceGarland = garland;
+            Helpers.IslandFx.ForceBeat = beat;
+            Helpers.IslandFx.FakeBpm = beat ? fakeBeatBpm : 0;
+            AppHost.Window?.Dispatcher.InvokeAsync(() => AppHost.Window.Fx.Refresh());
         }
 
         /// <summary>Почему снег идёт или нет — для подписи в настройках.</summary>
