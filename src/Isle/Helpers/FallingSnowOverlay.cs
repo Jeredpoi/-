@@ -41,10 +41,23 @@ namespace Isle.Helpers
         {
             double w = source.ActualWidth > 0 ? source.ActualWidth : source.Width;
             double h = Math.Max(100, screenBottom);
+            // окно-слой прозрачное (layered) — каждый кадр система копирует всю его площадь, поэтому
+            // держим его не во весь экран, а только на полосе, где сейчас есть комья, пудра и намёт
+            double lo = double.MaxValue, hi = double.MinValue;
+            for (int i = 0; i < count && i < clumps.Length; i++) { lo = Math.Min(lo, clumps[i].Y); hi = Math.Max(hi, clumps[i].Y); }
+            for (int i = 0; i < puffCount && i < puffs.Length; i++) { lo = Math.Min(lo, puffs[i].Y); hi = Math.Max(hi, puffs[i].Y); }
+            if (floorCap != null && !double.IsNaN(floorTop)) { lo = Math.Min(lo, floorTop - 12); hi = Math.Max(hi, floorTop + 4); }
+            if (lo > hi) { lo = 0; hi = 1; }
+            // запас и шаг 96 точек — чтобы окно не меняло размер на каждом кадре
+            double top = Math.Clamp(Math.Floor((lo - 40) / 96) * 96, 0, h - 1);
+            double bottom = Math.Clamp(Math.Ceiling((hi + 40) / 96) * 96, top + 1, h);
+            bool moved = Math.Abs(_layer.Shift.Y + top) > 0.5;
             if (Left != source.Left) Left = source.Left;
-            if (Top != source.Top) Top = source.Top;
+            if (Math.Abs(Top - (source.Top + top)) > 0.5) Top = source.Top + top;
             if (Math.Abs(Width - w) > 0.5) Width = w;
-            if (Math.Abs(Height - h) > 0.5) Height = h;
+            if (Math.Abs(Height - (bottom - top)) > 0.5) Height = bottom - top;
+            _layer.Shift.Y = -top;
+            if (moved) redraw = true;
             _layer.Clumps = clumps;
             _layer.Count = count;
             _layer.Puffs = puffs;
@@ -64,6 +77,7 @@ namespace Isle.Helpers
             public int PuffCount;
             public Geometry FloorCap;                       // намёт на панели задач, относительно (0, 0) его кромки
             public readonly TranslateTransform FloorAt = new();
+            public readonly TranslateTransform Shift = new();   // слой начинается не с верха экрана
             private static readonly Brush Snow = MakeSnow(), Shadow = MakeShadow();
             private static readonly Brush Spray = Frozen(new SolidColorBrush(Color.FromArgb(215, 255, 255, 255)));
             private static readonly Brush[] PuffBrushes = MakePuffBrushes();
@@ -99,6 +113,7 @@ namespace Isle.Helpers
 
             protected override void OnRender(DrawingContext dc)
             {
+                dc.PushTransform(Shift);
                 if (FloorCap != null)
                 {
                     dc.PushTransform(FloorAt);
@@ -117,7 +132,7 @@ namespace Isle.Helpers
                         double r = p.R * (1 + .5 * t);
                         dc.DrawEllipse(PuffBrushes[lvl], null, new Point(p.X, p.Y), r, r);
                     }
-                if (Clumps == null) return;
+                if (Clumps == null) { dc.Pop(); return; }
                 for (int i = 0; i < Count && i < Clumps.Length; i++)
                 {
                     var c = Clumps[i];
@@ -130,6 +145,7 @@ namespace Isle.Helpers
                     if (c.R >= 1.4)
                         dc.DrawEllipse(Snow, null, new Point(c.X + c.Sx * c.R * .55, c.Y + c.Sy * c.R * .4), c.R * .62, c.R * .62);
                 }
+                dc.Pop();
             }
         }
     }

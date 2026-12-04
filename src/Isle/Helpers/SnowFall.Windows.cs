@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -49,9 +49,11 @@ namespace Isle.Helpers
             public double[] Thr;                  // у каждой ячейки свой порог перепада высот до осыпания
             public double Max = MaxDepth;         // потолок высоты сугроба
             public double Slope = 2;              // средний допустимый перепад между соседями (угол естественного откоса)
+            public double[] Room;                 // своя «вместимость» у каждой ячейки — сугроб бугристый, а не ровная полоса
         }
 
-        private const double CellW = 12, MaxDepth = 7, MeltPerSec = 0.012;
+        private const double CellW = 12, MaxDepth = 15, MeltPerSec = 0.02, DustPerSec = 0.05;
+        private const int FloorId = -1;
         private const int MaxClumps = 700, MaxPuffs = 400;
 
         private readonly List<WindowLedge> _ledges = new();
@@ -62,7 +64,8 @@ namespace Isle.Helpers
         private double _floorTop = double.NaN, _floorIn;
         private bool _floorRedraw, _slumpFlip;
         private FallingSnowOverlay _overlay;
-        private double _scanIn, _meltAcc, _screenBottom = 2000;
+        private double _scanIn, _meltAcc, _dustAcc, _screenBottom = 2000;
+        private IntPtr _tray; private double _trayIn;
         private Point _cursor; private bool _hasCursor; private double _cursorDt;
 
         [StructLayout(LayoutKind.Sequential)] private struct NativeRect { public int Left, Top, Right, Bottom; }
@@ -75,6 +78,7 @@ namespace Isle.Helpers
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr hwnd);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int max);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string cls, string title);
         [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
 
         /// <summary>Окно «спрятано» системой (приостановленные приложения из Store, другие рабочие столы) — его как бы нет.</summary>
@@ -125,9 +129,17 @@ namespace Isle.Helpers
 
             _floorIn -= dt;
             if (_floorIn <= 0) { _floorIn = 0.5; RefreshFloor(); }
+            else if (_floor != null) FollowTaskbar(dt);
 
             // 2) каждый кадр — окна со снегом: снег едет с окном, слетает при рывке
             if (_ledges.Count > 0) changed |= Track(dt);
+
+            // 2б) снег идёт — открытые края окон понемногу присыпает (раз в секунду)
+            if (snowing && _ledges.Count > 0)
+            {
+                _dustAcc += dt;
+                if (_dustAcc >= 1) { foreach (var l in _ledges) Dust(l, DustPerSec * _dustAcc); _dustAcc = 0; }
+            }
 
             // 3) снегопад кончился — сугробы потихоньку тают (перестраиваем силуэт раз в секунду)
             if (!Active && (_ledges.Count > 0 || _floor != null))
@@ -164,6 +176,20 @@ namespace Isle.Helpers
             _ledges.RemoveAll(l => !HasDepth(l.Depths) && !snowing);
             UpdateOverlay();
             return changed;
+        }
+
+        private static double RoomAt(WindowLedge l, int cell) => l.Room != null && cell < l.Room.Length ? l.Room[cell] : l.Max;
+
+        /// <summary>Пока идёт снег, на открытые края окон понемногу оседает мелкая крупа — сугроб растёт и без «попаданий».</summary>
+        private static void Dust(WindowLedge l, double amount)
+        {
+            for (int i = 0; i < l.Depths.Length; i++)
+            {
+                if (!l.Visible[i]) continue;
+                double room = RoomAt(l, i);
+                if (l.Depths[i] < room) l.Depths[i] = Math.Min(room, l.Depths[i] + amount * (0.5 + Random.Shared.NextDouble()));
+            }
+            l.Dirty = true;
         }
 
         private static void Melt(WindowLedge l, double melt)
@@ -211,10 +237,33 @@ namespace Isle.Helpers
             var wa = SystemParameters.WorkArea;
             if (host.Left < 0 || host.Left >= SystemParameters.PrimaryScreenWidth || host.Top >= wa.Bottom) return;
             _floorTop = wa.Bottom - host.Top;
+            _trayIn = 0;
+            FollowTaskbar(0);
             if (_floor != null) Place(_floor, new Rect(0, _floorTop, ActualWidth, 1));
         }
 
+        /// <summary>
+        /// Намёт лежит на верхней кромке панели задач. Панель «автоскрытия» выезжает снизу — снег едет вместе с ней,
+        /// прячется — опускается к низу экрана.
+        /// </summary>
+        private void FollowTaskbar(double dt)
+        {
+            if (double.IsNaN(_floorTop)) return;
+            _trayIn -= dt;
+            if (_tray == IntPtr.Zero || _trayIn <= 0) { _tray = FindWindow("Shell_TrayWnd", null); _trayIn = 2; }
+            if (_tray == IntPtr.Zero || !GetWindowRect(_tray, out var n)) return;
+            if (n.Right - n.Left < n.Bottom - n.Top) return; // панель сбоку — намёт остаётся на краю рабочей области
+            double top;
+            try { top = PointFromScreen(new Point(n.Left, n.Top)).Y; } catch { return; }
+            top = Math.Min(top, _screenBottom - 1);
+            if (top < 0 || Math.Abs(top - _floorTop) < 0.3) return;
+            _floorTop = top;
+            if (_floor != null) { Place(_floor, new Rect(0, _floorTop, ActualWidth, 1)); _floorRedraw = true; }
+        }
+
         // ---------- окна ----------
+
+        private static readonly uint _ownPid = (uint)Environment.ProcessId;
 
         private bool Rescan(double sourceBottom, bool snowing)
         {
@@ -233,6 +282,9 @@ namespace Isle.Helpers
                 EnumWindows((hwnd, _) =>
                 {
                     if (hwnd == own) { below = true; return true; }
+                    // свои окна (слой падающих комьев, всплывашки острова) не закрывают чужие и снег не держат
+                    Isle.Native.Win32.GetWindowThreadProcessId(hwnd, out uint pid);
+                    if (pid == _ownPid) return true;
                     if (!below || !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsCloaked(hwnd) || !GetWindowRect(hwnd, out var n)) return true;
                     if (n.Right - n.Left < 8 || n.Bottom - n.Top < 8) return true;
                     cls.Clear();
@@ -249,7 +301,7 @@ namespace Isle.Helpers
                         && (double.IsNaN(sourceBottom) || r.Top >= sourceBottom - 3) && r.Top < ActualHeight;
                     if (ledge == null && candidate && snowing)
                     {
-                        ledge = new WindowLedge { Hwnd = hwnd };
+                        ledge = new WindowLedge { Hwnd = hwnd, Max = MaxDepth * (0.8 + 0.3 * Random.Shared.NextDouble()) };
                         Place(ledge, r);
                         _ledges.Add(ledge);
                     }
@@ -299,6 +351,12 @@ namespace Isle.Helpers
                 var thr = new double[cells];
                 for (int i = 0; i < cells; i++) thr[i] = l.Slope * (0.7 + 0.6 * Random.Shared.NextDouble());
                 l.Thr = thr;
+                // плавный шум вместимости: пара бугров и ложбин по длине окна
+                var room = new double[cells];
+                double ph1 = Random.Shared.NextDouble() * 6.3, ph2 = Random.Shared.NextDouble() * 6.3, f1 = 0.18 + 0.12 * Random.Shared.NextDouble();
+                for (int i = 0; i < cells; i++)
+                    room[i] = l.Max * Math.Clamp(0.72 + 0.18 * Math.Sin(i * f1 + ph1) + 0.10 * Math.Sin(i * f1 * 2.7 + ph2), 0.4, 1);
+                l.Room = room;
                 l.Dirty = true;
             }
             l.Left = r.Left; l.Top = r.Top; l.Width = r.Width;
@@ -394,7 +452,7 @@ namespace Isle.Helpers
                 if (flake.X < l.Left || flake.X > l.Left + l.Width || oldY > l.Top + 2 || flake.Y < l.Top - 2) continue;
                 int cell = Math.Clamp((int)((flake.X - l.Left) / l.Width * l.Depths.Length), 0, l.Depths.Length - 1);
                 if (!l.Visible[cell]) continue; // эта часть края закрыта другим окном — снежинка летит дальше
-                l.Depths[cell] = Math.Min(l.Max, l.Depths[cell] + (0.48 + flake.R * 0.08) * Lerp(.7, 1.3, Rnd()));
+                l.Depths[cell] = Math.Min(RoomAt(l, cell), l.Depths[cell] + (0.9 + flake.R * 0.12) * Lerp(.7, 1.3, Rnd()));
                 l.Dirty = true;
                 return true;
             }
@@ -406,7 +464,7 @@ namespace Isle.Helpers
         private bool Blow(double dt)
         {
             _cursorDt += dt;
-            if (_ledges.Count == 0) { _hasCursor = false; return false; }
+            if (_ledges.Count == 0 && _floor == null) { _hasCursor = false; return false; }
             if (!GetCursorPos(out var native)) { _hasCursor = false; return false; }
             Point now;
             try { now = PointFromScreen(new Point(native.X, native.Y)); } catch { _hasCursor = false; return false; }
@@ -419,9 +477,12 @@ namespace Isle.Helpers
             _cursor = now; _cursorDt = 0;
 
             bool changed = false;
-            foreach (var l in _ledges)
+            for (int li = 0; li <= _ledges.Count; li++)
             {
-                if (Math.Max(from.Y, now.Y) < l.Top - 16 || Math.Min(from.Y, now.Y) > l.Top + 12) continue;
+                var l = li < _ledges.Count ? _ledges[li] : _floor;
+                if (l == null || l.Depths == null) continue;
+                bool floor = l == _floor;
+                if (Math.Max(from.Y, now.Y) < l.Top - 16 || Math.Min(from.Y, now.Y) > l.Top + (floor ? 24 : 12)) continue;
                 double step = l.Width / l.Depths.Length;
                 int first = Math.Clamp((int)Math.Floor((Math.Min(from.X, now.X) - 16 - l.Left) / step), 0, l.Depths.Length - 1);
                 int last = Math.Clamp((int)Math.Floor((Math.Max(from.X, now.X) + 16 - l.Left) / step), 0, l.Depths.Length - 1);
@@ -436,8 +497,9 @@ namespace Isle.Helpers
                     double take = Math.Min(d, Math.Max(0.9, d * sweep));
                     l.Depths[i] = d - take;
                     // облачко: по ходу курсора и чуть вверх, мелкими хлопьями
-                    SpawnClumps(x, y, step, take, Math.Clamp(cvx * .35, -500, 500), Math.Clamp(cvy * .2, -200, 200) - Lerp(60, 160, Rnd()), l.Hwnd, .35, .95);
+                    SpawnClumps(x, y, step, take, Math.Clamp(cvx * .35, -500, 500), Math.Clamp(cvy * .2, -200, 200) - Lerp(60, 160, Rnd()), floor ? (IntPtr)FloorId : l.Hwnd, .35, .95);
                     l.Dirty = true;
+                    if (floor) _floorRedraw = true;
                     changed = true;
                 }
             }
@@ -489,18 +551,18 @@ namespace Isle.Helpers
                         if (c.X < l.Left || c.X > l.Left + l.Width || oldY > l.Top + 1 || c.Y < l.Top - 1) continue;
                         int cell = Math.Clamp((int)((c.X - l.Left) / l.Width * l.Depths.Length), 0, l.Depths.Length - 1);
                         if (!l.Visible[cell]) continue;
-                        l.Depths[cell] = Math.Min(l.Max, l.Depths[cell] + c.R * .35);
+                        l.Depths[cell] = Math.Min(RoomAt(l, cell), l.Depths[cell] + c.R * .35);
                         l.Dirty = true;
                         landed = true;
                         puffY = l.Top - l.Depths[cell] * .6;
                         break;
                     }
                 // долетел до кромки панели задач — тонкий намёт
-                if (!landed && c.Vy > 0 && !double.IsNaN(_floorTop) && oldY <= _floorTop + 1 && c.Y >= _floorTop - 1 && c.X >= 0 && c.X <= ActualWidth)
+                if (!landed && c.Vy > 0 && c.From != (IntPtr)FloorId && !double.IsNaN(_floorTop) && oldY <= _floorTop + 1 && c.Y >= _floorTop - 1 && c.X >= 0 && c.X <= ActualWidth)
                 {
                     if (_floor == null)
                     {
-                        _floor = new WindowLedge { Hwnd = IntPtr.Zero, Max = 3, Slope = .9 };
+                        _floor = new WindowLedge { Hwnd = IntPtr.Zero, Max = 5, Slope = 1.2 };
                         Place(_floor, new Rect(0, _floorTop, ActualWidth, 1));
                     }
                     int cell = Math.Clamp((int)(c.X / Math.Max(1, _floor.Width) * _floor.Depths.Length), 0, _floor.Depths.Length - 1);
