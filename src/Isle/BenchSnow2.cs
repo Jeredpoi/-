@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Diagnostics;
 using System.IO;
@@ -84,9 +84,15 @@ namespace Isle
                 var src = PresentationSource.FromVisual(w);
                 double k = src?.CompositionTarget?.TransformToDevice.M11 ?? 1;
                 double cx = SystemParameters.PrimaryScreenWidth / 2;
-                var test = new Window { Title = "Снег тест", Width = 520, Height = 320, Left = cx - 260, Top = 230, Background = Brushes.White, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual };
-                test.Show();
-                var hwnd = new System.Windows.Interop.WindowInteropHelper(test).Handle;
+                // окно чужого процесса: окна самого Isle сугробы теперь пропускают
+                var test = new { Left = cx - 260, Top = 230.0 };
+                int px = (int)(test.Left * k), py = (int)(test.Top * k), pw = (int)(520 * k), ph = (int)(320 * k);
+                string ps = "Add-Type -AssemblyName System.Windows.Forms; $f=New-Object System.Windows.Forms.Form; $f.Text='SnowTest'; " +
+                            $"$f.StartPosition='Manual'; $f.Left={px}; $f.Top={py}; $f.Width={pw}; $f.Height={ph}; $f.BackColor='White'; $f.TopMost=$true; [void]$f.ShowDialog()";
+                var proc = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -Command \"" + ps + "\"") { UseShellExecute = false, CreateNoWindow = true });
+                IntPtr hwnd = IntPtr.Zero;
+                for (int i = 0; i < 100 && hwnd == IntPtr.Zero; i++) { await Task.Delay(100); hwnd = FindWindow(null, "SnowTest"); }
+                L($"test hwnd={hwnd}");
                 for (int s = 2; s <= 12; s += 2) { await Task.Delay(2000); Stats(w.Snow, hwnd, $"accum {s}s"); }
                 Snap(w.Snow, dir, "a-accum-12s");
 
@@ -103,7 +109,7 @@ namespace Isle
                 Snap(w.Snow, dir, "c-regrow");
 
                 // закрываем — снег падает на панель задач
-                test.Close();
+                try { proc.Kill(); } catch { }
                 await Task.Delay(3500);
                 Stats(w.Snow, IntPtr.Zero, "after close (floor)");
                 // курсор вниз — панель выезжает, намёт должен подняться с ней
@@ -131,4 +137,3 @@ namespace Isle
         }
     }
 }
-// rerun 1796406211
