@@ -167,7 +167,7 @@ namespace Isle.Views
             // старые ключи («weather», «record», «modules», «updates») ведут в новые разделы
             var rb = key switch
             {
-                "look" => NavLook, "character" => NavCharacter, "notch" or "tabs" => NavNotch, "music" => NavMusic,
+                "look" => NavLook, "holidays" or "snow" => NavHolidays, "character" => NavCharacter, "notch" or "tabs" => NavNotch, "music" => NavMusic,
                 "modules" or "notifications" => NavModules, "clipboard" => NavClipboard, "record" or "capture" => NavRecord,
                 "ai" => NavAi, "voice" => NavVoice, "keys" => NavKeys, "updates" or "about" => NavUpdates, _ => NavGeneral
             };
@@ -177,7 +177,7 @@ namespace Isle.Views
 
         private (RadioButton nav, FrameworkElement sec)[] Sections() => new (RadioButton, FrameworkElement)[]
         {
-            (NavGeneral, SecGeneral), (NavLook, SecLook), (NavCharacter, SecCharacter), (NavNotch, SecNotch), (NavMusic, SecMusic),
+            (NavGeneral, SecGeneral), (NavLook, SecLook), (NavHolidays, SecHolidays), (NavCharacter, SecCharacter), (NavNotch, SecNotch), (NavMusic, SecMusic),
             (NavModules, SecModules), (NavClipboard, SecClipboard), (NavRecord, SecRecord), (NavAi, SecAi), (NavVoice, SecVoice),
             (NavKeys, SecKeys), (NavUpdates, SecUpdates)
         };
@@ -194,7 +194,8 @@ namespace Isle.Views
         {
             (NavGeneral, "общее запуск windows автозапуск полноэкранн игры oled прятать наведен край скриншот запись погода город"),
             (NavLook, "внешний вид тема закат акцент цвет градиент размер масштаб прозрачн непрозрачн вырез macbook плавность fps кадр"),
-            (NavCharacter, "персонаж клоди глаза никого наряд одежда шапка снег"),
+            (NavHolidays, "праздники новый год снег снегопад сугробы окна гирлянда мигает волна музыка край танцует даты сезон декабрь январь"),
+            (NavCharacter, "персонаж клоди глаза никого наряд одежда шапка"),
             (NavNotch, "чёлка челка вкладки порядок часы секунды 24 формат время музыка свёрнут"),
             (NavMusic, "музыка пилюля плеер главная текст песни lyrics spotify обложка"),
             (NavModules, "уведомления всплывашки громкость раскладка caps lock батарея зарядка vpn steam загрузки журнал баннер"),
@@ -290,7 +291,12 @@ namespace Isle.Views
             BuildTabsList();
             foreach (var rb in SnowModes.Children.OfType<RadioButton>()) rb.IsChecked = (string)rb.Tag == (S.WinterSnow ?? "auto");
             WindowSnowPiles.IsChecked = S.WindowSnowPiles;
-            foreach (var rb in GarlandModes.Children.OfType<RadioButton>()) rb.IsChecked = (string)rb.Tag == (S.Garland ?? "auto");
+            foreach (var rb in GarlandModes.Children.OfType<RadioButton>()) rb.IsChecked = (string)rb.Tag == (S.GarlandMode ?? "blink");
+            SnowEnabled.IsChecked = S.SnowEnabled;
+            SnowFullScreen.IsChecked = S.SnowFullScreen;
+            SnowAmountSlider.Value = Math.Clamp(Math.Round(S.SnowAmount / 25.0) * 25, 100, 300);
+            SnowAmountText.Text = (int)SnowAmountSlider.Value + "%";
+            FillSnowDates();
             EdgeDance.IsChecked = S.EdgeDance;
             GarlandWhy.Text = "Сейчас: " + (AppHost.Window?.Fx.GarlandReason ?? "—");
             SnowWhy.Text = "Сейчас: " + (AppHost.Window?.SnowReason ?? "—");
@@ -691,15 +697,72 @@ namespace Isle.Views
         {
             S.WinterSnow = (string)((FrameworkElement)s).Tag;
             S.Save(); // чёлка подхватит на следующем кадре
-            Dispatcher.InvokeAsync(() => SnowWhy.Text = "Сейчас: " + (AppHost.Window?.SnowReason ?? "—"), System.Windows.Threading.DispatcherPriority.Background);
+            AppHost.Window?.Fx.Refresh(); // режим «Нового года» гейтит и гирлянду
+            Dispatcher.InvokeAsync(() =>
+            {
+                SnowWhy.Text = "Сейчас: " + (AppHost.Window?.SnowReason ?? "—");
+                GarlandWhy.Text = "Сейчас: " + (AppHost.Window?.Fx.GarlandReason ?? "—");
+            }, System.Windows.Threading.DispatcherPriority.Background);
         }
 
         private void OnGarlandMode(object s, RoutedEventArgs e)
         {
-            S.Garland = (string)((FrameworkElement)s).Tag;
+            S.GarlandMode = (string)((FrameworkElement)s).Tag;
             S.Save();
             AppHost.Window?.Fx.Refresh();
             GarlandWhy.Text = "Сейчас: " + (AppHost.Window?.Fx.GarlandReason ?? "—");
+        }
+
+        private static readonly string[] MonthNames = { "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря" };
+
+        /// <summary>Заполняет выпадающие списки дат сезона («с 1 декабря по 14 января») и выставляет значения из настроек.</summary>
+        private void FillSnowDates()
+        {
+            foreach (var d in new[] { SnowFromDay, SnowToDay })
+                if (d.Items.Count == 0) for (int i = 1; i <= 31; i++) d.Items.Add(i);
+            foreach (var m in new[] { SnowFromMonth, SnowToMonth })
+                if (m.Items.Count == 0) foreach (var n in MonthNames) m.Items.Add(n);
+            SnowFromDay.SelectedIndex = Math.Clamp(S.SnowFromDay, 1, 31) - 1;
+            SnowFromMonth.SelectedIndex = Math.Clamp(S.SnowFromMonth, 1, 12) - 1;
+            SnowToDay.SelectedIndex = Math.Clamp(S.SnowToDay, 1, 31) - 1;
+            SnowToMonth.SelectedIndex = Math.Clamp(S.SnowToMonth, 1, 12) - 1;
+        }
+
+        private void OnSnowDates(object s, SelectionChangedEventArgs e)
+        {
+            if (_loading || SnowToMonth == null || SnowFromDay.SelectedIndex < 0 || SnowFromMonth.SelectedIndex < 0
+                || SnowToDay.SelectedIndex < 0 || SnowToMonth.SelectedIndex < 0) return;
+            S.SnowFromDay = SnowFromDay.SelectedIndex + 1; S.SnowFromMonth = SnowFromMonth.SelectedIndex + 1;
+            S.SnowToDay = SnowToDay.SelectedIndex + 1; S.SnowToMonth = SnowToMonth.SelectedIndex + 1;
+            S.Save();
+            AppHost.Window?.Fx.Refresh();
+            Dispatcher.InvokeAsync(() =>
+            {
+                SnowWhy.Text = "Сейчас: " + (AppHost.Window?.SnowReason ?? "—");
+                GarlandWhy.Text = "Сейчас: " + (AppHost.Window?.Fx.GarlandReason ?? "—");
+            }, System.Windows.Threading.DispatcherPriority.Background);
+        }
+
+        private void OnSnowEnabled(object s, RoutedEventArgs e)
+        {
+            S.SnowEnabled = SnowEnabled.IsChecked == true;
+            S.Save(); // чёлка подхватит на следующем кадре
+            Dispatcher.InvokeAsync(() => SnowWhy.Text = "Сейчас: " + (AppHost.Window?.SnowReason ?? "—"), System.Windows.Threading.DispatcherPriority.Background);
+        }
+
+        private void OnSnowAmount(object s, RoutedPropertyChangedEventArgs<double> e)
+        {
+            if (SnowAmountText == null) return;
+            SnowAmountText.Text = (int)e.NewValue + "%";
+            if (_loading) return;
+            S.SnowAmount = (int)e.NewValue;
+            S.Save();
+        }
+
+        private void OnSnowFullScreen(object s, RoutedEventArgs e)
+        {
+            S.SnowFullScreen = SnowFullScreen.IsChecked == true;
+            S.Save();
         }
 
         private void OnEdgeDance(object s, RoutedEventArgs e)

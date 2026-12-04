@@ -1824,9 +1824,10 @@ namespace Isle
         /// Для записи видео: принудительно включить декор контура. garland — гирлянда; beat — «танцующий край» с поддельным ритмом
         /// fakeBeatBpm (уд/мин; 0 — не подделывать, брать настоящий звук). Вызывать из любого потока; BenchFx(false, false) — вернуть как в настройках.
         /// </summary>
-        public static void BenchFx(bool garland, bool beat, double fakeBeatBpm = 120)
+        public static void BenchFx(bool garland, bool beat, double fakeBeatBpm = 120, string garlandMode = null)
         {
             Helpers.IslandFx.ForceGarland = garland;
+            Helpers.IslandFx.ForceGarlandMode = garlandMode; // «blink»/«wave»/«music»; null — как в настройках
             Helpers.IslandFx.ForceBeat = beat;
             Helpers.IslandFx.FakeBpm = beat ? fakeBeatBpm : 0;
             AppHost.Window?.Dispatcher.InvokeAsync(() => AppHost.Window.Fx.Refresh());
@@ -1840,12 +1841,12 @@ namespace Isle
             Snow.WindowPilesEnabled = AppSettings.Current.WindowSnowPiles;
             var mode = AppSettings.Current.WinterSnow ?? "auto";
             var d = DateTime.Today;
-            bool season = d.Month == 12 || (d.Month == 1 && d.Day <= 14);
-            bool on = mode == "on" || (mode == "auto" && (season || weatherSnow));
+            bool season = AppSettings.IsHolidaySeason(d); // даты сезона — из настроек («Праздники»)
+            bool on = AppSettings.Current.SnowEnabled && (mode == "on" || (mode == "auto" && (season || weatherSnow)));
             // снег сыплется из-под нижнего края в любом виде острова (и под раскрытой панелью — по всей её ширине);
             // спрятанная чёлка — снежинки сразу исчезают, а не замирают в воздухе
-            SnowReason = mode == "off" ? "снег выключен" : mode == "on" ? "снег идёт всегда"
-                : season ? "снег идёт — зима (1 декабря – 14 января)" : weatherSnow ? "снег идёт — за окном снег" : "снега нет — не сезон и за окном не снег";
+            SnowReason = mode == "off" || !AppSettings.Current.SnowEnabled ? "снег выключен" : mode == "on" ? "снег идёт всегда"
+                : season ? "снег идёт — сезон (" + AppSettings.SeasonText() + ")" : weatherSnow ? "снег идёт — за окном снег" : "снега нет — не сезон и за окном не снег";
             Snow.Intensity = weatherSnow ? AppHost.Weather?.Precip ?? 0 : 0; // сильный снег за окном — гуще и с порывами
             bool hidden = _oledHidden || Scaler.Visibility != Visibility.Visible;
             bool active = on && !hidden;

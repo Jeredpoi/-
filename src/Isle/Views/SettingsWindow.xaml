@@ -383,6 +383,9 @@
                     <StackPanel x:Name="NavPanel" Margin="10,0">
                         <RadioButton Style="{StaticResource Nav}" Content="Общее" Tag="{h:IconFor Sliders, Size=14}" x:Name="NavGeneral" IsChecked="True" Checked="OnNav"/>
                         <RadioButton Style="{StaticResource Nav}" Content="Внешний вид" Tag="{h:IconFor Contrast, Size=14}" x:Name="NavLook" Checked="OnNav"/>
+                        <RadioButton Style="{StaticResource Nav}" Content="Праздники" x:Name="NavHolidays" Checked="OnNav">
+                            <RadioButton.Tag><h:Icon Width="14" Height="14" Data="M12 2v20 M4.2 7l15.6 10 M4.2 17l15.6-10 M9.5 3.5L12 6l2.5-2.5 M9.5 20.5L12 18l2.5 2.5"/></RadioButton.Tag>
+                        </RadioButton>
                         <RadioButton Style="{StaticResource Nav}" Content="Персонаж" x:Name="NavCharacter" Checked="OnNav">
                             <RadioButton.Tag><h:Icon Width="14" Height="14" Data="M12 3a9 9 0 1 0 0.01 0 M8.5 14.5c1.8 2 5.2 2 7 0 M9 9.5v1 M15 9.5v1"/></RadioButton.Tag>
                         </RadioButton>
@@ -634,6 +637,124 @@
                     </Border>
                 </StackPanel>
 
+                <!-- ============ ПРАЗДНИКИ ============ -->
+                <StackPanel x:Name="SecHolidays" Style="{StaticResource Page}">
+                    <TextBlock Style="{StaticResource H1}" Text="Праздники"/>
+                    <TextBlock Style="{StaticResource PageDesc}" Text="Снег, сугробы и гирлянда на острове"/>
+
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <DockPanel Style="{StaticResource Row}">
+                                <Border DockPanel.Dock="Right" Style="{StaticResource SSegBox}">
+                                    <StackPanel x:Name="SnowModes" Orientation="Horizontal">
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="По датам" Click="OnSnowMode" Tag="auto"/>
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="Всегда" Click="OnSnowMode" Tag="on"/>
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="Нет" Click="OnSnowMode" Tag="off"/>
+                                    </StackPanel>
+                                </Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="Новый год на острове"/>
+                                        <TextBlock Style="{StaticResource Info}" ToolTip="«По датам» — снег и гирлянда идут в выбранный ниже период (а снег ещё и когда за окном снег). «Всегда» — круглый год, «Нет» — всё выключено."/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="SnowWhy" Style="{StaticResource RowNote}" MaxWidth="300"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="с" Foreground="{DynamicResource SNote}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <ComboBox x:Name="SnowFromDay" Width="58" SelectionChanged="OnSnowDates"/>
+                                    <ComboBox x:Name="SnowFromMonth" Width="104" Margin="4,0,0,0" SelectionChanged="OnSnowDates"/>
+                                    <TextBlock Text="по" Foreground="{DynamicResource SNote}" VerticalAlignment="Center" Margin="10,0,6,0"/>
+                                    <ComboBox x:Name="SnowToDay" Width="58" SelectionChanged="OnSnowDates"/>
+                                    <ComboBox x:Name="SnowToMonth" Width="104" Margin="4,0,0,0" SelectionChanged="OnSnowDates"/>
+                                </StackPanel>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Когда идёт снег"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Период «По датам»; общий для снега и гирлянды"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Style="{StaticResource SectionLabel}" Text="СНЕГ"/>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="SnowEnabled" Click="OnSnowEnabled"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Снег из-под острова"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Снежинки сыплются из-под нижнего края"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Slider x:Name="SnowAmountSlider" Width="200" Minimum="100" Maximum="300" IsSnapToTickEnabled="True" TickFrequency="25" VerticalAlignment="Center" ValueChanged="OnSnowAmount"/>
+                                    <TextBlock x:Name="SnowAmountText" Width="48" TextAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource SNote}"/>
+                                </StackPanel>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Количество снега"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="100% — как обычно"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="SnowFullScreen" Click="OnSnowFullScreen"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Снег по всему экрану"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Снег падает до низа экрана, а не только под островом"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="WindowSnowPiles" Click="OnWindowSnowPiles"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="Снег на окнах (сугробы)"/>
+                                        <Border Background="#302D8BFA" CornerRadius="5" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="БЕТА" FontSize="9" FontWeight="Bold" Foreground="#FF8CCBFF"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Собираются снежинками; проведи курсором, чтобы сдуть"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Style="{StaticResource SectionLabel}" Text="ОСТРОВ"/>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <DockPanel Style="{StaticResource Row}">
+                                <Border DockPanel.Dock="Right" Style="{StaticResource SSegBox}">
+                                    <StackPanel x:Name="GarlandModes" Orientation="Horizontal">
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="garland" Content="Нет" Click="OnGarlandMode" Tag="off"/>
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="garland" Content="Мигает" Click="OnGarlandMode" Tag="blink"/>
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="garland" Content="Волна" Click="OnGarlandMode" Tag="wave"/>
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="garland" Content="Под музыку" Click="OnGarlandMode" Tag="music"/>
+                                    </StackPanel>
+                                </Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="Гирлянда"/>
+                                        <TextBlock Style="{StaticResource Info}" ToolTip="Огоньки вдоль боков и нижнего края. Горит в период «Нового года на острове»."/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="GarlandWhy" Style="{StaticResource RowNote}" MaxWidth="300"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="EdgeDance" Click="OnEdgeDance"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Край под музыку"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Нижний край острова (и гирлянда на нём) волнами откликается на звук"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
                 <!-- ============ ПЕРСОНАЖ ============ -->
                 <StackPanel x:Name="SecCharacter" Style="{StaticResource Page}">
                     <TextBlock Style="{StaticResource H1}" Text="Персонаж"/>
@@ -652,61 +773,6 @@
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Кто в чёлке"/>
                                     <TextBlock Style="{StaticResource Info}" ToolTip="Клоди пляшет под музыку, думает вместе с ИИ, радуется готовому и засыпает, когда тебя нет."/>
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Style="{StaticResource Sep}"/>
-                            <DockPanel Style="{StaticResource Row}">
-                                <Border DockPanel.Dock="Right" Style="{StaticResource SSegBox}">
-                                    <StackPanel x:Name="SnowModes" Orientation="Horizontal">
-                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="Зимой" Click="OnSnowMode" Tag="auto"/>
-                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="Всегда" Click="OnSnowMode" Tag="on"/>
-                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="Выкл" Click="OnSnowMode" Tag="off"/>
-                                    </StackPanel>
-                                </Border>
-                                <StackPanel VerticalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Style="{StaticResource RowTitle}" Text="Снег из-под чёлки"/>
-                                        <TextBlock Style="{StaticResource Info}" ToolTip="«Зимой» — с 1 декабря по 14 января, а в другие дни — когда за окном идёт снег (по прогнозу)."/>
-                                    </StackPanel>
-                                    <TextBlock x:Name="SnowWhy" Style="{StaticResource RowNote}" MaxWidth="300"/>
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Style="{StaticResource Sep}"/>
-                            <DockPanel Style="{StaticResource Row}">
-                                <Border DockPanel.Dock="Right" Style="{StaticResource SSegBox}">
-                                    <StackPanel x:Name="GarlandModes" Orientation="Horizontal">
-                                        <RadioButton Style="{StaticResource SSegment}" GroupName="garland" Content="Зимой" Click="OnGarlandMode" Tag="auto"/>
-                                        <RadioButton Style="{StaticResource SSegment}" GroupName="garland" Content="Всегда" Click="OnGarlandMode" Tag="on"/>
-                                        <RadioButton Style="{StaticResource SSegment}" GroupName="garland" Content="Выкл" Click="OnGarlandMode" Tag="off"/>
-                                    </StackPanel>
-                                </Border>
-                                <StackPanel VerticalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Style="{StaticResource RowTitle}" Text="Гирлянда на острове"/>
-                                        <TextBlock Style="{StaticResource Info}" ToolTip="Разноцветные огоньки вдоль нижнего края. «Зимой» — с 1 декабря по 14 января."/>
-                                    </StackPanel>
-                                    <TextBlock x:Name="GarlandWhy" Style="{StaticResource RowNote}" MaxWidth="300"/>
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Style="{StaticResource Sep}"/>
-                            <DockPanel Style="{StaticResource Row}">
-                                <CheckBox DockPanel.Dock="Right" x:Name="EdgeDance" Click="OnEdgeDance"/>
-                                <StackPanel VerticalAlignment="Center">
-                                    <TextBlock Style="{StaticResource RowTitle}" Text="Край танцует под музыку"/>
-                                    <TextBlock Style="{StaticResource RowNote}" Text="Нижний край острова волнами откликается на звук, пока играет музыка"/>
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Style="{StaticResource Sep}"/>
-                            <DockPanel Style="{StaticResource Row}">
-                                <CheckBox DockPanel.Dock="Right" x:Name="WindowSnowPiles" Click="OnWindowSnowPiles"/>
-                                <StackPanel VerticalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Style="{StaticResource RowTitle}" Text="Сугробы на окнах"/>
-                                        <Border Background="#302D8BFA" CornerRadius="5" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
-                                            <TextBlock Text="БЕТА" FontSize="9" FontWeight="Bold" Foreground="#FF8CCBFF"/>
-                                        </Border>
-                                    </StackPanel>
-                                    <TextBlock Style="{StaticResource RowNote}" Text="Собираются снежинками; проведи курсором, чтобы сдуть"/>
                                 </StackPanel>
                             </DockPanel>
                         </StackPanel>
