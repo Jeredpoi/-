@@ -752,6 +752,14 @@
                                     <TextBlock Style="{StaticResource RowNote}" Text="Обложка и полоски, пока играет"/>
                                 </StackPanel>
                             </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="LoadInPill" Click="OnMusicToggle"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Нагрузка ПК в пилюле"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="ЦП, память, видеокарта и сеть — для игр. Музыка, запись и таймер важнее"/>
+                                </StackPanel>
+                            </DockPanel>
                         </StackPanel>
                     </Border>
                 </StackPanel>

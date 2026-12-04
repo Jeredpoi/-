@@ -1070,8 +1070,13 @@ namespace Isle
             TimerRow.Visibility = timer ? Visibility.Visible : Visibility.Collapsed;
             MediaRow.Visibility = media ? Visibility.Visible : Visibility.Collapsed;
             DownloadRow.Visibility = dl ? Visibility.Visible : Visibility.Collapsed;
-            IdleRow.Visibility = !timer && !media && !dl ? Visibility.Visible : Visibility.Collapsed;
-            RevealRow(timer ? TimerRow : media ? MediaRow : dl ? DownloadRow : (UIElement)IdleRow);
+            // нагрузка ПК — самое низкое: только когда нет музыки, своей записи, записи OBS, таймера и загрузки
+            bool load = AppSettings.Current.LoadInPill && !ownRec && !media && !timer && !dl && !ObsService.Recording && !ObsService.Streaming;
+            LoadRow.Visibility = load ? Visibility.Visible : Visibility.Collapsed;
+            IdleRow.Visibility = !timer && !media && !dl && !load ? Visibility.Visible : Visibility.Collapsed;
+            SetLoadWanted(load);
+            if (load) LoadRow.Apply(SystemLoad.Latest);
+            RevealRow(timer ? TimerRow : media ? MediaRow : dl ? DownloadRow : load ? LoadRow : (UIElement)IdleRow);
 
             double h = RegionRecorder.Current != null && RecChip.Visibility == Visibility.Visible ? 38 : 34; // своя запись: кнопки крупнее — чёлка чуть выше
             double w = timer ? 240 : (string.IsNullOrEmpty(WeatherMini.Text) ? 176 : 216) + (BatteryMini.Visibility == Visibility.Visible ? 52 : 0) + (RecChip.Visibility == Visibility.Visible ? (RegionRecorder.Current != null ? (RegionRecorder.Current.Paused ? 192 : 158) : 60) : 0);
@@ -1080,6 +1085,7 @@ namespace Isle
             if (media) (w, h) = ApplyPillMode();
             if (MediaTimer.Visibility == Visibility.Visible) w += 60;
             if (MediaDownload.Visibility == Visibility.Visible) w += 54;
+            if (load) { w = Helpers.LoadStrip.PillWidth(LoadRow.HasGpu); h = 34; }
             if (dl) { w = 380; h = 54; } // компактно, как остальные состояния чёлки
             if (Buddy.Visibility == Visibility.Visible && (media || timer)) w += 42; // место для Клоди
             // полоса режима выреза — высотой с настоящую свёрнутую чёлку (с загрузкой и музыкой она выше)
@@ -1090,6 +1096,25 @@ namespace Isle
             SetIslandRadius(dl ? 24 : 18); // у пилюли загрузки углы чуть крупнее
             if (onlyIfChanged && Math.Abs(_sizeTarget.Width - w) < 1 && Math.Abs(_sizeTarget.Height - h) < 1) return;
             AnimateSize(w, h, 380);
+        }
+
+        private bool _loadWanted;
+
+        /// <summary>Замеры нагрузки идут только пока пилюля нагрузки на экране: ушла в тост, раскрылась или выключена — отписываемся.</summary>
+        private void SetLoadWanted(bool on)
+        {
+            if (on == _loadWanted) return;
+            _loadWanted = on;
+            if (on) { SystemLoad.Changed += OnLoadChanged; SystemLoad.Start(); }
+            else { SystemLoad.Changed -= OnLoadChanged; SystemLoad.Stop(); }
+        }
+
+        private void OnLoadChanged(LoadSnapshot s)
+        {
+            if (State != IslandState.Collapsed || LoadRow.Visibility != Visibility.Visible) { SetLoadWanted(false); return; }
+            bool gpuChanged = s.HasGpu != LoadRow.HasGpu;
+            LoadRow.Apply(s);
+            if (gpuChanged) ShowCollapsedContent(true); // видеокарта появилась/пропала — ширина пилюли другая
         }
 
         /// <summary>Вид пилюли во время музыки (Настройки → Музыка).</summary>
@@ -2125,7 +2150,7 @@ namespace Isle
             if (_oledHidden) { _hideAfterToast = true; OledReveal(false); }
             State = IslandState.Toast;
             CollapsedView.Visibility = Visibility.Visible;
-            IdleRow.Visibility = MediaRow.Visibility = TimerRow.Visibility = DownloadRow.Visibility = Visibility.Collapsed;
+            IdleRow.Visibility = MediaRow.Visibility = TimerRow.Visibility = DownloadRow.Visibility = LoadRow.Visibility = Visibility.Collapsed;
             ToastRow.Visibility = Visibility.Visible;
             _lastRow = null;
             RevealRow(ToastRow);

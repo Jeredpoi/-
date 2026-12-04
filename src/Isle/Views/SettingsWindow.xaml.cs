@@ -326,6 +326,7 @@ namespace Isle.Views
             LyricsHome.IsChecked = S.LyricsOnHome;
             ShowClock.IsChecked = S.ShowClock;
             ClockSeconds.IsChecked = S.ClockSeconds;
+            LoadInPill.IsChecked = S.LoadInPill;
             PillBars.IsChecked = S.MusicPill == "bars";
             PillTitle.IsChecked = S.MusicPill == "title";
             PillMini.IsChecked = S.MusicPill == "mini";
@@ -458,6 +459,7 @@ namespace Isle.Views
             S.LyricsOnHome = LyricsHome.IsChecked == true;
             S.ShowClock = ShowClock.IsChecked == true;
             S.ClockSeconds = ClockSeconds.IsChecked == true;
+            S.LoadInPill = LoadInPill.IsChecked == true;
             S.Save();
             if (S.LyricsEnabled) _ = AppHost.Lyrics.LoadAsync(AppHost.Media.Current);
             AppHost.Window.ApplyMusicSettings();

@@ -3,6 +3,10 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:h="clr-namespace:Isle.Helpers">
     <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <!-- города: чипы переключают, «+» открывает поиск, ПКМ или × убирает -->
+        <WrapPanel x:Name="Chips" Margin="0,0,0,8"/>
+    <Grid Grid.Row="1">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="240"/>
             <ColumnDefinition Width="12"/>
@@ -30,7 +34,7 @@
                 <TextBlock DockPanel.Dock="Top" x:Name="Desc" FontSize="14" FontWeight="Medium" TextWrapping="Wrap">
                     <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="10" ShadowDepth="0" Opacity="0.55"/></TextBlock.Effect>
                 </TextBlock>
-                <TextBlock DockPanel.Dock="Top" x:Name="Snow" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Fg}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                <TextBlock DockPanel.Dock="Top" x:Name="Snow" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Fg}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                 <TextBlock DockPanel.Dock="Top" x:Name="Feels" FontSize="11" Foreground="#A1A1AB" Margin="0,2,0,0"/>
                 <TextBlock DockPanel.Dock="Top" x:Name="TodayRange" FontSize="11" Foreground="#A1A1AB" Margin="0,3,0,0"/>
                 <UniformGrid DockPanel.Dock="Top" Columns="3" Margin="0,10,0,0">
@@ -124,5 +128,6 @@
                 </DockPanel>
             </Border>
         </DockPanel>
+    </Grid>
     </Grid>
 </UserControl>

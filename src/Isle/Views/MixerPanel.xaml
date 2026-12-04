@@ -1,0 +1,51 @@
+<UserControl x:Class="Isle.Views.MixerPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:h="clr-namespace:Isle.Helpers">
+    <DockPanel>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Button x:Name="BackBtn" DockPanel.Dock="Left" Style="{StaticResource Ghost}" Width="28" Height="28" Padding="0" Click="OnBack" ToolTip="Назад к плееру">
+                <TextBlock Text="‹" FontSize="22" FontWeight="SemiBold" Margin="0,-4,0,0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Button>
+            <TextBlock Text="Громкость программ" FontSize="14" FontWeight="SemiBold" Margin="6,0,0,0" VerticalAlignment="Center"/>
+        </DockPanel>
+        <TextBlock x:Name="Empty" DockPanel.Dock="Top" Style="{StaticResource MutedText}" Margin="4,16,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                   Text="Сейчас ни одна программа не выводит звук"/>
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <ItemsControl x:Name="List">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Margin="0,0,0,2" Height="38" Opacity="{Binding Dim}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="28"/>
+                                <ColumnDefinition Width="140"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="30"/>
+                                <ColumnDefinition Width="32"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Width="22" Height="22" HorizontalAlignment="Left">
+                                <h:Icon Kind="Volume" Width="16" Height="16" Foreground="{DynamicResource Muted}"/>
+                                <Image Source="{Binding Icon}" Width="22" Height="22" RenderOptions.BitmapScalingMode="HighQuality"/>
+                            </Grid>
+                            <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="6,0,8,0" ToolTip="{Binding Name}"/>
+                            <Grid Grid.Column="2" VerticalAlignment="Center">
+                                <!-- живой уровень звука: тонкая полоска под ползунком -->
+                                <Border Height="2" CornerRadius="1" VerticalAlignment="Bottom" Margin="0,0,0,2" Background="{DynamicResource Plate}" ClipToBounds="True" IsHitTestVisible="False">
+                                    <Border Background="{DynamicResource Accent}" Opacity="0.7" RenderTransformOrigin="0,0.5">
+                                        <Border.RenderTransform><ScaleTransform ScaleX="{Binding Peak}"/></Border.RenderTransform>
+                                    </Border>
+                                </Border>
+                                <Slider Style="{StaticResource Thin}" Minimum="0" Maximum="100" Value="{Binding Volume, Mode=TwoWay}" Margin="0,0,0,6"
+                                        PreviewMouseLeftButtonDown="OnSliderDown" LostMouseCapture="OnSliderUp"/>
+                            </Grid>
+                            <TextBlock Grid.Column="3" Text="{Binding VolumeText}" FontSize="12" Foreground="{DynamicResource Muted}" TextAlignment="Right" VerticalAlignment="Center"/>
+                            <Button Grid.Column="4" Style="{StaticResource Ghost}" Click="OnMuteClick" ToolTip="Выключить / включить звук" HorizontalAlignment="Right">
+                                <h:Icon Width="15" Height="15" Kind="{Binding MuteIcon}"/>
+                            </Button>
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+    </DockPanel>
+</UserControl>

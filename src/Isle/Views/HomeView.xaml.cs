@@ -73,6 +73,7 @@ namespace Isle.Views
                 if (idleNow != _shownIdle) Refresh();
             };
             AppVol.ValueChanged += OnAppVolume;
+            Mixer.BackRequested += () => ShowMixer(false);
             SpotifyControl.StateChanged += () => { UpdateRepeat(); UpdateShuffle(); SyncAppVolume(); };
             Command.TextChanged += (_, __) => CommandResult.Text = TryCalc(Command.Text, out var r) ? "= " + r : "";
             IsVisibleChanged += (_, __) =>
@@ -80,7 +81,7 @@ namespace Isle.Views
                 // OnShown зовётся ещё до того, как вкладка стала видимой, — SyncAppVolume там ничего не делал,
                 // и крутилка ждала секундного тика; синхронизируем сразу, как только видно
                 if (IsVisible) { _tick.Start(); Helpers.FrameClock.Tick += LyricsFrame; Helpers.FrameClock.Tick += PlayerFrame; SyncAppVolume(); }
-                else { _tick.Stop(); Helpers.FrameClock.Tick -= LyricsFrame; Helpers.FrameClock.Tick -= PlayerFrame; }
+                else { _tick.Stop(); Helpers.FrameClock.Tick -= LyricsFrame; Helpers.FrameClock.Tick -= PlayerFrame; if (MixerCard.Visibility == Visibility.Visible) ShowMixer(false, true); }
             };
             foreach (var p in AppSettings.Current.Launcher) _launch.Add(new LauncherItem { Path = p });
             Launcher.ItemsSource = _launch;
@@ -852,6 +853,34 @@ namespace Isle.Views
             if (_settingVolume) return;
             AppHost.Audio.Volume = (float)(e.NewValue / 100.0);
             if (AppHost.Audio.Muted && e.NewValue > 0) { AppHost.Audio.Muted = false; VolIcon.Kind = "Volume"; }
+        }
+
+        // ---------- Микшер громкости программ ----------
+
+        private void OnOpenMixer(object s, RoutedEventArgs e) => ShowMixer(MixerCard.Visibility != Visibility.Visible);
+
+        /// <summary>Плавно показать/спрятать микшер поверх карточки плеера. Опрос сессий идёт, только пока он на виду.</summary>
+        public void ShowMixer(bool on, bool instant = false)
+        {
+            var fade = (double to, Action done) =>
+            {
+                if (instant) { MixerCard.BeginAnimation(OpacityProperty, null); MixerCard.Opacity = to; done?.Invoke(); return; }
+                var a = new System.Windows.Media.Animation.DoubleAnimation(to, TimeSpan.FromMilliseconds(180))
+                    { EasingFunction = new System.Windows.Media.Animation.QuadraticEase() };
+                if (done != null) a.Completed += (_, __) => done();
+                MixerCard.BeginAnimation(OpacityProperty, a);
+            };
+            if (on)
+            {
+                MixerCard.Visibility = Visibility.Visible;
+                Mixer.Start();
+                fade(1, null);
+            }
+            else
+            {
+                Mixer.Stop();
+                fade(0, () => { if (MixerCard.Opacity < 0.01) MixerCard.Visibility = Visibility.Collapsed; });
+            }
         }
 
         private void OnMute(object s, RoutedEventArgs e)
