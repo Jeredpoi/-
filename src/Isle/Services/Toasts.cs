@@ -95,6 +95,9 @@ namespace Isle.Services
         public const string Mute = "M4 9.5h3l4.5-4v13L7 14.5H4zM16 10l4 4M20 10l-4 4";
         public const string Bolt = "M13 3L5.5 13.5H11L10 21l8-10.5h-5.5z";
         public const string Battery = "M4.5 7.5h13A1.5 1.5 0 0 1 19 9v6a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 3 15V9a1.5 1.5 0 0 1 1.5-1.5zM21 10.5v3M6.5 10.5v3";
+        public const string Cpu = "M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM10 10h4v4h-4zM9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3";
+        public const string Ram = "M3 6.5h18v9H3zM7 10v2.5M11 10v2.5M15 10v2.5M6 15.5v3M10 15.5v3M14 15.5v3M18 15.5v3";
+        public const string Gpu = "M2.5 7h19v9.5h-19zM9.5 9.8a2.7 2.7 0 1 0 0 5.4a2.7 2.7 0 1 0 0-5.4M16.5 10v3.5M5 19.5h14";
         public const string Download = "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14";
         public const string Bell = "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4";
         public const string Snow = "M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M8.5 5l3.5 3 3.5-3M8.5 19l3.5-3 3.5 3M3.5 11l4.5-.5-.5-4.5M20.5 13l-4.5.5.5 4.5M3.5 13l4.5.5-.5 4.5M20.5 11l-4.5-.5.5-4.5";

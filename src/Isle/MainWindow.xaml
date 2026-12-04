@@ -201,6 +201,9 @@
                             </Grid>
                         </Grid>
 
+                        <!-- нагрузка ПК (по настройке): самая низкая очередь после музыки, записи и таймера -->
+                        <h:LoadStrip x:Name="LoadRow" Visibility="Collapsed"/>
+
                         <!-- всплывашка -->
                         <Grid x:Name="ToastRow" Visibility="Collapsed" VerticalAlignment="Center">
                             <Grid.ColumnDefinitions>

@@ -235,6 +235,8 @@ namespace Isle.Services
         public bool LyricsOnHome { get; set; } = true;
         public bool ShowClock { get; set; } = true;
         public bool ClockSeconds { get; set; } = false;
+        /// <summary>Нагрузка ПК в свёрнутой чёлке («CPU 32% · RAM 61% · GPU 18% · ↓2,6М»), когда нет музыки, записи и таймера.</summary>
+        public bool LoadInPill { get; set; } = false;
 
         // Spotify (необязательно): только для текста песен из Spicy Lyrics. Без привязки — LRCLIB, как раньше.
         /// <summary>Client ID своего приложения с developer.spotify.com (вход через PKCE, секрет не нужен).</summary>

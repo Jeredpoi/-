@@ -103,6 +103,8 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="*"/>
             <RowDefinition Height="10"/>
+            <RowDefinition Height="56"/>
+            <RowDefinition Height="10"/>
             <RowDefinition Height="60"/>
             <RowDefinition Height="10"/>
             <RowDefinition Height="56"/>
@@ -193,8 +195,66 @@
             </Button>
         </UniformGrid>
 
+        <!-- Нагрузка ПК как в диспетчере задач: цифра, подпись и тонкая полоска; считается, только пока вкладка открыта -->
+        <Border x:Name="LoadCard" Grid.Row="2" Style="{StaticResource CardBox}" CornerRadius="18" Padding="18,0">
+            <UniformGrid x:Name="LoadGrid" Columns="4">
+            <Grid x:Name="CpuCell" Margin="0,0,8,0">
+                <StackPanel VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="CpuVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Baseline"/>
+                        <TextBlock Text="Процессор" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Baseline"/>
+                    </StackPanel>
+                    <Border Height="3" CornerRadius="1.5" Background="{DynamicResource Plate}" Margin="0,8,0,0">
+                        <Border x:Name="CpuBar" CornerRadius="1.5" Background="{StaticResource Fg}" HorizontalAlignment="Stretch" RenderTransformOrigin="0,0.5">
+                            <Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform>
+                        </Border>
+                    </Border>
+                </StackPanel>
+            </Grid>
+            <Grid x:Name="RamCell" Margin="8,0">
+                <StackPanel VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="RamVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Baseline"/>
+                        <TextBlock Text="Память" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Baseline"/>
+                    </StackPanel>
+                    <Border Height="3" CornerRadius="1.5" Background="{DynamicResource Plate}" Margin="0,8,0,0">
+                        <Border x:Name="RamBar" CornerRadius="1.5" Background="{StaticResource Fg}" HorizontalAlignment="Stretch" RenderTransformOrigin="0,0.5">
+                            <Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform>
+                        </Border>
+                    </Border>
+                </StackPanel>
+            </Grid>
+            <Grid x:Name="GpuCell" Margin="8,0">
+                <StackPanel VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="GpuVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Baseline"/>
+                        <TextBlock Text="Видеокарта" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Baseline"/>
+                    </StackPanel>
+                    <Border Height="3" CornerRadius="1.5" Background="{DynamicResource Plate}" Margin="0,8,0,0">
+                        <Border x:Name="GpuBar" CornerRadius="1.5" Background="{StaticResource Fg}" HorizontalAlignment="Stretch" RenderTransformOrigin="0,0.5">
+                            <Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform>
+                        </Border>
+                    </Border>
+                </StackPanel>
+            </Grid>
+            <Grid x:Name="NetCell" Margin="8,0,0,0">
+                <StackPanel VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="NetVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Baseline"/>
+                        <TextBlock Text="Сеть" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Baseline"/>
+                    </StackPanel>
+                    <Border Height="3" CornerRadius="1.5" Background="{DynamicResource Plate}" Margin="0,8,0,0">
+                        <Border x:Name="NetBar" CornerRadius="1.5" Background="{StaticResource Fg}" HorizontalAlignment="Stretch" RenderTransformOrigin="0,0.5">
+                            <Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform>
+                        </Border>
+                    </Border>
+                </StackPanel>
+            </Grid>
+            </UniformGrid>
+        </Border>
+
         <!-- Звук прямо в острове -->
-        <Border x:Name="VolumeCard" Grid.Row="2" Style="{StaticResource CardBox}" CornerRadius="18" Padding="12,0,11,0">
+        <Border x:Name="VolumeCard" Grid.Row="4" Style="{StaticResource CardBox}" CornerRadius="18" Padding="12,0,11,0">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -216,7 +276,7 @@
         </Border>
 
         <!-- Питание: первое нажатие краснеет и запускает полоску, второе — выполняет -->
-        <UniformGrid x:Name="PowerRow" Grid.Row="4" Columns="4">
+        <UniformGrid x:Name="PowerRow" Grid.Row="6" Columns="4">
             <Button x:Name="LockBtn" Style="{StaticResource Power}" Margin="0,0,5,0" Click="OnPower" Tag="lock">
                 <Grid Height="50"> <!-- кнопка центрирует содержимое: без высоты полоска подтверждения шла по тексту -->
                     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -268,7 +328,7 @@
         </UniformGrid>
 
         <!-- Список прямо в чёлке: сети Wi-Fi («Подключить», для новой защищённой сети — пароль и «Войти») или устройства Bluetooth -->
-        <Border x:Name="WifiPanel" Grid.RowSpan="5" Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1"
+        <Border x:Name="WifiPanel" Grid.RowSpan="7" Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1"
                 CornerRadius="18" Padding="14,12,14,12" Visibility="Collapsed" RenderTransformOrigin="0.9,0.1">
             <Border.RenderTransform><ScaleTransform x:Name="WifiPanelScale" ScaleX="1" ScaleY="1"/></Border.RenderTransform>
             <DockPanel>
