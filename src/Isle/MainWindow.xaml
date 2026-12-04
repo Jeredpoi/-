@@ -414,6 +414,10 @@
             <h:LiquidEdge x:Name="Edge" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="24,33,24,0"
                           Width="{Binding ActualWidth, ElementName=Island}"/>
 
+            <!-- Декор контура: гирлянда и «танцующий» край (размер и фон берёт у острова) -->
+            <h:IslandFx x:Name="Fx" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="24,0,24,0"
+                        Opacity="{Binding Opacity, ElementName=Island}"/>
+
         </Grid>
     </Grid>
 </Window>
