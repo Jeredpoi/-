@@ -198,6 +198,8 @@ namespace Isle.Services
         public string MusicPill { get; set; } = "title";
         /// <summary>Плеер на «Главной»: mirror (мягкое зеркало) | fill (заливка) | compact (компактный).</summary>
         public string HomePlayer { get; set; } = "glow";
+        /// <summary>Разовый перевод «Зеркала» (бывшего умолчания) на «Свечение» выполнен — выбор «Зеркало» потом сохраняется.</summary>
+        public bool HomePlayerGlowMigrated { get; set; }
         public bool LyricsOnHome { get; set; } = true;
         public bool ShowClock { get; set; } = true;
         public bool ClockSeconds { get; set; } = false;
@@ -286,8 +288,12 @@ namespace Isle.Services
             if (s != null && s.AiPreset is "deepseek" or "pollinations") s.AiPreset = "custom"; // убранные из списка сервисы — адрес и ключ остаются
             if (s != null && s.VoicePreset == "pollinations") s.VoicePreset = "custom";
             // Раньше «Зеркало» было только стилем по умолчанию. Новое «Свечение» — новый дефолт;
-            // старый размытый вариант остаётся доступен в настройках.
-            if (s != null && s.HomePlayer == "mirror") s.HomePlayer = "glow";
+            // старый размытый вариант остаётся доступен в настройках — поэтому переводим только один раз.
+            if (s != null && !s.HomePlayerGlowMigrated)
+            {
+                if (s.HomePlayer == "mirror") s.HomePlayer = "glow";
+                s.HomePlayerGlowMigrated = true;
+            }
             return s;
         }
         private static Dictionary<string, string> _lastSaved;
