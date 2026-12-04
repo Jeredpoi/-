@@ -82,6 +82,16 @@ namespace Isle
             finally { Application.Current.Shutdown(); }
         }
 
+        private static void SnapEl(FrameworkElement el, string path)
+        {
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Max(1, el.ActualWidth * 2), (int)Math.Max(1, el.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32);
+            rtb.Render(el);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+            using var f = File.Create(path);
+            enc.Save(f);
+        }
+
         private static void Snap(Window w, string path)
         {
             var dev = PresentationSource.FromVisual(w)?.CompositionTarget?.TransformToDevice ?? Matrix.Identity;
@@ -121,10 +131,10 @@ namespace Isle
                 {
                     MainWindow.BenchTimerPill(f.t, f.c);
                     await Task.Delay(900);
-                    Snap(w, Path.Combine(td, f.n + ".png"));
+                    SnapEl((FrameworkElement)w.Content, Path.Combine(td, f.n + ".png"));
                 }
                 MainWindow.BenchTimerPill(TimeSpan.FromSeconds(8), true);
-                for (int i = 0; i < 30; i++) { await Task.Delay(50); Snap(w, Path.Combine(td, $"p{i:D2}.png")); }
+                for (int i = 0; i < 30; i++) { await Task.Delay(50); SnapEl((FrameworkElement)w.Content, Path.Combine(td, $"p{i:D2}.png")); }
                 MainWindow.BenchTimerPillClear();
             }
             catch (Exception ex) { File.WriteAllText(Path.Combine(dir, "timer-err.txt"), ex.ToString()); }
