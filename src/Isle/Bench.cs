@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.IO;
 using System.Reflection;
@@ -37,6 +37,12 @@ namespace Isle
 
         public static async Task RunAsync(MainWindow w, string dir)
         {
+            System.IO.Directory.CreateDirectory(dir);
+            await System.Threading.Tasks.Task.Delay(1500);
+            try { MixerShot(dir); } catch (System.Exception ex) { System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "mixer-error.txt"), ex.ToString()); }
+            System.Windows.Application.Current.Shutdown();
+            return;
+
             Directory.CreateDirectory(dir);
             _phases = new StreamWriter(Path.Combine(dir, "bench-phases.txt"), false, new UTF8Encoding(false));
             try
