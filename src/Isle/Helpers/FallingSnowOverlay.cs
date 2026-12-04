@@ -1,15 +1,18 @@
-using System.Collections.Generic;
+using System;
 using System.Windows;
-using System.Windows.Media;
 using System.Windows.Interop;
+using System.Windows.Media;
 using Isle.Native;
 
 namespace Isle.Helpers
 {
-    /// <summary>Прозрачный click-through слой на высоту экрана для наносов, сорвавшихся с окна.</summary>
+    /// <summary>
+    /// Прозрачный слой «сквозь мышь» во всю высоту экрана под островом: на нём летят комья снега, сорвавшиеся с окон
+    /// (окно острова ниже своей высоты рисовать не может). Живёт, только пока есть хотя бы один ком.
+    /// </summary>
     internal sealed class FallingSnowOverlay : Window
     {
-        private readonly CapLayer _layer = new();
+        private readonly ClumpLayer _layer = new();
 
         public FallingSnowOverlay()
         {
@@ -21,6 +24,7 @@ namespace Isle.Helpers
             ShowActivated = false;
             Topmost = true;
             IsHitTestVisible = false;
+            Focusable = false;
             Content = _layer;
             SourceInitialized += (_, __) =>
             {
@@ -31,32 +35,55 @@ namespace Isle.Helpers
             };
         }
 
-        public void Present(Window source, IReadOnlyList<FallingSnowCap> caps)
+        /// <summary>Встать поверх окна острова (те же координаты) до низа экрана и перерисовать комья.</summary>
+        public void Present(Window source, SnowClump[] clumps, int count, double screenBottom)
         {
-            Left = source.Left;
-            Top = source.Top;
-            Width = source.ActualWidth > 0 ? source.ActualWidth : source.Width;
-            Height = SystemParameters.PrimaryScreenHeight;
-            _layer.Caps = caps;
+            double w = source.ActualWidth > 0 ? source.ActualWidth : source.Width;
+            double h = Math.Max(100, screenBottom);
+            if (Left != source.Left) Left = source.Left;
+            if (Top != source.Top) Top = source.Top;
+            if (Math.Abs(Width - w) > 0.5) Width = w;
+            if (Math.Abs(Height - h) > 0.5) Height = h;
+            _layer.Clumps = clumps;
+            _layer.Count = count;
             if (!IsVisible) Show();
             _layer.InvalidateVisual();
         }
 
-        private sealed class CapLayer : FrameworkElement
+        private sealed class ClumpLayer : FrameworkElement
         {
-            public IReadOnlyList<FallingSnowCap> Caps;
+            public SnowClump[] Clumps;
+            public int Count;
+            private static readonly Brush Snow = MakeSnow(), Shadow = MakeShadow();
 
-            public CapLayer() => IsHitTestVisible = false;
+            public ClumpLayer() => IsHitTestVisible = false;
+
+            private static Brush MakeSnow()
+            {
+                var b = new RadialGradientBrush();
+                b.GradientStops.Add(new GradientStop(Color.FromArgb(255, 255, 255, 255), 0));
+                b.GradientStops.Add(new GradientStop(Color.FromArgb(235, 255, 255, 255), 0.6));
+                b.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0xEE, 0xF4, 0xFF), 1));
+                b.Freeze();
+                return b;
+            }
+
+            private static Brush MakeShadow()
+            {
+                var b = new RadialGradientBrush(Color.FromArgb(50, 0, 0, 0), Color.FromArgb(0, 0, 0, 0));
+                b.Freeze();
+                return b;
+            }
 
             protected override void OnRender(DrawingContext dc)
             {
-                if (Caps == null) return;
-                foreach (var cap in Caps)
+                if (Clumps == null) return;
+                for (int i = 0; i < Count && i < Clumps.Length; i++)
                 {
-                    if (cap?.Shape == null) continue;
-                    dc.PushTransform(new TranslateTransform(0, cap.Offset));
-                    dc.DrawGeometry(Brushes.White, null, cap.Shape);
-                    dc.Pop();
+                    var c = Clumps[i];
+                    // мягкая тень под комом — его видно и на белом окне
+                    dc.DrawEllipse(Shadow, null, new Point(c.X, c.Y + .7), c.R + 1.1, c.R + 1.1);
+                    dc.DrawEllipse(Snow, null, new Point(c.X, c.Y), c.R, c.R);
                 }
             }
         }
