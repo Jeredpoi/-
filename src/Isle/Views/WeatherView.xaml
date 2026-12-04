@@ -1,4 +1,4 @@
-<UserControl x:Class="Isle.Views.WeatherView"
+﻿<UserControl x:Class="Isle.Views.WeatherView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:h="clr-namespace:Isle.Helpers">
@@ -18,12 +18,42 @@
                 <Border x:Name="HeroBackground" CornerRadius="15" Background="#243246"/>
                 <!-- облака и осадки — фоном, приглушённо: не спорят с цифрами -->
                 <Canvas x:Name="WeatherFx" IsHitTestVisible="False" ClipToBounds="True" SizeChanged="OnWeatherFxSizeChanged" Opacity="0.6"/>
+                <!-- мягкая тёмная подложка под текстом: читается на любом фоне, от снега до заката -->
+                <Border IsHitTestVisible="False">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#2E000000" Offset="0"/>
+                            <GradientStop Color="#52000000" Offset="0.55"/>
+                            <GradientStop Color="#8A000000" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
                 <DockPanel Margin="16">
                 <DockPanel DockPanel.Dock="Top">
                     <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="OnRefresh" ToolTip="Обновить">
                         <h:Icon Kind="Restart" Width="13" Height="13" Foreground="#A1A1AB"/>
                     </Button>
-                    <TextBlock x:Name="City" Text="—" FontSize="12" Foreground="#A1A1AB" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    <!-- восход, закат и УФ — в строке с городом: видно сразу и высоту карточки не съедает -->
+                    <StackPanel DockPanel.Dock="Right" x:Name="SunRow" Orientation="Horizontal" Margin="8,0,4,0" VerticalAlignment="Center">
+                        <StackPanel.Effect><DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="0" Opacity="0.8"/></StackPanel.Effect>
+                        <Canvas Width="14" Height="16" VerticalAlignment="Center" Margin="0,0,5,0">
+                            <Path Data="M1,12 A6,6 0 0 1 13,12 Z" Fill="#FFC857"/>
+                            <Path Data="M0,14.5 L14,14.5" Stroke="#FFC857" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            <Path Data="M7,5 L7,0 M5,2 L7,0 L9,2" Stroke="#FFC857" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                        </Canvas>
+                        <TextBlock x:Name="SunriseText" FontSize="12" FontWeight="SemiBold" Foreground="#F2F2F5" VerticalAlignment="Center"/>
+                        <Border Width="10"/>
+                        <Canvas Width="14" Height="16" VerticalAlignment="Center" Margin="0,0,5,0">
+                            <Path Data="M1,12 A6,6 0 0 1 13,12 Z" Fill="#FF8A5C"/>
+                            <Path Data="M0,14.5 L14,14.5" Stroke="#FF8A5C" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            <Path Data="M7,0 L7,5 M5,3 L7,5 L9,3" Stroke="#FF8A5C" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                        </Canvas>
+                        <TextBlock x:Name="SunsetText" FontSize="12" FontWeight="SemiBold" Foreground="#F2F2F5" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="Sun" FontSize="11" Foreground="#C9C9D1" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                    </StackPanel>
+                    <TextBlock x:Name="City" Text="—" FontSize="12" Foreground="#E4E4EA" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                    <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect>
+                </TextBlock>
                 </DockPanel>
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,8,0,0">
                     <h:WeatherGlyph x:Name="GlyphAnim" Width="54" Height="54" VerticalAlignment="Center"/>
@@ -34,9 +64,15 @@
                 <TextBlock DockPanel.Dock="Top" x:Name="Desc" FontSize="14" FontWeight="Medium" TextWrapping="Wrap">
                     <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="10" ShadowDepth="0" Opacity="0.55"/></TextBlock.Effect>
                 </TextBlock>
-                <TextBlock DockPanel.Dock="Top" x:Name="Snow" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Fg}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                <TextBlock DockPanel.Dock="Top" x:Name="Feels" FontSize="11" Foreground="#A1A1AB" Margin="0,2,0,0"/>
-                <TextBlock DockPanel.Dock="Top" x:Name="TodayRange" FontSize="11" Foreground="#A1A1AB" Margin="0,3,0,0"/>
+                <TextBlock DockPanel.Dock="Top" x:Name="Snow" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Fg}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
+                    <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect>
+                </TextBlock>
+                <TextBlock DockPanel.Dock="Top" x:Name="Feels" FontSize="11" Foreground="#E4E4EA" Margin="0,2,0,0">
+                    <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect>
+                </TextBlock>
+                <TextBlock DockPanel.Dock="Top" x:Name="TodayRange" FontSize="11" Foreground="#E4E4EA" Margin="0,3,0,0">
+                    <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect>
+                </TextBlock>
                 <UniformGrid DockPanel.Dock="Top" Columns="3" Margin="0,10,0,0">
                     <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="8,7" Margin="0,0,3,0">
                         <StackPanel><TextBlock Text="Давление" FontSize="10" Foreground="{DynamicResource Muted}"/><TextBlock x:Name="PressureText" FontSize="12" FontWeight="SemiBold"/></StackPanel>
@@ -48,7 +84,6 @@
                         <StackPanel><TextBlock Text="Порывы" FontSize="10" Foreground="{DynamicResource Muted}"/><TextBlock x:Name="GustText" FontSize="12" FontWeight="SemiBold"/></StackPanel>
                     </Border>
                 </UniformGrid>
-                <TextBlock DockPanel.Dock="Bottom" x:Name="Sun" FontSize="11" Foreground="#A1A1AB" Margin="0,8,0,0"/>
                 <UniformGrid DockPanel.Dock="Bottom" Columns="3" VerticalAlignment="Bottom">
                     <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="8,6" Margin="0,0,4,0">
                         <StackPanel><TextBlock Text="Ветер" FontSize="10" Foreground="{DynamicResource Muted}"/><TextBlock x:Name="Wind" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/></StackPanel>

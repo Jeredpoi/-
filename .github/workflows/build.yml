@@ -31,8 +31,9 @@ jobs:
       - name: Tests
         run: dotnet test tests/Isle.Tests/Isle.Tests.csproj -c Release
 
+      # ReadyToRun: заранее скомпилированный код — холодный старт (вместе с Windows) заметно быстрее
       - name: Publish (папка с программой, .NET не нужен)
-        run: dotnet publish src/Isle/Isle.csproj -c Release -r win-x64 --self-contained true -p:Version=${{ env.ISLE_VERSION }} -o out/app
+        run: dotnet publish src/Isle/Isle.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:Version=${{ env.ISLE_VERSION }} -o out/app
 
       - name: Installer (Inno Setup)
         shell: pwsh

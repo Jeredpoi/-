@@ -101,6 +101,8 @@
                             </StackPanel>
                         </Border>
                     </Button>
+                    <!-- Громкость самого плеера (Spotify, браузер…): крути колесиком; в левом верхнем углу, напротив кнопки источника -->
+                    <h:VolumeKnob x:Name="AppVol" Width="38" Height="38" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,-10,0,0" Visibility="Collapsed"/>
                     <StackPanel x:Name="CoverHeader" VerticalAlignment="Center" HorizontalAlignment="Center">
                         <Border x:Name="CoverBox" Width="84" Height="84" CornerRadius="14" Background="{DynamicResource Plate}" ClipToBounds="True" HorizontalAlignment="Center">
                             <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.5"/></Border.Effect>
@@ -120,29 +122,23 @@
                         <TextBlock x:Name="PosText" Text="0:00" Style="{StaticResource MutedText}" FontSize="10"/>
                         <TextBlock x:Name="DurText" Text="0:00" Style="{StaticResource MutedText}" FontSize="10" HorizontalAlignment="Right"/>
                     </Grid>
-                    <!-- Нижний ряд: слева пустая колонка той же ширины, что крутилка справа, — кнопки остаются по центру
-                         и больше не наезжают на крутилку громкости (раньше она лежала поверх ряда) -->
+                    <!-- Нижний ряд симметричный: перемешать слева, «назад / пауза / вперёд» строго по центру, повтор справа.
+                         Боковые колонки равны (*), центр — по содержимому, поэтому ничего не обрезается и не прижимается вправо -->
                     <Grid Grid.Row="3">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="42"/>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="42"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <!-- Громкость самого плеера (Spotify, браузер…): крути колесиком -->
-                    <h:VolumeKnob x:Name="AppVol" Grid.Column="2" Width="38" Height="38" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed"/>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center">
-                        <!-- повтор (слева от «предыдущего») и перемешивание (справа от «следующего») — пауза остаётся по центру.
-                             Включено: подложка + яркая иконка + точка снизу; «1» в кружке — повтор одного трека. Выключено: приглушено. -->
-                        <Button x:Name="RepeatBtn" Style="{StaticResource Ghost}" Width="36" Height="40" Margin="0,0,4,0" Click="OnRepeat" ToolTip="Повторять трек">
+                    <!-- Включено: подложка + яркая иконка + точка снизу; «1» в кружке — повтор одного трека. Выключено: приглушено. -->
+                    <Button x:Name="ShuffleBtn" Style="{StaticResource Ghost}" Width="36" Height="40" Margin="0,0,4,0" Grid.Column="0" HorizontalAlignment="Right" Click="OnShuffle" ToolTip="Перемешивать">
                             <Grid Width="30" Height="30">
-                                <Border x:Name="RepeatBg" CornerRadius="9" Background="{DynamicResource Accent}" Opacity="0.14" Visibility="Collapsed"/>
-                                <h:Icon x:Name="RepeatIcon" Kind="Repeat" Width="16" Height="16" StrokeWidth="2" Foreground="{DynamicResource Muted}" Opacity="0.6"/>
-                                <Border x:Name="RepeatOne" Width="11" Height="11" CornerRadius="5.5" Background="{DynamicResource Accent}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,1,0" Visibility="Collapsed">
-                                    <TextBlock Text="1" FontSize="8" FontWeight="Bold" Foreground="#000000" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/>
-                                </Border>
-                                <Ellipse x:Name="RepeatDot" Width="4" Height="4" Fill="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,1" Visibility="Collapsed"/>
+                                <Border x:Name="ShuffleBg" CornerRadius="9" Background="{DynamicResource Accent}" Opacity="0.14" Visibility="Collapsed"/>
+                                <h:Icon x:Name="ShuffleIcon" Kind="Shuffle" Width="16" Height="16" StrokeWidth="2" Foreground="{DynamicResource Muted}" Opacity="0.6"/>
+                                <Ellipse x:Name="ShuffleDot" Width="4" Height="4" Fill="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,1" Visibility="Collapsed"/>
                             </Grid>
                         </Button>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center">
                         <Button Style="{StaticResource Ghost}" Width="40" Height="40" Click="OnPrev" ToolTip="Предыдущий">
                             <h:Icon Kind="Prev" Width="17" Height="17"/>
                         </Button>
@@ -154,14 +150,17 @@
                         <Button Style="{StaticResource Ghost}" Width="40" Height="40" Click="OnNext" ToolTip="Следующий">
                             <h:Icon Kind="Next" Width="17" Height="17"/>
                         </Button>
-                        <Button x:Name="ShuffleBtn" Style="{StaticResource Ghost}" Width="36" Height="40" Margin="4,0,0,0" Click="OnShuffle" ToolTip="Перемешивать">
+                    </StackPanel>
+                    <Button x:Name="RepeatBtn" Style="{StaticResource Ghost}" Width="36" Height="40" Margin="4,0,0,0" Grid.Column="2" HorizontalAlignment="Left" Click="OnRepeat" ToolTip="Повторять трек">
                             <Grid Width="30" Height="30">
-                                <Border x:Name="ShuffleBg" CornerRadius="9" Background="{DynamicResource Accent}" Opacity="0.14" Visibility="Collapsed"/>
-                                <h:Icon x:Name="ShuffleIcon" Kind="Shuffle" Width="16" Height="16" StrokeWidth="2" Foreground="{DynamicResource Muted}" Opacity="0.6"/>
-                                <Ellipse x:Name="ShuffleDot" Width="4" Height="4" Fill="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,1" Visibility="Collapsed"/>
+                                <Border x:Name="RepeatBg" CornerRadius="9" Background="{DynamicResource Accent}" Opacity="0.14" Visibility="Collapsed"/>
+                                <h:Icon x:Name="RepeatIcon" Kind="Repeat" Width="16" Height="16" StrokeWidth="2" Foreground="{DynamicResource Muted}" Opacity="0.6"/>
+                                <Border x:Name="RepeatOne" Width="11" Height="11" CornerRadius="5.5" Background="{DynamicResource Accent}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,1,0" Visibility="Collapsed">
+                                    <TextBlock Text="1" FontSize="8" FontWeight="Bold" Foreground="#000000" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/>
+                                </Border>
+                                <Ellipse x:Name="RepeatDot" Width="4" Height="4" Fill="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,1" Visibility="Collapsed"/>
                             </Grid>
                         </Button>
-                    </StackPanel>
                     </Grid>
                 </Grid>
 
