@@ -201,8 +201,8 @@
             <Grid x:Name="CpuCell" Margin="0,0,8,0">
                 <StackPanel VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock x:Name="CpuVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Baseline"/>
-                        <TextBlock Text="Процессор" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Baseline"/>
+                        <TextBlock x:Name="CpuVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Bottom"/>
+                        <TextBlock Text="Процессор" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Bottom"/>
                     </StackPanel>
                     <Border Height="3" CornerRadius="1.5" Background="{DynamicResource Plate}" Margin="0,8,0,0">
                         <Border x:Name="CpuBar" CornerRadius="1.5" Background="{StaticResource Fg}" HorizontalAlignment="Stretch" RenderTransformOrigin="0,0.5">
@@ -214,8 +214,8 @@
             <Grid x:Name="RamCell" Margin="8,0">
                 <StackPanel VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock x:Name="RamVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Baseline"/>
-                        <TextBlock Text="Память" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Baseline"/>
+                        <TextBlock x:Name="RamVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Bottom"/>
+                        <TextBlock Text="Память" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Bottom"/>
                     </StackPanel>
                     <Border Height="3" CornerRadius="1.5" Background="{DynamicResource Plate}" Margin="0,8,0,0">
                         <Border x:Name="RamBar" CornerRadius="1.5" Background="{StaticResource Fg}" HorizontalAlignment="Stretch" RenderTransformOrigin="0,0.5">
@@ -227,8 +227,8 @@
             <Grid x:Name="GpuCell" Margin="8,0">
                 <StackPanel VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock x:Name="GpuVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Baseline"/>
-                        <TextBlock Text="Видеокарта" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Baseline"/>
+                        <TextBlock x:Name="GpuVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Bottom"/>
+                        <TextBlock Text="Видеокарта" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Bottom"/>
                     </StackPanel>
                     <Border Height="3" CornerRadius="1.5" Background="{DynamicResource Plate}" Margin="0,8,0,0">
                         <Border x:Name="GpuBar" CornerRadius="1.5" Background="{StaticResource Fg}" HorizontalAlignment="Stretch" RenderTransformOrigin="0,0.5">
@@ -240,8 +240,8 @@
             <Grid x:Name="NetCell" Margin="8,0,0,0">
                 <StackPanel VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock x:Name="NetVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Baseline"/>
-                        <TextBlock Text="Сеть" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Baseline"/>
+                        <TextBlock x:Name="NetVal" Text="0 %" FontSize="16" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Bottom"/>
+                        <TextBlock Text="Сеть" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Bottom"/>
                     </StackPanel>
                     <Border Height="3" CornerRadius="1.5" Background="{DynamicResource Plate}" Margin="0,8,0,0">
                         <Border x:Name="NetBar" CornerRadius="1.5" Background="{StaticResource Fg}" HorizontalAlignment="Stretch" RenderTransformOrigin="0,0.5">
