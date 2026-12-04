@@ -3,6 +3,10 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:h="clr-namespace:Isle.Helpers">
     <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <!-- города: чипы переключают, «+» открывает поиск, ПКМ или × убирает -->
+        <WrapPanel x:Name="Chips" Margin="0,0,0,8"/>
+    <Grid Grid.Row="1">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="240"/>
             <ColumnDefinition Width="12"/>
@@ -124,5 +128,6 @@
                 </DockPanel>
             </Border>
         </DockPanel>
+    </Grid>
     </Grid>
 </UserControl>

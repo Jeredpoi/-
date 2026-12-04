@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 
 namespace Isle.Services
@@ -46,6 +47,13 @@ namespace Isle.Services
         }
     }
 
+    public class SavedCity
+    {
+        public string Name { get; set; } = "";
+        public double Latitude { get; set; }
+        public double Longitude { get; set; }
+    }
+
     public class AppSettings
     {
         // Модули
@@ -85,6 +93,32 @@ namespace Isle.Services
         public string City { get; set; } = "Москва";
         public double Latitude { get; set; } = 55.7558;
         public double Longitude { get; set; } = 37.6173;
+        /// <summary>Сохранённые города для вкладки «Погода» (до 6). Первый — основной (City/Latitude/Longitude), по нему температура в острове.</summary>
+        public List<SavedCity> Cities { get; set; } = new();
+        public const int MaxCities = 6;
+
+        /// <summary>Приводит список в порядок: старый одиночный город мигрирует в список, первый всегда равен основному, без дублей.</summary>
+        public List<SavedCity> SyncCities()
+        {
+            Cities ??= new();
+            var primary = new SavedCity { Name = City, Latitude = Latitude, Longitude = Longitude };
+            if (Cities.Count == 0) Cities.Add(primary); else Cities[0] = primary;
+            for (int i = Cities.Count - 1; i >= 1; i--)
+                if (Cities.Take(i).Any(c => string.Equals(c.Name, Cities[i].Name, StringComparison.CurrentCultureIgnoreCase)))
+                    Cities.RemoveAt(i);
+            if (Cities.Count > MaxCities) Cities.RemoveRange(MaxCities, Cities.Count - MaxCities);
+            return Cities;
+        }
+
+        /// <summary>Делает город основным (он же — в острове), остальные сохраняет.</summary>
+        public void SetPrimaryCity(SavedCity c)
+        {
+            SyncCities();
+            Cities.RemoveAll(x => string.Equals(x.Name, c.Name, StringComparison.CurrentCultureIgnoreCase));
+            Cities.Insert(0, c);
+            City = c.Name; Latitude = c.Latitude; Longitude = c.Longitude;
+            SyncCities();
+        }
 
         // ИИ
         /// <summary>Сервис ИИ: groq | gemini | openrouter | polza | openai | anthropic | ollama | custom.</summary>

@@ -10,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using Isle.Overlays;
 using Isle.Services;
+using Isle.Views;
 
 namespace Isle
 {
@@ -33,6 +34,79 @@ namespace Isle
             _phases.WriteLine(DateTime.UtcNow.ToString("O") + "\t" + name);
             _phases.Flush();
             Journal.Info("bench", "этап: " + name);
+        }
+
+        /// <summary>
+        /// Isle.exe --weather-bench &lt;папка&gt;: показывает вкладку «Погода» с выдуманными данными и тремя городами
+        /// (Москва · Майами · Сочи), снимает PNG: weather-1-main.png, weather-2-city.png, weather-3-city.png — и выходит.
+        /// </summary>
+        public static async Task WeatherShotAsync(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var s = AppSettings.Current;
+                s.City = "Москва"; s.Latitude = 55.7558; s.Longitude = 37.6173;
+                s.Cities = new System.Collections.Generic.List<SavedCity>
+                {
+                    new() { Name = "Москва", Latitude = 55.7558, Longitude = 37.6173 },
+                    new() { Name = "Майами", Latitude = 25.76, Longitude = -80.19 },
+                    new() { Name = "Сочи", Latitude = 43.6, Longitude = 39.73 },
+                };
+                WeatherView.TestPrimary = FakeWeather("Москва", 12, 61, 0.6, "Около 02:00 начнётся дождь, до 04:00", 2);
+                WeatherView.TestLoader = async c =>
+                {
+                    await Task.Delay(150);
+                    return c.Name == "Майами" ? FakeWeather("Майами", 29, 2, 0, "Осадков в ближайшие 24 часа не ожидается", 9)
+                                              : FakeWeather("Сочи", 18, 3, 0, "Дождь закончится около 03:00", 4);
+                };
+                var view = new WeatherView { Width = 780, Height = 360 };
+                var win = new Window
+                {
+                    Width = 820, Height = 400, Background = new SolidColorBrush(Color.FromRgb(0x0E, 0x0E, 0x11)), WindowStyle = WindowStyle.None,
+                    Content = new Border { Padding = new Thickness(20), Child = view }, Left = 40, Top = 40, ShowInTaskbar = false
+                };
+                win.Show();
+                view.OnShown();
+                await Task.Delay(1800);
+                Snap(win, Path.Combine(dir, "weather-1-main.png"));
+                view.SelectCity(1);
+                await Task.Delay(1800);
+                Snap(win, Path.Combine(dir, "weather-2-city.png"));
+                view.SelectCity(2);
+                await Task.Delay(1800);
+                Snap(win, Path.Combine(dir, "weather-3-city.png"));
+                win.Close();
+            }
+            catch (Exception ex) { Journal.Error("bench", ex); }
+            finally { Application.Current.Shutdown(); }
+        }
+
+        private static void Snap(Window w, string path)
+        {
+            var dev = PresentationSource.FromVisual(w)?.CompositionTarget?.TransformToDevice ?? Matrix.Identity;
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(w.ActualWidth * dev.M11), (int)(w.ActualHeight * dev.M22), 96 * dev.M11, 96 * dev.M22, PixelFormats.Pbgra32);
+            rtb.Render(w);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+            using var f = File.Create(path);
+            enc.Save(f);
+        }
+
+        private static WeatherNow FakeWeather(string city, double temp, int code, double precip, string rain, double uv)
+        {
+            var now = DateTime.Now;
+            var w = new WeatherNow
+            {
+                City = city, Temp = temp, Feels = temp - 3, Wind = 4.2, WindDeg = 225, WindGust = 9.5, Precip = precip, Pressure = 1012, CloudCover = 70, Humidity = 64,
+                Code = code, IsDay = true, TodayMin = temp - 6, TodayMax = temp + 3, ForecastNow = now, UvIndex = uv, RainSummary = rain,
+                Sunrise = now.Date.AddHours(6.5), Sunset = now.Date.AddHours(18.5)
+            };
+            for (int i = 0; i < 8; i++)
+                w.Hours.Add(new HourWeather { Time = i == 0 ? "Сейчас" : now.AddHours(i).ToString("HH:00"), Temp = WeatherService.Deg(temp - i % 3) + "°", At = now.AddHours(i), Kind = Helpers.WeatherGlyph.KindFor(code, true, temp, 4), PrecipitationProbability = 20 });
+            for (int i = 0; i < 7; i++)
+                w.Days.Add(new DayWeather { Name = i == 0 ? "Сегодня" : now.AddDays(i).ToString("ddd"), Kind = Helpers.WeatherGlyph.KindFor(code, true, temp, 4), Min = temp - 6, Max = temp + 2 + i % 3, BarLeft = 10 + i * 6, BarWidth = 90, Precip = i % 2, PrecipProbability = 30 });
+            return w;
         }
 
         public static async Task RunAsync(MainWindow w, string dir)

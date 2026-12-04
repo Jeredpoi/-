@@ -75,6 +75,8 @@ namespace Isle
                 try { DebugProbe.Start(); } catch (Exception ex) { Log("debug probe: " + ex.Message); }
                 Helpers.MemoryTrim.Soon("запуск", 25000); // после запуска остаётся мусор загрузки модулей
                 if (_benchDir != null) _ = Bench.RunAsync(w, _benchDir);
+                int wb = Array.IndexOf(e.Args, "--weather-bench");
+                if (wb >= 0 && wb + 1 < e.Args.Length) _ = Bench.WeatherShotAsync(Path.GetFullPath(e.Args[wb + 1]));
             }
             catch (Exception ex)
             {

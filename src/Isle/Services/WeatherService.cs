@@ -48,6 +48,12 @@ namespace Isle.Services
         public double Temp, Feels, Wind, WindDeg, Precip, Pressure, TodayMin, TodayMax;
         public double WindGust = -1;
         public double CloudCover = -1;
+        /// <summary>УФ-индекс сейчас (−1 — источник не отдаёт).</summary>
+        public double UvIndex = -1;
+        /// <summary>Короткая сводка об осадках на ближайшие часы: «Около 02:00 начнётся дождь, до 04:00».</summary>
+        public string RainSummary = "";
+        public string UvText => UvIndex < 0 ? "—" : Math.Round(UvIndex).ToString("0") + " · " +
+            (UvIndex < 3 ? "низкий" : UvIndex < 6 ? "умеренный" : UvIndex < 8 ? "высокий" : UvIndex < 11 ? "очень высокий" : "экстремальный");
         /// <summary>Откуда дует ветер: С, СВ, В, ЮВ, Ю, ЮЗ, З, СЗ.</summary>
         public string WindFrom => new[] { "С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ" }[(int)Math.Round(((WindDeg % 360) + 360) % 360 / 45.0) % 8];
         public int Humidity, Code;
@@ -140,7 +146,7 @@ namespace Isle.Services
 
                 var minInterval = MinimumRefreshInterval(lat, lon);
                 var url = "https://api.open-meteo.com/v1/forecast?latitude=" + lat.ToString("0.####", inv) + "&longitude=" + lon.ToString("0.####", inv) +
-                    "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover,surface_pressure" +
+                    "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover,surface_pressure,uv_index" +
                     "&hourly=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation_probability,precipitation,snowfall,weather_code,is_day,wind_speed_10m,wind_direction_10m" +
                     "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,sunrise,sunset" +
                     "&timezone=auto&wind_speed_unit=ms&forecast_days=7";
@@ -226,7 +232,7 @@ namespace Isle.Services
                 Humidity = (int)Math.Round(GetCurrent("relative_humidity_2m", nearest.Humidity)), Code = (int)GetCurrent("weather_code", nearest.Code),
                 Wind = GetCurrent("wind_speed_10m", nearest.Wind), WindDeg = GetCurrent("wind_direction_10m", nearest.WindDeg),
                 WindGust = GetCurrent("wind_gusts_10m", -1), Precip = GetCurrent("precipitation", nearest.Precip),
-                Pressure = GetCurrent("surface_pressure"), CloudCover = GetCurrent("cloud_cover", -1), IsDay = GetCurrent("is_day", nearest.IsDay ? 1 : 0) > 0,
+                Pressure = GetCurrent("surface_pressure"), UvIndex = GetCurrent("uv_index", -1), CloudCover = GetCurrent("cloud_cover", -1), IsDay = GetCurrent("is_day", nearest.IsDay ? 1 : 0) > 0,
                 Sunrise = DailyTime(daily, "sunrise", now.Date), Sunset = DailyTime(daily, "sunset", now.Date)
             };
             foreach (var point in points.Where(p => p.At >= now.AddMinutes(-60)))
@@ -241,6 +247,7 @@ namespace Isle.Services
                 });
             }
             weather.NextAlert = FindAlert(points, nearest, now);
+            weather.RainSummary = BuildRainSummary(points, now, weather);
             var ru = new CultureInfo("ru-RU");
             double globalMin = dayRows.Values.Min(x => x.min), globalMax = dayRows.Values.Max(x => x.max);
             for (int i = 0; i < dayTimes.GetArrayLength(); i++)
@@ -325,6 +332,7 @@ namespace Isle.Services
             }
 
             weather.NextAlert = FindAlert(points, current, now);
+            weather.RainSummary = BuildRainSummary(points, now, weather);
 
             var ru = new CultureInfo("ru-RU");
             var days = points.GroupBy(p => p.At.Date).Where(g => g.Key >= now.Date).Take(7).ToList();
@@ -444,6 +452,30 @@ namespace Isle.Services
         private static TimeSpan MinimumRefreshInterval(double lat, double lon) => TimeSpan.FromMinutes(30);
 
         private static DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b) => a > b ? a : b;
+
+        private static bool IsWet(int code, double precip) => precip >= 0.1 || code is (>= 51 and <= 67) or (>= 80 and <= 86) or >= 95;
+
+        /// <summary>«Около 02:00 начнётся дождь, до 04:00» / «Дождь закончится около 03:00» — из почасовых данных на 24 часа вперёд.</summary>
+        private static string BuildRainSummary(List<ForecastPoint> points, DateTime now, WeatherNow w)
+        {
+            var hours = points.Where(p => p.At >= now.AddMinutes(-30) && p.At <= now.AddHours(24)).OrderBy(p => p.At).ToList();
+            if (hours.Count == 0) return "";
+            string Noun(IEnumerable<ForecastPoint> ps) => ps.Any(p => IsSnow(p.Code)) ? "снег" : ps.Any(p => p.Code >= 95) ? "гроза" : "дождь";
+            string T(DateTime d) => d.ToString("HH:mm");
+            if (IsWet(w.Code, w.Precip))
+            {
+                var dry = hours.FirstOrDefault(p => p.At > now && !IsWet(p.Code, p.Precip));
+                var n = Noun(hours.TakeWhile(p => dry == null || p.At < dry.At));
+                if (dry == null) return "Сейчас " + n + ", в ближайшие сутки не закончится";
+                return char.ToUpper(n[0]) + n.Substring(1) + " закончится около " + T(dry.At);
+            }
+            var wet = hours.FirstOrDefault(p => p.At > now && IsWet(p.Code, p.Precip));
+            if (wet == null) return "Осадков в ближайшие 24 часа не ожидается";
+            var after = hours.Where(p => p.At > wet.At).FirstOrDefault(p => !IsWet(p.Code, p.Precip));
+            var wetRun = hours.Where(p => p.At >= wet.At && (after == null || p.At < after.At));
+            string start = "Около " + T(wet.At) + " начнётся " + Noun(wetRun);
+            return after == null ? start + ", надолго" : start + ", до " + T(after.At);
+        }
 
         private static bool IsSnow(int code) => code is 71 or 73 or 75 or 77 or 85 or 86;
 

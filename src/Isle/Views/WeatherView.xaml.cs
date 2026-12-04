@@ -1,7 +1,11 @@
 using System;
 using System.Globalization;
 using System.Windows;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Collections.Generic;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
@@ -24,7 +28,7 @@ namespace Isle.Views
             _fxRedraw.Tick += (_, __) =>
             {
                 _fxRedraw.Stop();
-                var w = AppHost.Weather;
+                var w = Shown();
                 if (!IsVisible || w == null) return;
                 DrawWeatherBackdrop(w);
                 if (_animateWhenShown) { _animateWhenShown = false; Animate(w); }
@@ -47,7 +51,7 @@ namespace Isle.Views
 
         public void OnShown()
         {
-            if (!IsVisible || AppHost.Weather == null)
+            if (!IsVisible || Shown() == null)
             {
                 _animateWhenShown = true; // MainWindow может вызвать до фактического показа/загрузки погоды
                 if (IsVisible) Render();
@@ -62,11 +66,14 @@ namespace Isle.Views
             // погода обновилась посреди «набегания» цифр — старые счётчики не должны перезаписать свежие значения
             foreach (var t in _counters.Values) t.Stop();
             _counters.Clear();
-            var w = AppHost.Weather;
+            if (!_adding) BuildChips();
+            var w = Shown();
             if (w == null)
             {
-                City.Text = AppSettings.Current.City;
-                Desc.Text = AppHost.Window?.WeatherError is { } err
+                City.Text = SelectedCity().Name;
+                Desc.Text = _sel > 0 && _loadError != null ? "Не удалось загрузить погоду — нажми ↻ (" + _loadError + ")"
+                    : _sel > 0 ? "Загружаю погоду…"
+                    : AppHost.Window?.WeatherError is { } err
                     ? "Не удалось загрузить погоду — нажми ↻ обновить (" + (err.Length > 60 ? err.Substring(0, 60) + "…" : err) + ")"
                     : "Загружаю погоду…";
                 return;
@@ -75,7 +82,7 @@ namespace Isle.Views
             GlyphAnim.Kind = Helpers.WeatherGlyph.KindFor(w.Code, w.IsDay, w.Temp, w.Wind); // живой значок: солнце, облака, дождь, гроза…
             Temp.Text = WeatherService.Deg(w.Temp) + "°";
             Desc.Text = w.Description;
-            Snow.Text = w.AlertForecast; // ближайшее явление: гроза, дождь, снег, туман, ветер, мороз, жара
+            Snow.Text = w.NextAlert == null && !string.IsNullOrEmpty(w.RainSummary) ? w.RainSummary : w.AlertForecast; // ближайшее явление: гроза, дождь, снег, туман, ветер, мороз, жара
             Feels.Text = "По ощущениям ≈ " + WeatherService.Deg(w.Feels) + "°";
             Feels.ToolTip = "Примерная температура с учётом ветра и влажности";
             PressureText.Text = w.Pressure > 0 ? Math.Round(w.Pressure).ToString("0", CultureInfo.CurrentCulture) + " гПа" : "—";
@@ -85,7 +92,8 @@ namespace Isle.Views
             Wind.Text = w.Wind.ToString("0.#", CultureInfo.CurrentCulture) + " м/с " + w.WindFrom;
             Hum.Text = w.Humidity + "%";
             Prec.Text = w.Precip.ToString("0.#", CultureInfo.CurrentCulture) + " мм";
-            Sun.Text = "Восход " + w.Sunrise.ToString("HH:mm") + " · закат " + w.Sunset.ToString("HH:mm");
+            Sun.Text = "Восход " + w.Sunrise.ToString("HH:mm") + " · закат " + w.Sunset.ToString("HH:mm") + (w.UvIndex >= 0 ? " · УФ " + Math.Round(w.UvIndex).ToString("0") : "");
+            Sun.ToolTip = w.UvIndex >= 0 ? "УФ-индекс: " + w.UvText : null;
             Sun.Visibility = w.Sunrise == default && w.Sunset == default ? Visibility.Collapsed : Visibility.Visible;
             Hours.ItemsSource = w.Hours;
             var days = new System.Collections.Generic.List<DayRow>();
@@ -415,8 +423,149 @@ namespace Isle.Views
         private async void OnRefresh(object s, RoutedEventArgs e)
         {
             Desc.Text = "Обновляю…";
-            await AppHost.Window.RefreshWeather();
+            _cities.Clear();
+            if (_sel == 0 && TestLoader == null) await AppHost.Window.RefreshWeather();
+            else await LoadSelectedAsync();
             Render();
+        }
+
+        // ===================== несколько городов =====================
+
+        /// <summary>Для стенда: подменяет загрузку погоды выдуманными данными.</summary>
+        internal static Func<SavedCity, Task<WeatherNow>> TestLoader;
+        /// <summary>Для стенда: погода основного города (иначе — AppHost.Weather).</summary>
+        internal static WeatherNow TestPrimary;
+
+        private static readonly TimeSpan CityCacheTtl = TimeSpan.FromMinutes(15);
+        private readonly Dictionary<string, (WeatherNow w, DateTime at)> _cities = new();
+        private int _sel;
+        private bool _adding;
+        private string _addStatus, _loadError;
+
+        private static List<SavedCity> Saved() => AppSettings.Current.SyncCities();
+        private SavedCity SelectedCity() { var l = Saved(); return l[Math.Clamp(_sel, 0, l.Count - 1)]; }
+        private static string CityKey(SavedCity c) => c.Latitude.ToString("0.###", CultureInfo.InvariantCulture) + "," + c.Longitude.ToString("0.###", CultureInfo.InvariantCulture);
+
+        /// <summary>Погода выбранного города: основной — общая (она же в острове), остальные — из кэша на 15 минут.</summary>
+        private WeatherNow Shown()
+        {
+            if (_sel <= 0) return TestPrimary ?? AppHost.Weather;
+            return _cities.TryGetValue(CityKey(SelectedCity()), out var c) ? c.w : null;
+        }
+
+        private async Task LoadSelectedAsync()
+        {
+            var city = SelectedCity();
+            int sel = _sel;
+            try
+            {
+                var w = TestLoader != null ? await TestLoader(city) : await WeatherService.LoadAsync(city.Latitude, city.Longitude, city.Name);
+                _cities[CityKey(city)] = (w, DateTime.UtcNow);
+                _loadError = null;
+            }
+            catch (Exception ex) { _loadError = ex.Message; }
+            if (sel == _sel) Render(true);
+        }
+
+        public void SelectCity(int index)
+        {
+            var list = Saved();
+            if (index < 0 || index >= list.Count) return;
+            _sel = index; _adding = false; _addStatus = null; _loadError = null;
+            if (index == 0) { Render(true); return; }
+            var city = list[index];
+            if (_cities.TryGetValue(CityKey(city), out var c) && DateTime.UtcNow - c.at < CityCacheTtl) { Render(true); return; }
+            Render(); // «Загружаю…»
+            _ = LoadSelectedAsync();
+        }
+
+        private void BuildChips()
+        {
+            var list = Saved();
+            if (_sel >= list.Count) _sel = 0;
+            Chips.Children.Clear();
+            for (int i = 0; i < list.Count; i++)
+            {
+                int index = i;
+                var name = new TextBlock { Text = list[i].Name, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 110, TextTrimming = TextTrimming.CharacterEllipsis };
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                row.Children.Add(name);
+                if (i == _sel && list.Count > 1)
+                {
+                    var x = new TextBlock { Text = "×", Margin = new Thickness(6, -1, 0, 0), FontSize = 13, Cursor = Cursors.Hand, ToolTip = "Убрать город", VerticalAlignment = VerticalAlignment.Center };
+                    x.MouseLeftButtonUp += (_, e) => { e.Handled = true; RemoveCity(index); };
+                    row.Children.Add(x);
+                }
+                var chip = new System.Windows.Controls.Primitives.ToggleButton { Style = (Style)FindResource("Chip"), Content = row, IsChecked = i == _sel, Margin = new Thickness(0, 0, 6, 4) };
+                if (i == 0) chip.ToolTip = "Основной город: его температура — в острове";
+                chip.Click += (_, __) => SelectCity(index);
+                if (list.Count > 1)
+                {
+                    var menu = new ContextMenu();
+                    var del = new MenuItem { Header = "Убрать город" };
+                    del.Click += (_, __) => RemoveCity(index);
+                    menu.Items.Add(del);
+                    chip.ContextMenu = menu;
+                }
+                Chips.Children.Add(chip);
+            }
+            if (_adding)
+            {
+                var box = new TextBox { Width = 150, Height = 26, Padding = new Thickness(9, 3, 9, 3), FontSize = 11, Margin = new Thickness(0, 0, 6, 4), VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Город и Enter" };
+                box.KeyDown += async (_, e) =>
+                {
+                    if (e.Key == Key.Escape) { _adding = false; _addStatus = null; BuildChips(); }
+                    else if (e.Key == Key.Enter) { e.Handled = true; await AddCityAsync(box.Text.Trim()); }
+                };
+                Chips.Children.Add(box);
+                if (_addStatus != null)
+                    Chips.Children.Add(new TextBlock { Text = _addStatus, FontSize = 11, Foreground = (Brush)FindResource("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 4) });
+                box.Loaded += (_, __) => box.Focus();
+            }
+            else if (list.Count < AppSettings.MaxCities)
+            {
+                var add = new System.Windows.Controls.Primitives.ToggleButton { Style = (Style)FindResource("Chip"), Content = "+", ToolTip = "Добавить город", Margin = new Thickness(0, 0, 6, 4), Padding = new Thickness(11, 0, 11, 0) };
+                add.Click += (_, __) => { _adding = true; _addStatus = null; BuildChips(); };
+                Chips.Children.Add(add);
+            }
+        }
+
+        private async Task AddCityAsync(string query)
+        {
+            if (query.Length == 0) return;
+            _addStatus = "Ищу…"; BuildChips();
+            try
+            {
+                var r = await WeatherService.GeocodeAsync(query);
+                if (r == null) { _addStatus = "Город не найден"; BuildChips(); return; }
+                var list = Saved();
+                int existing = list.FindIndex(c => string.Equals(c.Name, r.Value.name, StringComparison.CurrentCultureIgnoreCase));
+                if (existing < 0)
+                {
+                    if (list.Count >= AppSettings.MaxCities) { _addStatus = "Максимум " + AppSettings.MaxCities; BuildChips(); return; }
+                    list.Add(new SavedCity { Name = r.Value.name, Latitude = r.Value.lat, Longitude = r.Value.lon });
+                    AppSettings.Current.Save();
+                    existing = list.Count - 1;
+                }
+                _adding = false; _addStatus = null;
+                SelectCity(existing);
+            }
+            catch (Exception ex) { _addStatus = "Нет связи: " + (ex.Message.Length > 30 ? ex.Message.Substring(0, 30) + "…" : ex.Message); BuildChips(); }
+        }
+
+        private async void RemoveCity(int index)
+        {
+            var s = AppSettings.Current;
+            var list = Saved();
+            if (list.Count <= 1 || index < 0 || index >= list.Count) return;
+            bool primaryChanged = index == 0;
+            if (primaryChanged) { var next = list[1]; s.City = next.Name; s.Latitude = next.Latitude; s.Longitude = next.Longitude; }
+            list.RemoveAt(index);
+            s.SyncCities();
+            s.Save();
+            if (_sel == index) _sel = Math.Max(0, index - 1); else if (_sel > index) _sel--;
+            if (primaryChanged && AppHost.Window != null && TestLoader == null) { Render(); await AppHost.Window.RefreshWeather(); }
+            SelectCity(_sel);
         }
     }
 }
