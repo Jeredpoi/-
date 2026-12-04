@@ -84,8 +84,11 @@ namespace Isle
 
         private static void SnapEl(FrameworkElement el, string path)
         {
-            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Max(1, el.ActualWidth * 2), (int)Math.Max(1, el.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32);
-            rtb.Render(el);
+            double W = Math.Max(1, el.ActualWidth), H = Math.Min(140, Math.Max(1, el.ActualHeight));
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(W * 2), (int)(H * 2), 192, 192, PixelFormats.Pbgra32);
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen()) dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(96, 140, 200)), null, new Rect(0, 0, W, H));
+            rtb.Render(dv); rtb.Render(el);
             var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
             enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
             using var f = File.Create(path);
@@ -124,7 +127,10 @@ namespace Isle
             Directory.CreateDirectory(dir);
             try
             {
-                await Task.Delay(2500);
+                AppSettings.Current.WelcomeShown = true;
+                AppSettings.Current.AutoUpdateCheck = false;
+                AppSettings.Current.WinterSnow = "off";
+                await Task.Delay(3000);
                 var td = Path.Combine(dir, "timer"); Directory.CreateDirectory(td);
                 var fr = new (TimeSpan t, bool c, string n)[] { (TimeSpan.FromSeconds(299), true, "a-459"), (TimeSpan.FromSeconds(150), true, "b-230"), (TimeSpan.FromSeconds(8), true, "c-008"), (TimeSpan.Zero, true, "d-done"), (new TimeSpan(1, 2, 5), false, "e-sw") };
                 foreach (var f in fr)
@@ -136,6 +142,7 @@ namespace Isle
                 MainWindow.BenchTimerPill(TimeSpan.FromSeconds(8), true);
                 for (int i = 0; i < 30; i++) { await Task.Delay(50); SnapEl((FrameworkElement)w.Content, Path.Combine(td, $"p{i:D2}.png")); }
                 MainWindow.BenchTimerPillClear();
+                Application.Current.Shutdown(); return;
             }
             catch (Exception ex) { File.WriteAllText(Path.Combine(dir, "timer-err.txt"), ex.ToString()); }
             _phases = new StreamWriter(Path.Combine(dir, "bench-phases.txt"), false, new UTF8Encoding(false));
