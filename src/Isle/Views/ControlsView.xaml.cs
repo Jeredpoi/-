@@ -34,10 +34,12 @@ namespace Isle.Views
             _load.Tick += (_, __) => ShowLoad();
             _barCpu = (ScaleTransform)CpuBar.RenderTransform; _barRam = (ScaleTransform)RamBar.RenderTransform;
             _barGpu = (ScaleTransform)GpuBar.RenderTransform; _barNet = (ScaleTransform)NetBar.RenderTransform;
+            _sCpu = new Helpers.Smoother(v => _barCpu.ScaleX = v); _sRam = new Helpers.Smoother(v => _barRam.ScaleX = v);
+            _sGpu = new Helpers.Smoother(v => _barGpu.ScaleX = v); _sNet = new Helpers.Smoother(v => _barNet.ScaleX = v);
             IsVisibleChanged += (_, __) =>
             {
                 if (IsVisible) { ShowLoad(); _load.Start(); if (_panel == "bt") _btTimer.Start(); SubscribeLoad(true); }
-                else { _load.Stop(); _btTimer.Stop(); SubscribeLoad(false); } // вкладка скрыта — никакого опроса устройств и замеров нагрузки
+                else { _load.Stop(); _btTimer.Stop(); SubscribeLoad(false); _loadShown = false; foreach (var sm in new[] { _sCpu, _sRam, _sGpu, _sNet }) sm.Enabled = false; } // вкладка скрыта — никакого опроса устройств и замеров нагрузки
             };
             Unloaded += (_, __) => SubscribeLoad(false);
             _btTimer.Tick += (_, __) => { if (_panel == "bt" && IsVisible) ScanBt(); else _btTimer.Stop(); };
@@ -94,6 +96,8 @@ namespace Isle.Views
         // ---------- нагрузка ПК: ЦП, память, видеокарта, сеть ----------
 
         private readonly ScaleTransform _barCpu, _barRam, _barGpu, _barNet;
+        private readonly Helpers.Smoother _sCpu, _sRam, _sGpu, _sNet; // плавное движение полосок к новому значению
+        private bool _loadShown;                                      // первое значение ставим сразу, без прокрутки с нуля
         private bool _loadOn;
         private double _netPeak = 1024 * 1024; // шкала полоски сети: недавний максимум, но не меньше 1 МБ/с
 
@@ -109,8 +113,11 @@ namespace Isle.Views
 
         private void ApplyLoad(LoadSnapshot s)
         {
-            CpuVal.Text = s.Cpu + " %"; _barCpu.ScaleX = s.Cpu / 100.0;
-            RamVal.Text = s.Ram + " %"; _barRam.ScaleX = s.Ram / 100.0;
+            // вкладка скрыта (или стенд без окна) — ничего не анимируем, сразу встаём на значения
+            bool anim = IsVisible && _loadShown;
+            foreach (var sm in new[] { _sCpu, _sRam, _sGpu, _sNet }) sm.Enabled = anim;
+            Roll(CpuVal, s.Cpu + " %", anim); _sCpu.To(s.Cpu / 100.0);
+            Roll(RamVal, s.Ram + " %", anim); _sRam.To(s.Ram / 100.0);
             // нет счётчиков видеокарты (старая Windows, виртуалка) — ячейку прячем, остальные делят место
             int cols = s.HasGpu ? 4 : 3;
             if (GpuCell.Visibility == Visibility.Visible != s.HasGpu)
@@ -118,12 +125,18 @@ namespace Isle.Views
                 GpuCell.Visibility = s.HasGpu ? Visibility.Visible : Visibility.Collapsed;
                 LoadGrid.Columns = cols;
             }
-            if (s.HasGpu) { GpuVal.Text = s.Gpu + " %"; _barGpu.ScaleX = s.Gpu / 100.0; }
-            NetVal.Text = "↓" + SystemLoad.FormatSpeed(s.NetDown);
+            if (s.HasGpu) { Roll(GpuVal, s.Gpu + " %", anim); _sGpu.To(s.Gpu / 100.0); }
+            Roll(NetVal, "↓" + SystemLoad.FormatSpeed(s.NetDown), anim);
             double v = Math.Max(s.NetDown, s.NetUp);
             _netPeak = Math.Max(1024 * 1024, Math.Max(_netPeak * 0.97, v));
-            _barNet.ScaleX = Math.Min(1, v / _netPeak);
+            _sNet.To(Math.Min(1, v / _netPeak));
+            _loadShown = true;
         }
+
+        private static void Roll(Helpers.RollingNumber n, string text, bool animate) { if (animate) n.SetText(text); else n.Snap(text); }
+
+        /// <summary>Для стенда: выставить значения нагрузки (цифры прокручиваются, полоски едут), как при живом обновлении.</summary>
+        public void SetLoad(int cpu, int ram, int gpu, double down, double up) => ApplyLoad(new LoadSnapshot(cpu, ram, gpu, down, up));
 
         /// <summary>Для стенда: вкладка «Управление» с вымышленной нагрузкой (gpu &lt; 0 — видеокарта недоступна).</summary>
         public static ControlsView BenchLoad(int cpu = 18, int ram = 61, int gpu = 7, double down = 3.0 * 1024 * 1024, double up = 0.4 * 1024 * 1024)
