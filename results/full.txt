@@ -1,0 +1,3 @@
+18:21:50.960 frames n=56 median=48.2ms p95=79.9ms
+18:22:04.960 amount=200 full=True
+18:22:04.960 ok
