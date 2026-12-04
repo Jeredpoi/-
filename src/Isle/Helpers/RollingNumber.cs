@@ -34,7 +34,9 @@ namespace Isle.Helpers
         public Brush Foreground { get => (Brush)GetValue(ForegroundProperty); set => SetValue(ForegroundProperty, value); }
 
         /// <summary>Доля пути до цели за «базовый» кадр (1/30 с): больше — быстрее докручивается.</summary>
-        public double Speed { get; set; } = 0.2;
+        public double Speed { get; set; } = 0.28;
+
+        private const double Eps = 0.04; // меньше ~0,5 px от цели — считаем доехавшим и встаём ровно в 0
 
         private sealed class Slot { public char Ch; public bool Digit; public double Pos, Target; }
 
@@ -42,7 +44,7 @@ namespace Isle.Helpers
         private string _text = "";
         private bool _ticking;
         private readonly Dictionary<char, FormattedText> _cache = new();
-        private double _digitW, _lineH;
+        private double _digitW, _lineH, _top, _band; // _top/_band — окно, где у цифры бывают чернила (колонка режется по нему)
 
         public RollingNumber()
         {
@@ -80,7 +82,9 @@ namespace Isle.Helpers
                         var o = _slots[oi];
                         s.Pos = o.Pos;
                         int od = Mod10((int)Math.Round(o.Target));
-                        s.Target = o.Target + (d - od); // крутим напрямую, через промежуточные цифры
+                        int delta = d - od;
+                        if (delta > 5) delta -= 10; else if (delta < -5) delta += 10; // через 9 и 0 по кратчайшему пути: рост — прокрутка вверх
+                        s.Target = o.Target + delta;
                     }
                     else s.Pos = s.Target = d;
                 }
@@ -96,7 +100,7 @@ namespace Isle.Helpers
 
         private bool Settled()
         {
-            foreach (var s in _slots) if (s.Digit && Math.Abs(s.Target - s.Pos) > 0.004) return false;
+            foreach (var s in _slots) if (s.Digit && Math.Abs(s.Target - s.Pos) > Eps) return false;
             return true;
         }
 
@@ -125,7 +129,7 @@ namespace Isle.Helpers
             {
                 if (!s.Digit) continue;
                 double diff = s.Target - s.Pos;
-                s.Pos = Math.Abs(diff) < 0.004 ? s.Target : s.Pos + diff * f;
+                s.Pos = Math.Abs(diff) < Eps ? s.Target : s.Pos + diff * f;
             }
             InvalidateVisual();
             if (Settled()) { SnapAll(); Sleep(); }
@@ -149,7 +153,10 @@ namespace Isle.Helpers
         {
             _digitW = 0;
             for (char c = '0'; c <= '9'; c++) _digitW = Math.Max(_digitW, Glyph(c).WidthIncludingTrailingWhitespace);
-            _lineH = Glyph('0').Height;
+            var z = Glyph('0');
+            _lineH = z.Height;
+            _top = Math.Max(0, z.Baseline - FontSize * 0.74); // верх цифры
+            _band = Math.Min(_lineH - _top, FontSize * 0.74 + FontSize * 0.1 + 2); // от верха цифр до чуть ниже базовой линии
             double w = 0;
             foreach (var s in _slots) w += WidthOf(s);
             return new Size(Math.Ceiling(w), Math.Ceiling(_lineH));
@@ -160,7 +167,6 @@ namespace Isle.Helpers
         protected override void OnRender(DrawingContext dc)
         {
             if (_lineH <= 0) return;
-            dc.PushClip(new RectangleGeometry(new Rect(0, 0, ActualWidth, ActualHeight)));
             double x = 0;
             foreach (var s in _slots)
             {
@@ -170,20 +176,23 @@ namespace Isle.Helpers
                 {
                     double fl = Math.Floor(s.Pos), fr = s.Pos - fl;
                     char a = (char)('0' + Mod10((int)fl)), b = (char)('0' + Mod10((int)fl + 1));
-                    if (fr < 0.002) dc.DrawText(Glyph(a), new Point(Centered(a, x, w), 0));
+                    if (fr * _band < 0.5) dc.DrawText(Glyph(a), new Point(Centered(a, x, w), 0)); // доехала: ровно как неподвижный текст
+                    else if (fr * _band > _band - 0.5) dc.DrawText(Glyph(b), new Point(Centered(b, x, w), 0));
                     else
                     {
+                        // окно ровно по высоте цифры: уходящая и приходящая видны только внутри него
+                        dc.PushClip(new RectangleGeometry(new Rect(x, _top - 1, w, _band + 2)));
                         dc.PushOpacity(1 - fr);
-                        dc.DrawText(Glyph(a), new Point(Centered(a, x, w), -fr * _lineH));
+                        dc.DrawText(Glyph(a), new Point(Centered(a, x, w), -fr * _band));
                         dc.Pop();
                         dc.PushOpacity(fr);
-                        dc.DrawText(Glyph(b), new Point(Centered(b, x, w), (1 - fr) * _lineH));
+                        dc.DrawText(Glyph(b), new Point(Centered(b, x, w), (1 - fr) * _band));
+                        dc.Pop();
                         dc.Pop();
                     }
                 }
                 x += w;
             }
-            dc.Pop();
         }
     }
 }
