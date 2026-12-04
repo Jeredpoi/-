@@ -1836,8 +1836,16 @@ namespace Isle
         /// <summary>Почему снег идёт или нет — для подписи в настройках.</summary>
         public string SnowReason { get; private set; }
 
+        private bool _lastWeatherSnow;
+
+        /// <summary>Заново применить настройки снега (количество, на весь экран, режим) без ожидания погоды.</summary>
+        public void RefreshSnow() => UpdateSnow(_lastWeatherSnow);
+
         private void UpdateSnow(bool weatherSnow)
         {
+            _lastWeatherSnow = weatherSnow;
+            Snow.Amount = AppSettings.Current.SnowAmount;
+            Snow.FullScreen = AppSettings.Current.SnowFullScreen;
             Snow.WindowPilesEnabled = AppSettings.Current.WindowSnowPiles;
             var mode = AppSettings.Current.WinterSnow ?? "auto";
             var d = DateTime.Today;
