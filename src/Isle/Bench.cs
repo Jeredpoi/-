@@ -112,6 +112,22 @@ namespace Isle
         public static async Task RunAsync(MainWindow w, string dir)
         {
             Directory.CreateDirectory(dir);
+            try
+            {
+                await Task.Delay(2500);
+                var td = Path.Combine(dir, "timer"); Directory.CreateDirectory(td);
+                var fr = new (TimeSpan t, bool c, string n)[] { (TimeSpan.FromSeconds(299), true, "a-459"), (TimeSpan.FromSeconds(150), true, "b-230"), (TimeSpan.FromSeconds(8), true, "c-008"), (TimeSpan.Zero, true, "d-done"), (new TimeSpan(1, 2, 5), false, "e-sw") };
+                foreach (var f in fr)
+                {
+                    MainWindow.BenchTimerPill(f.t, f.c);
+                    await Task.Delay(900);
+                    Snap(w, Path.Combine(td, f.n + ".png"));
+                }
+                MainWindow.BenchTimerPill(TimeSpan.FromSeconds(8), true);
+                for (int i = 0; i < 30; i++) { await Task.Delay(50); Snap(w, Path.Combine(td, $"p{i:D2}.png")); }
+                MainWindow.BenchTimerPillClear();
+            }
+            catch (Exception ex) { File.WriteAllText(Path.Combine(dir, "timer-err.txt"), ex.ToString()); }
             _phases = new StreamWriter(Path.Combine(dir, "bench-phases.txt"), false, new UTF8Encoding(false));
             try
             {
