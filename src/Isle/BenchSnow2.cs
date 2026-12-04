@@ -95,9 +95,13 @@ namespace Isle
                 L($"test hwnd={hwnd}");
                 for (int s = 2; s <= 12; s += 2) { await Task.Delay(2000); Stats(w.Snow, hwnd, $"accum {s}s"); }
                 Snap(w.Snow, dir, "a-accum-12s");
+                // кадры в покое (для сравнения со сдуванием)
+                CompositionTarget.Rendering += onFrame; rec = true; await Task.Delay(1500); rec = false; CompositionTarget.Rendering -= onFrame;
+                frames.Sort(); if (frames.Count > 0) L($"idle frames n={frames.Count} median={frames[frames.Count / 2]:F1}ms p95={frames[(int)(frames.Count * .95)]:F1}ms"); frames.Clear();
+                last = sw.Elapsed.TotalMilliseconds;
 
                 // взмах курсором — заводит слой комьев (раньше он «закрывал» окна и сугроб пропадал)
-                CompositionTarget.Rendering += onFrame; rec = true;
+                last = sw.Elapsed.TotalMilliseconds; CompositionTarget.Rendering += onFrame; rec = true;
                 int y = (int)((test.Top - 4) * k);
                 for (int rep = 0; rep < 2; rep++)
                     for (int i = 0; i <= 34; i++) { SetCursorPos((int)((test.Left + 10 + (rep == 0 ? i : 34 - i) * 15) * k), y); await Task.Delay(16); }
