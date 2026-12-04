@@ -1,7 +1,8 @@
 ﻿<UserControl x:Class="Isle.Views.HomeView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:h="clr-namespace:Isle.Helpers">
+             xmlns:h="clr-namespace:Isle.Helpers"
+             xmlns:v="clr-namespace:Isle.Views">
     <Grid>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
@@ -182,6 +183,11 @@
             </Grid>
         </Border>
 
+        <!-- Микшер громкости программ: открывается поверх карточки плеера -->
+        <Border x:Name="MixerCard" Style="{StaticResource CardBox}" Padding="14,10" Visibility="Collapsed" Opacity="0">
+            <v:MixerPanel x:Name="Mixer"/>
+        </Border>
+
         <!-- Громкость и устройство -->
         <Border Grid.Row="2" Style="{StaticResource CardBox}" Padding="12,8">
             <Grid>
@@ -190,13 +196,17 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <Button Style="{StaticResource Ghost}" Click="OnMute" ToolTip="Выключить / включить звук">
                     <h:Icon x:Name="VolIcon" Kind="Volume" Width="16" Height="16"/>
                 </Button>
                 <Slider x:Name="Volume" Grid.Column="1" Minimum="0" Maximum="100" Margin="8,0" VerticalAlignment="Center" ValueChanged="OnVolume"/>
                 <TextBlock x:Name="VolText" Grid.Column="2" Text="0" Width="26" FontSize="12" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextAlignment="Right"/>
-                <ComboBox x:Name="Devices" Grid.Column="3" Width="190" Margin="10,0,0,0" SelectionChanged="OnDevice" DropDownOpened="OnDevicesOpen"/>
+                <Button Grid.Column="3" Style="{StaticResource Ghost}" Margin="6,0,0,0" Click="OnOpenMixer" ToolTip="Громкость программ">
+                    <h:Icon Kind="Sliders" Width="16" Height="16"/>
+                </Button>
+                <ComboBox x:Name="Devices" Grid.Column="4" Width="190" Margin="10,0,0,0" SelectionChanged="OnDevice" DropDownOpened="OnDevicesOpen"/>
             </Grid>
         </Border>
 
