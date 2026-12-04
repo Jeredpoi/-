@@ -179,6 +179,8 @@ namespace Isle.Services
         public double IslandOpacity { get; set; } = 1.0;
         /// <summary>Частота анимаций, кадров/с: 30, 60, 120 или 0 — как у монитора.</summary>
         public int MaxFps { get; set; } = 60;
+        /// <summary>Отрисовка острова: always — всегда видеокартой (без переключения на процессор), auto — при занятой видеокарте (игра) уходит на процессор.</summary>
+        public string GpuRender { get; set; } = "always";
         public string Character { get; set; } = "pixel"; // eyes | pixel | none
         /// <summary>Одежда Клоди: auto — по погоде, иначе имя наряда (Cowboy, Crown, Wizard, Pirate, Chef, Frost, Autumn, Storm, Heat, Winter, Sunny, Summer, None).</summary>
         public string BuddyOutfit { get; set; } = "auto";
@@ -205,12 +207,51 @@ namespace Isle.Services
         public string CalendarMode { get; set; } = "month";
         /// <summary>Привязанный телефон («iPhone · Safari»), null — ещё не привязан.</summary>
         public string PhonePairedName { get; set; }
-        /// <summary>Снег из-под чёлки: «auto» — с 1 декабря по 14 января и когда за окном снег, «on» — всегда, «off» — никогда.</summary>
+        /// <summary>«Новый год на острове» (снег и гирлянда): «auto» — по датам (см. SnowFrom*/SnowTo*), «on» — всегда, «off» — никогда.</summary>
         public string WinterSnow { get; set; } = "auto";
-        public int SnowAmount { get; set; } = 100;        // количество снега, % (100–300)
-        public bool SnowFullScreen { get; set; } = false;  // снег по всему экрану, до низа
-        /// <summary>Гирлянда на острове: «auto» — с 1 декабря по 14 января, «on» — всегда, «off» — никогда.</summary>
-        public string Garland { get; set; } = "auto";
+        /// <summary>Снег из-под острова (при включённом «Новом годе» по датам снег ещё идёт и когда за окном снег).</summary>
+        public bool SnowEnabled { get; set; } = true;
+        /// <summary>Сколько снега, %: 100..300 с шагом 25 (читает код снегопада).</summary>
+        public int SnowAmount { get; set; } = 100;
+        /// <summary>Снег падает до низа экрана, а не только под островом (читает код снегопада).</summary>
+        public bool SnowFullScreen { get; set; } = false;
+        /// <summary>Гирлянда: «off» — нет, «blink» — мигает, «wave» — волна яркости вдоль провода, «music» — лампочки живут под музыку.</summary>
+        public string GarlandMode { get; set; } = "blink";
+        /// <summary>Старое поле «Garland» (auto/on/off): только читаем из старого файла настроек; «off» превращается в GarlandMode = «off». Не пишется.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string Garland { get => null; set { if (value == "off") GarlandMode = "off"; } }
+        /// <summary>Сезон праздников: с какого дня/месяца по какой (включительно). По умолчанию 1 декабря – 14 января.</summary>
+        public int SnowFromDay { get; set; } = 1;
+        public int SnowFromMonth { get; set; } = 12;
+        public int SnowToDay { get; set; } = 14;
+        public int SnowToMonth { get; set; } = 1;
+
+        private static readonly string[] MonthsGen = { "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря" };
+
+        /// <summary>Дата попадает в сезон праздников из настроек (диапазон может переходить через Новый год: 1 дек – 14 янв).</summary>
+        public static bool IsHolidaySeason(DateTime d)
+        {
+            var s = Current;
+            int from = Math.Clamp(s.SnowFromMonth, 1, 12) * 100 + Math.Clamp(s.SnowFromDay, 1, 31);
+            int to = Math.Clamp(s.SnowToMonth, 1, 12) * 100 + Math.Clamp(s.SnowToDay, 1, 31);
+            int x = d.Month * 100 + d.Day;
+            return from <= to ? x >= from && x <= to : x >= from || x <= to;
+        }
+
+        /// <summary>Праздничное оформление действует сегодня: «Всегда» — да, «Нет» — нет, «По датам» — если сезон.</summary>
+        public static bool HolidayActive(DateTime d)
+        {
+            var m = Current.WinterSnow ?? "auto";
+            return m == "on" || (m == "auto" && IsHolidaySeason(d));
+        }
+
+        /// <summary>Сезон словами для подписей: «1 декабря – 14 января».</summary>
+        public static string SeasonText()
+        {
+            var s = Current;
+            return $"{Math.Clamp(s.SnowFromDay, 1, 31)} {MonthsGen[Math.Clamp(s.SnowFromMonth, 1, 12) - 1]} – {Math.Clamp(s.SnowToDay, 1, 31)} {MonthsGen[Math.Clamp(s.SnowToMonth, 1, 12) - 1]}";
+        }
+
         /// <summary>Нижний край острова танцует под музыку (волны до 5 px).</summary>
         public bool EdgeDance { get; set; } = false;
         /// <summary>Экспериментальные сугробы на окнах; можно выключить отдельно от снегопада.</summary>

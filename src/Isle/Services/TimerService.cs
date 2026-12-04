@@ -21,6 +21,8 @@ namespace Isle.Services
         public double Fraction => Total.TotalSeconds <= 0 ? 0 : Left.TotalSeconds / Total.TotalSeconds;
 
         public event Action Changed;
+        /// <summary>Время вышло (не сброс и не отмена): чёлка на секунду-другую показывает «Готово».</summary>
+        public event Action Finished;
 
         public TimerService() { _t.Tick += (_, __) => Tick(); }
 
@@ -61,6 +63,7 @@ namespace Isle.Services
             if (Running && DateTime.Now >= _end)
             {
                 Running = false; _t.Stop(); _pausedLeft = TimeSpan.Zero;
+                Finished?.Invoke();
                 AlarmService.Ring("Время вышло", "Таймер на " + Format(Total), Total);
             }
             Changed?.Invoke();
@@ -146,6 +149,17 @@ namespace Isle.Services
         {
             foreach (var p in Storage.Load<ShelfData>("shelf.json").Paths.Where(p => File.Exists(p) || Directory.Exists(p)))
                 Items.Add(new ShelfItem { Path = p });
+        }
+
+        /// <summary>Читает полку и проверяет, что файлы ещё на месте (можно из фонового потока).</summary>
+        public List<ShelfItem> Read() =>
+            Storage.Load<ShelfData>("shelf.json").Paths.Where(p => File.Exists(p) || Directory.Exists(p)).Select(p => new ShelfItem { Path = p }).ToList();
+
+        /// <summary>Добавляет прочитанное на UI-потоке; то, что пользователь успел положить за это время, не дублируется.</summary>
+        public void Fill(List<ShelfItem> items)
+        {
+            foreach (var it in items)
+                if (Items.All(i => !string.Equals(i.Path, it.Path, StringComparison.OrdinalIgnoreCase))) Items.Add(it);
         }
 
         public void Add(IEnumerable<string> paths)

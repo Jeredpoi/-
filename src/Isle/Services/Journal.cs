@@ -26,6 +26,18 @@ namespace Isle.Services
 
         public static string PathNow => Path.Combine(Storage.Dir, "isle.log");
 
+        private static long _t0 = -1;
+        /// <summary>Метка этапа запуска: сколько миллисекунд прошло с начала процесса (только имя этапа, без пользовательских данных).</summary>
+        public static void Mark(string phase)
+        {
+            try
+            {
+                if (_t0 < 0) _t0 = (long)(DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds - Environment.TickCount64;
+                Info("startup", "+" + (Environment.TickCount64 + _t0) + " мс: " + phase);
+            }
+            catch { }
+        }
+
         public static void Info(string area, string text) => Write("INFO ", area, text);
         public static void Warn(string area, string text) => Write("WARN ", area, text);
         public static void Error(string area, string text) => Write("ERROR", area, text);

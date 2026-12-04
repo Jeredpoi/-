@@ -15,7 +15,8 @@ namespace Isle.Helpers
         private static readonly Brush Num = Freeze(new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xF1)));
         private static readonly Brush Dim = Freeze(new SolidColorBrush(Color.FromRgb(0xB9, 0xB9, 0xC3)));
 
-        private readonly TextBlock _cpu, _ram, _gpu, _net;
+        private readonly RollingNumber _cpu, _ram, _gpu, _net;
+        private bool _shown; // первое значение — сразу, дальше цифры прокручиваются
         private readonly UIElement _gpuIcon;
         private bool _hasGpu = true;
 
@@ -33,15 +34,15 @@ namespace Isle.Helpers
 
         private static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
 
-        private TextBlock Item(string iconPath, out UIElement icon)
+        private RollingNumber Item(string iconPath, out UIElement icon)
         {
             var ic = new Icon { Data = iconPath, Width = 13, Height = 13, StrokeWidth = 2, Foreground = Dim, VerticalAlignment = VerticalAlignment.Center };
-            var tb = new TextBlock
+            // цифры одной ширины и плавная прокрутка при смене значения — в самом RollingNumber
+            var tb = new RollingNumber
             {
                 FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Num, VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(4, 0, 0, 0)
             };
-            Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
             var cell = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(Children.Count == 0 ? 0 : 11, 0, 0, 0) };
             cell.Children.Add(ic); cell.Children.Add(tb);
             Children.Add(cell);
@@ -63,10 +64,16 @@ namespace Isle.Helpers
 
         private void ApplyText(LoadSnapshot s)
         {
-            _cpu.Text = s.Cpu + "%";
-            _ram.Text = s.Ram + "%";
-            if (s.HasGpu) _gpu.Text = s.Gpu + "%";
-            _net.Text = SystemLoad.FormatShort(s.NetDown);
+            Put(_cpu, s.Cpu + "%");
+            Put(_ram, s.Ram + "%");
+            if (s.HasGpu) Put(_gpu, s.Gpu + "%");
+            Put(_net, SystemLoad.FormatShort(s.NetDown));
+            _shown = true;
+        }
+
+        private void Put(RollingNumber n, string text)
+        {
+            if (_shown) n.SetText(text); else n.Snap(text);
         }
 
         /// <summary>Для стенда: пилюля нагрузки в обрамлении свёрнутой чёлки с вымышленными значениями.</summary>
