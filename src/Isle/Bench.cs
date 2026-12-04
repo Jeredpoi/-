@@ -15,7 +15,7 @@ namespace Isle
         private static void Frame(FrameworkElement v, string dir, string name, int height)
         {
             double W = v.ActualWidth;
-            const double k = 2;
+            const double k = 1.5;
             var rtb = new RenderTargetBitmap((int)(W * k), (int)(height * k), 96 * k, 96 * k, PixelFormats.Pbgra32);
             var dv = new DrawingVisual();
             using (var dc = dv.RenderOpen()) dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(96, 140, 200)), null, new Rect(0, 0, W, height));
