@@ -32,9 +32,14 @@ namespace Isle
                 AppSettings.Current.WelcomeShown = true;
                 await Task.Delay(3000);
                 var home = new HomeView();
-                var win = new Window { Width = 780, Height = 360, WindowStyle = WindowStyle.None, Background = Brushes.Black, Content = new Border { Padding = new Thickness(14), Child = home }, Left = 0, Top = 0, ShowActivated = false };
+                var win = new Window { Width = 780, Height = 360, WindowStyle = WindowStyle.None, Background = Brushes.Black, Foreground = Brushes.White, Content = new Border { Padding = new Thickness(14), Child = home }, Left = 0, Top = 0, ShowActivated = false };
                 win.Show();
-                await Task.Delay(2500);
+                await Task.Delay(1500);
+                var m = AppHost.Media.Current;
+                m.Title = "No matter what it takes"; m.Artist = "Andrimal"; m.SourceApp = "Spotify"; m.HasSession = true; m.IsPlaying = true;
+                m.Duration = TimeSpan.FromSeconds(160); m.Position = TimeSpan.FromSeconds(79); m.PositionStamp = DateTime.Now;
+                typeof(HomeView).GetMethod("Refresh", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.Invoke(home, null);
+                await Task.Delay(800);
                 Snap((FrameworkElement)win.Content, Path.Combine(dir, "home-player.png"));
                 win.Close();
                 try { await Bench.WeatherShotAsync(dir); } catch (Exception ex) { log.AppendLine("weather: " + ex); }

@@ -63,7 +63,7 @@ namespace Isle
                 var view = new WeatherView { Width = 780, Height = 360 };
                 var win = new Window
                 {
-                    Width = 820, Height = 400, Background = new SolidColorBrush(Color.FromRgb(0x0E, 0x0E, 0x11)), WindowStyle = WindowStyle.None,
+                    Width = 820, Height = 400, Foreground = Brushes.White, Background = new SolidColorBrush(Color.FromRgb(0x0E, 0x0E, 0x11)), WindowStyle = WindowStyle.None,
                     Content = new Border { Padding = new Thickness(20), Child = view }, Left = 40, Top = 40, ShowInTaskbar = false
                 };
                 win.Show();
