@@ -111,6 +111,7 @@ namespace Isle
 
         public static async Task RunAsync(MainWindow w, string dir)
         {
+            await BenchSnow2.RunAsync(w, dir); return;
             Directory.CreateDirectory(dir);
             _phases = new StreamWriter(Path.Combine(dir, "bench-phases.txt"), false, new UTF8Encoding(false));
             try
