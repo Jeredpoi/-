@@ -92,9 +92,12 @@ namespace Isle.Views
             Wind.Text = w.Wind.ToString("0.#", CultureInfo.CurrentCulture) + " м/с " + w.WindFrom;
             Hum.Text = w.Humidity + "%";
             Prec.Text = w.Precip.ToString("0.#", CultureInfo.CurrentCulture) + " мм";
-            Sun.Text = "Восход " + w.Sunrise.ToString("HH:mm") + " · закат " + w.Sunset.ToString("HH:mm") + (w.UvIndex >= 0 ? " · УФ " + Math.Round(w.UvIndex).ToString("0") : "");
-            Sun.ToolTip = w.UvIndex >= 0 ? "УФ-индекс: " + w.UvText : null;
-            Sun.Visibility = w.Sunrise == default && w.Sunset == default ? Visibility.Collapsed : Visibility.Visible;
+            bool hasSun = w.Sunrise != default || w.Sunset != default;
+            SunriseText.Text = w.Sunrise == default ? "—" : w.Sunrise.ToString("HH:mm");
+            SunsetText.Text = w.Sunset == default ? "—" : w.Sunset.ToString("HH:mm");
+            SunRow.Visibility = hasSun ? Visibility.Visible : Visibility.Collapsed;
+            Sun.Text = w.UvIndex >= 0 ? "УФ-индекс " + Math.Round(w.UvIndex).ToString("0") + " · " + w.UvText : "";
+            Sun.Visibility = w.UvIndex >= 0 ? Visibility.Visible : Visibility.Collapsed;
             Hours.ItemsSource = w.Hours;
             var days = new System.Collections.Generic.List<DayRow>();
             for (int i = 0; i < w.Days.Count; i++)
@@ -288,12 +291,20 @@ namespace Isle.Views
                 ? Color.FromRgb(0xD1, 0xED, 0xFF) : Color.FromRgb(0xF5, 0xFA, 0xFF);
             double left = Math.Max(WeatherFx.ActualWidth * 0.48, width - 142 * scale);
             double cloudWidth = 130 * scale, cloudHeight = 64 * scale;
+            // мягкое облако без углов: скруглённое основание и несколько перекрывающихся кругов, края слегка размыты
+            var shape = new GeometryGroup { FillRule = FillRule.Nonzero };
+            shape.Children.Add(new RectangleGeometry(new Rect(8, 36, 114, 24), 12, 12));
+            shape.Children.Add(new EllipseGeometry(new Point(36, 38), 19, 17));
+            shape.Children.Add(new EllipseGeometry(new Point(60, 28), 24, 22));
+            shape.Children.Add(new EllipseGeometry(new Point(88, 33), 21, 19));
+            shape.Children.Add(new EllipseGeometry(new Point(106, 44), 15, 14));
             var cloud = new System.Windows.Shapes.Path
             {
                 Width = cloudWidth, Height = cloudHeight, Opacity = opacity, RenderTransform = new TranslateTransform(),
                 Stretch = Stretch.Fill,
-                Fill = new SolidColorBrush(color),
-                Data = Geometry.Parse("M 3,58 C 1,53 4,46 10,43 C 12,39 18,37 26,38 C 28,29 35,23 43,24 C 47,19 52,21 57,25 C 60,15 69,9 78,11 C 88,11 94,19 96,28 C 101,27 107,29 110,34 C 120,33 128,40 128,47 C 132,50 132,55 130,58 Z")
+                Fill = new LinearGradientBrush(color, Color.FromArgb(235, (byte)(color.R * 0.86), (byte)(color.G * 0.88), (byte)(color.B * 0.95)), 90),
+                Data = shape,
+                Effect = new System.Windows.Media.Effects.BlurEffect { Radius = 3.5 * Math.Max(scale, 0.7), KernelType = System.Windows.Media.Effects.KernelType.Gaussian }
             };
             Canvas.SetLeft(cloud, left); Canvas.SetTop(cloud, top);
             cloud.CacheMode = new BitmapCache(); // облако рисуется один раз, дальше только сдвигается — плавно и без нагрузки
