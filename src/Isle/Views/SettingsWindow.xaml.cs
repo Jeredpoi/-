@@ -353,6 +353,7 @@ namespace Isle.Views
             AutoUpdate.IsChecked = S.AutoUpdateCheck;
             ObsStatus.IsChecked = S.ObsStatus;
             PrtScr.IsChecked = S.PrintScreenIsle;
+            CmdBarKey.IsChecked = S.CommandBarHotkey;
             SaveShots.IsChecked = S.SaveScreenshots;
             UpdateDeps();
         }
@@ -544,6 +545,15 @@ namespace Isle.Views
                     Subtitle = "Выключи «PrintScreen открывает Ножницы» в Параметры → Специальные возможности → Клавиатура",
                     Icon = Icons.Keyboard, Important = true, Duration = TimeSpan.FromSeconds(6) });
             }
+        }
+
+        // Alt+Пробел: командная строка
+        private void OnCmdBarKey(object s, RoutedEventArgs e)
+        {
+            S.CommandBarHotkey = CmdBarKey.IsChecked == true;
+            S.Save();
+            AppHost.Window.ReapplyHotkeys();
+            if (S.CommandBarHotkey) Views.CommandBarWindow.Warmup();
         }
 
         // сохранять ли снимки Isle файлом или только в буфер обмена
