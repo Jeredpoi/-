@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -431,7 +431,9 @@ namespace Isle.Helpers
                     if (d <= .05 || !l.Visible[i]) continue;
                     double x = l.Left + (i + .5) * step, y = l.Top - d * .5;
                     if (DistanceToSegmentSquared(new Point(x, y), from, now) > 15 * 15) continue;
-                    double take = Math.Min(d, 0.9);
+                    // чем быстрее взмах, тем больше снега сметает: медленно — снимает слой, быстро — почти до окна
+                    double sweep = Math.Clamp(0.3 + Math.Sqrt(cvx * cvx + cvy * cvy) / 2000, 0.3, 1);
+                    double take = Math.Min(d, Math.Max(0.9, d * sweep));
                     l.Depths[i] = d - take;
                     // облачко: по ходу курсора и чуть вверх, мелкими хлопьями
                     SpawnClumps(x, y, step, take, Math.Clamp(cvx * .35, -500, 500), Math.Clamp(cvy * .2, -200, 200) - Lerp(60, 160, Rnd()), l.Hwnd, .35, .95);
