@@ -205,8 +205,16 @@ namespace Isle.Helpers
             double speed = Bpm > 0 ? Math.Clamp(Bpm / 128.0, 0.6, 1.45) : 1;
             _dtime += dt * speed;
             Tick();
+            // Во сне и дремоте картинка меняется медленно: состояние считаем каждый кадр, а перерисовываем ~30 раз в секунду
+            if (Mood == Mood.Sleep || Mood == Mood.Drowsy)
+            {
+                _redrawAcc += dt;
+                if (_redrawAcc < 1.0 / 30 - 0.002) return;
+            }
+            _redrawAcc = 0;
             InvalidateVisual();
         }
+        private double _redrawAcc;
 
         // ---- танцы под музыку: меняются сами каждые 7–12 секунд
         private int _dance;
@@ -658,6 +666,9 @@ namespace Isle.Helpers
             Kite => "воздушный змей", Balloon => "шарик", Camera => "фотографирует", Drum => "барабан", Sweep => "подметает", Water => "поливает цветок",
             Binoculars => "бинокль", IceCream => "мороженое", Cube => "кубик Рубика", Dumbbell => "гантели", _ => a.ToString()
         };
+
+        private static readonly Brush MoodLight = Freeze(new SolidColorBrush(Color.FromRgb(0xFF, 0xE9, 0xD6))); // значки настроения: не создавать кисть каждый кадр
+        private FormattedText _zText; private double _zPx, _zDpi;
 
         private static SolidColorBrush B(byte r, byte g, byte b) { var x = new SolidColorBrush(Color.FromRgb(r, g, b)); x.Freeze(); return x; }
         private static readonly Brush FurDark = B(0x7A, 0x4E, 0x2A), FurLight = B(0xD9, 0xBE, 0x9A), Mustard = B(0xE3, 0xA5, 0x2B), Rust = B(0xB4, 0x53, 0x2A),
@@ -1817,7 +1828,7 @@ namespace Isle.Helpers
             }
 
             // ---- значки настроения
-            var light = new SolidColorBrush(Color.FromRgb(0xFF, 0xE9, 0xD6));
+            var light = MoodLight;
             if (mood == Mood.Thinking)
             {
                 for (int i = 0; i < 3; i++)
@@ -1835,9 +1846,15 @@ namespace Isle.Helpers
             else if (mood == Mood.Sleep && Math.Sin(_time * 2) > -0.2)
             {
                 double zy = (_time * 6) % 6;
-                var z = new FormattedText("z", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    new Typeface("Segoe UI Semibold"), 3.2 * px, light, VisualTreeHelper.GetDpi(this).PixelsPerDip);
-                dc.DrawText(z, new Point(ox + 11.5 * px, oy - zy * 0.4 * px));
+                // разбор текста дорогой, а «z» не меняется — держим готовый, пока не сменился размер или масштаб экрана
+                double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+                if (_zText == null || _zPx != px || _zDpi != ppd)
+                {
+                    _zText = new FormattedText("z", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                        new Typeface("Segoe UI Semibold"), 3.2 * px, light, ppd);
+                    _zPx = px; _zDpi = ppd;
+                }
+                dc.DrawText(_zText, new Point(ox + 11.5 * px, oy - zy * 0.4 * px));
             }
             // ---- реакции на тык
             if (_poke > 0 && (_pokeKind == PokeHop || _pokeKind == PokeStartle) && pu < 0.75)

@@ -1,4 +1,6 @@
 using System;
+using System.Diagnostics;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -10,16 +12,20 @@ namespace Isle.Helpers
     /// <summary>
     /// Живой фон плеера (алгоритм Kawarp — better-lyrics/kawarp, MIT): обложка, сильно увеличенная и размытая, в три слоя медленно вращается вокруг разных центров —
     /// цвета обложки плавно перетекают друг в друга (как фон текста в Spicy Lyrics). Считается на процессоре в маленькой
-    /// картинке (96×54) и растягивается — размытие получается само, без BlurEffect. ~24 к/с, только пока виден и играет.
+    /// картинке (64×36) в фоновом потоке и растягивается — размытие получается само, без BlurEffect. 20 к/с, только пока виден и играет;
+    /// UI-поток лишь копирует готовые пиксели (WritePixels).
     /// </summary>
     public sealed class CoverAurora : Image
     {
-        private const int W = 96, H = 54, S = 24;    // выход и размер сэмпла обложки
+        private const int W = 64, H = 36, S = 24;    // выход и размер сэмпла обложки
         private readonly WriteableBitmap _bmp = new(W, H, 96, 96, PixelFormats.Bgr32, null);
-        private readonly int[] _px = new int[W * H];
+        private readonly AuroraCore _core = new(W, H, S);   // расчёт кадра (фоновый поток)
+        private const double Step = 1 / 20.0;               // период кадров фона, с
         private float[] _src = new float[S * S * 3], _old;   // обложка (RGB 0..1) и прошлая — для плавной смены трека
         private double _t, _acc, _fade = 1, _ref, _lvl, _energy, _warp = 1;
         private bool _subscribed;
+        private int _busy;                                   // 1 — кадр считается/ждёт записи, новый не запускаем
+        private double _msSum; private int _msN; private long _logAt;   // статистика для журнала
 
         /// <summary>Играет ли музыка: на паузе фон замирает (не тратим кадры).</summary>
         public bool Playing
@@ -37,8 +43,10 @@ namespace Isle.Helpers
             RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.Linear);
             Fill(_src, null);
             IsVisibleChanged += (_, __) => Sync();
-            Unloaded += (_, __) => { if (_subscribed) { FrameClock.Tick -= OnFrame; _subscribed = false; } };
-            Render();
+            Loaded += (_, __) => Sync();
+            Unloaded += (_, __) => Sync();   // IsLoaded уже false — отпишется от общего такта, ссылок на себя не оставит
+            _core.Render(_src, null, 1, 0, 1);
+            _bmp.WritePixels(new Int32Rect(0, 0, W, H), _core.Px, W * 4, 0);
         }
 
         /// <summary>Новая обложка — фон за ~1 с перетекает в её цвета.</summary>
@@ -46,16 +54,16 @@ namespace Isle.Helpers
         {
             var next = new float[S * S * 3];
             Fill(next, cover);
-            _old = Mix();
+            _old = _fade < 1 && _old != null ? Mixed() : _src;   // прошлая обложка неизменна — копировать не нужно
             _src = next;
             _fade = 0;
             Sync();
-            if (!_subscribed) Render();
+            if (!_subscribed) Kick(true);
         }
 
-        private float[] Mix()
+        /// <summary>Смесь прошлой и текущей обложки на момент смены (редко — только при смене трека посреди перетекания).</summary>
+        private float[] Mixed()
         {
-            if (_old == null || _fade >= 1) return (float[])_src.Clone();
             var m = new float[_src.Length];
             float k = (float)_fade;
             for (int i = 0; i < m.Length; i++) m[i] = _old[i] + (_src[i] - _old[i]) * k;
@@ -116,8 +124,8 @@ namespace Isle.Helpers
 
         private void Sync()
         {
-            bool want = IsVisible && (Playing || _fade < 1);
-            if (want && !_subscribed) { FrameClock.Tick += OnFrame; _subscribed = true; }
+            bool want = IsLoaded && IsVisible && (Playing || _fade < 1);
+            if (want && !_subscribed) { FrameClock.Tick += OnFrame; _subscribed = true; _acc = Step; _msSum = 0; _msN = 0; _logAt = Stopwatch.GetTimestamp(); }
             else if (!want && _subscribed) { FrameClock.Tick -= OnFrame; _subscribed = false; }
         }
 
@@ -135,92 +143,37 @@ namespace Isle.Helpers
             _warp = 1 + 0.15 * _lvl;
             if (_fade < 1) _fade = Math.Min(1, _fade + dt / 1.1);
             _acc += dt;
-            if (_acc < 1 / 24.0) return;
+            if (_acc < Step) return;
             _acc = 0;
-            Render();
+            Kick(false);
             if (!Playing && _fade >= 1) Sync();
         }
 
-        /// <summary>Билинейная выборка обложки с зеркальным повтором.</summary>
-        private static void Sample(float[] s, double u, double v, out double r, out double g, out double b)
+        /// <summary>Запускает расчёт кадра в пуле потоков; готовые пиксели UI-поток только копирует в картинку.</summary>
+        private void Kick(bool sync)
         {
-            double x = Mirror(u) * (S - 1), y = Mirror(v) * (S - 1);
-            int x0 = (int)x, y0 = (int)y, x1 = Math.Min(S - 1, x0 + 1), y1 = Math.Min(S - 1, y0 + 1);
-            double fx = x - x0, fy = y - y0;
-            int a = (y0 * S + x0) * 3, bb = (y0 * S + x1) * 3, c = (y1 * S + x0) * 3, d = (y1 * S + x1) * 3;
-            double w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
-            r = s[a] * w00 + s[bb] * w10 + s[c] * w01 + s[d] * w11;
-            g = s[a + 1] * w00 + s[bb + 1] * w10 + s[c + 1] * w01 + s[d + 1] * w11;
-            b = s[a + 2] * w00 + s[bb + 2] * w10 + s[c + 2] * w01 + s[d + 2] * w11;
-        }
-
-        private static double Mirror(double t)
-        {
-            t = Math.Abs(t) % 2;
-            return t > 1 ? 2 - t : t;
-        }
-
-        // ---- Kawarp (better-lyrics/kawarp, MIT): размытая обложка + «domain warping» шумом симплекса ----
-
-        private static double Mod289(double x) => x - Math.Floor(x / 289.0) * 289.0;
-        private static double Permute(double x) => Mod289((x * 34.0 + 1.0) * x);
-
-        /// <summary>2D-шум симплекса (как snoise в шейдере Kawarp), −1..1.</summary>
-        private static double Snoise(double vx, double vy)
-        {
-            const double Cx = 0.211324865405187, Cy = 0.366025403784439, Cz = -0.577350269189626, Cw = 0.024390243902439;
-            double s = (vx + vy) * Cy;
-            double ix = Math.Floor(vx + s), iy = Math.Floor(vy + s);
-            double t = (ix + iy) * Cx;
-            double x0 = vx - ix + t, y0 = vy - iy + t;
-            double i1x = x0 > y0 ? 1 : 0, i1y = x0 > y0 ? 0 : 1;
-            double x1 = x0 + Cx - i1x, y1 = y0 + Cx - i1y;
-            double x2 = x0 + Cz, y2 = y0 + Cz;
-            ix = Mod289(ix); iy = Mod289(iy);
-            double p0 = Permute(Permute(iy) + ix), p1 = Permute(Permute(iy + i1y) + ix + i1x), p2 = Permute(Permute(iy + 1) + ix + 1);
-            double m0 = Math.Max(0.5 - (x0 * x0 + y0 * y0), 0), m1 = Math.Max(0.5 - (x1 * x1 + y1 * y1), 0), m2 = Math.Max(0.5 - (x2 * x2 + y2 * y2), 0);
-            m0 *= m0; m0 *= m0; m1 *= m1; m1 *= m1; m2 *= m2; m2 *= m2;
-            double G(double p, double m, double x, double y)
+            if (System.Threading.Interlocked.Exchange(ref _busy, 1) == 1) return;   // прошлый кадр ещё не готов — пропускаем
+            var src = _src; var old = _fade < 1 ? _old : null; double fade = _fade, t = _t, warp = _warp;
+            void Calc()
             {
-                double fx = 2.0 * (p * Cw - Math.Floor(p * Cw)) - 1.0;
-                double h = Math.Abs(fx) - 0.5, a0 = fx - Math.Floor(fx + 0.5);
-                m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
-                return m * (a0 * x + h * y);
-            }
-            return 130.0 * (G(p0, m0, x0, y0) + G(p1, m1, x1, y1) + G(p2, m2, x2, y2));
-        }
-
-        private void Render()
-        {
-            var s = _fade < 1 && _old != null ? Mix() : _src;
-            double t = _t * 0.05;
-            for (int y = 0; y < H; y++)
-            {
-                double v = (y + .5) / H;
-                for (int x = 0; x < W; x++)
+                long t0 = Stopwatch.GetTimestamp();
+                try { _core.Render(src, old, fade, t, warp); }
+                catch { _busy = 0; return; }
+                double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    double u = (x + .5) / W;
-                    double cx = u - .5, cy = v - .5;
-                    double cl = Math.Sqrt(cx * cx + cy * cy) / 0.7;
-                    double cw = 1 - (cl >= 1 ? 1 : cl * cl * (3 - 2 * cl));      // в центре искажение сильнее
-                    // крупные медленные пятна + средние детали — два слоя шума, как у Kawarp
-                    double n1 = Snoise(u * .35 + t, v * .35 + t * .7);
-                    double n2 = Snoise(u * .35 - t * .8 + 50, v * .35 + t * .5 + 50);
-                    double n3 = Snoise(u * .9 + t * 1.2 + 100, v * .9 - t);
-                    double n4 = Snoise(u * .9 - t, v * .9 + t * 1.1 + 100);
-                    double k = cw * _warp;
-                    double su = Math.Clamp(u + (n1 * .65 + n3 * .35) * k, 0, 1);
-                    double sv = Math.Clamp(v + (n2 * .65 + n4 * .35) * k, 0, 1);
-                    Sample(s, su, sv, out double R, out double G, out double B);
-                    // насыщенность ×1.5 (как в Kawarp) и лёгкое затемнение под белый текст
-                    double lum = .299 * R + .587 * G + .114 * B;
-                    R = lum + (R - lum) * 1.5; G = lum + (G - lum) * 1.5; B = lum + (B - lum) * 1.5;
-                    const double dim = .88;
-                    int ri = (int)Math.Clamp(R * dim * 255, 0, 255), gi = (int)Math.Clamp(G * dim * 255, 0, 255), bi = (int)Math.Clamp(B * dim * 255, 0, 255);
-                    _px[y * W + x] = (ri << 16) | (gi << 8) | bi;
-                }
+                    try { _bmp.WritePixels(new Int32Rect(0, 0, W, H), _core.Px, W * 4, 0); }
+                    finally { _busy = 0; }
+                    if (!_subscribed) return;
+                    _msSum += ms; _msN++;
+                    if (Stopwatch.GetTimestamp() - _logAt > 10 * Stopwatch.Frequency)
+                    {
+                        Journal.Debug("render", "живой фон: " + Math.Round(_msSum / Math.Max(1, _msN), 2) + " мс на кадр (расчёт), " + _msN + " кадров за 10 с");
+                        _msSum = 0; _msN = 0; _logAt = Stopwatch.GetTimestamp();
+                    }
+                }), System.Windows.Threading.DispatcherPriority.Render);
             }
-            _bmp.WritePixels(new Int32Rect(0, 0, W, H), _px, W * 4, 0);
+            if (sync) Calc(); else Task.Run(Calc);
         }
     }
 }

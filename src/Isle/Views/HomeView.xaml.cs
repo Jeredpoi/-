@@ -558,8 +558,19 @@ namespace Isle.Views
             if (_lyrics == null || !LyricsList.HasLines || LyricsBorder.Visibility != Visibility.Visible || PlayerPanel.Visibility != Visibility.Visible) return;
             var m = AppHost.Media.Current;
             if (!m.HasSession) return;
-            LyricsList.Render(m.LivePosition, dt);
+            var pos = m.LivePosition;
+            // Пауза и позиция не меняется: строки уже осели, рисовать то же самое каждый кадр незачем.
+            // Через 1,5 с тишины пропускаем кадры; будим при смене позиции, текста, размера или когда курсор над текстом (листание колесом).
+            double lw = LyricsList.ActualWidth, lh = LyricsList.ActualHeight;
+            if (pos != _lyrPos || m.IsPlaying || !ReferenceEquals(_lyrKeyLines, _lyrics) || lw != _lyrW || lh != _lyrH || LyricsList.IsMouseOver)
+            {
+                _lyrPos = pos; _lyrKeyLines = _lyrics; _lyrW = lw; _lyrH = lh; _lyrQuiet = 0;
+            }
+            else if ((_lyrQuiet += dt) > 1.5) return;
+            LyricsList.Render(pos, dt);
         }
+
+        private TimeSpan _lyrPos = TimeSpan.MinValue; private List<LyricLine> _lyrKeyLines; private double _lyrW, _lyrH, _lyrQuiet;
 
         // Не запускаем WASAPI спектр ради оформления: 3 мягких градиента обновляются максимум 24 раза/с.
         private void PlayerFrame(double dt)

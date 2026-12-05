@@ -19,7 +19,7 @@ namespace Isle
 
     public partial class MainWindow : Window
     {
-        private const int HkToggle = 1, HkCommand = 2, HkClipboard = 3, HkShot = 4, HkVoice = 5, HkVoiceCmd = 6, HkPrint = 7, HkRecord = 8, HkBar = 9;
+        private const int HkToggle = 1, HkCommand = 2, HkClipboard = 3, HkShot = 4, HkVoice = 5, HkVoiceCmd = 6, HkPrint = 7, HkRecord = 8, HkBar = 9, HkPlow = 10;
         private static readonly Size ExpandedSize = new(900, 470);
 
         private HwndSource _src;
@@ -429,8 +429,18 @@ namespace Isle
                 }
                 catch (Exception ex) { Journal.Error("cmdbar", ex); }
             }
+            // Ctrl+Alt+Shift+S — позвать снежный бульдозер (как в Desktop Snow)
+            try
+            {
+                if (Win32.RegisterHotKey(_hwnd, HkPlow, Win32.MOD_CONTROL | Win32.MOD_ALT | Win32.MOD_SHIFT | Win32.MOD_NOREPEAT, 0x53 /* S */)) _registeredHotkeys.Add(HkPlow);
+                else Journal.Warn("snow", "Ctrl+Alt+Shift+S не удалось зарегистрировать (занято другой программой)");
+            }
+            catch (Exception ex) { Journal.Error("snow", ex); }
             ApplyPrintScreenHook();
         }
+
+        /// <summary>Вызвать снежный бульдозер: сгребёт снег с низа экрана и с окон.</summary>
+        public void ClearSnow() { Journal.Info("snow", "бульдозер вызван вручную"); Snow.ClearSnow(); }
 
         // ---------- PrintScreen через Isle ----------
         // Обычная горячая клавиша не помогает: Windows 11 сама ловит PrintScreen и открывает «Ножницы» —
@@ -811,7 +821,7 @@ namespace Isle
                 Journal.Info("hotkey", "хоткей id=" + w.ToInt32() + (w.ToInt32() switch
                 {
                     HkToggle => " (показать/скрыть)", HkCommand => " (команда)", HkClipboard => " (буфер)", HkVoice => " (голос в текст)",
-                    HkVoiceCmd => " (голосовая команда)", HkShot => " (снимок)", HkPrint => " (PrintScreen)", HkRecord => " (запись видео)", HkBar => " (командная строка)", _ => ""
+                    HkVoiceCmd => " (голосовая команда)", HkShot => " (снимок)", HkPrint => " (PrintScreen)", HkRecord => " (запись видео)", HkBar => " (командная строка)", HkPlow => " (снежный бульдозер)", _ => ""
                 }));
                 switch (w.ToInt32())
                 {
@@ -838,6 +848,9 @@ namespace Isle
                         break;
                     case HkBar:
                         Views.CommandBarWindow.Toggle();
+                        break;
+                    case HkPlow:
+                        ClearSnow();
                         break;
                     case HkShot:
                     case HkPrint:
@@ -973,6 +986,9 @@ namespace Isle
             menu.Items.Add(open);
             menu.Items.Add(settings);
             menu.Items.Add(welcome);
+            var plow = new MenuItem { Header = "Убрать снег бульдозером" };
+            plow.Click += (_, __) => ClearSnow();
+            menu.Items.Add(plow);
             menu.Items.Add(new Separator());
             menu.Items.Add(exit);
             menu.IsOpen = true;
@@ -1010,6 +1026,7 @@ namespace Isle
             if (State == IslandState.Expanded) return;
             _toastTimer.Stop();
             State = IslandState.Expanded;
+            CollapsedView.BeginAnimation(OpacityProperty, null); CollapsedView.Opacity = 1; // могли прервать сворачивание на середине
             CollapsedView.Visibility = Visibility.Collapsed;
             ExpandedView.Visibility = Visibility.Visible;
             Island.CornerRadius = new CornerRadius(0, 0, 40, 40); // раскрытая панель — нижние углы 40
@@ -1045,29 +1062,72 @@ namespace Isle
             State = IslandState.Collapsed;
             SnowBurstSoon(false);
             (_views.TryGetValue("home", out var hv) ? hv as Views.HomeView : null)?.HideCommand();
-            // сначала гаснет содержимое, потом остров сжимается
+            // сворачивание как в Apple: остров начинает сжиматься сразу, а содержимое панели одновременно
+            // гаснет и чуть уменьшается — никакой тёмной пустой панели между «погасло» и «сжалось»
             int version = ++_collapseVersion;
-            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(110)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            MeasureCollapse();
+            bool fromPanel = ExpandedView.Visibility == Visibility.Visible;
+            _shrinkFromPanel = _shrinking = fromPanel; // углы уменьшаются вместе с высотой (ShrinkRadius), а не скачком
+            // свёрнутое содержимое готовим сразу (нужен целевой размер), но показываем только к концу сжатия
+            if (fromPanel) { CollapsedView.BeginAnimation(OpacityProperty, null); CollapsedView.Opacity = 0; }
+            // Expand() останавливает таймер тоста. Верни текущую плашку загрузки
+            // после сворачивания, чтобы пользователь не терял её при выходе из меню.
+            if (_currentToast?.Kind == ToastKind.Download)
+            {
+                var downloadToast = _currentToast;
+                _currentToast = null;
+                if (!_toasts.Any(t => t.ReplaceKey == downloadToast.ReplaceKey)) _toasts.Enqueue(downloadToast);
+            }
+            else _currentToast = null; // прежняя плашка не «оживает» в свёрнутой чёлке (громкость, Caps Lock)
+            if (_toasts.Count > 0) NextToast();
+            else
+            {
+                ShowCollapsedContent(false);
+                ScheduleOledHide(TimeSpan.FromSeconds(1.2));
+            }
+            // содержимое панели: гаснет и слегка сжимается к верхнему центру, пока остров уменьшается (размер раскладки не меняется)
+            var st = new ScaleTransform(1, 1);
+            ExpandedView.RenderTransformOrigin = new Point(0.5, 0);
+            ExpandedView.RenderTransform = st;
+            var fdur = TimeSpan.FromMilliseconds(300);
+            var fease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+            st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.94, fdur) { EasingFunction = fease });
+            st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.94, fdur) { EasingFunction = fease });
+            var fade = new DoubleAnimation(0, fdur) { EasingFunction = fease };
             fade.Completed += (_, __) =>
             {
                 if (version != _collapseVersion || State == IslandState.Expanded) return;
                 ExpandedView.Visibility = Visibility.Collapsed;
                 ExpandedView.Effect = null;
-                _shrinkFromPanel = true; // углы уменьшаются вместе с высотой (ShrinkRadius), а не скачком
-                // Expand() останавливает таймер тоста. Верни текущую плашку загрузки
-                // после сворачивания, чтобы пользователь не терял её при выходе из меню.
-                if (_currentToast?.Kind == ToastKind.Download)
-                {
-                    var downloadToast = _currentToast;
-                    _currentToast = null;
-                    if (!_toasts.Any(t => t.ReplaceKey == downloadToast.ReplaceKey)) _toasts.Enqueue(downloadToast);
-                }
-                else _currentToast = null; // прежняя плашка не «оживает» в свёрнутой чёлке (громкость, Caps Lock)
-                if (_toasts.Count > 0) { NextToast(); return; }
-                ShowCollapsedContent(false);
-                ScheduleOledHide(TimeSpan.FromSeconds(1.2));
             };
             ExpandedView.BeginAnimation(OpacityProperty, fade);
+            // свёрнутая чёлка проступает только ближе к концу сжатия
+            var show = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { BeginTime = TimeSpan.FromMilliseconds(300), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            show.Completed += (_, __) =>
+            {
+                if (version != _collapseVersion || State == IslandState.Expanded) return;
+                CollapsedView.BeginAnimation(OpacityProperty, null);
+                CollapsedView.Opacity = 1;
+            };
+            if (fromPanel) CollapsedView.BeginAnimation(OpacityProperty, show);
+        }
+
+        private readonly Helpers.FrameMeter _collapseMeter = new();
+        private DispatcherTimer _collapseMeterStop;
+
+        /// <summary>Замер сворачивания для журнала (само режим отрисовки не переключает — только раскрытие).</summary>
+        private void MeasureCollapse()
+        {
+            _collapseMeter.Start();
+            _collapseMeterStop?.Stop();
+            _collapseMeterStop = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+            _collapseMeterStop.Tick += (_, __) =>
+            {
+                _collapseMeterStop.Stop();
+                var (_, _, text) = _collapseMeter.StopStats();
+                Journal.Info("render", "сворачивание (" + (_softRender ? "процессор" : "видеокарта") + "): " + text);
+            };
+            _collapseMeterStop.Start();
         }
 
         /// <summary>Возвращает остров к состоянию до снимка и восстанавливает обычное автосворачивание.</summary>
@@ -1183,7 +1243,11 @@ namespace Isle
             if (MediaRow.Visibility != Visibility.Visible) return;
             var m = AppHost.Media.Current;
             if (MiniBar.Visibility == Visibility.Visible && m.Duration > TimeSpan.Zero)
-                MiniBarFill.Width = Math.Max(0, MiniBar.ActualWidth * Math.Clamp(m.LivePosition.TotalSeconds / m.Duration.TotalSeconds, 0, 1));
+            {
+                // Width двигает раскладку — менять только когда сдвиг виден (≥ 0,25 px), а не каждый кадр на 0,01 px
+                double fillW = Math.Max(0, MiniBar.ActualWidth * Math.Clamp(m.LivePosition.TotalSeconds / m.Duration.TotalSeconds, 0, 1));
+                if (double.IsNaN(MiniBarFill.Width) || Math.Abs(MiniBarFill.Width - fillW) >= 0.25) MiniBarFill.Width = fillW;
+            }
             if (AppSettings.Current.MusicPill == "lyrics")
             {
                 // название как запасной текст — строку собираем, только когда сменился трек (не каждый кадр)
@@ -1246,9 +1310,21 @@ namespace Isle
                 ease = new QuinticEase { EasingMode = EasingMode.EaseInOut };
                 dur = 520;
             }
+            // Мягкая тень (размытие r=28) пересчитывается каждый кадр, пока размер острова меняется, — на время большой анимации
+            // (раскрытие/сворачивание панели) снимаем размытие, после неё возвращаем. Мелкие смены пилюли дёшевы — тень оставляем.
+            bool big = Math.Max(h, Island.ActualHeight) > 120;
+            int ver = ++_shadowAnimVer;
+            if (big && IslandShadow.Effect != null) { _shadowEffect ??= IslandShadow.Effect; IslandShadow.Effect = null; }
+            var hAnim = new DoubleAnimation(h, TimeSpan.FromMilliseconds(dur)) { EasingFunction = ease };
+            hAnim.Completed += (_, __) =>
+            {
+                if (ver != _shadowAnimVer) return; // уже началась следующая анимация — она сама решит
+                if (!_softRender && _shadowEffect != null && IslandShadow.Effect == null) IslandShadow.Effect = _shadowEffect;
+            };
             Island.BeginAnimation(WidthProperty, new DoubleAnimation(w, TimeSpan.FromMilliseconds(dur)) { EasingFunction = ease });
-            Island.BeginAnimation(HeightProperty, new DoubleAnimation(h, TimeSpan.FromMilliseconds(dur)) { EasingFunction = ease });
+            Island.BeginAnimation(HeightProperty, hAnim);
         }
+        private int _shadowAnimVer;
 
         private bool _shrinkFromPanel, _shrinking;
         private double _pillRadius = 18;
@@ -1987,7 +2063,21 @@ namespace Isle
         }
 
         /// <summary>Клоди одевается по погоде за окном — или в наряд, выбранный в Настройках.</summary>
+        // Animate зовёт это каждый кадр: Enum.TryParse и разбор погоды не нужны, пока не сменились выбор, погода и тема
+        private static string _outfitKeyChosen; private static WeatherNow _outfitKeyWeather; private static bool _outfitKeySunset; private static Helpers.Outfit _outfitCached; private static bool _outfitHave;
+
         public static Helpers.Outfit OutfitForWeather()
+        {
+            var key = AppSettings.Current.BuddyOutfit;
+            var weather = AppHost.Weather;
+            bool sunset = Helpers.SunsetTheme.On;
+            if (_outfitHave && ReferenceEquals(key, _outfitKeyChosen) && ReferenceEquals(weather, _outfitKeyWeather) && sunset == _outfitKeySunset) return _outfitCached;
+            var res = ComputeOutfit();
+            _outfitKeyChosen = key; _outfitKeyWeather = weather; _outfitKeySunset = sunset; _outfitCached = res; _outfitHave = true;
+            return res;
+        }
+
+        private static Helpers.Outfit ComputeOutfit()
         {
             var chosen = AppSettings.Current.BuddyOutfit;
             if (!string.IsNullOrEmpty(chosen) && chosen != "auto" && Enum.TryParse<Helpers.Outfit>(chosen, out var o)) return o;

@@ -70,6 +70,7 @@ namespace Isle.Helpers
         // ---- анимация ----
         private double _t, _gAcc, _pollAcc, _wave1, _wave2, _level, _target, _ref, _beatT;
         private bool _playing;
+        private double _silentFor = 999; // сколько секунд музыка не играет (режим «под музыку»)
         private PathGeometry _bump;
         private PathFigure _bumpFig;
         private LineSegment[] _bumpSegs = Array.Empty<LineSegment>();
@@ -172,6 +173,7 @@ namespace Isle.Helpers
                 _level += (_target - _level) * FrameClock.Lerp(_target > _level ? 0.7 : 0.16);
                 if (_level < 0.004) _level = 0;
                 bool on = _playing || (ForceBeat && FakeBpm > 0);
+                _silentFor = on ? 0 : _silentFor + dt;
                 if (_dance)
                 {
                     _wave1 += dt * (1.1 + _level * 2.2);
@@ -440,19 +442,29 @@ namespace Isle.Helpers
                     }
                 case "music":
                     {
-                        if (!_playing && !(ForceBeat && FakeBpm > 0)) return 0.16 + 0.1 * Math.Sin(t * 1.3 + _bs[i] * 0.03);
+                        // музыки давно нет (на главной уже буфер обмена вместо плеера) — гирлянда просто мигает, как обычно;
+                        // переход плавный: 2 с тишины — ещё тлеет, к 6 с — обычное мигание
+                        double idle = Math.Clamp((_silentFor - 2) / 4, 0, 1);
+                        if (!_playing && !(ForceBeat && FakeBpm > 0))
+                        {
+                            double glow = 0.16 + 0.1 * Math.Sin(t * 1.3 + _bs[i] * 0.03);
+                            return idle <= 0 ? glow : glow + (Blink(i, t) - glow) * idle;
+                        }
                         // у каждой лампочки свой порог: чем громче, тем больше горит; на сильном ударе вспыхивают все
                         double thr = (ph / 6.2831853) * 0.85;
                         double v = Math.Clamp((_level * 1.1 - thr) * 5, 0, 1);
                         return Math.Min(1, 0.12 + 0.88 * v + _level * _level * 0.25);
                     }
                 default:
-                    {
-                        // мигает: две группы по очереди, мягко
-                        double v = Math.Clamp(0.5 + 1.1 * Math.Sin(t * 3.4 + ((_bci[i] & 1) == 0 ? 0 : Math.PI)), 0, 1);
-                        return 0.12 + 0.88 * (v * v * (3 - 2 * v));
-                    }
+                    return Blink(i, t);
             }
+        }
+
+        /// <summary>Обычное мигание: две группы лампочек по очереди, мягко.</summary>
+        private double Blink(int i, double t)
+        {
+            double v = Math.Clamp(0.5 + 1.1 * Math.Sin(t * 3.4 + ((_bci[i] & 1) == 0 ? 0 : Math.PI)), 0, 1);
+            return 0.12 + 0.88 * (v * v * (3 - 2 * v));
         }
 
         private void DrawGarland(DrawingContext dc, double w, double h, double r, bool bend)
@@ -481,7 +493,7 @@ namespace Isle.Helpers
                 double tw = Bright(i, t);
                 // редкая вспышка отдельной лампочки
                 double sv = Math.Sin(t * 0.37 + ph * 5.1);
-                double spark = _gMode != "music" && sv > 0.965 ? (sv - 0.965) / 0.035 : 0;
+                double spark = (_gMode != "music" || _silentFor > 6) && sv > 0.965 ? (sv - 0.965) / 0.035 : 0;
                 if (spark > 0) tw = Math.Min(1, tw + spark * 0.5);
 
                 dc.DrawRoundedRectangle(_cap[ci], null, new Rect(x - 1.25, y - 3.9, 2.5, 2.1), 0.6, 0.6); // цоколь

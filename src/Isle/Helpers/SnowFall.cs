@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Isle.Services;
 
 namespace Isle.Helpers
 {
@@ -37,7 +38,6 @@ namespace Isle.Helpers
         private int _amount = 100;
         private bool _full, _fullRedraw;
         private double _spanL, _spanR, _spanT, _spanB;   // видимая область снега в координатах элемента: остров или весь основной экран
-        private Action<DrawingContext> _drawFull;
         private int _n, _stars;
         private readonly Random _rnd = new();
         private double _next = 0.3, _acc, _t, _rampIn, _nextTop = 0.3, _accTop;
@@ -124,7 +124,7 @@ namespace Isle.Helpers
         /// <summary>Подписка на кадры — только пока есть что рисовать.</summary>
         public void Sync()
         {
-            bool want = IsVisible && (Active || _n > 0 || _nc > 0 || _np > 0 || HasSnow);
+            bool want = IsVisible && (Active || _n > 0 || _nc > 0 || _np > 0 || HasSnow || _plowing || _plowReq);
             if (want && !_subscribed) { FrameClock.Tick += OnFrame; _subscribed = true; }
             else if (!want && _subscribed) { FrameClock.Tick -= OnFrame; _subscribed = false; InvalidateVisual(); }
             if (!Active) _rampIn = 0;
@@ -229,7 +229,32 @@ namespace Isle.Helpers
         /// <summary>Пауза снега на время тяжёлой анимации (раскрытие острова): снежинки замирают, кадр не тратится.</summary>
         public void Hold(int ms) => _holdUntil = Environment.TickCount64 + ms;
 
+        // ---------- строка производительности в журнал (раз в ~10 с) ----------
+        private long _perfT0, _perfLast;
+        private double _perfSum, _perfMax;
+        private int _perfFrames;
+
         private void OnFrame(double dt)
+        {
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            OnFrameCore(dt);
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double ms = (t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            _perfSum += ms; _perfFrames++;
+            if (ms > _perfMax) _perfMax = ms;
+            if (_perfT0 == 0) _perfT0 = t1;
+            else if ((t1 - _perfT0) >= 10 * System.Diagnostics.Stopwatch.Frequency)
+            {
+                double secs = (t1 - _perfT0) / (double)System.Diagnostics.Stopwatch.Frequency;
+                Journal.Debug("snow", $"perf: кадров {_perfFrames} ({_perfFrames / secs:0}/с), кадр среднее {_perfSum / Math.Max(1, _perfFrames):0.00} мс, макс {_perfMax:0.0} мс; "
+                    + $"снежинок {_n}, окон {_ledges.Count}, комьев {_nc}, пыли {_np}; перерисовок за 10 с: сугробы {_statRedrawP}, снежинки {_statRedrawF}, комья {_statRedrawC}; "
+                    + $"силуэтов пересобрано {_statCaps}, сканов окон {_statScans}");
+                _perfT0 = t1; _perfSum = 0; _perfMax = 0; _perfFrames = 0;
+                _statRedrawP = _statRedrawF = _statRedrawC = _statCaps = _statScans = 0;
+            }
+        }
+
+        private void OnFrameCore(double dt)
         {
             if (Environment.TickCount64 < _holdUntil) return;
             // кадры остановлены (остров спрятан) — снежинки не замирают в воздухе, а исчезают
@@ -297,17 +322,17 @@ namespace Isle.Helpers
             bool fast = dt < 1 / 80.0;
             bool moving = Active || _n > 0;
             bool tick = moving && (!fast || (++_frameSkip & 1) == 0);
-            _fullRedraw = _full && tick;
+            // на весь экран частоту перерисовки слоёв держит UpdateOverlay (по шагам 40/60 Гц)
 
             // сугробы на окнах: едут с окнами, слетают при рывке, сдуваются курсором, тают без снегопада
+            UpdatePlow(dt); // бульдозер — до сугробов: убранный им снег попадает в силуэт этого же кадра
             bool piles = UpdateWindowPiles(dt, hasEdge ? edge.Bottom : double.NaN);
-            UpdatePlow(dt); // внизу экрана намело — выезжает бульдозер
 
             // на весь экран рисует слой-оверлей (перерисовка только если что-то сдвинулось); элемент острова молчит
             if (!_full && (piles || tick)) InvalidateVisual();
             // снегопад кончился и всё улеглось/растаяло в воздухе — полноэкранный слой прячем, не держим
-            if (_full && !Active && _n == 0 && _nc == 0 && _np == 0 && (_overlay != null || _ledges.Count > 0 || _floor != null)) ClearPiles();
-            if (!Active && _n == 0 && _nc == 0 && _np == 0 && !HasSnow && _subscribed)
+            if (_full && !Active && _n == 0 && _nc == 0 && _np == 0 && !_plowing && (_overlay != null || _ledges.Count > 0 || _floor != null)) ClearPiles();
+            if (!Active && _n == 0 && _nc == 0 && _np == 0 && !HasSnow && !_plowing && !_plowReq && _subscribed)
             {
                 FrameClock.Tick -= OnFrame;
                 _subscribed = false;
@@ -362,13 +387,6 @@ namespace Isle.Helpers
             if (_full) return;
             DrawPiles(dc);
             DrawFlakes(dc);
-        }
-
-        private void DrawFullLayer(DrawingContext dc)
-        {
-            DrawPiles(dc);
-            DrawFlakes(dc);
-            DrawPlow(dc);
         }
 
         private void DrawFlakes(DrawingContext dc)

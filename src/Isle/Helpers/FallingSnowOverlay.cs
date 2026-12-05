@@ -1,5 +1,6 @@
 using System;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Isle.Native;
@@ -9,13 +10,21 @@ namespace Isle.Helpers
     /// <summary>
     /// Прозрачный слой «сквозь мышь» во всю высоту экрана под островом: на нём летят комья снега, сорвавшиеся с окон
     /// (окно острова ниже своей высоты рисовать не может). Живёт, только пока есть хотя бы один ком.
+    /// Рисуется тремя независимыми слоями: сугробы (меняются редко), снежинки с бульдозером (40–60 Гц) и комья с пылью (60 Гц) —
+    /// каждый перерисовывается только когда в нём что-то сдвинулось, и записанные команды остальных слоёв не пересоздаются.
     /// </summary>
     internal sealed class FallingSnowOverlay : Window
     {
-        private readonly ClumpLayer _layer = new();
+        private readonly TranslateTransform _shift = new();       // слой начинается не с верха экрана / координаты острова → экрана
+        private readonly PileLayer _piles;
+        private readonly FlakeLayer _flakes;
+        private readonly ClumpLayer _clumps;
 
         public FallingSnowOverlay()
         {
+            _piles = new PileLayer(_shift);
+            _flakes = new FlakeLayer(_shift);
+            _clumps = new ClumpLayer(_shift);
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
             AllowsTransparency = true;
@@ -25,7 +34,11 @@ namespace Isle.Helpers
             Topmost = true;
             IsHitTestVisible = false;
             Focusable = false;
-            Content = _layer;
+            var grid = new Grid { IsHitTestVisible = false };
+            grid.Children.Add(_piles);
+            grid.Children.Add(_flakes);
+            grid.Children.Add(_clumps);
+            Content = grid;
             SourceInitialized += (_, __) =>
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
@@ -35,9 +48,10 @@ namespace Isle.Helpers
             };
         }
 
-        /// <summary>Встать поверх окна острова (те же координаты) до низа экрана и перерисовать комья.</summary>
+        /// <summary>Встать поверх окна острова (те же координаты) до низа экрана и перерисовать нужные слои.</summary>
         public void Present(Window source, SnowClump[] clumps, int count, SnowPuff[] puffs, int puffCount,
-                            Geometry floorCap, double floorTop, double screenBottom, bool redraw)
+                            Geometry floorCap, double floorTop, double screenBottom, bool redrawPiles, bool redrawClumps,
+                            Action<DrawingContext> plowDraw = null, double plowY = double.NaN, bool redrawFlakes = false)
         {
             double w = source.ActualWidth > 0 ? source.ActualWidth : source.Width;
             double h = Math.Max(100, screenBottom);
@@ -46,38 +60,36 @@ namespace Isle.Helpers
             double lo = double.MaxValue, hi = double.MinValue;
             for (int i = 0; i < count && i < clumps.Length; i++) { lo = Math.Min(lo, clumps[i].Y); hi = Math.Max(hi, clumps[i].Y); }
             for (int i = 0; i < puffCount && i < puffs.Length; i++) { lo = Math.Min(lo, puffs[i].Y); hi = Math.Max(hi, puffs[i].Y); }
-            if (floorCap != null && !double.IsNaN(floorTop)) { lo = Math.Min(lo, floorTop - 12); hi = Math.Max(hi, floorTop + 4); }
+            if (floorCap != null && !double.IsNaN(floorTop)) { lo = Math.Min(lo, floorTop - 40); hi = Math.Max(hi, floorTop + 4); }
+            // бульдозер (ручной вызов вне полноэкранного режима): полоса должна его захватывать
+            if (plowDraw != null && !double.IsNaN(plowY)) { lo = Math.Min(lo, plowY - 80); hi = Math.Max(hi, plowY + 8); }
             if (lo > hi) { lo = 0; hi = 1; }
             // запас и шаг 96 точек — чтобы окно не меняло размер на каждом кадре
             double top = Math.Clamp(Math.Floor((lo - 40) / 96) * 96, 0, h - 1);
             double bottom = Math.Clamp(Math.Ceiling((hi + 40) / 96) * 96, top + 1, h);
-            bool moved = Math.Abs(_layer.Shift.Y + top) > 0.5 || _layer.Shift.X != 0 || _layer.Extra != null;
-            _layer.Shift.X = 0;
-            _layer.Extra = null;
-            _layer.FloorAt.X = 0;
+            bool moved = Math.Abs(_shift.Y + top) > 0.5 || _shift.X != 0;
+            _shift.X = 0;
             if (Left != source.Left) Left = source.Left;
             if (Math.Abs(Top - (source.Top + top)) > 0.5) Top = source.Top + top;
             if (Math.Abs(Width - w) > 0.5) Width = w;
             if (Math.Abs(Height - (bottom - top)) > 0.5) Height = bottom - top;
-            _layer.Shift.Y = -top;
-            if (moved) redraw = true;
-            _layer.Clumps = clumps;
-            _layer.Count = count;
-            _layer.Puffs = puffs;
-            _layer.PuffCount = puffCount;
-            _layer.FloorCap = floorCap;
-            _layer.FloorAt.Y = double.IsNaN(floorTop) ? 0 : floorTop;
+            _shift.Y = -top;
+            _piles.Set(null, floorCap, double.IsNaN(floorTop) ? 0 : floorTop, 0);
+            _flakes.Draw = plowDraw;
+            _clumps.Set(clumps, count, puffs, puffCount);
             bool wasShown = IsVisible;
             if (!wasShown) Show();
-            if (redraw || !wasShown) _layer.InvalidateVisual();
+            Invalidate(redrawPiles || moved || !wasShown, redrawFlakes || moved || !wasShown, redrawClumps || moved || !wasShown);
         }
 
         /// <summary>
-        /// Режим «снег на весь экран»: окно во весь основной экран, внутри — снежинки и сугробы окон (extra, в координатах
-        /// острова) плюс комья/пудра/намёт. Перерисовка только по redraw — пока ничего не двигается, слой не трогаем.
+        /// Режим «снег на весь экран»: окно во весь основной экран; сугробы окон, снежинки с бульдозером и комья/пыль/намёт —
+        /// три слоя, каждый перерисовывается по своему флагу. Пока ничего не двигается, слои не трогаем.
         /// </summary>
         public void PresentFull(Window host, SnowClump[] clumps, int count, SnowPuff[] puffs, int puffCount,
-                                Geometry floorCap, double floorTop, double floorLeft, Action<DrawingContext> extra, bool redraw)
+                                Geometry floorCap, double floorTop, double floorLeft,
+                                Action<DrawingContext> drawPiles, Action<DrawingContext> drawFlakes,
+                                bool redrawPiles, bool redrawFlakes, bool redrawClumps)
         {
             double w = SystemParameters.PrimaryScreenWidth, h = SystemParameters.PrimaryScreenHeight;
             if (Left != 0) Left = 0;
@@ -85,48 +97,106 @@ namespace Isle.Helpers
             if (Math.Abs(Width - w) > 0.5) Width = w;
             if (Math.Abs(Height - h) > 0.5) Height = h;
             // координаты снега — от окна острова; слою нужен сдвиг на его положение на экране
-            if (Math.Abs(_layer.Shift.X - host.Left) > 0.5 || Math.Abs(_layer.Shift.Y - host.Top) > 0.5)
+            bool moved = false;
+            if (Math.Abs(_shift.X - host.Left) > 0.5 || Math.Abs(_shift.Y - host.Top) > 0.5)
             {
-                _layer.Shift.X = host.Left; _layer.Shift.Y = host.Top; redraw = true;
+                _shift.X = host.Left; _shift.Y = host.Top; moved = true;
             }
-            _layer.Extra = extra;
-            _layer.Clumps = clumps;
-            _layer.Count = count;
-            _layer.Puffs = puffs;
-            _layer.PuffCount = puffCount;
-            _layer.FloorCap = floorCap;
-            _layer.FloorAt.X = floorLeft;
-            _layer.FloorAt.Y = double.IsNaN(floorTop) ? 0 : floorTop;
+            _piles.Set(drawPiles, floorCap, double.IsNaN(floorTop) ? 0 : floorTop, floorLeft);
+            _flakes.Draw = drawFlakes;
+            _clumps.Set(clumps, count, puffs, puffCount);
             bool wasShown = IsVisible;
             if (!wasShown) Show();
-            if (redraw || !wasShown) _layer.InvalidateVisual();
+            bool all = moved || !wasShown;
+            Invalidate(redrawPiles || all, redrawFlakes || all, redrawClumps || all);
         }
 
+        private void Invalidate(bool piles, bool flakes, bool clumps)
+        {
+            if (piles) _piles.InvalidateVisual();
+            if (flakes) _flakes.InvalidateVisual();
+            if (clumps) _clumps.InvalidateVisual();
+        }
+
+        private static T Frozen<T>(T f) where T : Freezable { f.Freeze(); return f; }
+
+        /// <summary>Сугробы на окнах (делегат из SnowFall) и намёт на панели задач.</summary>
+        private sealed class PileLayer : FrameworkElement
+        {
+            private readonly TranslateTransform _shift;
+            private Action<DrawingContext> _draw;
+            private Geometry _floorCap;
+            private readonly TranslateTransform _floorAt = new();
+
+            public PileLayer(TranslateTransform shift) { _shift = shift; IsHitTestVisible = false; }
+
+            public void Set(Action<DrawingContext> draw, Geometry floorCap, double floorTop, double floorLeft)
+            {
+                _draw = draw; _floorCap = floorCap;
+                _floorAt.X = floorLeft; _floorAt.Y = floorTop;
+            }
+
+            protected override void OnRender(DrawingContext dc)
+            {
+                dc.PushTransform(_shift);
+                _draw?.Invoke(dc);
+                if (_floorCap != null)
+                {
+                    dc.PushTransform(_floorAt);
+                    dc.PushTransform(SnowFall.PileShadowShift);
+                    dc.DrawGeometry(SnowFall.PileShadow, null, _floorCap);
+                    dc.Pop();
+                    dc.DrawGeometry(SnowFall.PileFill, SnowFall.PileEdge, _floorCap);
+                    dc.Pop();
+                }
+                dc.Pop();
+            }
+        }
+
+        /// <summary>Летящие снежинки и бульдозер (делегат из SnowFall).</summary>
+        private sealed class FlakeLayer : FrameworkElement
+        {
+            private readonly TranslateTransform _shift;
+            public Action<DrawingContext> Draw;
+
+            public FlakeLayer(TranslateTransform shift) { _shift = shift; IsHitTestVisible = false; }
+
+            protected override void OnRender(DrawingContext dc)
+            {
+                if (Draw == null) return;
+                dc.PushTransform(_shift);
+                Draw(dc);
+                dc.Pop();
+            }
+        }
+
+        /// <summary>Комья, сорвавшиеся с окон, и пыль (от ударов и от курсора).</summary>
         private sealed class ClumpLayer : FrameworkElement
         {
-            public Action<DrawingContext> Extra;            // снежинки и сугробы окон (полноэкранный режим)
-            public SnowClump[] Clumps;
-            public int Count;
-            public SnowPuff[] Puffs;
-            public int PuffCount;
-            public Geometry FloorCap;                       // намёт на панели задач, относительно (0, 0) его кромки
-            public readonly TranslateTransform FloorAt = new();
-            public readonly TranslateTransform Shift = new();   // слой начинается не с верха экрана
+            private readonly TranslateTransform _shift;
+            private SnowClump[] _clumps;
+            private int _count;
+            private SnowPuff[] _puffs;
+            private int _puffCount;
             private static readonly Brush Snow = MakeSnow(), Shadow = MakeShadow();
             private static readonly Brush Spray = Frozen(new SolidColorBrush(Color.FromArgb(215, 255, 255, 255)));
+            private const int PuffLevels = 12;
             private static readonly Brush[] PuffBrushes = MakePuffBrushes();
 
-            private static T Frozen<T>(T f) where T : Freezable { f.Freeze(); return f; }
-
-            // 8 уровней прозрачности для пылинок — чтобы не создавать кисти в кадре
+            // 12 уровней прозрачности для пылинок — чтобы не создавать кисти в кадре; самый слабый почти невидим, пылинка тает без «щелчка»
             private static Brush[] MakePuffBrushes()
             {
-                var a = new Brush[8];
-                for (int i = 0; i < a.Length; i++) a[i] = Frozen(new SolidColorBrush(Color.FromArgb((byte)(40 + 200 * (i + 1) / 8), 246, 250, 255)));
+                var a = new Brush[PuffLevels];
+                for (int i = 0; i < a.Length; i++) a[i] = Frozen(new SolidColorBrush(Color.FromArgb((byte)(18 + 205 * (i + 1) / PuffLevels), 246, 250, 255)));
                 return a;
             }
 
-            public ClumpLayer() => IsHitTestVisible = false;
+            public ClumpLayer(TranslateTransform shift) { _shift = shift; IsHitTestVisible = false; }
+
+            public void Set(SnowClump[] clumps, int count, SnowPuff[] puffs, int puffCount)
+            {
+                _clumps = clumps; _count = count; _puffs = puffs; _puffCount = puffCount;
+            }
 
             private static Brush MakeSnow()
             {
@@ -147,39 +217,30 @@ namespace Isle.Helpers
 
             protected override void OnRender(DrawingContext dc)
             {
-                dc.PushTransform(Shift);
-                Extra?.Invoke(dc);
-                if (FloorCap != null)
-                {
-                    dc.PushTransform(FloorAt);
-                    dc.PushTransform(SnowFall.PileShadowShift);
-                    dc.DrawGeometry(SnowFall.PileShadow, null, FloorCap);
-                    dc.Pop();
-                    dc.DrawGeometry(SnowFall.PileFill, SnowFall.PileEdge, FloorCap);
-                    dc.Pop();
-                }
-                if (Puffs != null)
-                    for (int i = 0; i < PuffCount && i < Puffs.Length; i++)
+                dc.PushTransform(_shift);
+                if (_puffs != null)
+                    for (int i = 0; i < _puffCount && i < _puffs.Length; i++)
                     {
-                        var p = Puffs[i];
+                        ref var p = ref _puffs[i];
                         double t = p.Age / p.Life;
-                        int lvl = Math.Clamp((int)((1 - t) * 8), 0, 7);
-                        double r = p.R * (1 + .5 * t);
+                        // плавное угасание: к концу жизни пылинка почти прозрачна, растёт и расползается
+                        int lvl = Math.Clamp((int)((1 - t) * (1 - t) * PuffLevels), 0, PuffLevels - 1);
+                        double r = p.R * (1 + .9 * t);
                         dc.DrawEllipse(PuffBrushes[lvl], null, new Point(p.X, p.Y), r, r);
                     }
-                if (Clumps == null) { dc.Pop(); return; }
-                for (int i = 0; i < Count && i < Clumps.Length; i++)
-                {
-                    var c = Clumps[i];
-                    // мелкие брызги (от курсора) — тонкие точки без тени
-                    if (c.R < .95) { dc.DrawEllipse(Spray, null, new Point(c.X, c.Y), c.R, c.R); continue; }
-                    // мягкая тень под комом — его видно и на белом окне
-                    dc.DrawEllipse(Shadow, null, new Point(c.X, c.Y + .7), c.R + 1.1, c.R + 1.1);
-                    // ком — не идеальный круг: слегка сплюснут и с бугорком сбоку
-                    dc.DrawEllipse(Snow, null, new Point(c.X, c.Y), c.R * (1 + .22 * c.Sq), c.R * (1 - .18 * c.Sq));
-                    if (c.R >= 1.4)
-                        dc.DrawEllipse(Snow, null, new Point(c.X + c.Sx * c.R * .55, c.Y + c.Sy * c.R * .4), c.R * .62, c.R * .62);
-                }
+                if (_clumps != null)
+                    for (int i = 0; i < _count && i < _clumps.Length; i++)
+                    {
+                        ref var c = ref _clumps[i];
+                        // мелкие брызги — тонкие точки без тени
+                        if (c.R < .95) { dc.DrawEllipse(Spray, null, new Point(c.X, c.Y), c.R, c.R); continue; }
+                        // мягкая тень под комом — его видно и на белом окне
+                        dc.DrawEllipse(Shadow, null, new Point(c.X, c.Y + .7), c.R + 1.1, c.R + 1.1);
+                        // ком — не идеальный круг: слегка сплюснут и с бугорком сбоку
+                        dc.DrawEllipse(Snow, null, new Point(c.X, c.Y), c.R * (1 + .22 * c.Sq), c.R * (1 - .18 * c.Sq));
+                        if (c.R >= 1.4)
+                            dc.DrawEllipse(Snow, null, new Point(c.X + c.Sx * c.R * .55, c.Y + c.Sy * c.R * .4), c.R * .62, c.R * .62);
+                    }
                 dc.Pop();
             }
         }

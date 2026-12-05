@@ -19,8 +19,34 @@ namespace Isle
         /// <summary>Стенд проверки снимков (--bench папка): сценарий настоящей мышью, после него выходим.</summary>
         private string _benchDir;
 
+        /// <summary>IsMoveToPoint переносит значение, но захват мыши не отдаёт — передаём его Thumb, и ручку можно вести влево-вправо.</summary>
+        private static void OnSliderTrackDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (sender is not System.Windows.Controls.Slider slider || !slider.IsMoveToPointEnabled || e.ChangedButton != System.Windows.Input.MouseButton.Left) return;
+            if (e.OriginalSource is DependencyObject src && FindUp<System.Windows.Controls.Primitives.Thumb>(src) != null) return; // по самой ручке — штатное поведение
+            if (slider.Template?.FindName("PART_Track", slider) is not System.Windows.Controls.Primitives.Track track || track.Thumb == null) return;
+            slider.UpdateLayout(); // ручка должна встать на новое место до передачи захвата
+            if (track.Thumb.IsDragging) return;
+            var args = new System.Windows.Input.MouseButtonEventArgs(e.MouseDevice, e.Timestamp, System.Windows.Input.MouseButton.Left)
+            { RoutedEvent = UIElement.MouseLeftButtonDownEvent, Source = track.Thumb };
+            track.Thumb.RaiseEvent(args);
+        }
+
+        private static T FindUp<T>(DependencyObject d) where T : DependencyObject
+        {
+            while (d != null)
+            {
+                if (d is T t) return t;
+                d = d is System.Windows.Media.Visual || d is System.Windows.Media.Media3D.Visual3D ? System.Windows.Media.VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+            }
+            return null;
+        }
+
         protected override void OnStartup(StartupEventArgs e)
         {
+            // все ползунки: клик по полоске переносит ручку и сразу даёт тянуть её дальше (точная подстройка одним жестом)
+            EventManager.RegisterClassHandler(typeof(System.Windows.Controls.Slider), UIElement.PreviewMouseLeftButtonDownEvent,
+                new System.Windows.Input.MouseButtonEventHandler(OnSliderTrackDown), true);
             // кодировки вроде SJIS/GB2312 (их перебирает библиотека QR-кода) — иначе по три исключения на каждый QR
             try { System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance); } catch { }
             int bi = Array.IndexOf(e.Args, "--bench");
