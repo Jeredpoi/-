@@ -316,6 +316,7 @@ namespace Isle.Views
             Artist.Text = m.Artist;
             Cover.Source = m.Cover;
             CoverGlow.Source = m.Cover;
+            Aurora.Playing = m.IsPlaying; // на паузе живой фон замирает
             UpdateGlowPalette(m);
             PlayIcon.Kind = m.IsPlaying ? "Pause" : "Play";
             DurText.Text = Fmt(m.Duration);
@@ -403,7 +404,9 @@ namespace Isle.Views
                     Grid.SetColumnSpan(GlowField, 2);
                     Grid.SetColumnSpan(FillShade, 2);
                     CoverGlow.Visibility = Visibility.Collapsed;
-                    GlowField.Visibility = Visibility.Visible;
+                    GlowField.Visibility = Visibility.Collapsed; // вместо пятен — живой фон из обложки
+                    Grid.SetColumnSpan(Aurora, 2);
+                    Aurora.Visibility = Visibility.Visible;
                     CoverGlow.Opacity = 0.55;
                     CoverGlow.Margin = new Thickness(-30, -40, -10, -40);
                     CoverGlow.ClearValue(UIElement.OpacityMaskProperty);
@@ -414,6 +417,7 @@ namespace Isle.Views
                     SetGlowPalette(_glowColors);
                     break;
                 case "fill":
+                    Aurora.Visibility = Visibility.Collapsed;
                     Grid.SetColumnSpan(CoverGlow, 2);
                     Grid.SetColumnSpan(GlowField, 2);
                     Grid.SetColumnSpan(FillShade, 2);
@@ -427,6 +431,7 @@ namespace Isle.Views
                     FillShade.Visibility = Visibility.Visible;
                     break;
                 case "compact":
+                    Aurora.Visibility = Visibility.Collapsed;
                     GlowField.Visibility = Visibility.Collapsed;
                     CoverGlow.Visibility = Visibility.Collapsed;
                     LyricsBorder.Background = System.Windows.Media.Brushes.Transparent;
@@ -434,6 +439,7 @@ namespace Isle.Views
                     FillShade.Visibility = Visibility.Collapsed;
                     break;
                 default:
+                    Aurora.Visibility = Visibility.Collapsed;
                     GlowField.Visibility = Visibility.Collapsed;
                     CoverGlow.Visibility = Visibility.Visible;
                     Grid.SetColumnSpan(CoverGlow, 1);
@@ -610,6 +616,7 @@ namespace Isle.Views
             if (key == _glowKey && ReferenceEquals(media.Cover, _glowCover)) return;
             _glowKey = key;
             _glowCover = media.Cover;
+            Aurora.SetCover(media.Cover);
             SetGlowPalette(ExtractGlowPalette(media.Cover));
         }
 
