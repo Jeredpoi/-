@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
@@ -765,18 +765,29 @@ namespace Isle.Overlays
             IsHitTestVisible = false;
             var fromPx = new Rect(_area.X * Kx + _vs.X, _area.Y * Ky + _vs.Y, _area.Width * Kx, _area.Height * Ky);
             bool saved = false;
+            // Полную картинку склеиваем и кладём в буфер СРАЗУ, до полёта: раньше буфер обновлялся только когда
+            // снимок долетал до чёлки, и быстрая вставка в чат успевала вставить предыдущий снимок
+            BitmapSource early = null;
+            try
+            {
+                var t1 = System.Diagnostics.Stopwatch.StartNew();
+                early = ComposeFull(content, out bool plain);
+                ClipboardService.ShotTaken(early);
+                Isle.Tools.MarkEarlyCopied(early, ScreenTools.CopyImage(early));
+                Journal.Info("capture", "сохранение: картинка " + _cropW + "×" + _cropH + (plain ? " без пометок — пиксель в пиксель" : " склеена")
+                    + " и в буфере за " + t1.ElapsedMilliseconds + " мс");
+            }
+            catch (Exception ex) { Journal.Error("capture", "склейка не удалась: " + ex); }
             void Complete(string how)
             {
                 if (saved) return;
                 saved = true;
-                var t1 = System.Diagnostics.Stopwatch.StartNew();
-                BitmapSource full = null;
+                BitmapSource full = early;
                 try
                 {
                     Hide();
-                    full = ComposeFull(content, out bool plain);
-                    Journal.Info("capture", "сохранение: картинка " + _cropW + "×" + _cropH + (plain ? " без пометок — пиксель в пиксель" : " склеена")
-                        + " за " + t1.ElapsedMilliseconds + " мс" + how);
+                    if (full == null) full = ComposeFull(content, out _);
+                    if (how.Length > 0) Journal.Info("capture", "сохранение завершено" + how);
                 }
                 catch (Exception ex) { Journal.Error("capture", "склейка не удалась: " + ex); }
                 finally { Finish(full); } // слой обязательно закрывается — иначе снимки «залипали» до перезапуска
