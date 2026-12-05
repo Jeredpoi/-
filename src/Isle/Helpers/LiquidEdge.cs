@@ -41,6 +41,20 @@ namespace Isle.Helpers
         public double CornerRadius { get; set; } = 18;
         /// <summary>Поставщик спектра (null — музыки нет).</summary>
         public Func<float[]> Spectrum { get; set; }
+
+        /// <summary>Насколько край сейчас вытянут вниз в точке x (px, координаты острова) — по нему гнётся гирлянда.</summary>
+        public double DepthAt(double x)
+        {
+            double w = ActualWidth, r = CornerRadius, span = w - 2 * r;
+            if (span <= 1 || x <= r || x >= w - r) return 0;
+            double f = (x - r) / span * (Samples - 1);
+            int i = Math.Clamp((int)f, 0, Samples - 2);
+            double k = f - i;
+            return _depth[i] * (1 - k) + _depth[i + 1] * k;
+        }
+
+        /// <summary>Край сейчас хоть где-то вытянут (эквалайзер, капля).</summary>
+        public bool Moving => _wasAny;
         public bool Raining { get; set; }
         public bool Away { get; set; }
         public bool Active { get; set; } = true;

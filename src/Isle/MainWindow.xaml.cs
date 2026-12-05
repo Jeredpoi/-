@@ -128,7 +128,10 @@ namespace Isle
             AppHost.Lyrics = new LyricsState(AppHost.Media);
             _ = AppHost.Lyrics.LoadAsync(AppHost.Media.Current); // трек мог играть ещё до запуска — его смену мы не увидим
             AppHost.Lyrics.Changed += () => { if (State == IslandState.Collapsed) ShowCollapsedContent(true); };
-            Edge.Spectrum = () => AppHost.Spectrum.Running && !Helpers.IslandFx.DanceOn ? AppHost.Spectrum.Snapshot() : null;
+            Edge.Spectrum = () => AppHost.Spectrum.Running ? AppHost.Spectrum.Snapshot() : null;
+            // гирлянда висит на нижнем крае и гнётся вместе с ним, когда край тянется под музыку
+            Fx.EdgeDepth = x => Edge.DepthAt(x);
+            Fx.EdgeMoving = () => Edge.Moving && Edge.IsVisible;
             // по Клоди в чёлке можно тыкнуть — курсор-«рука» подсказывает это
             Buddy.Cursor = BuddyMedia.Cursor = BuddyTimer.Cursor = Cursors.Hand;
             // плашка подсвечена (получилось / ошибка / внимание) — край, который тянется к курсору, того же цвета
@@ -1844,26 +1847,33 @@ namespace Isle
         private void UpdateSnow(bool weatherSnow)
         {
             _lastWeatherSnow = weatherSnow;
-            Snow.Amount = AppSettings.Current.SnowAmount;
-            Snow.FullScreen = AppSettings.Current.SnowFullScreen;
-            Snow.WindowPilesEnabled = AppSettings.Current.WindowSnowPiles;
-            var mode = AppSettings.Current.WinterSnow ?? "auto";
+            var st = AppSettings.Current;
+            Snow.Amount = st.SnowAmount;
+            Snow.IslandSnow = st.SnowEnabled;
+            Snow.FullScreen = st.SnowFullScreen;
+            Snow.WindowPilesEnabled = st.WindowSnowPiles;
+            var mode = st.WinterSnow ?? "auto";
             var d = DateTime.Today;
             bool season = AppSettings.IsHolidaySeason(d); // даты сезона — из настроек («Праздники»)
-            bool on = AppSettings.Current.SnowEnabled && (mode == "on" || (mode == "auto" && (season || weatherSnow)));
-            // снег сыплется из-под нижнего края в любом виде острова (и под раскрытой панелью — по всей её ширине);
-            // спрятанная чёлка — снежинки сразу исчезают, а не замирают в воздухе
-            SnowReason = mode == "off" || !AppSettings.Current.SnowEnabled ? "снег выключен" : mode == "on" ? "снег идёт всегда"
-                : season ? "снег идёт — сезон (" + AppSettings.SeasonText() + ")" : weatherSnow ? "снег идёт — за окном снег" : "снега нет — не сезон и за окном не снег";
+            // «из-под острова» и «на весь экран» — независимы: можно оба сразу, можно только один
+            bool any = st.SnowEnabled || st.SnowFullScreen;
+            bool on = any && (mode == "on" || (mode == "auto" && (season || weatherSnow)));
+            string where = st.SnowEnabled && st.SnowFullScreen ? "из-под острова и на весь экран" : st.SnowFullScreen ? "на весь экран" : "из-под острова";
+            SnowReason = mode == "off" || !any ? "снег выключен" : mode == "on" ? "снег идёт всегда (" + where + ")"
+                : season ? "снег идёт " + where + " — сезон (" + AppSettings.SeasonText() + ")" : weatherSnow ? "снег идёт " + where + " — за окном снег" : "снега нет — не сезон и за окном не снег";
             Snow.Intensity = weatherSnow ? AppHost.Weather?.Precip ?? 0 : 0; // сильный снег за окном — гуще и с порывами
             bool hidden = _oledHidden || Scaler.Visibility != Visibility.Visible;
             bool active = on && !hidden;
             if (hidden) Snow.Clear();
+            string state = (active ? "идёт" : "нет") + " | остров=" + st.SnowEnabled + " весь экран=" + st.SnowFullScreen + " сугробы=" + st.WindowSnowPiles
+                + " количество=" + st.SnowAmount + "% режим=" + mode + (season ? " сезон" : "") + (weatherSnow ? " снег за окном" : "") + (hidden ? " остров спрятан" : "");
+            if (state != _snowState) { _snowState = state; Journal.Debug("snow", "снег: " + state); }
             if (Snow.Active == active) return;
             Snow.Active = active;
             Snow.Sync();
-            Journal.Debug("island", "снег из-под чёлки: " + (active ? "идёт" : "нет") + " (режим " + mode + (season ? ", зима" : "") + (weatherSnow ? ", снег за окном" : "") + ")");
         }
+
+        private string _snowState;
 
         public void ApplyAppearance()
         {

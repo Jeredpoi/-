@@ -142,7 +142,7 @@ namespace Isle.Helpers
             if ((snowing || _ledges.Count > 0) && _scanIn <= 0)
             {
                 _scanIn = 0.5;
-                changed |= Rescan(sourceBottom, snowing);
+                changed |= Rescan(_full ? double.NaN : sourceBottom, snowing); // на весь экран снег ложится на все окна, не только под островом
             }
 
             _floorIn -= dt;
@@ -153,11 +153,7 @@ namespace Isle.Helpers
             if (_ledges.Count > 0) changed |= Track(dt);
 
             // 2б) снег идёт — открытые края окон понемногу присыпает (раз в секунду)
-            if (snowing && _ledges.Count > 0)
-            {
-                _dustAcc += dt;
-                if (_dustAcc >= 1) { foreach (var l in _ledges) Dust(l, DustPerSec * AmountK * _dustAcc); _dustAcc = 0; }
-            }
+            // (крупы «из ниоткуда» больше нет: сугроб растёт только от упавших снежинок — убрал, значит убрал)
 
             // 3) снегопад кончился — сугробы потихоньку тают (перестраиваем силуэт раз в секунду)
             if (!Active && (_ledges.Count > 0 || _floor != null))

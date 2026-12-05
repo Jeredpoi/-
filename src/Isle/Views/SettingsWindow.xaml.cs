@@ -696,7 +696,8 @@ namespace Isle.Views
         private void OnSnowMode(object s, RoutedEventArgs e)
         {
             S.WinterSnow = (string)((FrameworkElement)s).Tag;
-            S.Save(); // чёлка подхватит на следующем кадре
+            S.Save();
+            AppHost.Window?.RefreshSnow(); // сразу, а не со следующей погодой
             AppHost.Window?.Fx.Refresh(); // режим «Нового года» гейтит и гирлянду
             Dispatcher.InvokeAsync(() =>
             {
@@ -735,6 +736,7 @@ namespace Isle.Views
             S.SnowFromDay = SnowFromDay.SelectedIndex + 1; S.SnowFromMonth = SnowFromMonth.SelectedIndex + 1;
             S.SnowToDay = SnowToDay.SelectedIndex + 1; S.SnowToMonth = SnowToMonth.SelectedIndex + 1;
             S.Save();
+            AppHost.Window?.RefreshSnow();
             AppHost.Window?.Fx.Refresh();
             Dispatcher.InvokeAsync(() =>
             {
@@ -746,7 +748,8 @@ namespace Isle.Views
         private void OnSnowEnabled(object s, RoutedEventArgs e)
         {
             S.SnowEnabled = SnowEnabled.IsChecked == true;
-            S.Save(); // чёлка подхватит на следующем кадре
+            S.Save();
+            AppHost.Window?.RefreshSnow();
             Dispatcher.InvokeAsync(() => SnowWhy.Text = "Сейчас: " + (AppHost.Window?.SnowReason ?? "—"), System.Windows.Threading.DispatcherPriority.Background);
         }
 
@@ -757,12 +760,15 @@ namespace Isle.Views
             if (_loading) return;
             S.SnowAmount = (int)e.NewValue;
             S.Save();
+            AppHost.Window?.RefreshSnow();
         }
 
         private void OnSnowFullScreen(object s, RoutedEventArgs e)
         {
             S.SnowFullScreen = SnowFullScreen.IsChecked == true;
             S.Save();
+            AppHost.Window?.RefreshSnow();
+            Dispatcher.InvokeAsync(() => SnowWhy.Text = "Сейчас: " + (AppHost.Window?.SnowReason ?? "—"), System.Windows.Threading.DispatcherPriority.Background);
         }
 
         private void OnEdgeDance(object s, RoutedEventArgs e)
@@ -776,7 +782,7 @@ namespace Isle.Views
         {
             S.WindowSnowPiles = WindowSnowPiles.IsChecked == true;
             S.Save();
-            if (AppHost.Window?.Snow != null) AppHost.Window.Snow.WindowPilesEnabled = S.WindowSnowPiles;
+            AppHost.Window?.RefreshSnow();
         }
 
         private void OnOutfit(object s, RoutedEventArgs e)
