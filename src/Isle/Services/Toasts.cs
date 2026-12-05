@@ -38,6 +38,12 @@ namespace Isle.Services
         public Action OnClick { get; set; }
         /// <summary>Уведомление другого приложения: его AppUserModelId — по клику открываем это приложение.</summary>
         public string LaunchAppId { get; set; }
+        /// <summary>Уведомление со ссылкой в тексте: клик открывает её.</summary>
+        public string OpenUrl { get; set; }
+        /// <summary>Уведомление с кодом подтверждения: клик копирует его в буфер.</summary>
+        public string CopyCode { get; set; }
+        /// <summary>Уведомление о загрузке/файле: клик открывает эту папку.</summary>
+        public string OpenFolderPath { get; set; }
         /// <summary>Уведомление: из какого приложения («Telegram», «3 новых · WhatsApp») — серым справа от заголовка.</summary>
         public string Source { get; set; }
         /// <summary>Уведомление пришло с телефона («Связь с телефоном»): в углу значка — маленький телефон.</summary>
