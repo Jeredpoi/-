@@ -1183,7 +1183,11 @@ namespace Isle
             if (MediaRow.Visibility != Visibility.Visible) return;
             var m = AppHost.Media.Current;
             if (MiniBar.Visibility == Visibility.Visible && m.Duration > TimeSpan.Zero)
-                MiniBarFill.Width = Math.Max(0, MiniBar.ActualWidth * Math.Clamp(m.LivePosition.TotalSeconds / m.Duration.TotalSeconds, 0, 1));
+            {
+                // Width двигает раскладку — менять только когда сдвиг виден (≥ 0,25 px), а не каждый кадр на 0,01 px
+                double fillW = Math.Max(0, MiniBar.ActualWidth * Math.Clamp(m.LivePosition.TotalSeconds / m.Duration.TotalSeconds, 0, 1));
+                if (double.IsNaN(MiniBarFill.Width) || Math.Abs(MiniBarFill.Width - fillW) >= 0.25) MiniBarFill.Width = fillW;
+            }
             if (AppSettings.Current.MusicPill == "lyrics")
             {
                 // название как запасной текст — строку собираем, только когда сменился трек (не каждый кадр)
@@ -1987,7 +1991,21 @@ namespace Isle
         }
 
         /// <summary>Клоди одевается по погоде за окном — или в наряд, выбранный в Настройках.</summary>
+        // Animate зовёт это каждый кадр: Enum.TryParse и разбор погоды не нужны, пока не сменились выбор, погода и тема
+        private static string _outfitKeyChosen; private static WeatherNow _outfitKeyWeather; private static bool _outfitKeySunset; private static Helpers.Outfit _outfitCached; private static bool _outfitHave;
+
         public static Helpers.Outfit OutfitForWeather()
+        {
+            var key = AppSettings.Current.BuddyOutfit;
+            var weather = AppHost.Weather;
+            bool sunset = Helpers.SunsetTheme.On;
+            if (_outfitHave && ReferenceEquals(key, _outfitKeyChosen) && ReferenceEquals(weather, _outfitKeyWeather) && sunset == _outfitKeySunset) return _outfitCached;
+            var res = ComputeOutfit();
+            _outfitKeyChosen = key; _outfitKeyWeather = weather; _outfitKeySunset = sunset; _outfitCached = res; _outfitHave = true;
+            return res;
+        }
+
+        private static Helpers.Outfit ComputeOutfit()
         {
             var chosen = AppSettings.Current.BuddyOutfit;
             if (!string.IsNullOrEmpty(chosen) && chosen != "auto" && Enum.TryParse<Helpers.Outfit>(chosen, out var o)) return o;

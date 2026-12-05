@@ -248,9 +248,17 @@ namespace Isle.Services
             }
         }
 
+        // Пик читают за кадр несколько мест (полоски, Клоди, гирлянда) — каждое чтение это вызов COM; в пределах ~одного кадра отдаём прежнее
+        private float _peakCached; private long _peakAt;
         public float Peak
         {
-            get { try { return _device?.AudioMeterInformation.MasterPeakValue ?? 0; } catch { return 0; } }
+            get
+            {
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (now - _peakAt < System.Diagnostics.Stopwatch.Frequency / 90) return _peakCached;
+                _peakAt = now;
+                try { return _peakCached = _device?.AudioMeterInformation.MasterPeakValue ?? 0; } catch { return _peakCached = 0; }
+            }
         }
 
         public string DeviceName

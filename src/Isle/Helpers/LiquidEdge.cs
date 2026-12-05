@@ -142,6 +142,14 @@ namespace Isle.Helpers
 
             // профиль края
             bool any = _bulgeAmp > 0.05 || _sag > 0.05 || _drops.Count > 0 || _bristle > 0;
+            // Край спокоен (нет музыки, капель, провисания, шипов) и уже нарисован ровным — пересчитывать 60+ точек профиля
+            // и перерисовывать нечего: иначе это шло каждый кадр монитора, даже при раскрытой панели.
+            if (!any && !_wasAny)
+            {
+                bool quiet = true;
+                for (int i = 0; i < _spec.Length; i++) if (_spec[i] > 0.004f) { quiet = false; break; }
+                if (quiet) return;
+            }
             double r = CornerRadius;
             double span = Math.Max(1, w - 2 * r);
             // Капля и провисание сходят на нет у самых краёв острова (x = 0 и x = w), а не у начала скругления:

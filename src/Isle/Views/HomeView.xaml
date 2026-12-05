@@ -74,6 +74,8 @@
                 <!-- размытое цветное свечение обложки на фоне -->
                 <Image x:Name="CoverGlow" Grid.ColumnSpan="2" Stretch="UniformToFill" Margin="-30,-40,180,-40" Opacity="0.55" IsHitTestVisible="False">
                     <Image.Effect><BlurEffect Radius="70" KernelType="Gaussian" RenderingBias="Performance"/></Image.Effect>
+                    <!-- размытие большое и картинка не меняется: пусть видеокарта хранит готовый результат, а не размывает заново при каждой перерисовке рядом -->
+                    <Image.CacheMode><BitmapCache RenderAtScale="0.5" SnapsToDevicePixels="False"/></Image.CacheMode>
                     <Image.OpacityMask>
                         <RadialGradientBrush GradientOrigin="0.5,0.45" Center="0.5,0.45" RadiusX="0.55" RadiusY="0.6">
                             <GradientStop Color="#FF000000" Offset="0"/>
