@@ -8,7 +8,7 @@ using Isle.Services;
 namespace Isle.Helpers
 {
     /// <summary>
-    /// Живой фон плеера: обложка, сильно увеличенная и размытая, в три слоя медленно вращается вокруг разных центров —
+    /// Живой фон плеера (алгоритм Kawarp — better-lyrics/kawarp, MIT): обложка, сильно увеличенная и размытая, в три слоя медленно вращается вокруг разных центров —
     /// цвета обложки плавно перетекают друг в друга (как фон текста в Spicy Lyrics). Считается на процессоре в маленькой
     /// картинке (96×54) и растягивается — размытие получается само, без BlurEffect. ~24 к/с, только пока виден и играет.
     /// </summary>
@@ -18,7 +18,7 @@ namespace Isle.Helpers
         private readonly WriteableBitmap _bmp = new(W, H, 96, 96, PixelFormats.Bgr32, null);
         private readonly int[] _px = new int[W * H];
         private float[] _src = new float[S * S * 3], _old;   // обложка (RGB 0..1) и прошлая — для плавной смены трека
-        private double _t, _acc, _fade = 1, _ref, _lvl, _energy;
+        private double _t, _acc, _fade = 1, _ref, _lvl, _energy, _warp = 1;
         private bool _subscribed;
 
         /// <summary>Играет ли музыка: на паузе фон замирает (не тратим кадры).</summary>
@@ -69,7 +69,7 @@ namespace Isle.Helpers
                 if (cover != null && cover.PixelWidth > 0 && cover.PixelHeight > 0)
                 {
                     // сначала 5×5 (остаются только крупные цветовые пятна), потом плавно растягиваем до S×S
-                    const int N = 5;
+                    const int N = 8;
                     var small = new TransformedBitmap(cover, new ScaleTransform((double)N / cover.PixelWidth, (double)N / cover.PixelHeight));
                     var px = ScreenTools.Bgra(small, out int w, out int h);
                     if (w >= N && h >= N)
@@ -89,6 +89,11 @@ namespace Isle.Helpers
                                     double cc = px[((y0 + 1) * w + x0) * 4 + ch], d = px[((y0 + 1) * w + x0 + 1) * 4 + ch];
                                     dst[o + c] = (float)(((a * (1 - kx) + b * kx) * (1 - ky) + (cc * (1 - kx) + d * kx) * ky) / 255.0);
                                 }
+                                // тёмные места чуть подтягиваем к сине-серому (tint Kawarp) — без чёрных провалов
+                                double l = .299 * dst[o] + .587 * dst[o + 1] + .114 * dst[o + 2];
+                                double dm = 1 - Math.Clamp(l / .5, 0, 1); dm = dm * dm * (3 - 2 * dm);
+                                double ti = dm * .15;
+                                dst[o] += (float)((.157 - dst[o]) * ti); dst[o + 1] += (float)((.157 - dst[o + 1]) * ti); dst[o + 2] += (float)((.235 - dst[o + 2]) * ti);
                             }
                         return;
                     }
@@ -126,7 +131,8 @@ namespace Isle.Helpers
             double lvl = pk < 0.003 ? 0 : Math.Clamp(pk / Math.Max(_ref, 0.02), 0, 1);
             _lvl += (lvl - _lvl) * (1 - Math.Exp(-dt / (lvl > _lvl ? 0.06 : 0.35)));
             _energy += (_lvl - _energy) * (1 - Math.Exp(-dt / 2.5));
-            _t += dt * (0.7 + 2.2 * _energy + 0.8 * _lvl);
+            _t += dt * (1 + 1.2 * _energy + 0.6 * _lvl);
+            _warp = 1 + 0.15 * _lvl;
             if (_fade < 1) _fade = Math.Min(1, _fade + dt / 1.1);
             _acc += dt;
             if (_acc < 1 / 24.0) return;
@@ -154,49 +160,63 @@ namespace Isle.Helpers
             return t > 1 ? 2 - t : t;
         }
 
-        // три слоя: центр вращения, масштаб (во сколько раз обложка больше кадра), скорость (рад/с), вклад
-        private static readonly (double Cx, double Cy, double Scale, double Speed, double Weight)[] Layers =
+        // ---- Kawarp (better-lyrics/kawarp, MIT): размытая обложка + «domain warping» шумом симплекса ----
+
+        private static double Mod289(double x) => x - Math.Floor(x / 289.0) * 289.0;
+        private static double Permute(double x) => Mod289((x * 34.0 + 1.0) * x);
+
+        /// <summary>2D-шум симплекса (как snoise в шейдере Kawarp), −1..1.</summary>
+        private static double Snoise(double vx, double vy)
         {
-            (0.35, 0.40, 0.42, 0.09, 1.00),
-            (0.70, 0.62, 0.36, -0.07, 0.55),
-            (0.50, 0.30, 0.50, 0.05, 0.35),
-        };
+            const double Cx = 0.211324865405187, Cy = 0.366025403784439, Cz = -0.577350269189626, Cw = 0.024390243902439;
+            double s = (vx + vy) * Cy;
+            double ix = Math.Floor(vx + s), iy = Math.Floor(vy + s);
+            double t = (ix + iy) * Cx;
+            double x0 = vx - ix + t, y0 = vy - iy + t;
+            double i1x = x0 > y0 ? 1 : 0, i1y = x0 > y0 ? 0 : 1;
+            double x1 = x0 + Cx - i1x, y1 = y0 + Cx - i1y;
+            double x2 = x0 + Cz, y2 = y0 + Cz;
+            ix = Mod289(ix); iy = Mod289(iy);
+            double p0 = Permute(Permute(iy) + ix), p1 = Permute(Permute(iy + i1y) + ix + i1x), p2 = Permute(Permute(iy + 1) + ix + 1);
+            double m0 = Math.Max(0.5 - (x0 * x0 + y0 * y0), 0), m1 = Math.Max(0.5 - (x1 * x1 + y1 * y1), 0), m2 = Math.Max(0.5 - (x2 * x2 + y2 * y2), 0);
+            m0 *= m0; m0 *= m0; m1 *= m1; m1 *= m1; m2 *= m2; m2 *= m2;
+            double G(double p, double m, double x, double y)
+            {
+                double fx = 2.0 * (p * Cw - Math.Floor(p * Cw)) - 1.0;
+                double h = Math.Abs(fx) - 0.5, a0 = fx - Math.Floor(fx + 0.5);
+                m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+                return m * (a0 * x + h * y);
+            }
+            return 130.0 * (G(p0, m0, x0, y0) + G(p1, m1, x1, y1) + G(p2, m2, x2, y2));
+        }
 
         private void Render()
         {
             var s = _fade < 1 && _old != null ? Mix() : _src;
-            double aspect = (double)W / H;
+            double t = _t * 0.05;
             for (int y = 0; y < H; y++)
             {
                 double v = (y + .5) / H;
                 for (int x = 0; x < W; x++)
                 {
                     double u = (x + .5) / W;
-                    double R = 0, G = 0, B = 0;
-                    for (int l = 0; l < Layers.Length; l++)
-                    {
-                        var L = Layers[l];
-                        double dx = (u - L.Cx) * aspect, dy = v - L.Cy;
-                        // CoverWarp: обложка закручена воронкой — ближе к центру слоя поворот сильнее
-                        double rr = Math.Sqrt(dx * dx + dy * dy);
-                        double twist = (1.1 + 0.9 * _energy) * Math.Exp(-rr * 1.6) * Math.Sin(_t * 0.13 + l);
-                        double ang = _t * L.Speed + l * 2.1 + twist;
-                        double ca = Math.Cos(ang), sa = Math.Sin(ang);
-                        double zoom = 1 - 0.06 * _lvl;   // удар — кадр чуть приближается
-                        // кадр «вырезан» из повёрнутой и увеличенной обложки + лёгкая волна, чтобы пятна текли, а не просто крутились
-                        double su = .5 + (dx * ca - dy * sa) * L.Scale * zoom + .06 * Math.Sin(v * 3 + _t * .25 + l);
-                        double sv = .5 + (dx * sa + dy * ca) * L.Scale * zoom + .06 * Math.Cos(u * 2.5 - _t * .2 + l);
-                        Sample(s, su, sv, out double r, out double g, out double b);
-                        if (l == 0) { R = r; G = g; B = b; continue; }
-                        // следующий слой ложится поверх мягким плывущим пятном
-                        double m = (.5 + .5 * Math.Sin(u * 3.1 + v * 2.3 + _t * .15 * (l + 1) + l * 1.7)) * L.Weight;
-                        R += (r - R) * m; G += (g - G) * m; B += (b - B) * m;
-                    }
-                    // насыщенность чуть вверх, яркость вниз — чтобы белый текст читался на любом фоне
-                    double lum = .3 * R + .59 * G + .11 * B;
-                    R = lum + (R - lum) * 1.6; G = lum + (G - lum) * 1.6; B = lum + (B - lum) * 1.6;
-                    const double k = .85;
-                    int ri = (int)Math.Clamp(R * k * 255, 0, 255), gi = (int)Math.Clamp(G * k * 255, 0, 255), bi = (int)Math.Clamp(B * k * 255, 0, 255);
+                    double cx = u - .5, cy = v - .5;
+                    double cl = Math.Sqrt(cx * cx + cy * cy) / 0.7;
+                    double cw = 1 - (cl >= 1 ? 1 : cl * cl * (3 - 2 * cl));      // в центре искажение сильнее
+                    // крупные медленные пятна + средние детали — два слоя шума, как у Kawarp
+                    double n1 = Snoise(u * .35 + t, v * .35 + t * .7);
+                    double n2 = Snoise(u * .35 - t * .8 + 50, v * .35 + t * .5 + 50);
+                    double n3 = Snoise(u * .9 + t * 1.2 + 100, v * .9 - t);
+                    double n4 = Snoise(u * .9 - t, v * .9 + t * 1.1 + 100);
+                    double k = cw * _warp;
+                    double su = Math.Clamp(u + (n1 * .65 + n3 * .35) * k, 0, 1);
+                    double sv = Math.Clamp(v + (n2 * .65 + n4 * .35) * k, 0, 1);
+                    Sample(s, su, sv, out double R, out double G, out double B);
+                    // насыщенность ×1.5 (как в Kawarp) и лёгкое затемнение под белый текст
+                    double lum = .299 * R + .587 * G + .114 * B;
+                    R = lum + (R - lum) * 1.5; G = lum + (G - lum) * 1.5; B = lum + (B - lum) * 1.5;
+                    const double dim = .88;
+                    int ri = (int)Math.Clamp(R * dim * 255, 0, 255), gi = (int)Math.Clamp(G * dim * 255, 0, 255), bi = (int)Math.Clamp(B * dim * 255, 0, 255);
                     _px[y * W + x] = (ri << 16) | (gi << 8) | bi;
                 }
             }
