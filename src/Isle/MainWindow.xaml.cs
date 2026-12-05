@@ -902,8 +902,12 @@ namespace Isle
                 DpiChanged += (_, __) => Dispatcher.InvokeAsync(PlaceWindow, DispatcherPriority.Background);
             }
             // размер окна в DIP не меняется, но физический (и Left) зависит от монитора/DPI — пересчитываем
-            if (_winDip.Width > 0) SetWindowDip(_winDip.Width, _winDip.Height);
-            else { Left = SystemParameters.PrimaryScreenWidth / 2 - Width / 2; Top = 0; }
+            // ширина окна постоянная (полная под масштаб), меняется только высота (MainWindow.Fit.cs) — центруем как раньше
+            Width = FullW * FitScale;
+            if (_winDip.Height > 0) Height = _winDip.Height;
+            _winDip = new Size(Width, Height);
+            Left = SystemParameters.PrimaryScreenWidth / 2 - Width / 2;
+            Top = 0;
         }
 
         private void OnIslandMouseDown(object sender, MouseButtonEventArgs e)

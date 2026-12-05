@@ -487,7 +487,7 @@
                                 </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource SepIcon}"/>
-                            <DockPanel Style="{StaticResource Row}">
+                            <DockPanel Style="{StaticResource Row}" Visibility="Collapsed"><!-- эксперимент отключён -->
                                 <CheckBox DockPanel.Dock="Right" x:Name="IslandGpu" Click="OnToggle"/>
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Monitor" Width="15" Height="15"/></Border>
                                 <StackPanel VerticalAlignment="Center">

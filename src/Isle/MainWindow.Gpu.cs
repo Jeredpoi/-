@@ -29,11 +29,11 @@ namespace Isle
         private void InitGpuCompose()
         {
             string why;
-            if (!AppSettings.Current.IslandGpuExperimental) { _gpuCompose = false; why = "выключено в настройках"; }
+            if (true) { _gpuCompose = false; why = "отключено: DWM-композиция в WPF даёт белое мерцание и серый фон окна"; }
             else _gpuCompose = GpuWindow.Probe(out why);
             AllowsTransparency = !_gpuCompose;
             Journal.Debug("render", _gpuCompose ? "остров: GPU" : "остров: layered (" + why + ")");
-            GpuComposeAtStart = AppSettings.Current.IslandGpuExperimental;
+            GpuComposeAtStart = false;
         }
 
         /// <summary>После создания окна: DWM-настройка и опрос курсора для клик-прозрачности.</summary>
