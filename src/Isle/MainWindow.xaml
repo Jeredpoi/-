@@ -138,7 +138,7 @@
                         <Grid x:Name="TimerRow" Visibility="Collapsed" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
                                 <h:Character x:Name="BuddyTimer" Width="36" Height="26" VerticalAlignment="Center" Margin="-4,0,6,0" Visibility="Collapsed"/>
-                                <!-- кольцо прогресса: дуга — сколько осталось (у секундомера — полная), в центре значок -->
+                                <!-- кольцо прогресса: дуга — сколько осталось (у секундомера — полная) -->
                                 <Grid x:Name="TimerRing" Width="24" Height="24" VerticalAlignment="Center">
                                     <Ellipse Width="22" Height="22" Stroke="{DynamicResource Muted}" StrokeThickness="2" Opacity="0.5"/>
                                     <Path x:Name="TimerArc" Stroke="{DynamicResource Accent}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
@@ -150,7 +150,8 @@
                                             </PathGeometry>
                                         </Path.Data>
                                     </Path>
-                                    <h:Icon x:Name="TimerRingIcon" Kind="Timer" Width="11" Height="11" Foreground="{DynamicResource Accent}"/>
+                                    <!-- значок внутри кольца убран по просьбе: хватает дуги и отсчёта справа -->
+                                    <h:Icon x:Name="TimerRingIcon" Kind="Timer" Width="11" Height="11" Foreground="{DynamicResource Accent}" Visibility="Collapsed"/>
                                 </Grid>
                                 <TextBlock x:Name="TimerLabel" Text="Таймер" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Center"/>
                             </StackPanel>
