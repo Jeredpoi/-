@@ -280,6 +280,7 @@ namespace Isle.Views
             Captures.IsChecked = S.ShowInCaptures;
             Hover.IsChecked = S.ExpandOnHover;
             CaptureSoft.IsChecked = S.CaptureGpuRender;
+            IslandGpu.IsChecked = S.IslandGpuCompose;
             DebugLog.IsChecked = S.DebugLog;
             Clock24.IsChecked = S.Use24h;
 
@@ -305,6 +306,7 @@ namespace Isle.Views
             ScaleText.Text = (int)ScaleSlider.Value + "%";
             OpacitySlider.Value = Math.Round(S.IslandOpacity * 100);
             OpacityText.Text = (int)OpacitySlider.Value + "%";
+            CoverTint.IsChecked = S.CoverTint;
             UpdatePreview();
 
             SelectPreset(S.AiPreset, false);
@@ -376,6 +378,7 @@ namespace Isle.Views
             S.HideInFullscreen = Fullscreen.IsChecked == true;
             S.ExpandOnHover = Hover.IsChecked == true;
             S.CaptureGpuRender = CaptureSoft.IsChecked == true;
+            S.IslandGpuCompose = IslandGpu.IsChecked == true;
             if (S.DebugLog != (DebugLog.IsChecked == true))
             {
                 S.DebugLog = DebugLog.IsChecked == true;
@@ -398,6 +401,7 @@ namespace Isle.Views
             S.ClipboardImages = ClipImg.IsChecked == true;
             S.AutoUpdateCheck = AutoUpdate.IsChecked == true;
             S.ObsStatus = ObsStatus.IsChecked == true;
+            S.CoverTint = CoverTint.IsChecked == true;
             S.Save();
         }
 
@@ -714,27 +718,35 @@ namespace Isle.Views
             GarlandWhy.Text = "Сейчас: " + (AppHost.Window?.Fx.GarlandReason ?? "—");
         }
 
-        private static readonly string[] MonthNames = { "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря" };
+        private static string FmtDM(int d, int m) => $"{Math.Clamp(d, 1, 31):00}.{Math.Clamp(m, 1, 12):00}";
 
-        /// <summary>Заполняет выпадающие списки дат сезона («с 1 декабря по 14 января») и выставляет значения из настроек.</summary>
-        private void FillSnowDates()
+        /// <summary>Разбор «ДД.ММ» (допускает «5.1», «05/01», «5-1»); день проверяется по длине месяца (февраль — до 29).</summary>
+        private static bool TryParseDM(string t, out int d, out int m)
         {
-            foreach (var d in new[] { SnowFromDay, SnowToDay })
-                if (d.Items.Count == 0) for (int i = 1; i <= 31; i++) d.Items.Add(i);
-            foreach (var m in new[] { SnowFromMonth, SnowToMonth })
-                if (m.Items.Count == 0) foreach (var n in MonthNames) m.Items.Add(n);
-            SnowFromDay.SelectedIndex = Math.Clamp(S.SnowFromDay, 1, 31) - 1;
-            SnowFromMonth.SelectedIndex = Math.Clamp(S.SnowFromMonth, 1, 12) - 1;
-            SnowToDay.SelectedIndex = Math.Clamp(S.SnowToDay, 1, 31) - 1;
-            SnowToMonth.SelectedIndex = Math.Clamp(S.SnowToMonth, 1, 12) - 1;
+            d = m = 0;
+            var p = (t ?? "").Trim().Split('.', '/', '-', ' ');
+            if (p.Length != 2 || !int.TryParse(p[0], out d) || !int.TryParse(p[1], out m)) return false;
+            return m is >= 1 and <= 12 && d >= 1 && d <= DateTime.DaysInMonth(2024, m);
         }
 
-        private void OnSnowDates(object s, SelectionChangedEventArgs e)
+        private void FillSnowDates()
         {
-            if (_loading || SnowToMonth == null || SnowFromDay.SelectedIndex < 0 || SnowFromMonth.SelectedIndex < 0
-                || SnowToDay.SelectedIndex < 0 || SnowToMonth.SelectedIndex < 0) return;
-            S.SnowFromDay = SnowFromDay.SelectedIndex + 1; S.SnowFromMonth = SnowFromMonth.SelectedIndex + 1;
-            S.SnowToDay = SnowToDay.SelectedIndex + 1; S.SnowToMonth = SnowToMonth.SelectedIndex + 1;
+            SnowFrom.Text = FmtDM(S.SnowFromDay, S.SnowFromMonth);
+            SnowTo.Text = FmtDM(S.SnowToDay, S.SnowToMonth);
+        }
+
+        private void OnSnowDatesKey(object s, System.Windows.Input.KeyEventArgs e)
+        {
+            if (e.Key == System.Windows.Input.Key.Enter) { OnSnowDates(s, null); e.Handled = true; }
+        }
+
+        private void OnSnowDates(object s, RoutedEventArgs e)
+        {
+            if (_loading || SnowFrom == null || SnowTo == null) return;
+            // неверный ввод — возвращаем прежнее значение, настройки не трогаем
+            if (TryParseDM(SnowFrom.Text, out int fd, out int fm)) { S.SnowFromDay = fd; S.SnowFromMonth = fm; }
+            if (TryParseDM(SnowTo.Text, out int td, out int tm)) { S.SnowToDay = td; S.SnowToMonth = tm; }
+            FillSnowDates();
             S.Save();
             AppHost.Window?.RefreshSnow();
             AppHost.Window?.Fx.Refresh();

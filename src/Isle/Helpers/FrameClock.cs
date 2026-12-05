@@ -40,6 +40,23 @@ namespace Isle.Helpers
         /// <summary>Остров спрятан (OLED) — рисовать незачем, анимации стоят.</summary>
         public static bool Hidden { get; set; }
 
+        private static double _activeUntil;
+        /// <summary>Отметить «что-то движется» (размер, край): <see cref="IsActive"/> остаётся true ещё 400 мс после последнего вызова.</summary>
+        public static void MarkActive() => _activeUntil = Watch.Elapsed.TotalSeconds + 0.4;
+        /// <summary>Идёт анимация (или закончилась меньше 400 мс назад) — подписчикам с «интервалом перерисовки» надо рисовать каждый кадр.</summary>
+        public static bool IsActive => Watch.Elapsed.TotalSeconds < _activeUntil;
+
+        /// <summary>
+        /// Простой «интервал перерисовки»: копит dt в acc и говорит, пора ли рисовать.
+        /// intervalMs = 0 — каждый кадр; иначе не чаще раза в intervalMs (с запасом 2 мс на дрожание кадров).
+        /// </summary>
+        public static bool Due(ref double acc, double dt, double intervalMs)
+        {
+            acc += dt;
+            if (intervalMs <= 0 || acc >= intervalMs / 1000.0 - 0.002) { acc = 0; return true; }
+            return false;
+        }
+
         /// <summary>Во сколько раз текущий кадр длиннее «базового» (1/30 с). На 60 Гц ≈ 0,5.</summary>
         public static double K { get; private set; } = 1;
 
@@ -76,6 +93,7 @@ namespace Isle.Helpers
             double elapsed = now - _last;
             int max = MaxFps;
             if (max > 0 && elapsed < 1.0 / max - 0.002) return; // ограничение частоты
+            if (elapsed < 0.003) return;                        // слишком частые события Rendering — пропускаем кадр
             _last = now;
             _statFrames++; if (elapsed > _statWorst) _statWorst = elapsed;
             double dt = Math.Clamp(elapsed, 0.001, 0.1);

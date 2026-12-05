@@ -486,6 +486,15 @@
                                     <TextBlock Style="{StaticResource RowNote}" Text="Если остров мигает или тормозит рядом с тяжёлыми играми — поставьте «Авто»" TextWrapping="Wrap" MaxWidth="360"/>
                                 </StackPanel>
                             </DockPanel>
+                            <Border Style="{StaticResource SepIcon}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="IslandGpu" Click="OnToggle"/>
+                                <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Monitor" Width="15" Height="15"/></Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Композиция острова видеокартой"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Плавнее анимации. Если у острова пропадает фон или не нажимается — выключите (после перезапуска)" TextWrapping="Wrap" MaxWidth="360"/>
+                                </StackPanel>
+                            </DockPanel>
                         </StackPanel>
                     </Border>
 
@@ -596,6 +605,14 @@
                                     <TextBlock Style="{StaticResource RowNote}" Text="Меньше — виден стол"/>
                                 </StackPanel>
                             </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="CoverTint" Click="OnToggle"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Цвет обложки на острове"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Под музыку низ пилюли чуть подкрашивается цветом обложки"/>
+                                </StackPanel>
+                            </DockPanel>
                         </StackPanel>
                     </Border>
 
@@ -647,15 +664,15 @@
                             <DockPanel Style="{StaticResource Row}">
                                 <Border DockPanel.Dock="Right" Style="{StaticResource SSegBox}">
                                     <StackPanel x:Name="SnowModes" Orientation="Horizontal">
-                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="По датам" Click="OnSnowMode" Tag="auto"/>
-                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="Всегда" Click="OnSnowMode" Tag="on"/>
-                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="Нет" Click="OnSnowMode" Tag="off"/>
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="Авто" Click="OnSnowMode" Tag="auto"/>
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="Вкл" Click="OnSnowMode" Tag="on"/>
+                                        <RadioButton Style="{StaticResource SSegment}" GroupName="snow" Content="Выкл" Click="OnSnowMode" Tag="off"/>
                                     </StackPanel>
                                 </Border>
                                 <StackPanel VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Style="{StaticResource RowTitle}" Text="Новый год на острове"/>
-                                        <TextBlock Style="{StaticResource Info}" ToolTip="«По датам» — снег и гирлянда идут в выбранный ниже период (а снег ещё и когда за окном снег). «Всегда» — круглый год, «Нет» — всё выключено."/>
+                                        <TextBlock Style="{StaticResource Info}" ToolTip="«Авто» — снег и гирлянда идут в выбранный ниже период (а снег ещё и когда за окном снег), если в Windows не отключены анимации. «Вкл» — круглый год, «Выкл» — всё выключено."/>
                                     </StackPanel>
                                     <TextBlock x:Name="SnowWhy" Style="{StaticResource RowNote}" MaxWidth="300"/>
                                 </StackPanel>
@@ -664,15 +681,13 @@
                             <DockPanel Style="{StaticResource Row}">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="с" Foreground="{DynamicResource SNote}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                    <ComboBox x:Name="SnowFromDay" Width="58" SelectionChanged="OnSnowDates"/>
-                                    <ComboBox x:Name="SnowFromMonth" Width="104" Margin="4,0,0,0" SelectionChanged="OnSnowDates"/>
+                                    <TextBox x:Name="SnowFrom" Width="64" MaxLength="5" TextAlignment="Center" ToolTip="ДД.ММ" LostFocus="OnSnowDates" KeyDown="OnSnowDatesKey"/>
                                     <TextBlock Text="по" Foreground="{DynamicResource SNote}" VerticalAlignment="Center" Margin="10,0,6,0"/>
-                                    <ComboBox x:Name="SnowToDay" Width="58" SelectionChanged="OnSnowDates"/>
-                                    <ComboBox x:Name="SnowToMonth" Width="104" Margin="4,0,0,0" SelectionChanged="OnSnowDates"/>
+                                    <TextBox x:Name="SnowTo" Width="64" MaxLength="5" TextAlignment="Center" ToolTip="ДД.ММ" LostFocus="OnSnowDates" KeyDown="OnSnowDatesKey"/>
                                 </StackPanel>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Когда идёт снег"/>
-                                    <TextBlock Style="{StaticResource RowNote}" Text="Период «По датам»; общий для снега и гирлянды"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Период режима «Авто» в формате ДД.ММ (можно через Новый год); общий для снега и гирлянды"/>
                                 </StackPanel>
                             </DockPanel>
                         </StackPanel>
