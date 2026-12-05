@@ -133,7 +133,10 @@ namespace Isle.Services
         public string Path { get; set; }
         public string Name => System.IO.Path.GetFileName(Path.TrimEnd('\\'));
         public bool IsFolder => Directory.Exists(Path);
-        public System.Windows.Media.ImageSource Icon => Isle.Native.Win32.ShellIcon(Path);
+        // у обычных файлов — свой значок типа (чёткий, векторный); у папок, программ и ярлыков — системный
+        public System.Windows.Media.ImageSource Icon => !IsFolder && Isle.Helpers.FileBadge.PrefersBadge(Path)
+            ? Isle.Helpers.FileBadge.ForName(Path) ?? Isle.Native.Win32.ShellIcon(Path)
+            : Isle.Native.Win32.ShellIcon(Path);
         public bool HasIcon => Icon != null;
         public string Ext => IsFolder ? "ПАПКА" : (System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant() is var e && e.Length > 0 ? e : "ФАЙЛ");
     }
