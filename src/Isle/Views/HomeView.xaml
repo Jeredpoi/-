@@ -83,6 +83,8 @@
                 </Image>
                 <!-- «Живое свечение» — лёгкие цветные пятна из палитры обложки, а не аудиозахват или тяжёлый blur. -->
                 <Canvas x:Name="GlowField" Grid.ColumnSpan="2" Margin="-14" IsHitTestVisible="False" Visibility="Collapsed"/>
+                <!-- «Живой» фон: обложка медленно переливается (как в Spicy Lyrics) -->
+                <h:CoverAurora x:Name="Aurora" Grid.ColumnSpan="2" Margin="-14" Visibility="Collapsed"/>
                 <Border x:Name="FillShade" Grid.ColumnSpan="2" Margin="-14" Background="#59000000" Visibility="Collapsed" IsHitTestVisible="False"/>
 
                 <!-- плеер по центру -->
