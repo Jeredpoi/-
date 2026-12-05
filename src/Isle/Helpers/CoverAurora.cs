@@ -18,7 +18,7 @@ namespace Isle.Helpers
         private readonly WriteableBitmap _bmp = new(W, H, 96, 96, PixelFormats.Bgr32, null);
         private readonly int[] _px = new int[W * H];
         private float[] _src = new float[S * S * 3], _old;   // обложка (RGB 0..1) и прошлая — для плавной смены трека
-        private double _t, _acc, _fade = 1;
+        private double _t, _acc, _fade = 1, _ref, _lvl, _energy;
         private bool _subscribed;
 
         /// <summary>Играет ли музыка: на паузе фон замирает (не тратим кадры).</summary>
@@ -120,7 +120,13 @@ namespace Isle.Helpers
         {
             if (FrameClock.Hidden) return;
             dt = Math.Min(dt, 0.1);
-            _t += dt;
+            // в такт музыке: громче — крутится быстрее и сильнее закручивается, на ударе чуть «вздыхает»
+            double pk = Playing ? AppHost.Audio?.Peak ?? 0 : 0;
+            _ref = Math.Max(pk, _ref * 0.99);
+            double lvl = pk < 0.003 ? 0 : Math.Clamp(pk / Math.Max(_ref, 0.02), 0, 1);
+            _lvl += (lvl - _lvl) * (1 - Math.Exp(-dt / (lvl > _lvl ? 0.06 : 0.35)));
+            _energy += (_lvl - _energy) * (1 - Math.Exp(-dt / 2.5));
+            _t += dt * (0.7 + 2.2 * _energy + 0.8 * _lvl);
             if (_fade < 1) _fade = Math.Min(1, _fade + dt / 1.1);
             _acc += dt;
             if (_acc < 1 / 24.0) return;
@@ -170,12 +176,16 @@ namespace Isle.Helpers
                     for (int l = 0; l < Layers.Length; l++)
                     {
                         var L = Layers[l];
-                        double ang = _t * L.Speed + l * 2.1;
-                        double ca = Math.Cos(ang), sa = Math.Sin(ang);
                         double dx = (u - L.Cx) * aspect, dy = v - L.Cy;
+                        // CoverWarp: обложка закручена воронкой — ближе к центру слоя поворот сильнее
+                        double rr = Math.Sqrt(dx * dx + dy * dy);
+                        double twist = (1.1 + 0.9 * _energy) * Math.Exp(-rr * 1.6) * Math.Sin(_t * 0.13 + l);
+                        double ang = _t * L.Speed + l * 2.1 + twist;
+                        double ca = Math.Cos(ang), sa = Math.Sin(ang);
+                        double zoom = 1 - 0.06 * _lvl;   // удар — кадр чуть приближается
                         // кадр «вырезан» из повёрнутой и увеличенной обложки + лёгкая волна, чтобы пятна текли, а не просто крутились
-                        double su = .5 + (dx * ca - dy * sa) * L.Scale + .06 * Math.Sin(v * 3 + _t * .25 + l);
-                        double sv = .5 + (dx * sa + dy * ca) * L.Scale + .06 * Math.Cos(u * 2.5 - _t * .2 + l);
+                        double su = .5 + (dx * ca - dy * sa) * L.Scale * zoom + .06 * Math.Sin(v * 3 + _t * .25 + l);
+                        double sv = .5 + (dx * sa + dy * ca) * L.Scale * zoom + .06 * Math.Cos(u * 2.5 - _t * .2 + l);
                         Sample(s, su, sv, out double r, out double g, out double b);
                         if (l == 0) { R = r; G = g; B = b; continue; }
                         // следующий слой ложится поверх мягким плывущим пятном
