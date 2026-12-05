@@ -491,9 +491,15 @@
                                 <CheckBox DockPanel.Dock="Right" x:Name="IslandGpu" Click="OnToggle"/>
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Monitor" Width="15" Height="15"/></Border>
                                 <StackPanel VerticalAlignment="Center">
-                                    <TextBlock Style="{StaticResource RowTitle}" Text="Композиция острова видеокартой"/>
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Композиция острова видеокартой (эксперимент)"/>
                                     <TextBlock Style="{StaticResource RowNote}" Text="Плавнее анимации. Если у острова пропадает фон или не нажимается — выключите (после перезапуска)" TextWrapping="Wrap" MaxWidth="360"/>
                                 </StackPanel>
+                            </DockPanel>
+                            <!-- появляется, когда изменена настройка, которая применяется только при запуске -->
+                            <DockPanel x:Name="RestartRow" Style="{StaticResource Row}" Visibility="Collapsed">
+                                <Button DockPanel.Dock="Right" Content="Перезапустить" Padding="14,6" Click="OnRestartIsle" Cursor="Hand"/>
+                                <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Refresh" Width="15" Height="15"/></Border>
+                                <TextBlock Style="{StaticResource RowTitle}" VerticalAlignment="Center" Text="Нужен перезапуск, чтобы применить"/>
                             </DockPanel>
                         </StackPanel>
                     </Border>

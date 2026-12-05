@@ -173,6 +173,27 @@ namespace Isle
         /// Если запущена старая копия exe (например, скачанная из Actions), а установщик уже поставил
         /// более новую версию в %LocalAppData%\Programs\Isle — запускаем установленную и выходим.
         /// </summary>
+        /// <summary>Перезапуск Isle (для настроек, которые применяются только при старте): освобождаем мьютекс, запускаем себя и выходим.</summary>
+        public static void RestartSelf()
+        {
+            try
+            {
+                var exe = Environment.ProcessPath ?? "";
+                if (string.IsNullOrEmpty(exe)) return;
+                var entry = System.Reflection.Assembly.GetEntryAssembly()?.Location;
+                var psi = string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(entry)
+                    ? new System.Diagnostics.ProcessStartInfo(exe, "\"" + entry + "\"") { UseShellExecute = false }
+                    : new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe) };
+                Trace("перезапуск по просьбе из настроек", true);
+                _single?.ReleaseMutex();
+                _single?.Dispose();
+                _single = null;
+                System.Diagnostics.Process.Start(psi);
+                Current.Shutdown();
+            }
+            catch (Exception ex) { Trace("перезапуск не удался: " + ex.GetType().Name, true); }
+        }
+
         private static bool SwitchToInstalledCopy()
         {
             try

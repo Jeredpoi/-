@@ -280,7 +280,7 @@ namespace Isle.Views
             Captures.IsChecked = S.ShowInCaptures;
             Hover.IsChecked = S.ExpandOnHover;
             CaptureSoft.IsChecked = S.CaptureGpuRender;
-            IslandGpu.IsChecked = S.IslandGpuCompose;
+            IslandGpu.IsChecked = S.IslandGpuExperimental;
             DebugLog.IsChecked = S.DebugLog;
             Clock24.IsChecked = S.Use24h;
 
@@ -378,7 +378,8 @@ namespace Isle.Views
             S.HideInFullscreen = Fullscreen.IsChecked == true;
             S.ExpandOnHover = Hover.IsChecked == true;
             S.CaptureGpuRender = CaptureSoft.IsChecked == true;
-            S.IslandGpuCompose = IslandGpu.IsChecked == true;
+            S.IslandGpuExperimental = IslandGpu.IsChecked == true;
+            RestartRow.Visibility = S.IslandGpuExperimental != MainWindow.GpuComposeAtStart ? Visibility.Visible : Visibility.Collapsed;
             if (S.DebugLog != (DebugLog.IsChecked == true))
             {
                 S.DebugLog = DebugLog.IsChecked == true;
@@ -1096,6 +1097,8 @@ namespace Isle.Views
         }
 
         /// <summary>«Ускорение видеокартой»: always — остров всегда на видеокарте, auto — сам уходит на процессор при нагрузке.</summary>
+        private void OnRestartIsle(object s, RoutedEventArgs e) { S.Save(); App.RestartSelf(); }
+
         private void OnGpuRender(object s, RoutedEventArgs e)
         {
             S.GpuRender = (string)((FrameworkElement)s).Tag == "auto" ? "auto" : "always";
