@@ -176,9 +176,15 @@
                                 <Ellipse Stroke="#1C1C20" StrokeThickness="2.5"/>
                                 <Path x:Name="DlRing" Stroke="#ECECF1" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                 <Ellipse Width="29" Height="29" Fill="#0E0E10" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                <Image x:Name="DlArt" Width="29" Height="29" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                <Image x:Name="DlArt" Width="29" Height="29" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"
                                        RenderOptions.BitmapScalingMode="HighQuality">
                                     <Image.Clip><EllipseGeometry Center="14.5,14.5" RadiusX="14.5" RadiusY="14.5"/></Image.Clip>
+                                    <Image.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Image.RenderTransform>
+                                </Image>
+                                <!-- значок типа файла (браузерные загрузки) -->
+                                <Image x:Name="DlBadge" Width="22" Height="22" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       RenderTransformOrigin="0.5,0.5" RenderOptions.BitmapScalingMode="HighQuality">
+                                    <Image.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Image.RenderTransform>
                                 </Image>
                                 <h:Icon x:Name="DlIcon" Kind="Download" Width="15" Height="15" Foreground="#ECECF1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Grid>

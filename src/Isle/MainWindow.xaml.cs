@@ -3006,7 +3006,7 @@ namespace Isle
                     if (CanShowDownloadPill())
                     {
                         ShowDownloadDone(new DownloadState(completed.FileName, completed.Browser, 1, null, null, null, 0, completed.TotalBytes, true,
-                            Services.PartialDownloadService.Folders().FirstOrDefault()));
+                            Services.PartialDownloadService.Folders().FirstOrDefault(), IsFile: true));
                         continue;
                     }
                     ToastBus.Show(new Toast
@@ -3050,10 +3050,10 @@ namespace Isle
                     // скорость из истории браузера рваная — если есть недокачанный файл, берём его скорость (по росту файла)
                     var firstPartial = result.partials.FirstOrDefault();
                     var speed = firstPartial != null && firstPartial.BytesPerSecond > 0 ? firstPartial.SpeedText : download.SpeedText;
-                    SetDownload(new DownloadState(download.FileName, download.Browser, download.Progress, speed, download.EtaText, null, download.ReceivedBytes, download.TotalBytes));
+                    SetDownload(new DownloadState(download.FileName, download.Browser, download.Progress, speed, download.EtaText, null, download.ReceivedBytes, download.TotalBytes, IsFile: true));
                 }
                 else if (result.partials.FirstOrDefault() is { } part)
-                    SetDownload(new DownloadState(part.Name, part.Browser, null, part.SpeedText, null, null, part.Bytes)); // размер неизвестен — «крутилка» и сколько скачано
+                    SetDownload(new DownloadState(part.Name, part.Browser, null, part.SpeedText, null, null, part.Bytes, IsFile: true)); // размер неизвестен — «крутилка» и сколько скачано
                 else SetDownload(null);
             }
             catch (Exception ex) { App.Trace("ошибка отслеживания загрузок: " + ex.Message); }
@@ -3135,7 +3135,7 @@ namespace Isle
         private DateTime _browserReadAt = DateTime.MinValue;
 
         private sealed record DownloadState(string Name, string Source, double? Progress, string Speed, string Eta, ImageSource Art,
-            long Got = 0, long Total = 0, bool Done = false, string Folder = null);
+            long Got = 0, long Total = 0, bool Done = false, string Folder = null, bool IsFile = false);
         private DownloadState _download;
         private double _dlShown;      // плавно догоняет настоящий прогресс
         private double _dlSpin;       // вращение «неизвестного» прогресса
@@ -3221,7 +3221,7 @@ namespace Isle
             if (!had || wasDone) _dlShown = 0;
             DlName.Text = d.Name;
             DlArt.Source = d.Art;
-            DlIcon.Visibility = d.Art == null ? Visibility.Visible : Visibility.Collapsed;
+            UpdateDownloadBadge(d);
 
             if (d.Done)
             {
@@ -3255,6 +3255,85 @@ namespace Isle
                 MediaDownload.Text = "↓ " + (pct.Length > 0 ? pct : "…");
             }
             if (State == IslandState.Collapsed) ShowCollapsedContent(had);
+        }
+
+        private string _dlBadgeKey = "";     // какой значок сейчас показан (для анимации смены)
+        private string _dlThumbPath;         // для какого файла запрошена миниатюра
+        private ImageSource _dlThumbImg;     // готовая миниатюра
+
+        /// <summary>
+        /// Значок в кольце: у браузерной загрузки — плашка типа файла (после завершения у картинки — её миниатюра),
+        /// стрелка — пока имя неизвестно; у Steam остаётся обложка.
+        /// </summary>
+        private void UpdateDownloadBadge(DownloadState d)
+        {
+            var badge = d.Art == null && d.IsFile ? Helpers.FileBadge.ForName(d.Name) : null;
+            if (badge == null)
+            {
+                DlBadge.Visibility = Visibility.Collapsed;
+                DlIcon.Visibility = d.Art == null ? Visibility.Visible : Visibility.Collapsed;
+                _dlBadgeKey = d.Art != null ? "steam" : "";
+                return;
+            }
+            DlIcon.Visibility = Visibility.Collapsed;
+            string key = Helpers.FileBadge.KeyOf(d.Name);
+            string path = null;
+            if (!d.Done) { _dlThumbPath = null; _dlThumbImg = null; }
+            else if (Helpers.FileBadge.HasThumbnail(d.Name) && !string.IsNullOrWhiteSpace(d.Folder))
+            {
+                try { path = System.IO.Path.Combine(d.Folder, d.Name); } catch { path = null; }
+            }
+            // миниатюра уже загружена для этого файла — просто вернуть её (SetDownload сбросил DlArt)
+            if (path != null && _dlThumbImg != null && string.Equals(_dlThumbPath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                DlArt.Source = _dlThumbImg;
+                DlBadge.Visibility = Visibility.Collapsed;
+                _dlBadgeKey = key;
+                return;
+            }
+            DlBadge.Source = badge;
+            DlBadge.Visibility = Visibility.Visible;
+            if (_dlBadgeKey != key) PopIn(DlBadge);
+            _dlBadgeKey = key;
+
+            // завершённая картинка — миниатюра самого файла (в фоне, безопасно)
+            if (path != null && !string.Equals(_dlThumbPath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                _dlThumbPath = path;
+                _dlThumbImg = null;
+                _ = LoadDownloadThumb(path);
+            }
+        }
+
+        private async Task LoadDownloadThumb(string path)
+        {
+            ImageSource thumb = null;
+            // файл мог ещё дописываться / переименовываться — пробуем несколько раз
+            for (int i = 0; i < 4 && thumb == null; i++)
+            {
+                thumb = await Helpers.FileBadge.LoadThumbAsync(path);
+                if (thumb == null) await Task.Delay(700);
+            }
+            if (thumb == null) { _dlThumbPath = null; return; }
+            // за это время показ мог смениться
+            if (_download == null || !_download.Done || !string.Equals(_dlThumbPath, path, StringComparison.OrdinalIgnoreCase)) return;
+            _dlThumbImg = thumb;
+            DlArt.Source = thumb;
+            DlBadge.Visibility = Visibility.Collapsed;
+            PopIn(DlArt);
+        }
+
+        /// <summary>Короткое появление: прозрачность 0→1 и масштаб 0,85→1 за ~180 мс.</summary>
+        private static void PopIn(Image img)
+        {
+            var dur = TimeSpan.FromMilliseconds(180);
+            var ease = new QuadraticEase { EasingMode = EasingMode.EaseOut };
+            img.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, dur));
+            if (img.RenderTransform is ScaleTransform st)
+            {
+                st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.85, 1, dur) { EasingFunction = ease });
+                st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.85, 1, dur) { EasingFunction = ease });
+            }
         }
 
         /// <summary>Стрелка у скорости «дышит», пока идёт загрузка.</summary>
