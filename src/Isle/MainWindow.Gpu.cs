@@ -19,6 +19,8 @@ namespace Isle
     public partial class MainWindow
     {
         private bool _gpuCompose;
+        /// <summary>Значение настройки GPU-композиции на момент запуска — чтобы настройки знали, нужен ли перезапуск.</summary>
+        public static bool GpuComposeAtStart { get; private set; }
         private bool _gpuLive = true;       // окно сейчас ловит мышь (WS_EX_TRANSPARENT снят)
         private DispatcherTimer _gpuPoll;
         private const int LiveMarginPx = 8; // запас вокруг острова, физ. пиксели
@@ -27,10 +29,11 @@ namespace Isle
         private void InitGpuCompose()
         {
             string why;
-            if (!AppSettings.Current.IslandGpuCompose) { _gpuCompose = false; why = "выключено в настройках"; }
+            if (!AppSettings.Current.IslandGpuExperimental) { _gpuCompose = false; why = "выключено в настройках"; }
             else _gpuCompose = GpuWindow.Probe(out why);
             AllowsTransparency = !_gpuCompose;
             Journal.Debug("render", _gpuCompose ? "остров: GPU" : "остров: layered (" + why + ")");
+            GpuComposeAtStart = AppSettings.Current.IslandGpuExperimental;
         }
 
         /// <summary>После создания окна: DWM-настройка и опрос курсора для клик-прозрачности.</summary>

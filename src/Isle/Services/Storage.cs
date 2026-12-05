@@ -184,7 +184,7 @@ namespace Isle.Services
         /// <summary>Отрисовка острова: always — всегда видеокартой (без переключения на процессор), auto — при занятой видеокарте (игра) уходит на процессор.</summary>
         public string GpuRender { get; set; } = "always";
         /// <summary>Окно острова без layered-битмапа (композиция видеокартой, клики вне острова пропускаются сами). Применяется после перезапуска.</summary>
-        public bool IslandGpuCompose { get; set; } = true;
+        public bool IslandGpuExperimental { get; set; }   // GPU-композиция окна острова: экспериментально, по умолчанию выкл (мерцание белым, клики в середине экрана на части систем)
         public string Character { get; set; } = "pixel"; // eyes | pixel | none
         /// <summary>Одежда Клоди: auto — по погоде, иначе имя наряда (Cowboy, Crown, Wizard, Pirate, Chef, Frost, Autumn, Storm, Heat, Winter, Sunny, Summer, None).</summary>
         public string BuddyOutfit { get; set; } = "auto";
