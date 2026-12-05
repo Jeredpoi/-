@@ -37,6 +37,8 @@ namespace Isle.Helpers
         /// должен продолжать его — иначе под зелёной плашкой «капля» была чёрной с серой обводкой.
         /// </summary>
         public Func<(Color color, double strength)?> Tint { get; set; }
+        /// <summary>Цвет обложки на нижней части острова (цвет и доля подмеса 0…1; null — нет): край продолжает тот же оттенок.</summary>
+        public Func<(Color color, double amount)?> Accent { get; set; }
         public Color SpikeColor { get; set; } = Color.FromRgb(0xEC, 0xEC, 0xF1);
         public double CornerRadius { get; set; } = 18;
         /// <summary>Поставщик спектра (null — музыки нет).</summary>
@@ -78,9 +80,10 @@ namespace Isle.Helpers
 
         private void Step()
         {
-            if (!IsVisible) return;
+            if (!IsVisible) { _kick = 0; return; }
             double w = ActualWidth;
             if (w <= 0) return;
+            bool wobbling = StepWobble(FrameClock.K / 30.0);
 
             // спектр
             var spec = Active ? Spectrum?.Invoke() : null;
@@ -141,7 +144,7 @@ namespace Isle.Helpers
             double now = Environment.TickCount64 / 1000.0;
 
             // профиль края
-            bool any = _bulgeAmp > 0.05 || _sag > 0.05 || _drops.Count > 0 || _bristle > 0;
+            bool any = _bulgeAmp > 0.05 || _sag > 0.05 || _drops.Count > 0 || _bristle > 0 || wobbling;
             // Край спокоен (нет музыки, капель, провисания, шипов) и уже нарисован ровным — пересчитывать 60+ точек профиля
             // и перерисовывать нечего: иначе это шло каждый кадр монитора, даже при раскрытой панели.
             if (!any && !_wasAny)
@@ -193,7 +196,7 @@ namespace Isle.Helpers
                     double jitter = 0.6 + 0.4 * Math.Sin(now * 19 + i * 1.7) * Math.Sin(now * 7.3 + i * 0.9);
                     spike = (i % 2 == 1 ? 10 * jitter : 1.2) * reach;
                 }
-                _depth[i] = (music + spike) * taper + Blob(x);
+                _depth[i] = (music + spike + Math.Max(0, _wob[i])) * taper + Blob(x); // болтанка — только вниз: вверх край не уходит под обводку острова
                 if (_depth[i] > 0.05) any = true;
             }
             if (any || _wasAny) InvalidateVisual();
@@ -201,6 +204,54 @@ namespace Isle.Helpers
         }
 
         private bool _wasAny;
+
+        // ----- «Болтанка» края от резкой смены высоты острова -----
+        // Каждая точка края — своя маленькая пружинка (смещение вниз, px, и скорость, px/с); соседние слегка связаны,
+        // поэтому после рывка по краю бежит волна, а не весь край качается одним куском.
+        private readonly double[] _wob = new double[Samples], _wobV = new double[Samples];
+        private double _kick, _hPrev = double.NaN, _hvPrev;
+        private bool _wobActive;
+        private const double WobK = 380, WobC = 7.5, WobCouple = 140;
+
+        /// <summary>Остров сейчас имеет высоту h (px); вызывается каждый кадр. Рывок скорости высоты превращается в импульс точек края.</summary>
+        public void NotifyHeight(double h, double dt)
+        {
+            if (dt <= 0) return;
+            if (double.IsNaN(_hPrev)) { _hPrev = h; return; }
+            double v = (h - _hPrev) / dt;      // скорость роста высоты, px/с
+            _hPrev = h;
+            // импульс пропорционален изменению скорости (рывку), а не самой скорости: плавный ход край не трогает.
+            // 0,1 — подгонка масштаба под наши единицы (скорость точек в px/с)
+            double imp = Math.Clamp(-(v - _hvPrev) * 0.45, -140, 140) * 0.1;
+            _hvPrev = v;
+            if (Math.Abs(imp) > 0.05) _kick += imp;
+        }
+
+        /// <summary>Шаг волн от рывка высоты; true — край ещё качается.</summary>
+        private bool StepWobble(double dt)
+        {
+            if (_kick != 0)
+            {
+                for (int i = 0; i < Samples; i++) _wobV[i] += _kick * (1 + 0.35 * Math.Sin(i * 0.9)); // чуть неровно — волна, а не плита
+                _kick = 0;
+                _wobActive = true;
+            }
+            if (!_wobActive) return false;
+            int n = Math.Max(1, (int)Math.Ceiling(dt * 120));
+            double h = dt / n;
+            double energy = 0;
+            for (int s = 0; s < n; s++)
+                for (int i = 0; i < Samples; i++)
+                {
+                    double l = _wob[i > 0 ? i - 1 : i], r = _wob[i < Samples - 1 ? i + 1 : i];
+                    double a = -WobK * _wob[i] - WobC * _wobV[i] + WobCouple * (l + r - 2 * _wob[i]);
+                    _wobV[i] += a * h; _wob[i] += _wobV[i] * h;
+                }
+            for (int i = 0; i < Samples; i++) energy = Math.Max(energy, Math.Abs(_wob[i]) + Math.Abs(_wobV[i]) * 0.02);
+            if (energy < 0.03) { Array.Clear(_wob); Array.Clear(_wobV); _wobActive = false; }
+            return _wobActive;
+        }
+
         private static double Smooth(double t) { t = Math.Clamp(t, 0, 1); return t * t * (3 - 2 * t); }
         private readonly Point[] _pts = new Point[Samples + 2 * CornerSamples];
         private readonly Point[] _inner = new Point[Samples + 2 * CornerSamples];
@@ -221,9 +272,19 @@ namespace Isle.Helpers
             var tint = Tint?.Invoke();
             Brush fill = Fill;
             Pen outlinePen = OutlinePen;
+            // акцент обложки: заливка и обводка подмешиваются к цвету обложки так же, как нижняя часть острова
+            var acc = Accent?.Invoke();
+            Color fillBase = Fill is SolidColorBrush fsb ? fsb.Color : Colors.Black;
+            if (acc is var (ac, am) && am > 0.005)
+            {
+                Color Mix(Color c, byte a) => Color.FromArgb(a, (byte)(c.R + (ac.R - c.R) * am), (byte)(c.G + (ac.G - c.G) * am), (byte)(c.B + (ac.B - c.B) * am));
+                fillBase = Mix(fillBase, fillBase.A);
+                fill = new SolidColorBrush(fillBase); fill.Freeze();
+                outlinePen = new Pen(new SolidColorBrush(Mix(Color.FromRgb(0x23, 0x23, 0x2A), 255)), 1); outlinePen.Freeze();
+            }
             if (tint is var (tc, ts) && ts > 0.02)
             {
-                var baseCol = Fill is SolidColorBrush sb ? sb.Color : Colors.Black;
+                var baseCol = fillBase;
                 double a = 0x3C / 255.0 * ts;
                 var f = Color.FromRgb((byte)(baseCol.R + (tc.R - baseCol.R) * a), (byte)(baseCol.G + (tc.G - baseCol.G) * a), (byte)(baseCol.B + (tc.B - baseCol.B) * a));
                 fill = new SolidColorBrush(f); fill.Freeze();

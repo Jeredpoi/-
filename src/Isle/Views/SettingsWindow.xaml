@@ -596,6 +596,14 @@
                                     <TextBlock Style="{StaticResource RowNote}" Text="Меньше — виден стол"/>
                                 </StackPanel>
                             </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="CoverTint" Click="OnToggle"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Цвет обложки на острове"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Под музыку низ пилюли чуть подкрашивается цветом обложки"/>
+                                </StackPanel>
+                            </DockPanel>
                         </StackPanel>
                     </Border>
 

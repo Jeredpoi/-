@@ -137,6 +137,7 @@ namespace Isle
             // плашка подсвечена (получилось / ошибка / внимание) — край, который тянется к курсору, того же цвета
             Edge.Tint = () => _glowColor is Color g && StatusGlow.Opacity > 0.02 ? (g, StatusGlow.Opacity) : null;
             AppHost.Media.TrackChanged += m => Edge.SpikeColor = DominantColor(m.Cover) ?? AccentColor();
+            Edge.Accent = () => _accMixNow > 0.002 ? (_accCur, _accMixNow) : null;
             AiService.BusyChanged += busy => Dispatcher.InvokeAsync(() => { _aiBusy = busy; if (!busy) { Buddy.Cheer(); Edge.DropBead(); } });
             if (!s.ScaleFixV2)
             {
@@ -1301,49 +1302,99 @@ namespace Isle
 
         private Size _sizeTarget = new(210, 34);
 
+        // ----- Своя пружина размера пилюли: шагается в общем кадре (FrameClock), а не WPF-анимацией -----
+        // Отдельная пружина на ширину и на высоту. Затухание подбирается под желаемый перелёт в пикселях,
+        // поэтому и на маленькой смене пилюли, и на раскрытии панели перелёт «в меру», а не резиновый.
+        private double _spW = 210, _spH = 34, _spVW, _spVH;   // текущие размеры и скорости
+        private double _spTW = 210, _spTH = 34;                // цель
+        private double _spK = 420, _spM = 0.9, _spCW, _spCH;   // жёсткость, масса, затухание по осям
+        private bool _spActive, _spInit;
+
+        /// <summary>Затухание под перелёт: overshoot = min(0,113; P/|Δ|), r = −ln(o)/π, ζ = r/√(1+r²), c = 2√(k·m)·ζ.</summary>
+        private static double SpringDamping(double stiffness, double mass, double overshootPx, double delta)
+        {
+            double o = Math.Min(0.113, overshootPx / Math.Max(Math.Abs(delta), 1));
+            double r = -Math.Log(o) / Math.PI;
+            double zeta = r / Math.Sqrt(1 + r * r);
+            return 2 * Math.Sqrt(stiffness * mass) * zeta;
+        }
+
+        private double SnapPx(double v)
+        {
+            double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX; // к физическим пикселям — край не дрожит
+            return Math.Round(v * dpi) / dpi;
+        }
+
         private void AnimateSize(double w, double h, int ms, bool spring = false)
         {
             _sizeTarget = new Size(w, h);
-            // раскрытие — пружиной, остальное — мягким «желе»
-            IEasingFunction ease = spring ? new Helpers.Spring { Damping = 10, Frequency = 10 }
-                : new Helpers.Spring { Damping = 9, Frequency = 9 };
-            int dur = spring ? ms : Math.Max(ms, 460);
+            if (!_spInit)
+            {
+                _spInit = true;
+                _spW = Island.ActualWidth > 0 ? Island.ActualWidth : (double.IsNaN(Island.Width) ? w : Island.Width);
+                _spH = Island.ActualHeight > 0 ? Island.ActualHeight : (double.IsNaN(Island.Height) ? h : Island.Height);
+            }
+            // раскрытие — мягкая пружина с заметным перелётом, сворачивание — жёстче и с меньшим, мелкие смены пилюли — почти без перелёта
+            double k = 460, m = 0.85, pw = 4, ph = 2;
+            if (spring) { k = 420; m = 0.9; pw = 16; ph = 7; }
             if (_shrinkFromPanel)
             {
-                // панель сворачивается в чёлку: плавный разгон и мягкая посадка, без «схлопывания» пружиной
+                // панель сворачивается в чёлку; радиус углов ведёт ShrinkRadius, пока высота идёт к чёлке
                 _shrinkFromPanel = false;
                 _shrinking = true;
-                ease = new QuinticEase { EasingMode = EasingMode.EaseInOut };
-                dur = 520;
+                k = 520; m = 0.8; pw = 8; ph = 4;
             }
             // Мягкая тень (размытие r=28) пересчитывается каждый кадр, пока размер острова меняется, — на время большой анимации
             // (раскрытие/сворачивание панели) снимаем размытие, после неё возвращаем. Мелкие смены пилюли дёшевы — тень оставляем.
             bool big = Math.Max(h, Island.ActualHeight) > 120;
-            int ver = ++_shadowAnimVer;
             if (big && IslandShadow.Effect != null) { _shadowEffect ??= IslandShadow.Effect; IslandShadow.Effect = null; }
-            var hAnim = new DoubleAnimation(h, TimeSpan.FromMilliseconds(dur)) { EasingFunction = ease };
-            hAnim.Completed += (_, __) =>
-            {
-                if (ver != _shadowAnimVer) return; // уже началась следующая анимация — она сама решит
-                if (!_softRender && _shadowEffect != null && IslandShadow.Effect == null) IslandShadow.Effect = _shadowEffect;
-            };
-            Island.BeginAnimation(WidthProperty, new DoubleAnimation(w, TimeSpan.FromMilliseconds(dur)) { EasingFunction = ease });
-            Island.BeginAnimation(HeightProperty, hAnim);
+            _spK = k; _spM = m;
+            _spTW = w; _spTH = h;
+            // прервали прошлую пружину — скорости остаются, новая цель подхватывается без рывка
+            _spCW = SpringDamping(k, m, pw, w - _spW);
+            _spCH = SpringDamping(k, m, ph, h - _spH);
+            _spActive = true;
         }
-        private int _shadowAnimVer;
+
+        /// <summary>Шаг пружин размера (полунеявный Эйлер с подшагами ≤ 1/240 с). Вызывается из общего кадра.</summary>
+        private void StepIslandSpring(double dt)
+        {
+            if (!_spActive) return;
+            int n = Math.Max(1, (int)Math.Ceiling(dt * 240));
+            double h = dt / n;
+            for (int i = 0; i < n; i++)
+            {
+                _spVW += (-_spK * (_spW - _spTW) - _spCW * _spVW) / _spM * h; _spW += _spVW * h;
+                _spVH += (-_spK * (_spH - _spTH) - _spCH * _spVH) / _spM * h; _spH += _spVH * h;
+            }
+            bool done = Math.Abs(_spW - _spTW) < 0.2 && Math.Abs(_spVW) < 2 && Math.Abs(_spH - _spTH) < 0.2 && Math.Abs(_spVH) < 2;
+            if (done) { _spW = _spTW; _spH = _spTH; _spVW = _spVH = 0; _spActive = false; }
+            double w = SnapPx(Math.Max(1, _spW)), hh = SnapPx(Math.Max(1, _spH));
+            if (Island.Width != w) Island.Width = w;
+            if (Island.Height != hh) Island.Height = hh;
+            Edge.NotifyHeight(hh, dt); // резкая смена высоты «встряхивает» жидкий край
+            if (done)
+            {
+                if (!_softRender && _shadowEffect != null && IslandShadow.Effect == null) IslandShadow.Effect = _shadowEffect;
+                ShrinkRadius(hh);
+                if (!_shrinking) SetIslandRadius(State == IslandState.Expanded ? 40 : _pillRadius, true);
+            }
+            else if (!_shrinking) SetIslandRadius(Math.Min(State == IslandState.Expanded ? 40 : _pillRadius, hh / 2), true); // углы не больше половины высоты
+        }
 
         private bool _shrinkFromPanel, _shrinking;
         private double _pillRadius = 18;
 
         /// <summary>Пока панель сжимается в чёлку, углы плавно уменьшаются 40 → 18 вместе с высотой (а не скачком в начале).</summary>
-        private void ShrinkRadius()
+        private void ShrinkRadius(double h = -1)
         {
             if (!_shrinking) return;
             if (State == IslandState.Expanded) { _shrinking = false; return; }
-            double h = Island.ActualHeight, h0 = _sizeTarget.Height;
+            if (h < 0) h = Island.Height;
+            double h0 = _sizeTarget.Height;
             double k = Math.Clamp((h - h0) / Math.Max(1, ExpandedSize.Height - h0), 0, 1);
             if (k <= 0.001) _shrinking = false;
-            SetIslandRadius(_pillRadius + (40 - _pillRadius) * k, true);
+            SetIslandRadius(Math.Min(_pillRadius + (40 - _pillRadius) * k, Math.Max(1, h / 2)), true);
         }
 
         private void SetIslandRadius(double r) => SetIslandRadius(r, false);
@@ -3494,7 +3545,7 @@ namespace Isle
                     double B = px[i], G = px[i + 1], R = px[i + 2];
                     double max = Math.Max(R, Math.Max(G, B)), min = Math.Min(R, Math.Min(G, B));
                     double sat = max <= 0 ? 0 : (max - min) / max;
-                    double weight = sat * sat * (max / 255.0) + 0.02;
+                    double weight = sat * sat * (max / 255.0) + 0.05;
                     r += R * weight; g += G * weight; b += B * weight; wsum += weight;
                 }
                 if (wsum <= 0) return null;
@@ -3564,9 +3615,68 @@ namespace Isle
             if (was < 0.2 && _pushTicks >= 0.2 && Scaler.Visibility == Visibility.Visible) { Journal.Info("island", "открыта: курсор у верхнего края"); Expand(null); }
         }
 
+        // ----- Акцентный цвет обложки на низе пилюли (режим музыки) -----
+        private const double AccentMix = 0.30, AccentFadeSec = 0.45, AccentNoCoverSec = 4;
+        private Color _accCur = Colors.Black, _accFrom = Colors.Black, _accTo = Colors.Black;
+        private double _accT = 1, _accStrength, _accNoCover, _accMixNow;
+        private bool _accHas;
+        private System.Windows.Media.Imaging.BitmapSource _accCover;
+        private LinearGradientBrush _accBrush;
+        private Brush _outlineBase;
+
+        private void StepCoverAccent(double dt)
+        {
+            var cover = AppHost.Media?.Current?.Cover;
+            if (!ReferenceEquals(cover, _accCover))
+            {
+                _accCover = cover;
+                var c = DominantColor(cover); // уменьшение до 24×24 и взвешенное среднее — внутри
+                if (c is Color cc)
+                {
+                    _accNoCover = 0;
+                    _accFrom = _accHas ? _accCur : cc; _accTo = cc; _accT = _accHas ? 0 : 1; _accHas = true;
+                }
+            }
+            if (cover == null) _accNoCover += dt; else _accNoCover = 0;
+            bool noCoverLong = _accNoCover >= AccentNoCoverSec; // 4 с без обложки — возвращаем обычный цвет
+            bool want = AppSettings.Current.CoverTint && _accHas && !noCoverLong && State == IslandState.Collapsed && MediaRow.Visibility == Visibility.Visible;
+            if (!want && _accStrength <= 0) { if (noCoverLong) _accHas = false; return; }
+            _accStrength = Math.Clamp(_accStrength + (want ? 1 : -1) * dt / AccentFadeSec, 0, 1);
+            if (_accT < 1) { _accT = Math.Min(1, _accT + dt / AccentFadeSec); double k = _accT * _accT * (3 - 2 * _accT); _accCur = Lerp(_accFrom, _accTo, k); }
+            else _accCur = _accTo;
+            double s = _accStrength * _accStrength * (3 - 2 * _accStrength);
+            _accMixNow = AccentMix * s;
+            if (s <= 0.002)
+            {
+                if (CoverTint.Visibility != Visibility.Collapsed) { CoverTint.Visibility = Visibility.Collapsed; IslandOutline.Stroke = _outlineBase ?? IslandOutline.Stroke; }
+                return;
+            }
+            _outlineBase ??= IslandOutline.Stroke;
+            if (CoverTint.Visibility != Visibility.Visible) CoverTint.Visibility = Visibility.Visible;
+            double a = AccentMix * s;
+            byte alpha = (byte)Math.Round(255 * a);
+            // вертикальный градиент: сверху чисто, к низу — акцент
+            if (_accBrush == null)
+            {
+                _accBrush = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+                _accBrush.GradientStops.Add(new GradientStop(Colors.Transparent, 0.35));
+                _accBrush.GradientStops.Add(new GradientStop(Colors.Transparent, 1));
+                CoverTint.Background = _accBrush;
+            }
+            _accBrush.GradientStops[0].Color = Color.FromArgb(0, _accCur.R, _accCur.G, _accCur.B);
+            _accBrush.GradientStops[1].Color = Color.FromArgb(alpha, _accCur.R, _accCur.G, _accCur.B);
+            // обводка острова тянется к тому же оттенку, что и край (иначе на стыке была бы ступенька цвета)
+            double m = AccentMix * s;
+            IslandOutline.Stroke = new SolidColorBrush(Color.FromRgb((byte)(0x23 + (_accCur.R - 0x23) * m), (byte)(0x23 + (_accCur.G - 0x23) * m), (byte)(0x2A + (_accCur.B - 0x2A) * m)));
+        }
+
+        private static Color Lerp(Color a, Color b, double k) => Color.FromRgb((byte)(a.R + (b.R - a.R) * k), (byte)(a.G + (b.G - a.G) * k), (byte)(a.B + (b.B - a.B) * k));
+
         private void Animate()
         {
-            ShrinkRadius();
+            StepIslandSpring(_frameDt);
+            StepCoverAccent(_frameDt);
+            ShrinkRadius(_spInit ? _spH : -1);
             CheckOutsideClick();
             CheckTopPush();
 

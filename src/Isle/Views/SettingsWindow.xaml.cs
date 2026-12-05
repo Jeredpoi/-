@@ -305,6 +305,7 @@ namespace Isle.Views
             ScaleText.Text = (int)ScaleSlider.Value + "%";
             OpacitySlider.Value = Math.Round(S.IslandOpacity * 100);
             OpacityText.Text = (int)OpacitySlider.Value + "%";
+            CoverTint.IsChecked = S.CoverTint;
             UpdatePreview();
 
             SelectPreset(S.AiPreset, false);
@@ -398,6 +399,7 @@ namespace Isle.Views
             S.ClipboardImages = ClipImg.IsChecked == true;
             S.AutoUpdateCheck = AutoUpdate.IsChecked == true;
             S.ObsStatus = ObsStatus.IsChecked == true;
+            S.CoverTint = CoverTint.IsChecked == true;
             S.Save();
         }
 
