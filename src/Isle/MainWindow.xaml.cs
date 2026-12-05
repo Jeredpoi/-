@@ -1047,14 +1047,13 @@ namespace Isle
             (_views.TryGetValue("home", out var hv) ? hv as Views.HomeView : null)?.HideCommand();
             // сначала гаснет содержимое, потом остров сжимается
             int version = ++_collapseVersion;
-            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(120)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
+            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(110)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
             fade.Completed += (_, __) =>
             {
                 if (version != _collapseVersion || State == IslandState.Expanded) return;
                 ExpandedView.Visibility = Visibility.Collapsed;
                 ExpandedView.Effect = null;
-                Island.CornerRadius = new CornerRadius(0, 0, 18, 18);
-                DropHint.CornerRadius = IslandShadow.CornerRadius = Island.CornerRadius; // тень с тем же скруглением, иначе её угол торчит из-под острова
+                _shrinkFromPanel = true; // углы уменьшаются вместе с высотой (ShrinkRadius), а не скачком
                 // Expand() останавливает таймер тоста. Верни текущую плашку загрузки
                 // после сворачивания, чтобы пользователь не терял её при выходе из меню.
                 if (_currentToast?.Kind == ToastKind.Download)
@@ -1238,12 +1237,39 @@ namespace Isle
             // раскрытие — пружиной, остальное — мягким «желе»
             IEasingFunction ease = spring ? new Helpers.Spring { Damping = 10, Frequency = 10 }
                 : new Helpers.Spring { Damping = 9, Frequency = 9 };
-            Island.BeginAnimation(WidthProperty, new DoubleAnimation(w, TimeSpan.FromMilliseconds(spring ? ms : Math.Max(ms, 460))) { EasingFunction = ease });
-            Island.BeginAnimation(HeightProperty, new DoubleAnimation(h, TimeSpan.FromMilliseconds(spring ? ms : Math.Max(ms, 460))) { EasingFunction = ease });
+            int dur = spring ? ms : Math.Max(ms, 460);
+            if (_shrinkFromPanel)
+            {
+                // панель сворачивается в чёлку: плавный разгон и мягкая посадка, без «схлопывания» пружиной
+                _shrinkFromPanel = false;
+                _shrinking = true;
+                ease = new QuinticEase { EasingMode = EasingMode.EaseInOut };
+                dur = 520;
+            }
+            Island.BeginAnimation(WidthProperty, new DoubleAnimation(w, TimeSpan.FromMilliseconds(dur)) { EasingFunction = ease });
+            Island.BeginAnimation(HeightProperty, new DoubleAnimation(h, TimeSpan.FromMilliseconds(dur)) { EasingFunction = ease });
         }
 
-        private void SetIslandRadius(double r)
+        private bool _shrinkFromPanel, _shrinking;
+        private double _pillRadius = 18;
+
+        /// <summary>Пока панель сжимается в чёлку, углы плавно уменьшаются 40 → 18 вместе с высотой (а не скачком в начале).</summary>
+        private void ShrinkRadius()
         {
+            if (!_shrinking) return;
+            if (State == IslandState.Expanded) { _shrinking = false; return; }
+            double h = Island.ActualHeight, h0 = _sizeTarget.Height;
+            double k = Math.Clamp((h - h0) / Math.Max(1, ExpandedSize.Height - h0), 0, 1);
+            if (k <= 0.001) _shrinking = false;
+            SetIslandRadius(_pillRadius + (40 - _pillRadius) * k, true);
+        }
+
+        private void SetIslandRadius(double r) => SetIslandRadius(r, false);
+
+        private void SetIslandRadius(double r, bool shrink)
+        {
+            if (!shrink) _pillRadius = r;
+            if (_shrinking && !shrink) return; // радиус ведёт сжатие, к концу придёт ровно к _pillRadius
             if (Math.Abs(Island.CornerRadius.BottomLeft - r) < 0.5) return;
             Island.CornerRadius = new CornerRadius(0, 0, r, r);
             DropHint.CornerRadius = IslandShadow.CornerRadius = Island.CornerRadius;
@@ -3444,6 +3470,7 @@ namespace Isle
 
         private void Animate()
         {
+            ShrinkRadius();
             CheckOutsideClick();
             CheckTopPush();
 
