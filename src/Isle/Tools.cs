@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
@@ -160,12 +160,20 @@ namespace Isle
             });
         }
 
+        /// <summary>Снимок, который слой уже положил в буфер до полёта в чёлку (и удалось ли).</summary>
+        private static BitmapSource _earlyShot;
+        private static bool _earlyOk;
+        public static void MarkEarlyCopied(BitmapSource bmp, bool ok) { _earlyShot = bmp; _earlyOk = ok; }
+
         private static void Done(BitmapSource bmp)
         {
             ClipboardService.ShotTaken(bmp);
             LogShotId(bmp);
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            bool copied = ScreenTools.CopyImage(bmp, ok =>
+            // уже в буфере (записали до полёта) — второй раз не пишем
+            bool already = ReferenceEquals(bmp, _earlyShot) && _earlyOk;
+            _earlyShot = null;
+            bool copied = already || ScreenTools.CopyImage(bmp, ok =>
             {
                 // буфер был занят и освободился позже — сообщаем итог отдельно
                 if (_shotLate) ToastBus.Show(new Toast { Kind = ok ? ToastKind.Success : ToastKind.Error, Title = ok ? "Снимок скопирован" : "Снимок не скопировался",
