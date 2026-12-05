@@ -97,7 +97,7 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <Button x:Name="SourceBtn" Style="{StaticResource Ghost}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-6,0,0" Click="OnSources" ToolTip="Источник музыки">
+                    <Button x:Name="SourceBtn" Style="{StaticResource Bare}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-4,2,0" Click="OnSources" ToolTip="Источник музыки">
                         <!-- полупрозрачная «стекляшка»: на светлой подкраске обложкой не торчит тёмным пятном -->
                         <Border Background="#26FFFFFF" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="9" Padding="7,3">
                             <StackPanel Orientation="Horizontal">
