@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -413,10 +413,13 @@ namespace Isle.Services
                 if (_session == null) return false;
                 var pb = _session.GetPlaybackInfo();
                 if (pb == null || !pb.Controls.IsRepeatEnabled) return false;
-                bool on = pb.AutoRepeatMode != Windows.Media.MediaPlaybackAutoRepeatMode.None;
-                var next = on ? Windows.Media.MediaPlaybackAutoRepeatMode.None : Windows.Media.MediaPlaybackAutoRepeatMode.Track;
+                // по кругу, как в Spotify: выкл → весь плейлист → один трек → выкл
+                var cur = pb.AutoRepeatMode;
+                var next = cur == Windows.Media.MediaPlaybackAutoRepeatMode.None ? Windows.Media.MediaPlaybackAutoRepeatMode.List
+                         : cur == Windows.Media.MediaPlaybackAutoRepeatMode.List ? Windows.Media.MediaPlaybackAutoRepeatMode.Track
+                         : Windows.Media.MediaPlaybackAutoRepeatMode.None;
                 bool ok = await _session.TryChangeAutoRepeatModeAsync(next);
-                Journal.Info("media", "повтор: " + (on ? "выкл" : "трек") + (ok ? "" : " — плеер отказал"));
+                Journal.Info("media", "повтор: " + next + (ok ? "" : " — плеер отказал"));
                 return ok;
             }
             catch (Exception ex) { Journal.Debug("media", "повтор не переключился: " + ex.Message); return false; }
