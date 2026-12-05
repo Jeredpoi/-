@@ -393,6 +393,7 @@ namespace Isle.Helpers
             // на весь экран без сугробов снежинка у низа не обрывается, а гаснет на последних 12% высоты
             bool fadeBottom = _full && !(Active && WindowPilesEnabled);
             double fadeH = Math.Max(1, (_spanB - _spanT) * .12);
+            double islandFadeH = Math.Max(1, Math.Min(60, (_spanB - _spanT) * .35));
             for (int i = 0; i < _n; i++)
             {
                 ref var f = ref _f[i];
@@ -401,7 +402,8 @@ namespace Isle.Helpers
                 bool hanging = f.HangT < f.Hang;
                 double grow = f.Hang > 0 && hanging ? Lerp(.3, 1, f.HangT / f.Hang) : 1;
                 double appear = f.Hang > 0 ? grow : Math.Clamp((f.Y - f.Y0 + 2) / 6, 0, 1);
-                double fade = fadeBottom ? SmoothStep(0, 1, (_spanB - f.Y) / fadeH) : 1;
+                double fade = fadeBottom ? SmoothStep(0, 1, (_spanB - f.Y) / fadeH)
+                    : !_full ? SmoothStep(0, 1, (_spanB - f.Y) / islandFadeH) : 1; // окно острова ужато под пилюлю — снежинки гаснут у его низа, а не обрезаются
                 int ai = (int)(f.Alpha0 * life * appear * fade * 15 + .5);
                 if (ai <= 0) continue;
                 ai = Math.Min(15, ai);
