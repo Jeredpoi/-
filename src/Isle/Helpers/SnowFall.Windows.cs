@@ -60,7 +60,7 @@ namespace Isle.Helpers
 
         private const double CellW = 12, MaxDepth = 26, FloorMax = 36, MeltPerSec = 0.02, DustPerSec = 0.45;
         private const int FloorId = -1;
-        private const int MaxClumps = 1000, MaxPuffs = 900;
+        private const int MaxClumps = 1000, MaxPuffs = 250;   // пылинок не больше 250 на весь экран — рисуются каждая отдельно
 
         private readonly List<WindowLedge> _ledges = new();
         private readonly SnowClump[] _clumps = new SnowClump[MaxClumps];
@@ -74,6 +74,7 @@ namespace Isle.Helpers
         private IntPtr _tray; private double _trayIn, _trayPoll;
         private double _capIn, _pilesAcc, _flakeAcc, _clumpAcc;   // троттлинг: пересборка силуэтов и перерисовка слоёв
         private bool _pilesPending, _flakeWas, _clumpWas;
+        private double _msBlow, _msCap; private int _statPuffPeak;   // время в Blow и пересборке силуэтов за 10 с, пик числа пылинок
         private int _statCaps, _statScans, _statRedrawP, _statRedrawF, _statRedrawC;   // счётчики для строки производительности
         private Point _cursor; private bool _hasCursor; private double _cursorDt;
 
@@ -183,11 +184,14 @@ namespace Isle.Helpers
             }
 
             // 4) курсор сдувает снег
-            changed |= Blow(dt);
+            long tb = System.Diagnostics.Stopwatch.GetTimestamp();
+            Blow(dt);   // сдутый снег попадёт в силуэт ближайшей пересборкой (≤20 Гц) — слой сугробов дёргаем только тогда
+            _msBlow += (System.Diagnostics.Stopwatch.GetTimestamp() - tb) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
             // 5) комья летят и оседают
             if (_nc > 0) UpdateClumps(dt);
             if (_np > 0) UpdatePuffs(dt);
+            if (_np > _statPuffPeak) _statPuffPeak = _np;
 
             // 6) сугробы оседают: слишком крутые перепады между ячейками сползают к естественному откосу
             foreach (var l in _ledges)
@@ -199,9 +203,11 @@ namespace Isle.Helpers
             if (_capIn <= 0)
             {
                 _capIn = 0.05;
+                long tc = System.Diagnostics.Stopwatch.GetTimestamp();
                 foreach (var l in _ledges)
                     if (l.Dirty) { l.Dirty = false; l.Cap = BuildSnowCap(l.Width, l.Depths, l.Spans, true); changed = true; _statCaps++; }
                 if (_floor != null && _floor.Dirty) { _floor.Dirty = false; _floor.Cap = BuildSnowCap(_floor.Width, _floor.Depths, null, false); _floorRedraw = true; _statCaps++; }
+                _msCap += (System.Diagnostics.Stopwatch.GetTimestamp() - tc) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             }
             if (_floor != null && !HasDepth(_floor.Depths)) { _floor = null; _floorRedraw = true; }
             for (int i = _ledges.Count - 1; i >= 0; i--)
@@ -663,7 +669,7 @@ namespace Isle.Helpers
             int n = Math.Clamp((int)Math.Ceiling(amount * .8), 1, 3);
             double sp = Math.Sqrt(cvx * cvx + cvy * cvy);
             double vx0 = Math.Clamp(cvx * .55, -900, 900), vy0 = Math.Clamp(cvy * .25, -300, 300);
-            for (int k = 0; k < n && _np < MaxPuffs && _dustBudget > 0; k++, _dustBudget--)
+            for (int k = 0; k < n && _np < MaxPuffs * 7 / 10 && _dustBudget > 0; k++, _dustBudget--)
             {
                 ref var p = ref _puffs[_np++];
                 p.X = x + (Rnd() - .5) * spread;
@@ -681,7 +687,7 @@ namespace Isle.Helpers
 
         private bool Blow(double dt)
         {
-            _dustBudget = 60;
+            _dustBudget = 16;   // пылинок за кадр — не больше 16, и пока общий запас не выбран на 70% (остальное — для ударов комьев)
             _cursorDt += dt;
             if (_ledges.Count == 0 && _floor == null) { _hasCursor = false; return false; }
             if (!GetCursorPos(out var native)) { _hasCursor = false; return false; }
@@ -718,7 +724,6 @@ namespace Isle.Helpers
                     // пудра: облачко летит по ходу курсора (влево — значит влево), чуть вверх, плывёт и медленно тает
                     SpawnDust(x, y, step, take, cvx, cvy);
                     l.Dirty = true;
-                    if (floor) _floorRedraw = true;
                     changed = true;
                 }
             }
@@ -944,19 +949,23 @@ namespace Isle.Helpers
         /// концы сходят на нет строго в [0, width] (у закруглённых углов окна), открытые участки (spans) режутся
         /// ровно по краю чужого окна. taperEnds=false — для намёта на панели (концы там упираются в край экрана).
         /// </summary>
+        [ThreadStatic] private static double[] _capA, _capB;
+        private static readonly List<Point> _capPts = new(512);   // только поток интерфейса
+
         private static Geometry BuildSnowCap(double width, double[] depths, List<(double A, double B)> spans, bool taperEnds)
         {
             if (!HasDepth(depths) || width < 1) return null;
-            var prof = (double[])depths.Clone();
-            // снежинки оседают в ячейках, а силуэт должен читаться как мягкий сугроб — сглаживаем соседей
+            // снежинки оседают в ячейках, а силуэт должен читаться как мягкий сугроб — сглаживаем соседей (два прохода; буферы общие, в кадре не выделяем)
+            int n = depths.Length;
+            if (_capA == null || _capA.Length < n) { _capA = new double[n + 64]; _capB = new double[n + 64]; }
+            var prof = _capA; var soft = _capB;
+            Array.Copy(depths, prof, n);
             for (int pass = 0; pass < 2; pass++)
             {
-                var soft = new double[prof.Length];
-                for (int j = 0; j < prof.Length; j++)
-                    soft[j] = prof[Math.Max(0, j - 1)] * 0.22 + prof[j] * 0.56 + prof[Math.Min(prof.Length - 1, j + 1)] * 0.22;
-                prof = soft;
+                for (int j = 0; j < n; j++)
+                    soft[j] = prof[Math.Max(0, j - 1)] * 0.22 + prof[j] * 0.56 + prof[Math.Min(n - 1, j + 1)] * 0.22;
+                (prof, soft) = (soft, prof);
             }
-            int n = prof.Length;
             double cell = width / n;
             double edge = taperEnds ? Math.Min(14, width * 0.3) : 0;   // у Win11 радиус угла ~8 px — к краю снег сходит на нет заранее
 
@@ -978,11 +987,14 @@ namespace Isle.Helpers
             var geo = new StreamGeometry();
             using (var ctx = geo.Open())
             {
-                var pts = new List<Point>(256);
+                var pts = _capPts; pts.Clear();
+                // шаг выборки профиля: у обычного края — 2,5 точки; у очень широкого (намёт на весь экран) — реже,
+                // до одной точки на 2 ячейки: геометрия в разы легче, а на глаз бугры те же
+                double sampleStep = width > 1500 ? 2 * cell : width > 600 ? cell : 2.5;
                 void Run(double a, double b)
                 {
                     // участок [a, b] режем на куски, где снег реально есть (высота > порога) — без плоских полосок
-                    const double step = 2.5;
+                    double step = sampleStep;
                     bool open = false;
                     pts.Clear();
                     for (int k = 0; ; k++)
