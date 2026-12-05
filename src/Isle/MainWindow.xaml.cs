@@ -1029,6 +1029,7 @@ namespace Isle
             CollapsedView.BeginAnimation(OpacityProperty, null); CollapsedView.Opacity = 1; // могли прервать сворачивание на середине
             CollapsedView.Visibility = Visibility.Collapsed;
             ExpandedView.Visibility = Visibility.Visible;
+            ExpandedView.CacheMode = null; // могла остаться от прерванного сворачивания
             Island.CornerRadius = new CornerRadius(0, 0, 40, 40); // раскрытая панель — нижние углы 40
             DropHint.CornerRadius = IslandShadow.CornerRadius = Island.CornerRadius; // тень с тем же скруглением, иначе её угол торчит из-под острова
             _collapseVersion++;
@@ -1089,7 +1090,11 @@ namespace Isle
             var st = new ScaleTransform(1, 1);
             ExpandedView.RenderTransformOrigin = new Point(0.5, 0);
             ExpandedView.RenderTransform = st;
-            var fdur = TimeSpan.FromMilliseconds(300);
+            // панель на время угасания — готовая картинка в видеопамяти: прозрачность и масштаб картинки почти бесплатны,
+            // а не перерисовка всех вкладок каждый кадр (из-за этого сворачивание шло ~57 к/с против ~85 у раскрытия)
+            if (fromPanel && !_softRender) ExpandedView.CacheMode = new BitmapCache(1) { SnapsToDevicePixels = true };
+            if (fromPanel) Snow.Hold(380); // снег замирает, пока панель гаснет и сжимается — кадр отдаём анимации
+            var fdur = TimeSpan.FromMilliseconds(200);
             var fease = new CubicEase { EasingMode = EasingMode.EaseInOut };
             st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.94, fdur) { EasingFunction = fease });
             st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.94, fdur) { EasingFunction = fease });
@@ -1099,10 +1104,11 @@ namespace Isle
                 if (version != _collapseVersion || State == IslandState.Expanded) return;
                 ExpandedView.Visibility = Visibility.Collapsed;
                 ExpandedView.Effect = null;
+                ExpandedView.CacheMode = null;
             };
             ExpandedView.BeginAnimation(OpacityProperty, fade);
             // свёрнутая чёлка проступает только ближе к концу сжатия
-            var show = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { BeginTime = TimeSpan.FromMilliseconds(300), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            var show = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { BeginTime = TimeSpan.FromMilliseconds(260), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
             show.Completed += (_, __) =>
             {
                 if (version != _collapseVersion || State == IslandState.Expanded) return;
