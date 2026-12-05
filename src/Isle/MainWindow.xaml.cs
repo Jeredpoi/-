@@ -3767,20 +3767,26 @@ namespace Isle
             if (CoverTint.Visibility != Visibility.Visible) CoverTint.Visibility = Visibility.Visible;
             double a = AccentMix * s;
             byte alpha = (byte)Math.Round(255 * a);
-            // вертикальный градиент: сверху чисто, к низу — акцент
+            // вертикальный градиент: сверху чисто, к низу — акцент. Много опорных точек по плавной кривой (smootherstep),
+            // иначе на тёмном фоне видна «ступенька» там, где начинается подкраска
             if (_accBrush == null)
             {
                 _accBrush = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
-                _accBrush.GradientStops.Add(new GradientStop(Colors.Transparent, 0.35));
-                _accBrush.GradientStops.Add(new GradientStop(Colors.Transparent, 1));
+                for (int i = 0; i < TintStops; i++) _accBrush.GradientStops.Add(new GradientStop(Colors.Transparent, 0.1 + 0.9 * i / (TintStops - 1)));
                 CoverTint.Background = _accBrush;
             }
-            _accBrush.GradientStops[0].Color = Color.FromArgb(0, _accCur.R, _accCur.G, _accCur.B);
-            _accBrush.GradientStops[1].Color = Color.FromArgb(alpha, _accCur.R, _accCur.G, _accCur.B);
+            for (int i = 0; i < TintStops; i++)
+            {
+                double u = i / (double)(TintStops - 1);
+                double k = u * u * u * (u * (u * 6 - 15) + 10);           // smootherstep: и начало, и конец без излома
+                _accBrush.GradientStops[i].Color = Color.FromArgb((byte)Math.Round(alpha * k), _accCur.R, _accCur.G, _accCur.B);
+            }
             // обводка острова тянется к тому же оттенку, что и край (иначе на стыке была бы ступенька цвета)
             double m = AccentMix * s;
             IslandOutline.Stroke = new SolidColorBrush(Color.FromRgb((byte)(0x23 + (_accCur.R - 0x23) * m), (byte)(0x23 + (_accCur.G - 0x23) * m), (byte)(0x2A + (_accCur.B - 0x2A) * m)));
         }
+
+        private const int TintStops = 8;
 
         private static Color Lerp(Color a, Color b, double k) => Color.FromRgb((byte)(a.R + (b.R - a.R) * k), (byte)(a.G + (b.G - a.G) * k), (byte)(a.B + (b.B - a.B) * k));
 

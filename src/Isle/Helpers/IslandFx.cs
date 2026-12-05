@@ -360,7 +360,7 @@ namespace Isle.Helpers
             double rin = Math.Max(0, r - Inset);
             switch (kind)
             {
-                case 0: x = w - Inset; y = TopY + s; dx = 1; dy = 0; return;             // правый бок: провисает наружу
+                case 0: x = w - Inset; y = TopY + s; dx = 0.55; dy = 0; return;          // правый бок: чуть наружу — так же, как начало угла (без излома на стыке)
                 case 1:
                     {
                         double arc = rin * Math.PI / 2, line = Math.Max(0, w - 2 * r);
@@ -379,7 +379,7 @@ namespace Isle.Helpers
                             dx = Math.Cos(th) * 0.55; dy = Math.Sin(th); return;
                         }
                     }
-                default: x = Inset; y = h - r - s; dx = -1; dy = 0; return;               // левый бок: наружу
+                default: x = Inset; y = h - r - s; dx = -0.55; dy = 0; return;            // левый бок: чуть наружу, как конец угла
             }
         }
 
