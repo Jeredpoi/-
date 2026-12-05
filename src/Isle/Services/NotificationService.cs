@@ -80,8 +80,11 @@ namespace Isle.Services
                     _seen[n.Id] = fingerprint;
                     string app = "";
                     try { app = n.AppInfo?.DisplayInfo?.DisplayName ?? ""; } catch { }
-                    var binding = n.Notification?.Visual?.GetBinding(Notif.KnownNotificationBindings.ToastGeneric);
-                    var texts = binding?.GetTextElements()?.Select(t => t.Text).Where(t => !string.IsNullOrWhiteSpace(t)).ToList() ?? new List<string>();
+                    var texts = ReadTexts(n);
+                    string appId = null;
+                    try { appId = n.AppInfo?.AppUserModelId; } catch { }
+                    // у части приложений DisplayName пустой — берём имя из AUMID
+                    if (string.IsNullOrWhiteSpace(app)) app = NotificationApps.NameFromAumid(appId);
                     var title = texts.Count > 0 ? texts[0] : app;
                     // «Ножницы» сообщают о снимке, который Isle уже показал своей карточкой с миниатюрой — не дублируем
                     if (DateTime.Now - ClipboardService.LastScreenshotToast < TimeSpan.FromSeconds(15)
@@ -89,8 +92,6 @@ namespace Isle.Services
                             || app.Contains("Набросок", StringComparison.OrdinalIgnoreCase) || app.Contains("Snip", StringComparison.OrdinalIgnoreCase)))
                         continue;
                     var body = string.Join(" ", texts.Skip(1));
-                    string appId = null;
-                    try { appId = n.AppInfo?.AppUserModelId; } catch { }
                     bool phone = IsPhoneLink(app, appId);
                     string name = NotificationApps.DisplayName(app, appId); // «Telegram», а не «Связь с телефоном»
                     // логотип пакета грузим только раз на приложение (дальше — из кэша NotificationApps)
@@ -156,25 +157,58 @@ namespace Isle.Services
         {
             app ??= "";
             title = string.IsNullOrWhiteSpace(title) ? app : title.Trim();
+            body ??= "";
             var placeholder = MediaPlaceholder(body);
+            string link = null, code = null;
+            bool messenger = NotificationApps.IsMessenger(app);
+            if (placeholder == null)
+            {
+                code = FindCode(title + " " + body);
+                var m = UrlRx.Match(body + " " + title);
+                if (m.Success) link = m.Value.TrimEnd('.', ',', ')', ';', '!', '?');
+            }
             string source = app.Equals(title, StringComparison.OrdinalIgnoreCase) ? "" : app;
             if (count > 1) source = count + " " + NewWord(count) + (source.Length > 0 ? " · " + source : "");
             return new Toast
             {
                 Kind = ToastKind.Notification,
                 Title = title,
-                Subtitle = placeholder ?? body.Trim(),
+                Subtitle = placeholder ?? Truncate(body.Trim(), 220),
                 SubtitlePlaceholder = placeholder != null,
                 Source = source,
                 Icon = fromPhone ? Icons.Phone : Icons.Bell, // если значка приложения нет
                 Image = icon,
                 FromPhone = fromPhone,
+                OpenUrl = messenger ? null : link,
+                CopyCode = code,
+                OpenFolderPath = code == null && link == null && IsDownload(title, body) ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + "\\Downloads" : null,
                 LaunchAppId = appId, // клик — открыть приложение (с телефона — «Связь с телефоном»)
                 Duration = TimeSpan.FromSeconds(count > 1 ? 6 : 5),
                 // одна плашка на отправителя: повтор обновляет её (или заменяет ждущую в очереди)
                 ReplaceKey = "notif|" + (appId ?? app) + "|" + title,
             };
         }
+
+        private static readonly System.Text.RegularExpressions.Regex UrlRx = new(@"https?://[^\s<>""]+", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+        private static readonly System.Text.RegularExpressions.Regex CodeRx = new(@"(?<![\d-])\d{4,8}(?![\d-])", System.Text.RegularExpressions.RegexOptions.Compiled);
+        private static readonly string[] CodeWords = { "код", "code", "пароль", "password", "otp", "подтвержд", "verification", "verify", "pin", "одноразов" };
+
+        /// <summary>Код подтверждения (4–8 цифр) — только если рядом слова про код, чтобы не хватать суммы и номера заказов.</summary>
+        public static string FindCode(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) || !CodeWords.Any(w => text.Contains(w, StringComparison.OrdinalIgnoreCase))) return null;
+            var m = CodeRx.Match(text);
+            return m.Success ? m.Value : null;
+        }
+
+        private static bool IsDownload(string title, string body)
+        {
+            var t = title + " " + body;
+            return t.Contains("загрузка завершена", StringComparison.OrdinalIgnoreCase) || t.Contains("download complete", StringComparison.OrdinalIgnoreCase)
+                || t.Contains("загрузка файла", StringComparison.OrdinalIgnoreCase) || t.Contains("downloaded", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string Truncate(string s, int max) => s.Length <= max ? s : s.Substring(0, max).TrimEnd() + "…";
 
         private static string NewWord(int n) => n % 10 == 1 && n % 100 != 11 ? "новое" : "новых";
 
@@ -345,14 +379,21 @@ namespace Isle.Services
             catch (Exception ex) { Journal.Debug("notify", "баннер не выключить: " + ex.Message); }
         }
 
-        private static string Fingerprint(Notif.UserNotification n)
+        /// <summary>Тексты уведомления: общий шаблон, а если его нет — любой первый шаблон (старые/нестандартные тосты).</summary>
+        private static List<string> ReadTexts(Notif.UserNotification n)
         {
             try
             {
-                var binding = n.Notification?.Visual?.GetBinding(Notif.KnownNotificationBindings.ToastGeneric);
-                var texts = binding?.GetTextElements()?.Select(t => t.Text) ?? Enumerable.Empty<string>();
-                return string.Join("\n", texts);
+                var visual = n.Notification?.Visual;
+                var binding = visual?.GetBinding(Notif.KnownNotificationBindings.ToastGeneric) ?? visual?.Bindings?.FirstOrDefault();
+                return binding?.GetTextElements()?.Select(t => t.Text).Where(t => !string.IsNullOrWhiteSpace(t)).ToList() ?? new List<string>();
             }
+            catch { return new List<string>(); }
+        }
+
+        private static string Fingerprint(Notif.UserNotification n)
+        {
+            try { return string.Join("\n", ReadTexts(n)); }
             catch { return n.Id.ToString(); }
         }
     }

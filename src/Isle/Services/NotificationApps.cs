@@ -29,6 +29,44 @@ namespace Isle.Services
     /// </summary>
     public static class NotificationApps
     {
+        // приложения ПК по куску AUMID/имени: короткое имя и цвет (если Windows не дала DisplayName или значка)
+        private static readonly (string key, Known app)[] DesktopApps =
+        {
+            ("telegram", K("Telegram", "T", 0x2AABEE)), ("discord", K("Discord", "D", 0x5865F2)), ("whatsapp", K("WhatsApp", "W", 0x25D366)),
+            ("steam", K("Steam", "S", 0x1B2838)), ("chrome", K("Chrome", "C", 0x4285F4)), ("msedge", K("Edge", "E", 0x0078D4)),
+            ("firefox", K("Firefox", "F", 0xFF7139)), ("opera", K("Opera", "O", 0xFF1B2D)), ("yandex", K("Яндекс Браузер", "Я", 0xFC3F1D)),
+            ("outlook", K("Outlook", "O", 0x0078D4)), ("microsoft.windowscommunicationsapps", K("Почта", "П", 0x0078D4)),
+            ("teams", K("Teams", "T", 0x6264A7)), ("vk", K("VK", "VK", 0x0077FF)), ("slack", K("Slack", "S", 0x4A154B)),
+            ("obs", K("OBS", "O", 0x302E31)), ("epicgames", K("Epic Games", "E", 0x2A2A2A)), ("spotify", K("Spotify", "S", 0x1DB954)),
+            ("viber", K("Viber", "V", 0x7360F2)), ("skype", K("Skype", "S", 0x00AFF0)), ("signal", K("Signal", "S", 0x3A76F0)),
+        };
+
+        private static Known LookupDesktop(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+            foreach (var (key, app) in DesktopApps)
+                if (text.Contains(key, StringComparison.OrdinalIgnoreCase)) return app;
+            return null;
+        }
+
+        /// <summary>Имя приложения из AUMID, когда DisplayName пустой: «Telegram.Desktop» → «Telegram», «Vendor.App_xxx!App» → «App».</summary>
+        public static string NameFromAumid(string appId)
+        {
+            if (string.IsNullOrWhiteSpace(appId)) return "";
+            if (LookupDesktop(appId) is { } k) return k.Name;
+            var head = appId.Split('!')[0];
+            int us = head.IndexOf('_'); if (us > 0) head = head.Substring(0, us);
+            var parts = head.Split('.', '\\', '/').Where(x => x.Length > 0).ToArray();
+            return parts.Length == 0 ? appId : Capitalize(parts[^1]);
+        }
+
+        private static readonly string[] MessengerNames = { "telegram", "whatsapp", "discord", "viber", "signal", "slack", "teams", "skype", "vk", "вконтакте", "messenger", "max", "outlook", "почта", "mail", "gmail", "сообщен", "message" };
+
+        /// <summary>Мессенджер или почта: клик по такому уведомлению открывает приложение, а не ссылку из текста.</summary>
+        public static bool IsMessenger(string name) => !string.IsNullOrEmpty(name) && MessengerNames.Any(m => m.Length <= 3
+            ? name.Equals(m, StringComparison.OrdinalIgnoreCase) || name.StartsWith(m + " ", StringComparison.OrdinalIgnoreCase)
+            : name.Contains(m, StringComparison.OrdinalIgnoreCase));
+
         /// <summary>Само приложение «Связь с телефоном».</summary>
         public const string PhoneLinkAumid = "Microsoft.YourPhone_8wekyb3d8bbwe!App";
         private const string PhoneMarker = "YourPhoneNotifications_";
@@ -204,6 +242,12 @@ namespace Isle.Services
                     result ??= RegisteredIcon(appId);
                     result ??= ShellAppIcon(appId);
                     result ??= packageLogo;
+                    // совсем без значка — монограмма на цвете узнанного приложения
+                    if (result == null)
+                    {
+                        var kd = LookupDesktop(appId) ?? LookupDesktop(app);
+                        result = kd != null ? Monogram(kd.Letter, kd.Color) : Monogram(FirstLetter(app), FallbackColor(appId));
+                    }
                 }
                 else result = packageLogo;
             }

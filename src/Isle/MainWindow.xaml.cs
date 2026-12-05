@@ -259,6 +259,14 @@ namespace Isle
                 if (State != IslandState.Expanded) ScheduleOledHide(TimeSpan.FromSeconds(1.2));
             };
             Island.PreviewMouseLeftButtonDown += OnIslandMouseDown;
+            // средний клик по уведомлению — скрыть его
+            Island.PreviewMouseDown += (_, e) =>
+            {
+                if (e.ChangedButton != MouseButton.Middle || State != IslandState.Toast || _currentToast?.Kind != ToastKind.Notification) return;
+                _toastTimer.Stop();
+                NextToast();
+                e.Handled = true;
+            };
             Island.MouseRightButtonUp += OnIslandRightClick;
             EdgeStrip.MouseEnter += (_, __) =>
             {
@@ -930,6 +938,37 @@ namespace Isle
                 _toastTimer.Stop();
                 NextToast();
                 try { onClick(); } catch (Exception ex) { App.Log("клик по плашке: " + ex.Message); }
+                e.Handled = true;
+                return;
+            }
+            // уведомление с кодом / ссылкой / загрузкой: клик делает именно это, остальное — открыть приложение
+            if (State == IslandState.Toast && !AlarmService.Ringing && _currentToast is { Kind: ToastKind.Notification } nt
+                && (nt.CopyCode != null || nt.OpenUrl != null || nt.OpenFolderPath != null)
+                && FindParent<Button>(e.OriginalSource as DependencyObject) == null)
+            {
+                _toastTimer.Stop();
+                NextToast();
+                try
+                {
+                    if (nt.CopyCode != null)
+                    {
+                        ClipboardService.SetText(nt.CopyCode);
+                        ToastBus.Show(new Toast { Kind = ToastKind.Success, Title = "Код скопирован", Icon = Icons.Check, ReplaceKey = "notif-code", Important = true, Duration = TimeSpan.FromSeconds(1.5) });
+                        Journal.Debug("notify", "клик: код скопирован");
+                    }
+                    else if (nt.OpenUrl != null && Uri.TryCreate(nt.OpenUrl, UriKind.Absolute, out var uri) && (uri.Scheme == "http" || uri.Scheme == "https"))
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+                        Journal.Debug("notify", "клик: открыта ссылка");
+                    }
+                    else if (nt.OpenFolderPath != null && System.IO.Directory.Exists(nt.OpenFolderPath))
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + nt.OpenFolderPath + "\"") { UseShellExecute = true });
+                        Journal.Debug("notify", "клик: открыта папка загрузок");
+                    }
+                    else if (nt.LaunchAppId != null) NotificationApps.Activate(nt.LaunchAppId);
+                }
+                catch (Exception ex) { App.Log("клик по уведомлению: " + ex.Message); }
                 e.Handled = true;
                 return;
             }
