@@ -126,6 +126,7 @@ namespace Isle.Helpers
 
         private void ClearPiles()
         {
+            PlowAbort();
             _ledges.Clear();
             _nc = 0; _np = 0;
             _floor = null; _floorRedraw = true;
@@ -190,8 +191,8 @@ namespace Isle.Helpers
 
             // 6) сугробы оседают: слишком крутые перепады между ячейками сползают к естественному откосу
             foreach (var l in _ledges)
-                if (l.Dirty || l.Settling) { l.Settling = Slump(l, dt); if (l.Settling) l.Dirty = true; }
-            if (_floor != null && (_floor.Dirty || _floor.Settling)) { _floor.Settling = Slump(_floor, dt); if (_floor.Settling) _floor.Dirty = true; }
+                if ((l.Dirty || l.Settling) && !PlowBlocks(l)) { l.Settling = Slump(l, dt); if (l.Settling) l.Dirty = true; }
+            if (_floor != null && (_floor.Dirty || _floor.Settling) && !PlowBlocks(_floor)) { _floor.Settling = Slump(_floor, dt); if (_floor.Settling) _floor.Dirty = true; }
 
             // силуэты пересобираем не чаще ~20 раз в секунду (это самое дорогое в сугробах), а не каждый кадр
             _capIn -= dt;
@@ -628,7 +629,7 @@ namespace Isle.Helpers
         /// <summary>Снежинка (полноэкранный режим) долетела до кромки панели задач — кормит намёт.</summary>
         private bool TryLandOnFloor(ref Flake flake, double oldY)
         {
-            if (double.IsNaN(_floorTop) || oldY > _floorTop + 1 || flake.Y < _floorTop - 1 || flake.X < _spanL || flake.X > _spanR) return false;
+            if (PlowOnFloor || double.IsNaN(_floorTop) || oldY > _floorTop + 1 || flake.Y < _floorTop - 1 || flake.X < _spanL || flake.X > _spanR) return false;
             FeedFloor(flake.X, (0.8 + flake.R * 0.12) * Lerp(.7, 1.3, Rnd()));
             return true;
         }
@@ -638,6 +639,7 @@ namespace Isle.Helpers
             for (int i = 0; i < _ledges.Count; i++)
             {
                 var l = _ledges[i];
+                if (PlowBlocks(l)) continue; // пока по краю едет бульдозер, снег на него не ложится
                 if (flake.X < l.Left || flake.X > l.Left + l.Width || oldY > l.Top + 2 || flake.Y < l.Top - 2) continue;
                 int cell = Math.Clamp((int)((flake.X - l.Left) / l.Width * l.Depths.Length), 0, l.Depths.Length - 1);
                 if (!l.Visible[cell]) continue; // эта часть края закрыта другим окном — снежинка летит дальше
@@ -765,7 +767,7 @@ namespace Isle.Helpers
                 if (c.Vy > 0)
                     foreach (var l in _ledges)
                     {
-                        if (l.Hwnd == c.From && c.Age < 0.6) continue;
+                        if (l.Hwnd == c.From && c.Age < 0.6 || PlowBlocks(l)) continue;
                         if (c.X < l.Left || c.X > l.Left + l.Width || oldY > l.Top + 1 || c.Y < l.Top - 1) continue;
                         int cell = Math.Clamp((int)((c.X - l.Left) / l.Width * l.Depths.Length), 0, l.Depths.Length - 1);
                         if (!l.Visible[cell]) continue;
@@ -776,7 +778,7 @@ namespace Isle.Helpers
                         break;
                     }
                 // долетел до кромки панели задач — тонкий намёт
-                if (!landed && c.Vy > 0 && c.From != (IntPtr)FloorId && !double.IsNaN(_floorTop) && oldY <= _floorTop + 1 && c.Y >= _floorTop - 1 && c.X >= _spanL && c.X <= _spanR)
+                if (!landed && c.Vy > 0 && !PlowOnFloor && c.From != (IntPtr)FloorId && !double.IsNaN(_floorTop) && oldY <= _floorTop + 1 && c.Y >= _floorTop - 1 && c.X >= _spanL && c.X <= _spanR)
                 {
                     puffY = FeedFloor(c.X, c.R * .5);
                     landed = true;
@@ -826,8 +828,8 @@ namespace Isle.Helpers
         private void UpdateOverlay(double dt)
         {
             var floorCap = _floor?.Cap;
-            bool full = _full && (_n > 0 || HasSnow);
-            if (_nc == 0 && _np == 0 && floorCap == null && !full)
+            bool full = _full && (_n > 0 || HasSnow || _plowing);
+            if (_nc == 0 && _np == 0 && floorCap == null && !full && !_plowing)
             {
                 if (_overlay != null) CloseOverlay();
                 _floorRedraw = false; _fullRedraw = false; _pilesPending = false; _flakeWas = false; _clumpWas = false;
@@ -846,7 +848,7 @@ namespace Isle.Helpers
                 if (rP) { _pilesAcc = 0; _pilesPending = false; _floorRedraw = false; _statRedrawP++; }
 
                 // слой снежинок и бульдозера — пока они есть; после последней снежинки — ещё один раз, чтобы стереть
-                bool flakesNow = _full && (_n > 0 || _plowing || _fullRedraw);
+                bool flakesNow = (_full && (_n > 0 || _fullRedraw)) || _plowing;
                 double fStep = _plowing ? FastStep : FlakeStep;
                 bool rF = (flakesNow || _flakeWas) && _flakeAcc + tol >= fStep;
                 if (rF) { _flakeAcc = 0; _flakeWas = flakesNow; _fullRedraw = false; _statRedrawF++; }
@@ -860,7 +862,7 @@ namespace Isle.Helpers
                     _overlay.PresentFull(host, _clumps, _nc, _puffs, _np, floorCap, _floorTop, _floor?.Left ?? 0,
                                          _drawPiles ??= DrawPiles, _drawFlakes ??= DrawFlakeLayer, rP, rF, rC);
                 else
-                    _overlay.Present(host, _clumps, _nc, _puffs, _np, floorCap, _floorTop, _screenBottom, rP, rC);
+                    _overlay.Present(host, _clumps, _nc, _puffs, _np, floorCap, _floorTop, _screenBottom, rP, rC, PlowDrawer, PlowY, rF);
             }
             catch { CloseOverlay(); }
         }

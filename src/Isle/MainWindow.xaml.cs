@@ -19,7 +19,7 @@ namespace Isle
 
     public partial class MainWindow : Window
     {
-        private const int HkToggle = 1, HkCommand = 2, HkClipboard = 3, HkShot = 4, HkVoice = 5, HkVoiceCmd = 6, HkPrint = 7, HkRecord = 8, HkBar = 9;
+        private const int HkToggle = 1, HkCommand = 2, HkClipboard = 3, HkShot = 4, HkVoice = 5, HkVoiceCmd = 6, HkPrint = 7, HkRecord = 8, HkBar = 9, HkPlow = 10;
         private static readonly Size ExpandedSize = new(900, 470);
 
         private HwndSource _src;
@@ -429,8 +429,18 @@ namespace Isle
                 }
                 catch (Exception ex) { Journal.Error("cmdbar", ex); }
             }
+            // Ctrl+Alt+Shift+S — позвать снежный бульдозер (как в Desktop Snow)
+            try
+            {
+                if (Win32.RegisterHotKey(_hwnd, HkPlow, Win32.MOD_CONTROL | Win32.MOD_ALT | Win32.MOD_SHIFT | Win32.MOD_NOREPEAT, 0x53 /* S */)) _registeredHotkeys.Add(HkPlow);
+                else Journal.Warn("snow", "Ctrl+Alt+Shift+S не удалось зарегистрировать (занято другой программой)");
+            }
+            catch (Exception ex) { Journal.Error("snow", ex); }
             ApplyPrintScreenHook();
         }
+
+        /// <summary>Вызвать снежный бульдозер: сгребёт снег с низа экрана и с окон.</summary>
+        public void ClearSnow() { Journal.Info("snow", "бульдозер вызван вручную"); Snow.ClearSnow(); }
 
         // ---------- PrintScreen через Isle ----------
         // Обычная горячая клавиша не помогает: Windows 11 сама ловит PrintScreen и открывает «Ножницы» —
@@ -811,7 +821,7 @@ namespace Isle
                 Journal.Info("hotkey", "хоткей id=" + w.ToInt32() + (w.ToInt32() switch
                 {
                     HkToggle => " (показать/скрыть)", HkCommand => " (команда)", HkClipboard => " (буфер)", HkVoice => " (голос в текст)",
-                    HkVoiceCmd => " (голосовая команда)", HkShot => " (снимок)", HkPrint => " (PrintScreen)", HkRecord => " (запись видео)", HkBar => " (командная строка)", _ => ""
+                    HkVoiceCmd => " (голосовая команда)", HkShot => " (снимок)", HkPrint => " (PrintScreen)", HkRecord => " (запись видео)", HkBar => " (командная строка)", HkPlow => " (снежный бульдозер)", _ => ""
                 }));
                 switch (w.ToInt32())
                 {
@@ -838,6 +848,9 @@ namespace Isle
                         break;
                     case HkBar:
                         Views.CommandBarWindow.Toggle();
+                        break;
+                    case HkPlow:
+                        ClearSnow();
                         break;
                     case HkShot:
                     case HkPrint:
@@ -973,6 +986,9 @@ namespace Isle
             menu.Items.Add(open);
             menu.Items.Add(settings);
             menu.Items.Add(welcome);
+            var plow = new MenuItem { Header = "Убрать снег бульдозером" };
+            plow.Click += (_, __) => ClearSnow();
+            menu.Items.Add(plow);
             menu.Items.Add(new Separator());
             menu.Items.Add(exit);
             menu.IsOpen = true;

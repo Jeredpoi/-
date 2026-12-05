@@ -124,7 +124,7 @@ namespace Isle.Helpers
         /// <summary>Подписка на кадры — только пока есть что рисовать.</summary>
         public void Sync()
         {
-            bool want = IsVisible && (Active || _n > 0 || _nc > 0 || _np > 0 || HasSnow);
+            bool want = IsVisible && (Active || _n > 0 || _nc > 0 || _np > 0 || HasSnow || _plowing || _plowReq);
             if (want && !_subscribed) { FrameClock.Tick += OnFrame; _subscribed = true; }
             else if (!want && _subscribed) { FrameClock.Tick -= OnFrame; _subscribed = false; InvalidateVisual(); }
             if (!Active) _rampIn = 0;
@@ -325,14 +325,14 @@ namespace Isle.Helpers
             // на весь экран частоту перерисовки слоёв держит UpdateOverlay (по шагам 40/60 Гц)
 
             // сугробы на окнах: едут с окнами, слетают при рывке, сдуваются курсором, тают без снегопада
+            UpdatePlow(dt); // бульдозер — до сугробов: убранный им снег попадает в силуэт этого же кадра
             bool piles = UpdateWindowPiles(dt, hasEdge ? edge.Bottom : double.NaN);
-            UpdatePlow(dt); // внизу экрана намело — выезжает бульдозер
 
             // на весь экран рисует слой-оверлей (перерисовка только если что-то сдвинулось); элемент острова молчит
             if (!_full && (piles || tick)) InvalidateVisual();
             // снегопад кончился и всё улеглось/растаяло в воздухе — полноэкранный слой прячем, не держим
-            if (_full && !Active && _n == 0 && _nc == 0 && _np == 0 && (_overlay != null || _ledges.Count > 0 || _floor != null)) ClearPiles();
-            if (!Active && _n == 0 && _nc == 0 && _np == 0 && !HasSnow && _subscribed)
+            if (_full && !Active && _n == 0 && _nc == 0 && _np == 0 && !_plowing && (_overlay != null || _ledges.Count > 0 || _floor != null)) ClearPiles();
+            if (!Active && _n == 0 && _nc == 0 && _np == 0 && !HasSnow && !_plowing && !_plowReq && _subscribed)
             {
                 FrameClock.Tick -= OnFrame;
                 _subscribed = false;

@@ -50,7 +50,8 @@ namespace Isle.Helpers
 
         /// <summary>Встать поверх окна острова (те же координаты) до низа экрана и перерисовать нужные слои.</summary>
         public void Present(Window source, SnowClump[] clumps, int count, SnowPuff[] puffs, int puffCount,
-                            Geometry floorCap, double floorTop, double screenBottom, bool redrawPiles, bool redrawClumps)
+                            Geometry floorCap, double floorTop, double screenBottom, bool redrawPiles, bool redrawClumps,
+                            Action<DrawingContext> plowDraw = null, double plowY = double.NaN, bool redrawFlakes = false)
         {
             double w = source.ActualWidth > 0 ? source.ActualWidth : source.Width;
             double h = Math.Max(100, screenBottom);
@@ -60,6 +61,8 @@ namespace Isle.Helpers
             for (int i = 0; i < count && i < clumps.Length; i++) { lo = Math.Min(lo, clumps[i].Y); hi = Math.Max(hi, clumps[i].Y); }
             for (int i = 0; i < puffCount && i < puffs.Length; i++) { lo = Math.Min(lo, puffs[i].Y); hi = Math.Max(hi, puffs[i].Y); }
             if (floorCap != null && !double.IsNaN(floorTop)) { lo = Math.Min(lo, floorTop - 40); hi = Math.Max(hi, floorTop + 4); }
+            // бульдозер (ручной вызов вне полноэкранного режима): полоса должна его захватывать
+            if (plowDraw != null && !double.IsNaN(plowY)) { lo = Math.Min(lo, plowY - 80); hi = Math.Max(hi, plowY + 8); }
             if (lo > hi) { lo = 0; hi = 1; }
             // запас и шаг 96 точек — чтобы окно не меняло размер на каждом кадре
             double top = Math.Clamp(Math.Floor((lo - 40) / 96) * 96, 0, h - 1);
@@ -72,11 +75,11 @@ namespace Isle.Helpers
             if (Math.Abs(Height - (bottom - top)) > 0.5) Height = bottom - top;
             _shift.Y = -top;
             _piles.Set(null, floorCap, double.IsNaN(floorTop) ? 0 : floorTop, 0);
-            _flakes.Draw = null;
+            _flakes.Draw = plowDraw;
             _clumps.Set(clumps, count, puffs, puffCount);
             bool wasShown = IsVisible;
             if (!wasShown) Show();
-            Invalidate(redrawPiles || moved || !wasShown, moved || !wasShown, redrawClumps || moved || !wasShown);
+            Invalidate(redrawPiles || moved || !wasShown, redrawFlakes || moved || !wasShown, redrawClumps || moved || !wasShown);
         }
 
         /// <summary>
