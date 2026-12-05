@@ -1010,6 +1010,7 @@ namespace Isle
             if (State == IslandState.Expanded) return;
             _toastTimer.Stop();
             State = IslandState.Expanded;
+            CollapsedView.BeginAnimation(OpacityProperty, null); CollapsedView.Opacity = 1; // могли прервать сворачивание на середине
             CollapsedView.Visibility = Visibility.Collapsed;
             ExpandedView.Visibility = Visibility.Visible;
             Island.CornerRadius = new CornerRadius(0, 0, 40, 40); // раскрытая панель — нижние углы 40
@@ -1045,29 +1046,72 @@ namespace Isle
             State = IslandState.Collapsed;
             SnowBurstSoon(false);
             (_views.TryGetValue("home", out var hv) ? hv as Views.HomeView : null)?.HideCommand();
-            // сначала гаснет содержимое, потом остров сжимается
+            // сворачивание как в Apple: остров начинает сжиматься сразу, а содержимое панели одновременно
+            // гаснет и чуть уменьшается — никакой тёмной пустой панели между «погасло» и «сжалось»
             int version = ++_collapseVersion;
-            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(110)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            MeasureCollapse();
+            bool fromPanel = ExpandedView.Visibility == Visibility.Visible;
+            _shrinkFromPanel = _shrinking = fromPanel; // углы уменьшаются вместе с высотой (ShrinkRadius), а не скачком
+            // свёрнутое содержимое готовим сразу (нужен целевой размер), но показываем только к концу сжатия
+            if (fromPanel) { CollapsedView.BeginAnimation(OpacityProperty, null); CollapsedView.Opacity = 0; }
+            // Expand() останавливает таймер тоста. Верни текущую плашку загрузки
+            // после сворачивания, чтобы пользователь не терял её при выходе из меню.
+            if (_currentToast?.Kind == ToastKind.Download)
+            {
+                var downloadToast = _currentToast;
+                _currentToast = null;
+                if (!_toasts.Any(t => t.ReplaceKey == downloadToast.ReplaceKey)) _toasts.Enqueue(downloadToast);
+            }
+            else _currentToast = null; // прежняя плашка не «оживает» в свёрнутой чёлке (громкость, Caps Lock)
+            if (_toasts.Count > 0) NextToast();
+            else
+            {
+                ShowCollapsedContent(false);
+                ScheduleOledHide(TimeSpan.FromSeconds(1.2));
+            }
+            // содержимое панели: гаснет и слегка сжимается к верхнему центру, пока остров уменьшается (размер раскладки не меняется)
+            var st = new ScaleTransform(1, 1);
+            ExpandedView.RenderTransformOrigin = new Point(0.5, 0);
+            ExpandedView.RenderTransform = st;
+            var fdur = TimeSpan.FromMilliseconds(300);
+            var fease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+            st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.94, fdur) { EasingFunction = fease });
+            st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.94, fdur) { EasingFunction = fease });
+            var fade = new DoubleAnimation(0, fdur) { EasingFunction = fease };
             fade.Completed += (_, __) =>
             {
                 if (version != _collapseVersion || State == IslandState.Expanded) return;
                 ExpandedView.Visibility = Visibility.Collapsed;
                 ExpandedView.Effect = null;
-                _shrinkFromPanel = true; // углы уменьшаются вместе с высотой (ShrinkRadius), а не скачком
-                // Expand() останавливает таймер тоста. Верни текущую плашку загрузки
-                // после сворачивания, чтобы пользователь не терял её при выходе из меню.
-                if (_currentToast?.Kind == ToastKind.Download)
-                {
-                    var downloadToast = _currentToast;
-                    _currentToast = null;
-                    if (!_toasts.Any(t => t.ReplaceKey == downloadToast.ReplaceKey)) _toasts.Enqueue(downloadToast);
-                }
-                else _currentToast = null; // прежняя плашка не «оживает» в свёрнутой чёлке (громкость, Caps Lock)
-                if (_toasts.Count > 0) { NextToast(); return; }
-                ShowCollapsedContent(false);
-                ScheduleOledHide(TimeSpan.FromSeconds(1.2));
             };
             ExpandedView.BeginAnimation(OpacityProperty, fade);
+            // свёрнутая чёлка проступает только ближе к концу сжатия
+            var show = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { BeginTime = TimeSpan.FromMilliseconds(300), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            show.Completed += (_, __) =>
+            {
+                if (version != _collapseVersion || State == IslandState.Expanded) return;
+                CollapsedView.BeginAnimation(OpacityProperty, null);
+                CollapsedView.Opacity = 1;
+            };
+            if (fromPanel) CollapsedView.BeginAnimation(OpacityProperty, show);
+        }
+
+        private readonly Helpers.FrameMeter _collapseMeter = new();
+        private DispatcherTimer _collapseMeterStop;
+
+        /// <summary>Замер сворачивания для журнала (само режим отрисовки не переключает — только раскрытие).</summary>
+        private void MeasureCollapse()
+        {
+            _collapseMeter.Start();
+            _collapseMeterStop?.Stop();
+            _collapseMeterStop = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+            _collapseMeterStop.Tick += (_, __) =>
+            {
+                _collapseMeterStop.Stop();
+                var (_, _, text) = _collapseMeter.StopStats();
+                Journal.Info("render", "сворачивание (" + (_softRender ? "процессор" : "видеокарта") + "): " + text);
+            };
+            _collapseMeterStop.Start();
         }
 
         /// <summary>Возвращает остров к состоянию до снимка и восстанавливает обычное автосворачивание.</summary>
