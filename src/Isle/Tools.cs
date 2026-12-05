@@ -138,10 +138,32 @@ namespace Isle
         }
 
         private static bool _shotLate;
+        private static int _shotSeq;
+
+        /// <summary>Диагностика «вставился старый снимок»: номер, размер и короткий отпечаток пикселей (без содержимого). Считается в фоне.</summary>
+        private static void LogShotId(BitmapSource bmp)
+        {
+            int seq = ++_shotSeq;
+            int w = bmp.PixelWidth, h = bmp.PixelHeight;
+            if (!Journal.Verbose) return;
+            if (!bmp.IsFrozen && bmp.CanFreeze) bmp.Freeze();
+            if (!bmp.IsFrozen) { Journal.Debug("capture", "снимок #" + seq + " " + w + "×" + h + " (не заморожен, отпечаток пропущен)"); return; }
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var px = ScreenTools.Bgra(bmp, out _, out _);
+                    var id = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(px)).Substring(0, 10);
+                    Journal.Debug("capture", "снимок #" + seq + " " + w + "×" + h + " id=" + id);
+                }
+                catch (Exception ex) { Journal.Debug("capture", "снимок #" + seq + ": отпечаток не посчитан: " + ex.Message); }
+            });
+        }
 
         private static void Done(BitmapSource bmp)
         {
             ClipboardService.ShotTaken(bmp);
+            LogShotId(bmp);
             var sw = System.Diagnostics.Stopwatch.StartNew();
             bool copied = ScreenTools.CopyImage(bmp, ok =>
             {

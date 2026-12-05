@@ -2757,7 +2757,7 @@ namespace Isle
                 if (img == null && t.EditFromFile && File.Exists(t.FilePath))
                 {
                     var b = new System.Windows.Media.Imaging.BitmapImage();
-                    b.BeginInit(); b.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad; b.UriSource = new Uri(t.FilePath); b.EndInit(); b.Freeze();
+                    b.BeginInit(); b.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad; b.CreateOptions = System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreImageCache; b.UriSource = new Uri(t.FilePath); b.EndInit(); b.Freeze();
                     img = b;
                 }
                 if (img != null) new Overlays.ImageEditor(img, t.FilePath).Show();

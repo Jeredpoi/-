@@ -62,12 +62,22 @@ namespace Isle.Services
         }
 
         /// <summary>Путь для нового снимка в «Изображения\\Isle» (папка создаётся).</summary>
+        private static readonly System.Collections.Generic.List<string> _reserved = new();
+
         public static string NewShotPath()
         {
             Directory.CreateDirectory(ShotsDir);
-            var path = Path.Combine(ShotsDir, "Снимок " + DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss") + ".png");
-            for (int i = 2; File.Exists(path); i++) path = Path.Combine(ShotsDir, "Снимок " + DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss") + " (" + i + ").png");
-            return path;
+            // имя резервируем в памяти: PNG пишется в фоне, и File.Exists для второго снимка в ту же секунду
+            // ещё false — оба снимка получали один путь и затирали друг друга
+            lock (_reserved)
+            {
+                var stamp = DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss");
+                var path = Path.Combine(ShotsDir, "Снимок " + stamp + ".png");
+                for (int i = 2; File.Exists(path) || _reserved.Contains(path); i++) path = Path.Combine(ShotsDir, "Снимок " + stamp + " (" + i + ").png");
+                _reserved.Add(path);
+                if (_reserved.Count > 200) _reserved.RemoveAt(0);
+                return path;
+            }
         }
 
         public static string SavePng(BitmapSource bmp) => SavePng(bmp, NewShotPath());
