@@ -378,39 +378,54 @@ namespace Isle.Views
             finally { _sourceMenuLoading = false; }
         }
 
-        /// <summary>«Дальше в Spotify»: очередь с обложками; щелчок — перейти к треку (нужен Premium для управления).</summary>
+        private static readonly System.Net.Http.HttpClient CoverHttp = Helpers.Net.Client(TimeSpan.FromSeconds(6));
+
+        /// <summary>«Дальше в Spotify»: очередь с обложками; щелчок — перейти к этому треку.</summary>
         private static void AddQueue(ContextMenu menu, List<SpotifyControl.QueueItem> queue)
         {
             menu.Items.Add(new Separator());
-            menu.Items.Add(new MenuItem { Header = "ДАЛЬШЕ В SPOTIFY", IsEnabled = false, FontSize = 10, FontWeight = FontWeights.SemiBold });
-            bool canJump = SpotifyControl.Handles(AppHost.Media.Current);
+            menu.Items.Add(new MenuItem { Header = "ДАЛЬШЕ В SPOTIFY · нажми, чтобы включить", IsEnabled = false, FontSize = 10, FontWeight = FontWeights.SemiBold });
             for (int i = 0; i < queue.Count; i++)
             {
                 var q = queue[i];
-                var text = new StackPanel { MaxWidth = 260 };
+                var row = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                var cover = new Border { Width = 32, Height = 32, CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 10, 0) };
+                cover.SetResourceReference(Border.BackgroundProperty, "Plate");
+                row.Children.Add(cover);
+                var text = new StackPanel { MaxWidth = 280, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
                 text.Children.Add(new TextBlock { Text = q.Title, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
                 if (!string.IsNullOrEmpty(q.Artist))
-                {
-                    var a = new TextBlock { Text = q.Artist, FontSize = 10, Opacity = 0.6, TextTrimming = TextTrimming.CharacterEllipsis };
-                    text.Children.Add(a);
-                }
-                var cover = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(5), ClipToBounds = true };
-                cover.SetResourceReference(Border.BackgroundProperty, "Plate");
-                if (!string.IsNullOrEmpty(q.Cover))
-                {
-                    try
-                    {
-                        var bmp = new BitmapImage();
-                        bmp.BeginInit(); bmp.UriSource = new Uri(q.Cover); bmp.DecodePixelWidth = 56; bmp.CacheOption = BitmapCacheOption.OnLoad; bmp.EndInit();
-                        cover.Background = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };
-                    }
-                    catch { }
-                }
-                var item = new MenuItem { Header = text, Icon = cover, IsEnabled = canJump, ToolTip = canJump ? "Включить" : null };
+                    text.Children.Add(new TextBlock { Text = q.Artist, FontSize = 10, Opacity = 0.6, TextTrimming = TextTrimming.CharacterEllipsis });
+                Grid.SetColumn(text, 1);
+                row.Children.Add(text);
+                if (!string.IsNullOrEmpty(q.Cover)) _ = LoadCoverAsync(cover, q.Cover);
+                var item = new MenuItem { Header = row, ToolTip = "Включить" };
                 int n = i + 1;
-                item.Click += async (_, __) => { if (!await SpotifyControl.SkipToAsync(n)) Journal.Debug("spotify", "переход по очереди не удался"); };
+                item.Click += async (_, __) =>
+                {
+                    // Spotify не умеет прыгать к треку очереди — жмём «дальше» n раз (через Web API или через Windows)
+                    for (int k = 0; k < n; k++) { AppHost.Media.Next(); if (k < n - 1) await Task.Delay(350); }
+                };
                 menu.Items.Add(item);
             }
+        }
+
+        private static async Task LoadCoverAsync(Border target, string url)
+        {
+            try
+            {
+                var bytes = await CoverHttp.GetByteArrayAsync(url);
+                var bmp = new BitmapImage();
+                using (var ms = new System.IO.MemoryStream(bytes))
+                {
+                    bmp.BeginInit(); bmp.CacheOption = BitmapCacheOption.OnLoad; bmp.DecodePixelWidth = 64; bmp.StreamSource = ms; bmp.EndInit();
+                }
+                bmp.Freeze();
+                target.Background = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };
+            }
+            catch (Exception ex) { Journal.Debug("spotify", "обложка очереди: " + ex.GetType().Name); }
         }
 
         private string _shownLyricsKey;
