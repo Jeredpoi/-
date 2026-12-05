@@ -189,7 +189,8 @@ namespace Isle.Views
             tb.Text = format(start);
             timer.Tick += (_, __) =>
             {
-                double k = Math.Min(1, (DateTime.Now - began).TotalMilliseconds / ms);
+                // вкладку закрыли посреди счёта: сразу ставим итог и гасим таймер, не гоняем 16-мс тики вхолостую
+                double k = IsVisible ? Math.Min(1, (DateTime.Now - began).TotalMilliseconds / ms) : 1;
                 double eased = 1 - Math.Pow(1 - k, 3);
                 tb.Text = format(k >= 1 ? target : start + (target - start) * eased);
                 if (k >= 1) { timer.Stop(); _counters.Remove(tb); }

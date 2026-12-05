@@ -1250,9 +1250,21 @@ namespace Isle
                 ease = new QuinticEase { EasingMode = EasingMode.EaseInOut };
                 dur = 520;
             }
+            // Мягкая тень (размытие r=28) пересчитывается каждый кадр, пока размер острова меняется, — на время большой анимации
+            // (раскрытие/сворачивание панели) снимаем размытие, после неё возвращаем. Мелкие смены пилюли дёшевы — тень оставляем.
+            bool big = Math.Max(h, Island.ActualHeight) > 120;
+            int ver = ++_shadowAnimVer;
+            if (big && IslandShadow.Effect != null) { _shadowEffect ??= IslandShadow.Effect; IslandShadow.Effect = null; }
+            var hAnim = new DoubleAnimation(h, TimeSpan.FromMilliseconds(dur)) { EasingFunction = ease };
+            hAnim.Completed += (_, __) =>
+            {
+                if (ver != _shadowAnimVer) return; // уже началась следующая анимация — она сама решит
+                if (!_softRender && _shadowEffect != null && IslandShadow.Effect == null) IslandShadow.Effect = _shadowEffect;
+            };
             Island.BeginAnimation(WidthProperty, new DoubleAnimation(w, TimeSpan.FromMilliseconds(dur)) { EasingFunction = ease });
-            Island.BeginAnimation(HeightProperty, new DoubleAnimation(h, TimeSpan.FromMilliseconds(dur)) { EasingFunction = ease });
+            Island.BeginAnimation(HeightProperty, hAnim);
         }
+        private int _shadowAnimVer;
 
         private bool _shrinkFromPanel, _shrinking;
         private double _pillRadius = 18;
