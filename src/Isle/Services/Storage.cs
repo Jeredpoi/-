@@ -207,7 +207,7 @@ namespace Isle.Services
         public string CalendarMode { get; set; } = "month";
         /// <summary>Привязанный телефон («iPhone · Safari»), null — ещё не привязан.</summary>
         public string PhonePairedName { get; set; }
-        /// <summary>«Новый год на острове» (снег и гирлянда): «auto» — по датам (см. SnowFrom*/SnowTo*), «on» — всегда, «off» — никогда.</summary>
+        /// <summary>«Новый год на острове» (снег и гирлянда): «auto» — по датам (см. SnowFrom*/SnowTo*), «on» — всегда, «off» — никогда (в интерфейсе: Авто / Вкл / Выкл).</summary>
         public string WinterSnow { get; set; } = "auto";
         /// <summary>Снег из-под острова (при включённом «Новом годе» по датам снег ещё идёт и когда за окном снег).</summary>
         public bool SnowEnabled { get; set; } = true;
@@ -220,10 +220,10 @@ namespace Isle.Services
         /// <summary>Старое поле «Garland» (auto/on/off): только читаем из старого файла настроек; «off» превращается в GarlandMode = «off». Не пишется.</summary>
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public string Garland { get => null; set { if (value == "off") GarlandMode = "off"; } }
-        /// <summary>Сезон праздников: с какого дня/месяца по какой (включительно). По умолчанию 1 декабря – 14 января.</summary>
-        public int SnowFromDay { get; set; } = 1;
+        /// <summary>Сезон праздников: с какого дня/месяца по какой (включительно). По умолчанию 15 декабря – 15 января.</summary>
+        public int SnowFromDay { get; set; } = 15;
         public int SnowFromMonth { get; set; } = 12;
-        public int SnowToDay { get; set; } = 14;
+        public int SnowToDay { get; set; } = 15;
         public int SnowToMonth { get; set; } = 1;
 
         private static readonly string[] MonthsGen = { "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря" };

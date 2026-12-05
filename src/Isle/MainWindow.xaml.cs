@@ -297,6 +297,7 @@ namespace Isle
                 e.Handled = true;
             };
             Snow.Source = Island;
+            StartSnowSeasonWatch();
             Fx.Attach(Island);
             TimerRow.Background = Brushes.Transparent; // чтобы клик ловился по всей строке
             TimerRow.ToolTip = "Клик — открыть · кнопка × — отменить · средняя кнопка мыши — пауза";
@@ -1944,6 +1945,24 @@ namespace Isle
         /// <summary>Заново применить настройки снега (количество, на весь экран, режим) без ожидания погоды.</summary>
         public void RefreshSnow() => UpdateSnow(_lastWeatherSnow);
 
+        private DispatcherTimer _snowSeasonTimer;
+
+        /// <summary>Раз в час и при пробуждении ПК перепроверяем дату сезона (ночь через Новый год, сон на много дней), а также настройку Windows «анимации».</summary>
+        private void StartSnowSeasonWatch()
+        {
+            _snowSeasonTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(1) };
+            _snowSeasonTimer.Tick += (_, __) => RefreshSnow();
+            _snowSeasonTimer.Start();
+            Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) =>
+            {
+                if (e.Mode == Microsoft.Win32.PowerModes.Resume) Dispatcher.BeginInvoke(new Action(RefreshSnow));
+            };
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, e) =>
+            {
+                if (e.Category == Microsoft.Win32.UserPreferenceCategory.General) Dispatcher.BeginInvoke(new Action(RefreshSnow));
+            };
+        }
+
         private void UpdateSnow(bool weatherSnow)
         {
             _lastWeatherSnow = weatherSnow;
@@ -1957,9 +1976,12 @@ namespace Isle
             bool season = AppSettings.IsHolidaySeason(d); // даты сезона — из настроек («Праздники»)
             // «из-под острова» и «на весь экран» — независимы: можно оба сразу, можно только один
             bool any = st.SnowEnabled || st.SnowFullScreen;
-            bool on = any && (mode == "on" || (mode == "auto" && (season || weatherSnow)));
+            // в Windows отключены анимации — в режиме «Авто» снег не запускаем («Вкл» это обходит)
+            bool calm = !SystemParameters.ClientAreaAnimation;
+            bool on = any && (mode == "on" || (mode == "auto" && !calm && (season || weatherSnow)));
             string where = st.SnowEnabled && st.SnowFullScreen ? "из-под острова и на весь экран" : st.SnowFullScreen ? "на весь экран" : "из-под острова";
             SnowReason = mode == "off" || !any ? "снег выключен" : mode == "on" ? "снег идёт всегда (" + where + ")"
+                : calm ? "снега нет — в Windows отключены анимации"
                 : season ? "снег идёт " + where + " — сезон (" + AppSettings.SeasonText() + ")" : weatherSnow ? "снег идёт " + where + " — за окном снег" : "снега нет — не сезон и за окном не снег";
             Snow.Intensity = weatherSnow ? AppHost.Weather?.Precip ?? 0 : 0; // сильный снег за окном — гуще и с порывами
             bool hidden = _oledHidden || Scaler.Visibility != Visibility.Visible;
