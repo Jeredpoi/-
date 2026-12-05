@@ -41,6 +41,9 @@
                             CornerRadius="{Binding CornerRadius, ElementName=Island}" Opacity="{Binding Opacity, ElementName=ExpandedView}"/>
                     <!-- Подсветка всплывашки: получилось — зелёная, ошибка — красная, «внимание» — янтарная
                          (тонкий край и мягкое свечение снизу; вспыхивает и остаётся едва заметной, пока висит плашка) -->
+                    <!-- Цвет обложки: к низу пилюли в режиме музыки подмешивается акцент (кисть и сила — из кода) -->
+                    <Border x:Name="CoverTint" IsHitTestVisible="False" Visibility="Collapsed"
+                            CornerRadius="{Binding CornerRadius, ElementName=Island}"/>
                     <Border x:Name="StatusGlow" IsHitTestVisible="False" Opacity="0" BorderThickness="1.5"
                             CornerRadius="{Binding CornerRadius, ElementName=Island}"/>
                     <!-- ===== Свёрнутая чёлка ===== -->

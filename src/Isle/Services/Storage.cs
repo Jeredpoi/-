@@ -177,6 +177,8 @@ namespace Isle.Services
         // Внешний вид
         public string AccentHex { get; set; } = "#ECECF1";
         public double IslandOpacity { get; set; } = 1.0;
+        /// <summary>Нижняя часть пилюли и край под музыку подкрашиваются цветом обложки.</summary>
+        public bool CoverTint { get; set; } = true;
         /// <summary>Частота анимаций, кадров/с: 30, 60, 120 или 0 — как у монитора.</summary>
         public int MaxFps { get; set; } = 60;
         /// <summary>Отрисовка острова: always — всегда видеокартой (без переключения на процессор), auto — при занятой видеокарте (игра) уходит на процессор.</summary>
