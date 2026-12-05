@@ -901,8 +901,9 @@ namespace Isle
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, __) => Dispatcher.InvokeAsync(PlaceWindow, DispatcherPriority.Background);
                 DpiChanged += (_, __) => Dispatcher.InvokeAsync(PlaceWindow, DispatcherPriority.Background);
             }
-            Left = SystemParameters.PrimaryScreenWidth / 2 - Width / 2;
-            Top = 0;
+            // размер окна в DIP не меняется, но физический (и Left) зависит от монитора/DPI — пересчитываем
+            if (_winDip.Width > 0) SetWindowDip(_winDip.Width, _winDip.Height);
+            else { Left = SystemParameters.PrimaryScreenWidth / 2 - Width / 2; Top = 0; }
         }
 
         private void OnIslandMouseDown(object sender, MouseButtonEventArgs e)
@@ -1038,6 +1039,7 @@ namespace Isle
             DropHint.CornerRadius = IslandShadow.CornerRadius = Island.CornerRadius; // тень с тем же скруглением, иначе её угол торчит из-под острова
             _collapseVersion++;
             MoveTabIndicator(TabButton(_currentTab), false);
+            FitWindowFull(); // окно растёт сразу, ДО пружины раскрытия
             AnimateSize(ExpandedSize.Width, ExpandedSize.Height, 620, spring: true);
             MeasureExpand();
             // содержимое проявляется из лёгкого размытия и чуть «подрастает»
@@ -1331,6 +1333,7 @@ namespace Isle
         private void AnimateSize(double w, double h, int ms, bool spring = false)
         {
             _sizeTarget = new Size(w, h);
+            FitWindowGrow(Math.Max(w, _spInit ? _spW : 0), Math.Max(h, _spInit ? _spH : 0)); // запаса не хватает — окно растёт ступенькой до пружины
             if (!_spInit)
             {
                 _spInit = true;
@@ -1373,7 +1376,7 @@ namespace Isle
                 _spVH += (-_spK * (_spH - _spTH) - _spCH * _spVH) / _spM * h; _spH += _spVH * h;
             }
             bool done = Math.Abs(_spW - _spTW) < 0.2 && Math.Abs(_spVW) < 2 && Math.Abs(_spH - _spTH) < 0.2 && Math.Abs(_spVH) < 2;
-            if (done) { _spW = _spTW; _spH = _spTH; _spVW = _spVH = 0; _spActive = false; }
+            if (done) { _spW = _spTW; _spH = _spTH; _spVW = _spVH = 0; _spActive = false; ScheduleFitShrink(); }
             double w = SnapPx(Math.Max(1, _spW)), hh = SnapPx(Math.Max(1, _spH));
             if (Island.Width != w) Island.Width = w;
             if (Island.Height != hh) Island.Height = hh;
@@ -3780,6 +3783,7 @@ namespace Isle
         private void Animate()
         {
             StepIslandSpring(_frameDt);
+            FitLogTick();
             StepCoverAccent(_frameDt);
             ShrinkRadius(_spInit ? _spH : -1);
             CheckOutsideClick();
@@ -3938,9 +3942,11 @@ namespace Isle
             Dispatcher.InvokeAsync(Helpers.NotchBar.Update, DispatcherPriority.Background); // полоса выреза — под новый размер чёлки
             double sc = Math.Clamp(AppSettings.Current.Scale, 0.7, 2.0);
             ScaleT.ScaleX = ScaleT.ScaleY = sc;
-            // запас по краям: пружина на миг делает остров чуть больше конечного размера
-            Width = 1010 * sc;
-            Height = 660 * sc;
+            // окно — «текущее состояние + запас» (см. MainWindow.Fit.cs); раскрытая панель — полный размер
+            double fw = Math.Max(_sizeTarget.Width, double.IsNaN(Island.Width) ? 0 : Island.Width);
+            double fh = Math.Max(_sizeTarget.Height, double.IsNaN(Island.Height) ? 0 : Island.Height);
+            var need = State == IslandState.Expanded ? new Size(FullW * sc, FullH * sc) : FitNeed(fw, fh);
+            SetWindowDip(need.Width, need.Height);
             PlaceWindow();
         }
 
