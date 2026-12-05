@@ -1363,6 +1363,8 @@ namespace Isle
         private void StepIslandSpring(double dt)
         {
             if (!_spActive) return;
+            Isle.Helpers.FrameClock.MarkActive();          // пока остров меняет размер — остальные слои рисуют каждый кадр
+            dt = Math.Min(dt, 0.05);          // после подвисания не «выстреливать» пружиной
             int n = Math.Max(1, (int)Math.Ceiling(dt * 240));
             double h = dt / n;
             for (int i = 0; i < n; i++)
