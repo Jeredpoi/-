@@ -30,7 +30,7 @@ namespace Isle.Helpers
         private bool _full, _fullRedraw;
         private double _spanL, _spanR, _spanT, _spanB;   // видимая область снега в координатах элемента: остров или весь основной экран
         private int _n, _stars;
-        private int _fullN = 94;   // сколько снежинок держим в воздухе на весь экран: площадь (DIP) / 22000 × количество
+        private int _fullN = 450;   // сколько снежинок держим в воздухе на весь экран: площадь (DIP) / 9000 × количество, не меньше 450
         private readonly Random _rnd = new();
         private double _next = 0.3, _acc, _t, _rampIn, _nextTop = 0.3, _accTop;
         private bool _subscribed;
@@ -94,8 +94,8 @@ namespace Isle.Helpers
                 _spanR = SystemParameters.PrimaryScreenWidth - host.Left;
                 _spanT = -host.Top;
                 _spanB = SystemParameters.PrimaryScreenHeight - host.Top;
-                // число снежинок — по площади экрана в DIP: ширина·высота / 22000 · количество (в пределах массива)
-                _fullN = Math.Clamp((int)(SystemParameters.PrimaryScreenWidth * SystemParameters.PrimaryScreenHeight / 22000.0 * AmountK), 20, MaxFlakes - 260);
+                // число снежинок — по площади экрана в DIP: ширина·высота / 9000 · количество, но не реже прежних 450 (в пределах массива)
+                _fullN = Math.Clamp((int)Math.Max(SystemParameters.PrimaryScreenWidth * SystemParameters.PrimaryScreenHeight / 9000.0 * AmountK, 450 * AmountK), 20, MaxFlakes - 260);
                 return;
             }
             _spanL = 0; _spanR = w; _spanT = 0; _spanB = h;
