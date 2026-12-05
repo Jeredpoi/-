@@ -297,7 +297,10 @@
                     </Grid>
 
                     <!-- ===== Развёрнутая панель ===== -->
-                    <DockPanel x:Name="ExpandedView" Visibility="Collapsed" Margin="16,10,16,16" Opacity="0">
+                    <!-- размер фиксированный (900×470 минус поля): пока остров растёт, содержимое не пересчитывает раскладку каждый кадр -->
+                    <h:FixedCenter>
+                    <DockPanel x:Name="ExpandedView" Visibility="Collapsed" Margin="16,10,16,16" Opacity="0"
+                               Width="868" Height="444">
                         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12" LastChildFill="False">
                             <Grid DockPanel.Dock="Left">
                             <!-- бегущая подсветка выбранной вкладки -->
@@ -375,6 +378,7 @@
                             <ContentControl.RenderTransform><TranslateTransform x:Name="TabSlide"/></ContentControl.RenderTransform>
                         </ContentControl>
                     </DockPanel>
+                    </h:FixedCenter>
 
                     <!-- Карточка VPN при наведении на значок: внутри самой чёлки — не уходит под неё и в цветах Isle -->
                     <Border x:Name="VpnCard" Visibility="Collapsed" Opacity="0" IsHitTestVisible="False" Panel.ZIndex="50"

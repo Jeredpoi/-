@@ -743,8 +743,8 @@
                                     <TextBlock x:Name="GarlandWhy" Style="{StaticResource RowNote}" MaxWidth="300"/>
                                 </StackPanel>
                             </DockPanel>
-                            <Border Style="{StaticResource Sep}"/>
-                            <DockPanel Style="{StaticResource Row}">
+                            <Border Style="{StaticResource Sep}" Visibility="Collapsed"/>
+                            <DockPanel Style="{StaticResource Row}" Visibility="Collapsed">
                                 <CheckBox DockPanel.Dock="Right" x:Name="EdgeDance" Click="OnEdgeDance"/>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Край под музыку"/>

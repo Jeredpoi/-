@@ -29,6 +29,10 @@ namespace Isle.Helpers
 
         // ---- принудительные режимы для записи видео (Bench) ----
         public static bool ForceGarland, ForceBeat;
+        /// <summary>Смещение нижнего края вниз в точке x (от LiquidEdge) и «край сейчас вытянут».</summary>
+        public Func<double, double> EdgeDepth { get; set; }
+        public Func<bool> EdgeMoving { get; set; }
+        private bool _edgeWasMoving;
         /// <summary>Режим гирлянды при ForceGarland: «blink»/«wave»/«music»; null — как в настройках (а если там «off» — «blink»).</summary>
         public static string ForceGarlandMode;
         public static double FakeBpm;      // > 0 — вместо звука ритм с таким темпом
@@ -110,7 +114,7 @@ namespace Isle.Helpers
             bool holiday = AppSettings.HolidayActive(d); // «Новый год на острове»: по датам / всегда / нет
             _garland = ForceGarland || (mode != "off" && holiday);
             _gMode = ForceGarland ? (ForceGarlandMode ?? (mode == "off" ? "blink" : mode)) : mode;
-            _dance = ForceBeat || s.EdgeDance;
+            _dance = false; // старый «волновой» край убран: край тянет эквалайзер (LiquidEdge), гирлянда гнётся по нему
             var wm = s.WinterSnow ?? "auto";
             GarlandReason = ForceGarland ? "включена принудительно" : mode == "off" ? "гирлянда выключена" : wm == "off" ? "не горит — праздники выключены"
                 : wm == "on" ? "горит всегда" : holiday ? "горит — сезон (" + AppSettings.SeasonText() + ")" : "не горит — не сезон";
@@ -179,7 +183,14 @@ namespace Isle.Helpers
             }
             else if (DanceOn) { DanceOn = false; _bumpAmp = 0; }
 
-            if (_garland) { _gAcc += dt; if (_gAcc >= 1.0 / 30) { _gAcc = 0; redraw = true; } }
+            if (_garland)
+            {
+                // край тянется под музыку — гирлянда едет с ним каждый кадр, иначе хватает 30 к/с на мигание
+                bool moving = EdgeMoving?.Invoke() ?? false;
+                _gAcc += dt;
+                if (moving || _edgeWasMoving || _gAcc >= 1.0 / 30) { _gAcc = 0; redraw = true; }
+                _edgeWasMoving = moving;
+            }
             if (redraw) InvalidateVisual();
         }
 
@@ -192,8 +203,7 @@ namespace Isle.Helpers
             if (w < 40 || h < 10) return;
             double r = Math.Min(isl.CornerRadius.BottomLeft, Math.Min(w, h) / 2);
 
-            bool bend = _dance && DanceOn && _bumpAmp > 0.15;
-            if (bend) DrawBumps(dc, isl, w, h, r);
+            bool bend = EdgeDepth != null && (EdgeMoving?.Invoke() ?? false);
             if (_garland) DrawGarland(dc, w, h, r, bend);
         }
 
@@ -223,6 +233,7 @@ namespace Isle.Helpers
         /// <summary>Смещение нижнего края вниз в точке x (px): одна функция и для края, и для гирлянды — гнутся вместе.</summary>
         private double BumpOff(double x, double x0, double x1)
         {
+            if (EdgeDepth != null) return EdgeDepth(x);
             const double k1 = 2 * Math.PI / 21, k2 = 2 * Math.PI / 34, k3 = 2 * Math.PI / 130;
             double env = Math.Min(16, (x1 - x0) / 2);
             if (env <= 0 || x <= x0 || x >= x1) return 0;
