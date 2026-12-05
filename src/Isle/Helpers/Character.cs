@@ -205,11 +205,11 @@ namespace Isle.Helpers
             double speed = Bpm > 0 ? Math.Clamp(Bpm / 128.0, 0.6, 1.45) : 1;
             _dtime += dt * speed;
             Tick();
-            // Во сне и дремоте картинка меняется медленно: состояние считаем каждый кадр, а перерисовываем ~30 раз в секунду
+            // Во сне и дремоте картинка меняется медленно: состояние считаем каждый кадр, а перерисовываем ~20 раз в секунду (режим сна)
             if (Mood == Mood.Sleep || Mood == Mood.Drowsy)
             {
                 _redrawAcc += dt;
-                if (_redrawAcc < 1.0 / 30 - 0.002) return;
+                if (_redrawAcc < 1.0 / 20 - 0.002) return;
             }
             _redrawAcc = 0;
             InvalidateVisual();

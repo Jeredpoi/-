@@ -62,13 +62,16 @@ namespace Isle.Helpers
             Color.FromRgb(0xFF, 0x3B, 0x3B), Color.FromRgb(0xFF, 0xC2, 0x4A), Color.FromRgb(0x3D, 0xDC, 0x6E),
             Color.FromRgb(0x3F, 0x9B, 0xFF), Color.FromRgb(0xFF, 0x5F, 0xB8),
         };
-        private static ImageSource[] _glow;
-        private static Brush[] _lit, _dim, _cap;
+        private const int Levels = 12;                 // уровней яркости лампочки в кеше спрайтов
+        private static ImageSource[][] _sprites;        // [цвет][уровень]: цоколь + стекло + свечение + блик, запечены заранее
+        private static double _spriteScale;             // плотность пикселей, под которую запечены спрайты
         private static Pen _wirePen, _starPen;
-        private static Brush _spark, _anchorBrush;
+        private static Brush _anchorBrush;
+        private readonly double[] _ba = new double[640]; // частота мерцания каждой лампочки (по детерминированному хэшу индекса)
 
         // ---- анимация ----
-        private double _t, _gAcc, _pollAcc, _wave1, _wave2, _level, _target, _ref, _beatT;
+        private double _t, _gAcc, _moveUntil, _avg; private int _hits; private bool _armed = true;
+        private double _pollAcc, _wave1, _wave2, _level, _target, _ref, _beatT;
         private bool _playing;
         private double _silentFor = 999; // сколько секунд музыка не играет (режим «под музыку»)
         private PathGeometry _bump;
@@ -170,8 +173,13 @@ namespace Isle.Helpers
                     }
                     else { _target = 0; _ref *= 0.9; }
                 }
-                _level += (_target - _level) * FrameClock.Lerp(_target > _level ? 0.7 : 0.16);
+                // огибающая: быстрая атака (τ = 25 мс), мягкий спад (τ = 160 мс)
+                _level += (_target - _level) * (1 - Math.Exp(-dt / (_target > _level ? 0.025 : 0.16)));
                 if (_level < 0.004) _level = 0;
+                // детектор ударов: уровень заметно выше недавнего среднего; «взводится» снова, когда уровень упал ниже 0,2
+                _avg += (_level - _avg) * (1 - Math.Exp(-dt / 0.45));
+                if (_armed && _level - _avg > 0.18) { _hits++; _armed = false; }
+                else if (!_armed && _level < 0.2) _armed = true;
                 bool on = _playing || (ForceBeat && FakeBpm > 0);
                 _silentFor = on ? 0 : _silentFor + dt;
                 if (_dance)
@@ -181,16 +189,18 @@ namespace Isle.Helpers
                     DanceOn = on;
                     if (on || _bumpAmp > 0.02) { _bumpAmp = _level * 5; redraw = true; }
                 }
-                if (music) redraw = true;
             }
             else if (DanceOn) { DanceOn = false; _bumpAmp = 0; }
 
             if (_garland)
             {
-                // край тянется под музыку — гирлянда едет с ним каждый кадр, иначе хватает 30 к/с на мигание
+                // адаптивная частота: край тянется — каждый кадр (≥ 16 мс) и ещё 400 мс после; под музыку 33 мс; в покое 50 мс
                 bool moving = EdgeMoving?.Invoke() ?? false;
-                _gAcc += dt;
-                if (moving || _edgeWasMoving || _gAcc >= 1.0 / 30) { _gAcc = 0; redraw = true; }
+                if (moving) { _moveUntil = _t + 0.4; FrameClock.MarkActive(); }
+                bool active = moving || _t < _moveUntil;
+                bool musicNow = music && (_playing || (ForceBeat && FakeBpm > 0));
+                double interval = active ? 16 : musicNow ? 33 : 50;
+                if (FrameClock.Due(ref _gAcc, dt, interval)) redraw = true;
                 _edgeWasMoving = moving;
             }
             if (redraw) InvalidateVisual();
@@ -266,44 +276,61 @@ namespace Isle.Helpers
 
         // ---------------------------------------------------------------------- гирлянда
 
-        private static void EnsureResources()
+        private static void EnsureResources(double scale)
         {
-            if (_glow != null) return;
-            var glow = new ImageSource[Palette.Length];
-            var lit = new Brush[Palette.Length];
-            var dim = new Brush[Palette.Length];
-            var cap = new Brush[Palette.Length];
+            if (_sprites != null && Math.Abs(_spriteScale - scale) < 0.001) return;
+            var all = new ImageSource[Palette.Length][];
+            int px = (int)Math.Ceiling(GlowSize * scale);
+            double dpi = 96.0 * px / GlowSize;
+            double cx = GlowSize / 2, cy = GlowSize / 2;
             for (int i = 0; i < Palette.Length; i++)
             {
                 var c = Palette[i];
-                // спрайт свечения: 22×22 DIP при 2x плотности; запекается один раз
-                var vis = new DrawingVisual();
-                using (var d = vis.RenderOpen())
+                var lit = new SolidColorBrush(Color.FromRgb((byte)(c.R + (255 - c.R) * 0.4), (byte)(c.G + (255 - c.G) * 0.4), (byte)(c.B + (255 - c.B) * 0.4))); lit.Freeze();
+                var dim = new SolidColorBrush(Color.FromRgb((byte)(c.R * 0.3), (byte)(c.G * 0.3), (byte)(c.B * 0.3))); dim.Freeze();
+                var cap = new SolidColorBrush(Color.FromRgb((byte)(0x24 + c.R * 0.08), (byte)(0x24 + c.G * 0.08), (byte)(0x28 + c.B * 0.08))); cap.Freeze();
+                var gl = new RadialGradientBrush();
+                gl.GradientStops.Add(new GradientStop(Color.FromArgb(215, c.R, c.G, c.B), 0));
+                gl.GradientStops.Add(new GradientStop(Color.FromArgb(105, c.R, c.G, c.B), 0.26));
+                gl.GradientStops.Add(new GradientStop(Color.FromArgb(34, c.R, c.G, c.B), 0.58));
+                gl.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 1));
+                gl.Freeze();
+                var spark = new SolidColorBrush(Color.FromArgb(210, 255, 255, 255)); spark.Freeze();
+                var row = new ImageSource[Levels];
+                for (int l = 0; l < Levels; l++)
                 {
-                    var br = new RadialGradientBrush();
-                    br.GradientStops.Add(new GradientStop(Color.FromArgb(215, c.R, c.G, c.B), 0));
-                    br.GradientStops.Add(new GradientStop(Color.FromArgb(105, c.R, c.G, c.B), 0.26));
-                    br.GradientStops.Add(new GradientStop(Color.FromArgb(34, c.R, c.G, c.B), 0.58));
-                    br.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 1));
-                    d.DrawRectangle(br, null, new Rect(0, 0, GlowSize, GlowSize));
+                    var vis = new DrawingVisual();
+                    using (var d = vis.RenderOpen())
+                    {
+                        d.DrawRoundedRectangle(cap, null, new Rect(cx - 1.25, cy - 3.9, 2.5, 2.1), 0.6, 0.6); // цоколь
+                        d.DrawEllipse(dim, null, new Point(cx, cy), 1.9, 2.5);                               // погасшее стекло
+                        if (l > 0)
+                        {
+                            d.PushOpacity(l / (double)(Levels - 1));
+                            d.DrawRectangle(gl, null, new Rect(0, 0, GlowSize, GlowSize));                   // свечение
+                            d.DrawEllipse(lit, null, new Point(cx, cy), 1.9, 2.5);                          // горящее стекло
+                            d.DrawEllipse(spark, null, new Point(cx - 0.5, cy - 0.8), 0.55, 0.8);            // блик
+                            d.Pop();
+                        }
+                    }
+                    var rtb = new RenderTargetBitmap(px, px, dpi, dpi, PixelFormats.Pbgra32);
+                    rtb.Render(vis); rtb.Freeze();
+                    row[l] = rtb;
                 }
-                var rtb = new RenderTargetBitmap((int)GlowSize * 2, (int)GlowSize * 2, 192, 192, PixelFormats.Pbgra32);
-                rtb.Render(vis); rtb.Freeze();
-                glow[i] = rtb;
-                var lb = new SolidColorBrush(Color.FromRgb((byte)(c.R + (255 - c.R) * 0.4), (byte)(c.G + (255 - c.G) * 0.4), (byte)(c.B + (255 - c.B) * 0.4))); lb.Freeze();
-                var db = new SolidColorBrush(Color.FromRgb((byte)(c.R * 0.3), (byte)(c.G * 0.3), (byte)(c.B * 0.3))); db.Freeze();
-                var cb = new SolidColorBrush(Color.FromRgb((byte)(0x24 + c.R * 0.08), (byte)(0x24 + c.G * 0.08), (byte)(0x28 + c.B * 0.08))); cb.Freeze();
-                lit[i] = lb; dim[i] = db; cap[i] = cb;
+                all[i] = row;
             }
-            // провод: тёмно-зелёный с серым оттенком, ~40% непрозрачности — виден и на чёрном, и на светлом фоне
-            var wb = new SolidColorBrush(Color.FromArgb(104, 0x6E, 0x9C, 0x7E)); wb.Freeze();
-            var wp = new Pen(wb, 1.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }; wp.Freeze();
-            var ab = new SolidColorBrush(Color.FromArgb(150, 0x7E, 0xA8, 0x8A)); ab.Freeze();
-            var sp = new SolidColorBrush(Color.FromArgb(210, 255, 255, 255)); sp.Freeze();
-            var sb = new SolidColorBrush(Color.FromArgb(235, 255, 255, 255)); sb.Freeze();
-            var stp = new Pen(sb, 0.8) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }; stp.Freeze();
-            _lit = lit; _dim = dim; _cap = cap; _wirePen = wp; _anchorBrush = ab; _spark = sp; _starPen = stp;
-            _glow = glow; // последним: по нему судим о готовности
+            if (_wirePen == null)
+            {
+                // провод: тёмно-зелёный с серым оттенком, ~40% непрозрачности — виден и на чёрном, и на светлом фоне
+                var wb = new SolidColorBrush(Color.FromArgb(104, 0x6E, 0x9C, 0x7E)); wb.Freeze();
+                var wp = new Pen(wb, 1.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }; wp.Freeze();
+                var ab = new SolidColorBrush(Color.FromArgb(150, 0x7E, 0xA8, 0x8A)); ab.Freeze();
+                var sb = new SolidColorBrush(Color.FromArgb(235, 255, 255, 255)); sb.Freeze();
+                var stp = new Pen(sb, 0.8) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }; stp.Freeze();
+                _anchorBrush = ab; _starPen = stp; _wirePen = wp;
+            }
+            _spriteScale = scale;
+            _sprites = all; // последним: по нему судим о готовности
         }
 
         /// <summary>Провисание цепной линии: 0 в точках крепления (u = 0 и 1), 1 посередине.</summary>
@@ -402,6 +429,8 @@ namespace Isle.Helpers
                     _by[_bn] = Math.Min(y + dy * d + 2.4, h - 3.4);
                     _bs[_bn] = dist + s;
                     _bph[_bn] = ((_bn * 0.6180339887) % 1.0) * 6.2831853;
+                    double hs = Math.Sin(_bn * 12.9898) * 43758.5453; // детерминированный хэш индекса — у каждой лампочки свой темп мерцания
+                    _ba[_bn] = 1.1 + (hs - Math.Floor(hs)) * 1.8;
                     _bci[_bn] = _nextColor++ % Palette.Length;
                     _bn++;
                 }
@@ -431,14 +460,13 @@ namespace Isle.Helpers
         /// <summary>Яркость лампочки 0..1 по режиму.</summary>
         private double Bright(int i, double t)
         {
-            double ph = _bph[i];
             switch (_gMode)
             {
                 case "wave":
                     {
                         // яркая волна бежит вдоль провода, между гребнями лампочки тлеют
-                        double v = 0.5 + 0.5 * Math.Sin(t * 2.8 - _bs[i] * 0.06);
-                        return 0.14 + 0.86 * v * v;
+                        double v = 0.5 + 0.5 * Math.Sin(t * 4.2 - i * 0.55);
+                        return 0.25 + 0.75 * v * v;
                     }
                 case "music":
                     {
@@ -450,26 +478,24 @@ namespace Isle.Helpers
                             double glow = 0.16 + 0.1 * Math.Sin(t * 1.3 + _bs[i] * 0.03);
                             return idle <= 0 ? glow : glow + (Blink(i, t) - glow) * idle;
                         }
-                        // у каждой лампочки свой порог: чем громче, тем больше горит; на сильном ударе вспыхивают все
-                        double thr = (ph / 6.2831853) * 0.85;
-                        double v = Math.Clamp((_level * 1.1 - thr) * 5, 0, 1);
-                        return Math.Min(1, 0.12 + 0.88 * v + _level * _level * 0.25);
+                        // громкость по огибающей; рисунок лампочек меняется с каждым ударом
+                        return 0.22 + 0.78 * Math.Clamp(_level * (0.7 + 0.3 * Math.Sin(i * 1.3 + _hits * 2.1)), 0, 1);
                     }
                 default:
                     return Blink(i, t);
             }
         }
 
-        /// <summary>Обычное мигание: две группы лампочек по очереди, мягко.</summary>
+        /// <summary>Обычное мерцание: у каждой лампочки свой темп (хэш индекса) и фаза.</summary>
         private double Blink(int i, double t)
         {
-            double v = Math.Clamp(0.5 + 1.1 * Math.Sin(t * 3.4 + ((_bci[i] & 1) == 0 ? 0 : Math.PI)), 0, 1);
-            return 0.12 + 0.88 * (v * v * (3 - 2 * v));
+            double v = 0.5 + 0.5 * Math.Sin(t * _ba[i] + _bph[i]);
+            return 0.3 + 0.7 * v * v * v;
         }
 
         private void DrawGarland(DrawingContext dc, double w, double h, double r, bool bend)
         {
-            EnsureResources();
+            EnsureResources(VisualTreeHelper.GetDpi(this).DpiScaleX);
             if (_wireN == 0 || Math.Abs(w - _lw) > 0.01 || Math.Abs(h - _lh) > 0.01 || Math.Abs(r - _lr) > 0.01) Layout(w, h, r);
             double x0 = r, x1 = w - r;
 
@@ -496,13 +522,9 @@ namespace Isle.Helpers
                 double spark = (_gMode != "music" || _silentFor > 6) && sv > 0.965 ? (sv - 0.965) / 0.035 : 0;
                 if (spark > 0) tw = Math.Min(1, tw + spark * 0.5);
 
-                dc.DrawRoundedRectangle(_cap[ci], null, new Rect(x - 1.25, y - 3.9, 2.5, 2.1), 0.6, 0.6); // цоколь
-                dc.DrawEllipse(_dim[ci], null, new Point(x, y), 1.9, 2.5);                              // погасшее стекло
-                dc.PushOpacity(tw);
-                dc.DrawImage(_glow[ci], new Rect(x - GlowSize / 2, y - GlowSize / 2, GlowSize, GlowSize)); // свечение
-                dc.DrawEllipse(_lit[ci], null, new Point(x, y), 1.9, 2.5);                              // горящее стекло
-                dc.DrawEllipse(_spark, null, new Point(x - 0.5, y - 0.8), 0.55, 0.8);                    // блик
-                dc.Pop();
+                // вся лампочка — одним готовым спрайтом нужной яркости
+                int lv = (int)(Math.Clamp(tw, 0, 1) * (Levels - 1) + 0.5);
+                dc.DrawImage(_sprites[ci][lv], new Rect(x - GlowSize / 2, y - GlowSize / 2, GlowSize, GlowSize));
                 if (spark > 0)
                 {
                     dc.PushOpacity(Math.Min(1, spark));

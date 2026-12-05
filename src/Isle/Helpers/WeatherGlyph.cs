@@ -46,7 +46,9 @@ namespace Isle.Helpers
 
         private void Subscribe() { if (_subscribed || !Animated) return; _subscribed = true; FrameClock.Tick += OnFrame; }
         private void Unsubscribe() { if (!_subscribed) return; _subscribed = false; FrameClock.Tick -= OnFrame; }
-        private void OnFrame(double dt) { if (FrameClock.Hidden) return; _t += dt; InvalidateVisual(); }
+        private double _drawAcc;
+        // значок погоды медленный: 30 к/с хватает, пока остров не двигается
+        private void OnFrame(double dt) { if (FrameClock.Hidden) return; _t += dt; if (FrameClock.Due(ref _drawAcc, dt, FrameClock.IsActive ? 0 : 33)) InvalidateVisual(); }
 
         /// <summary>Значок по коду погоды (как у Open-Meteo/WMO), времени суток, температуре и ветру.</summary>
         public static string KindFor(int code, bool isDay, double temp = 10, double wind = 0)
