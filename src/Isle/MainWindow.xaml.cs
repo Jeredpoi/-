@@ -1027,17 +1027,9 @@ namespace Isle
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1, dur) { BeginTime = begin, EasingFunction = ease });
             st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1, dur) { BeginTime = begin, EasingFunction = ease });
-            // Размытие на всю панель — самый тяжёлый эффект раскрытия. Пока идёт игра (видеокарта занята, рисует процессор)
-            // его не делаем: на процессоре оно давало ~12 кадров в секунду. Без игры — как раньше.
-            if (!_softRender)
-            {
-                var blur = new System.Windows.Media.Effects.BlurEffect { Radius = 14, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance };
-                ExpandedView.Effect = blur;
-                var unblur = new DoubleAnimation(0, dur) { BeginTime = begin, EasingFunction = ease };
-                unblur.Completed += (_, __) => { if (State == IslandState.Expanded) ExpandedView.Effect = null; }; // без эффекта рисуется быстрее
-                blur.BeginAnimation(System.Windows.Media.Effects.BlurEffect.RadiusProperty, unblur);
-            }
-            else ExpandedView.Effect = null;
+            // размытия больше нет: на всю панель оно давало рывки даже на видеокарте (окно с прозрачностью перерисовывается целиком)
+            ExpandedView.Effect = null;
+            Snow.Hold(560); // снег замирает на время раскрытия — весь кадр отдаём анимации
             ExpandedView.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, dur) { BeginTime = begin, EasingFunction = ease });
             (TabHost.Content as Views.IIslandView)?.OnShown();
         }

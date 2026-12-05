@@ -40,61 +40,86 @@ namespace Isle.Helpers
             return g;
         }
 
-        /// <summary>Кадр бульдозера. Выезжает, когда намёт внизу набрался (или давно лежит), едет слева направо и уезжает за экран.</summary>
+        private readonly System.Collections.Generic.List<WindowLedge> _plowRoute = new();
+        private int _plowIdx;
+        private WindowLedge _plowTrack;
+
+        private static double Avg(double[] d) { double s = 0; foreach (var v in d) s += v; return d.Length > 0 ? s / d.Length : 0; }
+
+        /// <summary>
+        /// Кадр бульдозера. Выезжает, когда снега набралось (или он давно лежит): объезжает по очереди окна со снегом
+        /// (сверху вниз), потом низ экрана — и уезжает за правый край.
+        /// </summary>
         private void UpdatePlow(double dt)
         {
-            if (!_full) { _plowing = false; return; }
-            var fl = _floor;
+            if (!_full) { _plowing = false; _plowTrack = null; return; }
             if (!_plowing)
             {
-                if (fl == null || fl.Depths == null) { _plowWait = Math.Min(_plowWait, 60); return; }
-                double sum = 0;
-                foreach (var d in fl.Depths) sum += d;
-                double avg = sum / fl.Depths.Length;
+                bool any = _floor != null && HasDepth(_floor.Depths) || _ledges.Exists(l => HasDepth(l.Depths));
+                if (!any) { _plowWait = Math.Min(_plowWait, 60); return; }
                 _plowWait -= dt;
-                // глубоко намело — едем сразу; немного — раз в пару минут
-                if (avg < fl.Max * 0.55 && (_plowWait > 0 || avg < 0.6)) return;
-                _plowing = true; _plowTravel = 0; _plowMound = 0; _plowCleared = 0;
-                _plowLeft = Math.Max(fl.Left, _spanL); _plowRight = Math.Min(fl.Left + fl.Width, _spanR); _plowY = _floorTop;
-                Journal.Debug("snow", "бульдозер выехал (намёт в среднем " + avg.ToString("0.0") + " из " + fl.Max.ToString("0") + ")");
+                bool deep = _floor != null && Avg(_floor.Depths) >= _floor.Max * 0.55;
+                if (!deep && _plowWait > 0) return;
+                _plowRoute.Clear();
+                foreach (var l in _ledges) if (Avg(l.Depths) > 0.4) _plowRoute.Add(l);
+                _plowRoute.Sort((x, y) => x.Top.CompareTo(y.Top));
+                if (_floor != null) _plowRoute.Add(_floor);
+                if (_plowRoute.Count == 0) { _plowWait = 60; return; }
+                _plowing = true; _plowIdx = -1; NextTrack();
+                Journal.Debug("snow", "бульдозер выехал: окон " + (_plowRoute.Count - (_floor != null ? 1 : 0)) + (_floor != null ? " + низ экрана" : ""));
             }
-
+            var fl = _plowTrack;
+            // окно закрыли/убрали, пока ехали — к следующему
+            if (fl == null || fl.Depths == null || (fl != _floor && !_ledges.Contains(fl))) { NextTrack(); return; }
+            bool last = _plowIdx == _plowRoute.Count - 1;
+            _plowLeft = fl == _floor ? Math.Max(fl.Left, _spanL) : fl.Left;
+            _plowRight = fl == _floor ? Math.Min(fl.Left + fl.Width, _spanR) : fl.Left + fl.Width;
+            _plowY = fl == _floor ? _floorTop : fl.Top;
             double width = _plowRight - _plowLeft;
             double blade = _plowLeft - 6 + _plowTravel;
-            double res = 0;
-            if (fl != null && fl.Depths != null)
+            double step = fl.Width / fl.Depths.Length;
+            int ahead = Math.Clamp((int)((blade - fl.Left) / step) + 2, 0, fl.Depths.Length - 1);
+            double res = Math.Min(1, (fl.Depths[ahead] + _plowMound * .25) / Math.Max(4, fl.Max * 0.8));
+            double removed = 0;
+            // всё, что позади отвала, сгребаем: остаётся тонкая «пыль»
+            while (_plowCleared < fl.Depths.Length && fl.Left + _plowCleared * step <= blade)
             {
-                double step = fl.Width / fl.Depths.Length;
-                int ahead = Math.Clamp((int)((blade - fl.Left) / step) + 2, 0, fl.Depths.Length - 1);
-                res = Math.Min(1, (fl.Depths[ahead] + _plowMound * .25) / 6.0);
-                double removed = 0;
-                // всё, что позади отвала, сгребаем: остаётся тонкая «пыль»
-                while (_plowCleared < fl.Depths.Length && fl.Left + _plowCleared * step <= blade)
-                {
-                    double h = fl.Depths[_plowCleared];
-                    double dust = Math.Min(h, .15 + .1 * (_plowCleared % 7) / 6.0);
-                    fl.Depths[_plowCleared++] = dust;
-                    removed += h - dust;
-                }
-                if (removed > 0) { fl.Dirty = true; fl.Settling = false; }
-                _plowMound = Math.Min(22, _plowMound * Math.Exp(-dt * 1.2) + removed * .35);
-                _plowY = _floorTop;
+                double h = fl.Depths[_plowCleared];
+                double dust = Math.Min(h, .15 + .1 * (_plowCleared % 7) / 6.0);
+                fl.Depths[_plowCleared++] = dust;
+                removed += h - dust;
             }
-            // в глубоком снегу — медленнее; за экраном горка уезжает вместе с ним
+            if (removed > 0) { fl.Dirty = true; fl.Settling = false; }
+            _plowMound = Math.Min(22, _plowMound * Math.Exp(-dt * 1.2) + removed * .35);
+            // в глубоком снегу — медленнее
             _plowTravel += (170 - 90 * res) * dt;
             _fullRedraw = true;
-            if (_plowTravel >= width + 90)
+            // на окне — доехал до края и к следующему; с низа экрана уезжает за правый край вместе с горкой
+            if (_plowTravel >= width + (last && fl == _floor ? 90 : 60)) NextTrack();
+        }
+
+        private void NextTrack()
+        {
+            _plowIdx++;
+            _plowTravel = 0; _plowMound = 0; _plowCleared = 0;
+            if (_plowIdx >= _plowRoute.Count)
             {
-                _plowing = false;
+                _plowing = false; _plowTrack = null; _plowRoute.Clear();
                 _plowWait = 150 + _rnd.NextDouble() * 60;
+                _fullRedraw = true;
                 Journal.Debug("snow", "бульдозер уехал за экран");
+                return;
             }
+            _plowTrack = _plowRoute[_plowIdx];
         }
 
         private void DrawPlow(DrawingContext dc)
         {
-            if (!_plowing || double.IsNaN(_plowY)) return;
+            if (!_plowing || _plowTrack == null || double.IsNaN(_plowY)) return;
             double blade = _plowLeft - 6 + _plowTravel, y = _plowY;
+            // на окне машинку видно только над его краем (въезжает и съезжает «из-за угла»)
+            bool clip = _plowTrack != _floor;
+            if (clip) dc.PushClip(new RectangleGeometry(new Rect(_plowLeft, y - 40, Math.Max(0, _plowRight - _plowLeft), 44)));
             double x = blade - 56;
             dc.PushTransform(new TranslateTransform(x, y));
             dc.DrawEllipse(PlowShadow, null, new Point(30, -0.5), 28, 2.5);
@@ -138,6 +163,7 @@ namespace Isle.Helpers
                 }
             }
             dc.Pop();
+            if (clip) dc.Pop();
         }
 
         private static void DrawWheel(DrawingContext dc, double x, double y, double r, double dist)

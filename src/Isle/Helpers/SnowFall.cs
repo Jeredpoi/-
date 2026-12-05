@@ -225,8 +225,13 @@ namespace Isle.Helpers
             return true;
         }
 
+        private long _holdUntil;
+        /// <summary>Пауза снега на время тяжёлой анимации (раскрытие острова): снежинки замирают, кадр не тратится.</summary>
+        public void Hold(int ms) => _holdUntil = Environment.TickCount64 + ms;
+
         private void OnFrame(double dt)
         {
+            if (Environment.TickCount64 < _holdUntil) return;
             // кадры остановлены (остров спрятан) — снежинки не замирают в воздухе, а исчезают
             if (FrameClock.Hidden) { Clear(); return; }
             double w = ActualWidth, h = ActualHeight;
