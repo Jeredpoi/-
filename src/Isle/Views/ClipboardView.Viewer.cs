@@ -78,7 +78,8 @@ namespace Isle.Views
                     var b = new BitmapImage();
                     b.BeginInit();
                     b.CacheOption = BitmapCacheOption.OnLoad;
-                    b.UriSource = new Uri(path);
+                    b.CreateOptions = BitmapCreateOptions.IgnoreImageCache; // кеш WPF по пути не должен отдавать прежнюю картинку
+            b.UriSource = new Uri(path);
                     b.EndInit();
                     b.Freeze();
                     return (BitmapSource)b;

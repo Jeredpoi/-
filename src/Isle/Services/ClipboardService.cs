@@ -182,6 +182,7 @@ namespace Isle.Services
             b.BeginInit();
             b.CacheOption = BitmapCacheOption.OnLoad;
             if (height > 0) b.DecodePixelHeight = height;
+            b.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
             b.UriSource = new Uri(path);
             b.EndInit();
             b.Freeze();
@@ -819,6 +820,7 @@ namespace Isle.Services
                 var b = new BitmapImage();
                 b.BeginInit();
                 b.CacheOption = BitmapCacheOption.OnLoad;
+                b.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
                 b.UriSource = new Uri(item.ImagePath);
                 b.EndInit();
                 ScreenTools.CopyImage(b);

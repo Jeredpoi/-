@@ -19,6 +19,7 @@ namespace Isle.Services
 
         public static bool Set(DataObject data, string what, int budgetMs = 700)
         {
+            if (budgetMs > 0) CancelPending("прямая запись: " + what);
             var sw = Stopwatch.StartNew();
             for (int tries = 1; ; tries++)
             {
@@ -44,19 +45,37 @@ namespace Isle.Services
         /// </summary>
         public static bool SetOrLater(Func<DataObject> make, string what, Action<bool> done = null)
         {
+            // новая запись отменяет старую отложенную: иначе прошлый снимок, дождавшись освобождения буфера,
+            // затирал бы более новый («вставляется старый скриншот»)
+            CancelPending("вытеснена новой записью: " + what);
             if (Set(make(), what, 300)) { done?.Invoke(true); return true; }
             var started = DateTime.Now;
             var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+            _pending = timer;
             timer.Tick += (_, __) =>
             {
+                if (!ReferenceEquals(_pending, timer)) { timer.Stop(); return; }
                 bool ok = Set(make(), what, 0);
                 if (!ok && DateTime.Now - started < TimeSpan.FromSeconds(5)) return;
                 timer.Stop();
+                if (ReferenceEquals(_pending, timer)) _pending = null;
                 Journal.Debug("clipboard", what + (ok ? ": записано, когда буфер освободился, через " : ": так и не записано за ") + (int)(DateTime.Now - started).TotalMilliseconds + " мс");
                 done?.Invoke(ok);
             };
             timer.Start();
             return false;
+        }
+
+        private static System.Windows.Threading.DispatcherTimer _pending;
+
+        /// <summary>Снять отложенную запись (её уже не нужно дописывать: пришла более новая).</summary>
+        public static void CancelPending(string why)
+        {
+            var t = _pending;
+            if (t == null) return;
+            _pending = null;
+            t.Stop();
+            Journal.Debug("clipboard", "отложенная запись снята: " + why);
         }
 
         public static bool Text(string text, Action<bool> done = null) => !string.IsNullOrEmpty(text) && SetOrLater(() => new DataObject(DataFormats.UnicodeText, text), "текст", done);
