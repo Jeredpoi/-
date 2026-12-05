@@ -51,6 +51,7 @@ namespace Isle.Helpers
             public double[] Thr;                  // у каждой ячейки свой порог перепада высот до осыпания
             public double Max = MaxDepth;         // потолок высоты сугроба
             public double Slope = 2;              // средний допустимый перепад между соседями (угол естественного откоса)
+            public double CapIn;                  // через сколько перестраивать силуэт, пока по краю едет бульдозер (не чаще ~20 Гц)
             public double[] Room;                 // своя «вместимость» у каждой ячейки — сугроб бугристый, а не ровная полоса
         }
 
@@ -117,6 +118,7 @@ namespace Isle.Helpers
 
         private void ClearPiles()
         {
+            PlowAbort();
             _ledges.Clear();
             _nc = 0; _np = 0;
             _floor = null; _floorRedraw = true;
@@ -177,14 +179,14 @@ namespace Isle.Helpers
 
             // 6) сугробы оседают: слишком крутые перепады между ячейками сползают к естественному откосу
             foreach (var l in _ledges)
-                if (l.Dirty || l.Settling) { l.Settling = Slump(l, dt); if (l.Settling) l.Dirty = true; }
-            if (_floor != null && (_floor.Dirty || _floor.Settling)) { _floor.Settling = Slump(_floor, dt); if (_floor.Settling) _floor.Dirty = true; }
+                if ((l.Dirty || l.Settling) && !PlowBlocks(l)) { l.Settling = Slump(l, dt); if (l.Settling) l.Dirty = true; }
+            if (_floor != null && (_floor.Dirty || _floor.Settling) && !PlowBlocks(_floor)) { _floor.Settling = Slump(_floor, dt); if (_floor.Settling) _floor.Dirty = true; }
 
             foreach (var l in _ledges)
-                if (l.Dirty) { l.Dirty = false; l.Cap = BuildSnowCap(l.Width, l.Depths, l.Spans, true); changed = true; }
+                if (l.Dirty && (!PlowBlocks(l) || (l.CapIn -= dt) <= 0)) { l.Dirty = false; l.CapIn = .05; l.Cap = BuildSnowCap(l.Width, l.Depths, l.Spans, true); changed = true; }
             if (_floor != null)
             {
-                if (_floor.Dirty) { _floor.Dirty = false; _floor.Cap = BuildSnowCap(_floor.Width, _floor.Depths, null, false); _floorRedraw = true; }
+                if (_floor.Dirty && (!PlowBlocks(_floor) || (_floor.CapIn -= dt) <= 0)) { _floor.Dirty = false; _floor.CapIn = .05; _floor.Cap = BuildSnowCap(_floor.Width, _floor.Depths, null, false); _floorRedraw = true; }
                 if (!HasDepth(_floor.Depths)) { _floor = null; _floorRedraw = true; }
             }
             _ledges.RemoveAll(l => !HasDepth(l.Depths) && !snowing);
@@ -523,7 +525,7 @@ namespace Isle.Helpers
         /// <summary>Снежинка (полноэкранный режим) долетела до кромки панели задач — кормит намёт.</summary>
         private bool TryLandOnFloor(ref Flake flake, double oldY)
         {
-            if (double.IsNaN(_floorTop) || oldY > _floorTop + 1 || flake.Y < _floorTop - 1 || flake.X < _spanL || flake.X > _spanR) return false;
+            if (PlowOnFloor || double.IsNaN(_floorTop) || oldY > _floorTop + 1 || flake.Y < _floorTop - 1 || flake.X < _spanL || flake.X > _spanR) return false;
             FeedFloor(flake.X, (0.25 + flake.R * 0.05) * Lerp(.7, 1.3, Rnd()));
             return true;
         }
@@ -533,6 +535,7 @@ namespace Isle.Helpers
             for (int i = 0; i < _ledges.Count; i++)
             {
                 var l = _ledges[i];
+                if (PlowBlocks(l)) continue; // пока по краю едет бульдозер, снег на него не ложится
                 if (flake.X < l.Left || flake.X > l.Left + l.Width || oldY > l.Top + 2 || flake.Y < l.Top - 2) continue;
                 int cell = Math.Clamp((int)((flake.X - l.Left) / l.Width * l.Depths.Length), 0, l.Depths.Length - 1);
                 if (!l.Visible[cell]) continue; // эта часть края закрыта другим окном — снежинка летит дальше
@@ -631,7 +634,7 @@ namespace Isle.Helpers
                 if (c.Vy > 0)
                     foreach (var l in _ledges)
                     {
-                        if (l.Hwnd == c.From && c.Age < 0.6) continue;
+                        if (l.Hwnd == c.From && c.Age < 0.6 || PlowBlocks(l)) continue;
                         if (c.X < l.Left || c.X > l.Left + l.Width || oldY > l.Top + 1 || c.Y < l.Top - 1) continue;
                         int cell = Math.Clamp((int)((c.X - l.Left) / l.Width * l.Depths.Length), 0, l.Depths.Length - 1);
                         if (!l.Visible[cell]) continue;
@@ -642,7 +645,7 @@ namespace Isle.Helpers
                         break;
                     }
                 // долетел до кромки панели задач — тонкий намёт
-                if (!landed && c.Vy > 0 && c.From != (IntPtr)FloorId && !double.IsNaN(_floorTop) && oldY <= _floorTop + 1 && c.Y >= _floorTop - 1 && c.X >= _spanL && c.X <= _spanR)
+                if (!landed && c.Vy > 0 && !PlowOnFloor && c.From != (IntPtr)FloorId && !double.IsNaN(_floorTop) && oldY <= _floorTop + 1 && c.Y >= _floorTop - 1 && c.X >= _spanL && c.X <= _spanR)
                 {
                     puffY = FeedFloor(c.X, c.R * .18);
                     landed = true;
@@ -687,19 +690,19 @@ namespace Isle.Helpers
         private void UpdateOverlay()
         {
             var floorCap = _floor?.Cap;
-            bool full = _full && (_n > 0 || HasSnow);
-            if (_nc == 0 && _np == 0 && floorCap == null && !full) { if (_overlay != null) CloseOverlay(); _floorRedraw = false; _fullRedraw = false; return; }
+            bool full = _full && (_n > 0 || HasSnow || _plowing);
+            if (_nc == 0 && _np == 0 && floorCap == null && !full && !_plowing) { if (_overlay != null) CloseOverlay(); _floorRedraw = false; _fullRedraw = false; return; }
             var host = Window.GetWindow(this);
             if (host == null) return;
             try
             {
                 _overlay ??= new FallingSnowOverlay();
-                bool redraw = _nc > 0 || _np > 0 || _floorRedraw;
+                bool redraw = _nc > 0 || _np > 0 || _floorRedraw || _plowing;
                 if (_full)
                     _overlay.PresentFull(host, _clumps, _nc, _puffs, _np, floorCap, _floorTop, _floor?.Left ?? 0,
-                                         _drawFull ??= DrawFullLayer, redraw || _fullRedraw);
+                                         _drawFull ??= DrawFullLayer, redraw || _fullRedraw, PlowDrawer);
                 else
-                    _overlay.Present(host, _clumps, _nc, _puffs, _np, floorCap, _floorTop, _screenBottom, redraw);
+                    _overlay.Present(host, _clumps, _nc, _puffs, _np, floorCap, _floorTop, _screenBottom, redraw, PlowDrawer, PlowY);
                 _floorRedraw = false; _fullRedraw = false;
             }
             catch { CloseOverlay(); }

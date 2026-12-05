@@ -37,7 +37,8 @@ namespace Isle.Helpers
 
         /// <summary>Встать поверх окна острова (те же координаты) до низа экрана и перерисовать комья.</summary>
         public void Present(Window source, SnowClump[] clumps, int count, SnowPuff[] puffs, int puffCount,
-                            Geometry floorCap, double floorTop, double screenBottom, bool redraw)
+                            Geometry floorCap, double floorTop, double screenBottom, bool redraw,
+                            Action<DrawingContext> topDraw = null, double plowY = double.NaN)
         {
             double w = source.ActualWidth > 0 ? source.ActualWidth : source.Width;
             double h = Math.Max(100, screenBottom);
@@ -47,6 +48,8 @@ namespace Isle.Helpers
             for (int i = 0; i < count && i < clumps.Length; i++) { lo = Math.Min(lo, clumps[i].Y); hi = Math.Max(hi, clumps[i].Y); }
             for (int i = 0; i < puffCount && i < puffs.Length; i++) { lo = Math.Min(lo, puffs[i].Y); hi = Math.Max(hi, puffs[i].Y); }
             if (floorCap != null && !double.IsNaN(floorTop)) { lo = Math.Min(lo, floorTop - 12); hi = Math.Max(hi, floorTop + 4); }
+            // бульдозер (ручной вызов вне полноэкранного режима): полоса должна его захватывать
+            if (topDraw != null && !double.IsNaN(plowY)) { lo = Math.Min(lo, plowY - 80); hi = Math.Max(hi, plowY + 8); }
             if (lo > hi) { lo = 0; hi = 1; }
             // запас и шаг 96 точек — чтобы окно не меняло размер на каждом кадре
             double top = Math.Clamp(Math.Floor((lo - 40) / 96) * 96, 0, h - 1);
@@ -61,6 +64,7 @@ namespace Isle.Helpers
             if (Math.Abs(Height - (bottom - top)) > 0.5) Height = bottom - top;
             _layer.Shift.Y = -top;
             if (moved) redraw = true;
+            _layer.Top = topDraw;
             _layer.Clumps = clumps;
             _layer.Count = count;
             _layer.Puffs = puffs;
@@ -77,7 +81,8 @@ namespace Isle.Helpers
         /// острова) плюс комья/пудра/намёт. Перерисовка только по redraw — пока ничего не двигается, слой не трогаем.
         /// </summary>
         public void PresentFull(Window host, SnowClump[] clumps, int count, SnowPuff[] puffs, int puffCount,
-                                Geometry floorCap, double floorTop, double floorLeft, Action<DrawingContext> extra, bool redraw)
+                                Geometry floorCap, double floorTop, double floorLeft, Action<DrawingContext> extra, bool redraw,
+                                Action<DrawingContext> topDraw = null)
         {
             double w = SystemParameters.PrimaryScreenWidth, h = SystemParameters.PrimaryScreenHeight;
             if (Left != 0) Left = 0;
@@ -90,6 +95,7 @@ namespace Isle.Helpers
                 _layer.Shift.X = host.Left; _layer.Shift.Y = host.Top; redraw = true;
             }
             _layer.Extra = extra;
+            _layer.Top = topDraw;
             _layer.Clumps = clumps;
             _layer.Count = count;
             _layer.Puffs = puffs;
@@ -105,6 +111,7 @@ namespace Isle.Helpers
         private sealed class ClumpLayer : FrameworkElement
         {
             public Action<DrawingContext> Extra;            // снежинки и сугробы окон (полноэкранный режим)
+            public Action<DrawingContext> Top;              // бульдозер: поверх сугробов и намёта, под комьями
             public SnowClump[] Clumps;
             public int Count;
             public SnowPuff[] Puffs;
@@ -158,6 +165,7 @@ namespace Isle.Helpers
                     dc.DrawGeometry(SnowFall.PileFill, SnowFall.PileEdge, FloorCap);
                     dc.Pop();
                 }
+                Top?.Invoke(dc);
                 if (Puffs != null)
                     for (int i = 0; i < PuffCount && i < Puffs.Length; i++)
                     {
