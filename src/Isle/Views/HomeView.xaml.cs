@@ -11,6 +11,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using System.Threading.Tasks;
 using Isle.Services;
 
 namespace Isle.Views
@@ -345,7 +346,11 @@ namespace Isle.Views
             menu.IsOpen = true;
             try
             {
+                var cur = AppHost.Media.Current;
+                bool spotifyNow = cur != null && cur.HasSession && SpotifyAuth.IsLinked && SpotifyAuth.IsSpotifyApp(cur.SourceAppId);
+                var queueTask = spotifyNow ? SpotifyControl.QueueAsync(10) : Task.FromResult<List<SpotifyControl.QueueItem>>(null);
                 var sources = await AppHost.Media.SourcesAsync();
+                var queue = await queueTask;
                 if (!menu.IsOpen) return; // меню закрыли, пока источники загружались
                 menu.Items.Clear();
                 var auto = new MenuItem { Header = "Автоматически — что играет", IsCheckable = true, IsChecked = AppHost.Media.PreferredSource == null };
@@ -363,6 +368,7 @@ namespace Isle.Views
                     item.Click += (_, __) => AppHost.Media.ChooseSource(id);
                     menu.Items.Add(item);
                 }
+                if (queue != null && queue.Count > 0) AddQueue(menu, queue);
             }
             catch (Exception ex)
             {
@@ -370,6 +376,41 @@ namespace Isle.Views
                 if (menu.IsOpen) { menu.Items.Clear(); menu.Items.Add(new MenuItem { Header = "Не удалось загрузить источники", IsEnabled = false }); }
             }
             finally { _sourceMenuLoading = false; }
+        }
+
+        /// <summary>«Дальше в Spotify»: очередь с обложками; щелчок — перейти к треку (нужен Premium для управления).</summary>
+        private static void AddQueue(ContextMenu menu, List<SpotifyControl.QueueItem> queue)
+        {
+            menu.Items.Add(new Separator());
+            menu.Items.Add(new MenuItem { Header = "ДАЛЬШЕ В SPOTIFY", IsEnabled = false, FontSize = 10, FontWeight = FontWeights.SemiBold });
+            bool canJump = SpotifyControl.Handles(AppHost.Media.Current);
+            for (int i = 0; i < queue.Count; i++)
+            {
+                var q = queue[i];
+                var text = new StackPanel { MaxWidth = 260 };
+                text.Children.Add(new TextBlock { Text = q.Title, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
+                if (!string.IsNullOrEmpty(q.Artist))
+                {
+                    var a = new TextBlock { Text = q.Artist, FontSize = 10, Opacity = 0.6, TextTrimming = TextTrimming.CharacterEllipsis };
+                    text.Children.Add(a);
+                }
+                var cover = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(5), ClipToBounds = true };
+                cover.SetResourceReference(Border.BackgroundProperty, "Plate");
+                if (!string.IsNullOrEmpty(q.Cover))
+                {
+                    try
+                    {
+                        var bmp = new BitmapImage();
+                        bmp.BeginInit(); bmp.UriSource = new Uri(q.Cover); bmp.DecodePixelWidth = 56; bmp.CacheOption = BitmapCacheOption.OnLoad; bmp.EndInit();
+                        cover.Background = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };
+                    }
+                    catch { }
+                }
+                var item = new MenuItem { Header = text, Icon = cover, IsEnabled = canJump, ToolTip = canJump ? "Включить" : null };
+                int n = i + 1;
+                item.Click += async (_, __) => { if (!await SpotifyControl.SkipToAsync(n)) Journal.Debug("spotify", "переход по очереди не удался"); };
+                menu.Items.Add(item);
+            }
         }
 
         private string _shownLyricsKey;

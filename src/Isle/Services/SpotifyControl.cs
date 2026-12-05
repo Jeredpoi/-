@@ -161,6 +161,70 @@ namespace Isle.Services
             finally { Interlocked.Exchange(ref _stateBusy, 0); }
         }
 
+        // ---------- очередь: GET /v1/me/player/queue ----------
+
+        public sealed class QueueItem
+        {
+            public string Title, Artist, Cover;
+        }
+
+        /// <summary>
+        /// Что Spotify сыграет дальше (до max треков). Читать можно и без Premium — нужна только привязка.
+        /// null — не вышло (нет привязки, сеть, нет активного устройства).
+        /// </summary>
+        public static async Task<System.Collections.Generic.List<QueueItem>> QueueAsync(int max = 10)
+        {
+            if (!SpotifyAuth.IsLinked) return null;
+            try
+            {
+                var token = await SpotifyAuth.GetAccessTokenAsync();
+                if (token == null) return null;
+                using var req = new HttpRequestMessage(HttpMethod.Get, Api + "/queue");
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                using var resp = await Http.SendAsync(req);
+                int code = (int)resp.StatusCode;
+                if (code != 200) { Journal.Debug("spotify", "очередь: " + code); return null; }
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                var list = new System.Collections.Generic.List<QueueItem>();
+                if (!doc.RootElement.TryGetProperty("queue", out var q) || q.ValueKind != JsonValueKind.Array) return list;
+                foreach (var t in q.EnumerateArray())
+                {
+                    if (list.Count >= max) break;
+                    if (t.ValueKind != JsonValueKind.Object) continue;
+                    var it = new QueueItem { Title = Str(t, "name") };
+                    if (t.TryGetProperty("artists", out var ar) && ar.ValueKind == JsonValueKind.Array)
+                    {
+                        var names = new System.Collections.Generic.List<string>();
+                        foreach (var a in ar.EnumerateArray()) { var n = Str(a, "name"); if (!string.IsNullOrEmpty(n)) names.Add(n); }
+                        it.Artist = string.Join(", ", names);
+                    }
+                    else if (t.TryGetProperty("show", out var sh) && sh.ValueKind == JsonValueKind.Object) it.Artist = Str(sh, "name");
+                    var img = t.TryGetProperty("album", out var al) && al.ValueKind == JsonValueKind.Object ? al : t;
+                    if (img.TryGetProperty("images", out var ims) && ims.ValueKind == JsonValueKind.Array)
+                        foreach (var im in ims.EnumerateArray()) it.Cover = Str(im, "url") ?? it.Cover; // последний — самый маленький
+                    if (!string.IsNullOrEmpty(it.Title)) list.Add(it);
+                }
+                Journal.Debug("spotify", "очередь: " + list.Count + " шт.");
+                return list;
+            }
+            catch (Exception ex) { Journal.Debug("spotify", "очередь: " + ex.GetType().Name); return null; }
+        }
+
+        private static string Str(JsonElement e, string name) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+        /// <summary>Перейти к n-му треку очереди (1 — следующий): Spotify умеет только «дальше», жмём его n раз.</summary>
+        public static async Task<bool> SkipToAsync(int n)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                if (!await SendAsync(HttpMethod.Post, "next", "к треку из очереди", quiet: true)) return false;
+                if (i < n - 1) await Task.Delay(250);
+            }
+            _ = RefreshStateAsync(force: true);
+            return true;
+        }
+
         private static void Raise()
         {
             var d = System.Windows.Application.Current?.Dispatcher;
