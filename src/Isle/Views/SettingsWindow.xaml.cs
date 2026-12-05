@@ -280,6 +280,7 @@ namespace Isle.Views
             Captures.IsChecked = S.ShowInCaptures;
             Hover.IsChecked = S.ExpandOnHover;
             CaptureSoft.IsChecked = S.CaptureGpuRender;
+            IslandGpu.IsChecked = S.IslandGpuCompose;
             DebugLog.IsChecked = S.DebugLog;
             Clock24.IsChecked = S.Use24h;
 
@@ -376,6 +377,7 @@ namespace Isle.Views
             S.HideInFullscreen = Fullscreen.IsChecked == true;
             S.ExpandOnHover = Hover.IsChecked == true;
             S.CaptureGpuRender = CaptureSoft.IsChecked == true;
+            S.IslandGpuCompose = IslandGpu.IsChecked == true;
             if (S.DebugLog != (DebugLog.IsChecked == true))
             {
                 S.DebugLog = DebugLog.IsChecked == true;

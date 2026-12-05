@@ -74,6 +74,7 @@ namespace Isle
         public MainWindow()
         {
             InitializeComponent();
+            InitGpuCompose();
             _characters = new[] { Buddy, BuddyMedia, BuddyTimer };
             // пока видна подсказка — не поднимаем остров поверх неё (иначе она «уходит за чёлку»)
             AddHandler(ToolTipService.ToolTipOpeningEvent, new ToolTipEventHandler((_, __) => _tipUntil = DateTime.Now.AddSeconds(8)), true);
@@ -392,6 +393,7 @@ namespace Isle
             // Без WS_EX_NOACTIVATE: активацию решаем сами в WM_MOUSEACTIVATE (клик в поле ввода — активируемся, иначе нет)
             Win32.SetWindowLong(_hwnd, Win32.GWL_EXSTYLE, (ex | Win32.WS_EX_TOOLWINDOW) & ~Win32.WS_EX_NOACTIVATE);
             _src.AddHook(WndProc);
+            SetupGpuCompose();
             ApplyCaptureVisibility();
             AppHost.Clipboard.Attach(_src);
 

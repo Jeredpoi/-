@@ -30,7 +30,7 @@ namespace Isle.Helpers
             _clumps = new ClumpLayer(_shift);
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
-            _gpu = ProbeGpu(out string why);
+            _gpu = GpuWindow.Probe(out string why);
             AllowsTransparency = !_gpu;   // GPU-путь: без layered-окна, прозрачность даёт DWM
             Background = Brushes.Transparent;
             Journal.Debug("snow", _gpu ? "оверлей: GPU" : "оверлей: layered (фолбэк, " + why + ")");
@@ -52,44 +52,11 @@ namespace Isle.Helpers
                 int ex = Win32.GetWindowLong(hwnd, GwlExStyle) | WsExTransparent | WsExToolWindow | WsExNoActivate;
                 if (_gpu) ex |= WsExLayered;
                 Win32.SetWindowLong(hwnd, GwlExStyle, ex);
-                if (!_gpu) return;
-                try
-                {
-                    SetLayeredWindowAttributes(hwnd, 0, 255, 0x2 /* LWA_ALPHA */);
-                    var m = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-                    if (DwmExtendFrameIntoClientArea(hwnd, ref m) != 0) throw new InvalidOperationException("DwmExtendFrame");
-                    var src = HwndSource.FromHwnd(hwnd);
-                    if (src?.CompositionTarget != null) src.CompositionTarget.BackgroundColor = Colors.Transparent;
-                }
-                catch (Exception ex2) { Journal.Debug("snow", "оверлей: GPU-настройка не удалась: " + ex2.GetType().Name); }
+                if (_gpu) GpuWindow.Apply(hwnd, "snow");
             };
         }
 
         private readonly bool _gpu;
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct Margins { public int Left, Right, Top, Bottom; }
-        [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
-        [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins m);
-        [DllImport("dwmapi.dll")] private static extern int DwmIsCompositionEnabled(out bool enabled);
-
-        /// <summary>Решение до показа окна: DWM включён и расширение рамки на пробном окне проходит — иначе старый layered-путь.</summary>
-        private static bool ProbeGpu(out string why)
-        {
-            why = "";
-            HwndSource probe = null;
-            try
-            {
-                if (DwmIsCompositionEnabled(out bool on) != 0 || !on) { why = "DWM-композиция выключена"; return false; }
-                probe = new HwndSource(new HwndSourceParameters("IsleSnowProbe") { Width = 1, Height = 1, WindowStyle = unchecked((int)0x80000000) /* WS_POPUP */,});
-                var m = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-                int hr = DwmExtendFrameIntoClientArea(probe.Handle, ref m);
-                if (hr != 0) { why = "DwmExtendFrame hr=0x" + hr.ToString("X"); return false; }
-                return true;
-            }
-            catch (Exception e) { why = e.GetType().Name; return false; }
-            finally { try { probe?.Dispose(); } catch { } }
-        }
 
         /// <summary>Встать поверх окна острова (те же координаты) до низа экрана и перерисовать нужные слои.</summary>
         public void Present(Window source, SnowClump[] clumps, int count, SnowPuff[] puffs, int puffCount,
