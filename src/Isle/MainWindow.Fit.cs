@@ -31,7 +31,7 @@ namespace Isle
         private static Size FitNeed(double iw, double ih)
         {
             double sc = FitScale;
-            double w = Math.Ceiling((iw + 2 * (24 + FitSide)) / FitStepW) * FitStepW * sc;
+            double w = FullW * sc;   // ширина окна постоянная — см. SetWindowDip
             double h = Math.Ceiling((ih + 24 + FitBottom) / FitStepH) * FitStepH * sc;
             return new Size(Math.Min(w, FullW * sc), Math.Min(h, FullH * sc));
         }
@@ -72,7 +72,7 @@ namespace Isle
             var need = FitNeed(_sizeTarget.Width, _sizeTarget.Height);
             double sc = FitScale;
             // гистерезис: ужимаем, только если окно больше нужного хотя бы на две ступени (пилюля на границе ступеней окно не дёргает)
-            bool shrinkW = _winDip.Width >= need.Width + 2 * FitStepW * sc - 0.5;
+            bool shrinkW = false;
             bool shrinkH = _winDip.Height >= need.Height + 2 * FitStepH * sc - 0.5;
             if (!shrinkW && !shrinkH) return;
             SetWindowDip(shrinkW ? need.Width : _winDip.Width, shrinkH ? need.Height : _winDip.Height);
@@ -81,19 +81,20 @@ namespace Isle
         /// <summary>Поставить размер окна: одним SetWindowPos без активации и смены порядка; остров по центру экрана и у верха.</summary>
         private void SetWindowDip(double w, double h)
         {
-            _winDip = new Size(w, h);
+            // ширину не трогаем никогда: при смене ширины WPF успевает показать кадр со старой раскладкой — остров прыгал влево-вправо.
+            // Меняется только высота, верх окна прибит к краю экрана — содержимое не сдвигается ни на пиксель.
+            w = FullW * FitScale;
             if (_hwnd == IntPtr.Zero)
             {
-                Width = w; Height = h;
-                Left = SystemParameters.PrimaryScreenWidth / 2 - w / 2;
-                Top = 0;
+                _winDip = new Size(w, h);
+                Height = h;
                 return;
             }
+            if (Math.Abs(h - _winDip.Height) < 0.5 && Math.Abs(w - _winDip.Width) < 0.5) return;
+            _winDip = new Size(w, h);
             var dpi = VisualTreeHelper.GetDpi(this);
-            int pw = (int)Math.Ceiling(w * dpi.DpiScaleX), ph = (int)Math.Ceiling(h * dpi.DpiScaleY);
-            // центр основного экрана в физических пикселях; Left пересчитывается, чтобы остров не сдвинулся
-            int x = (int)Math.Round(SystemParameters.PrimaryScreenWidth * dpi.DpiScaleX / 2 - pw / 2.0);
-            SetWindowPos(_hwnd, IntPtr.Zero, x, 0, pw, ph, 0x0010 | 0x0004); // SWP_NOACTIVATE | SWP_NOZORDER
+            int pw = (int)Math.Round((ActualWidth > 0 ? ActualWidth : w) * dpi.DpiScaleX), ph = (int)Math.Ceiling(h * dpi.DpiScaleY);
+            SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, pw, ph, 0x0010 | 0x0004 | 0x0002); // SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE
         }
 
         /// <summary>Раз в ~10 с: размер окна острова в физических пикселях и число кадров — по журналу видно, во что обходится кадр.</summary>

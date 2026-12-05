@@ -379,7 +379,7 @@ namespace Isle.Views
             S.ExpandOnHover = Hover.IsChecked == true;
             S.CaptureGpuRender = CaptureSoft.IsChecked == true;
             S.IslandGpuExperimental = IslandGpu.IsChecked == true;
-            RestartRow.Visibility = S.IslandGpuExperimental != MainWindow.GpuComposeAtStart ? Visibility.Visible : Visibility.Collapsed;
+            RestartRow.Visibility = Visibility.Collapsed;
             if (S.DebugLog != (DebugLog.IsChecked == true))
             {
                 S.DebugLog = DebugLog.IsChecked == true;
