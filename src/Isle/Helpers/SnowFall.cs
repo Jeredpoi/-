@@ -247,10 +247,11 @@ namespace Isle.Helpers
             {
                 double secs = (t1 - _perfT0) / (double)System.Diagnostics.Stopwatch.Frequency;
                 Journal.Debug("snow", $"perf: кадров {_perfFrames} ({_perfFrames / secs:0}/с), кадр среднее {_perfSum / Math.Max(1, _perfFrames):0.00} мс, макс {_perfMax:0.0} мс; "
-                    + $"снежинок {_n}, окон {_ledges.Count}, комьев {_nc}, пыли {_np}; перерисовок за 10 с: сугробы {_statRedrawP}, снежинки {_statRedrawF}, комья {_statRedrawC}; "
+                    + $"снежинок {_n}, окон {_ledges.Count}, комьев {_nc}, пылинок {_np} (пик {_statPuffPeak}); Blow {_msBlow:0.0} мс, пересборка силуэтов {_msCap:0.0} мс; перерисовок за 10 с: сугробы {_statRedrawP}, снежинки {_statRedrawF}, комья {_statRedrawC}; "
                     + $"силуэтов пересобрано {_statCaps}, сканов окон {_statScans}");
                 _perfT0 = t1; _perfSum = 0; _perfMax = 0; _perfFrames = 0;
                 _statRedrawP = _statRedrawF = _statRedrawC = _statCaps = _statScans = 0;
+                _msBlow = _msCap = 0; _statPuffPeak = _np;
             }
         }
 

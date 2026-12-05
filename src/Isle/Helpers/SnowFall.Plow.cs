@@ -1,4 +1,4 @@
-// Бульдозер, который сгребает снег с низа экрана (панели задач) и с верхних краёв окон.
+﻿// Бульдозер, который сгребает снег с низа экрана (панели задач) и с верхних краёв окон.
 // Идея и рисунок машинки — по мотивам Desktop Snow (Tony Aldo, GPL-3.0, https://github.com/TonyAldo/desktop-snow):
 // отвал сдвигает снег, в глубоком снегу машина замедляется, за собой оставляет лёгкую пыль, перед отвалом растёт горка.
 // У нас за рулём Клоди. Порядок: сначала низ экрана, потом окна (снизу вверх, как в оригинале), в конце уезжает за правый край.
@@ -15,7 +15,12 @@ namespace Isle.Helpers
     {
         private bool _plowing, _plowReq, _plowExit;
         private double _plowTravel, _plowMound, _plowWait = 60, _plowExitY, _plowExitVy;
-        private int _plowCleared, _plowIdx;
+        private int _plowIdx;
+        // сгребание: _plowFrom — локальный x, с которого этот проезд начал убирать снег (0 — с начала края; на съезде — с места падения);
+        // _plowClearX — до какого x (включительно, левый край ячейки) уже сгребли; _plowSnowT — «впереди был снег» (горка не тает)
+        private double _plowFrom, _plowClearX = -1, _plowSnowT;
+        // статистика проезда для журнала
+        private int _plowCells; private double _plowRemoved, _plowSumBefore; private long _plowT0;
         private readonly List<WindowLedge> _plowRoute = new();
         private WindowLedge _plowTrack, _runway;      // _runway — «пустая» дорожка по низу экрана, когда намёта там ещё нет
 
@@ -178,11 +183,12 @@ namespace Isle.Helpers
 
             if (_plowExit)
             {
-                // съехал с последнего окна, упал на низ экрана и уезжает за правый край
+                // съехал с последнего окна, упал на низ экрана и уезжает за правый край — по пути сгребает и низ экрана
                 _plowExitVy += 1500 * dt;
                 _plowExitY = Math.Min(0, _plowExitY + _plowExitVy * dt);
                 _plowTravel += 190 * dt;
-                if (_plowTravel >= end) NextTrack();
+                if (_plowExitY >= -4) PlowPass(fl, lo - 6 + _plowTravel, dt);
+                if (_plowTravel >= end) { PlowFinish(fl, "съезд по низу экрана"); NextTrack(); }
                 return;
             }
 
@@ -197,35 +203,86 @@ namespace Isle.Helpers
             _plowTravel += speed * dt;
             blade = lo - 6 + _plowTravel;
 
-            // всё, что позади отвала, сгребаем — с видимых и скрытых частей края одинаково; остаётся лёгкая пыль
-            double removed = 0;
-            while (_plowCleared < n && (_plowCleared + .5) * step <= blade)
-            {
-                removed += Dust(fl, _plowCleared);
-                _plowCleared++;
-            }
-            if (removed > 0) { fl.Dirty = true; fl.Settling = false; }
-            _plowMound = Math.Min(29, _plowMound * Math.Exp(-dt * 2.2) + removed * .5);
+            // всё, что позади отвала (и под его кромкой), сгребаем — с видимых и скрытых частей края одинаково; остаётся лёгкая пыль
+            PlowPass(fl, blade, dt);
 
             if (_plowTravel >= end)
             {
                 // доехали: ничего не должно остаться (в том числе за краем экрана и под чужими окнами)
-                double rest = 0;
-                for (int i = 0; i < n; i++) rest += Dust(fl, i);
-                _plowMound += rest * .2;
-                fl.Dirty = true; fl.Settling = false; _capIn = 0;
+                PlowFinish(fl, null);
                 NextTrack();
             }
         }
 
-        /// <summary>Сгрести ячейку до тонкой пыли; возвращает, сколько снега убрано.</summary>
-        private static double Dust(WindowLedge fl, int i)
+        /// <summary>
+        /// Сгрести всё до кромки отвала. Ячейка, которую отвал уже задел (её левый край ≤ кромки), убирается сразу.
+        /// Индексы считаем по x, а не по счётчику: ширина края (и число ячеек) может поменяться на ходу — окно потянули, панель съехала.
+        /// Каждый кадр заново «досыпаем пылью» всё позади отвала — всё, что туда насыпали осадка, оседание или комья, тут же убирается.
+        /// Снег из свежих ячеек идёт в горку перед отвалом: она растёт, пока впереди есть снег, и только на пустом участке очень медленно тает.
+        /// </summary>
+        private void PlowPass(WindowLedge fl, double blade, double dt)
         {
-            double h = fl.Depths[i];
-            double dust = Math.Min(h, .42 + .18 * (i % 7) / 6.0);
-            fl.Depths[i] = dust;
-            return h - dust;
+            var d = fl.Depths; int n = d.Length;
+            double step = fl.Width / n;
+            double front = blade + 6;                       // кромка отвала (с лёгким запасом — под самим отвалом снег уже сдвинут)
+            double removed = 0; bool any = false;
+            if (front >= 0)
+            {
+                int first = Math.Clamp((int)Math.Floor(_plowFrom / step), 0, n);
+                int last = Math.Min(n - 1, (int)Math.Floor(front / step));
+                for (int i = first; i <= last; i++)
+                {
+                    double h = d[i], dust = PlowDust(i);
+                    if (h <= dust) continue;
+                    d[i] = dust; any = true;
+                    if (i * step > _plowClearX) { removed += h - dust; _plowCells++; }
+                }
+                if (front > _plowClearX) _plowClearX = front;
+            }
+            if (any) { fl.Dirty = true; fl.Settling = false; }
+            _plowRemoved += removed;
+            if (removed > .01) _plowSnowT = .6;
+            _plowMound = Math.Min(40, _plowMound + removed * .15);
+            if (_plowSnowT > 0) _plowSnowT -= dt;
+            else _plowMound *= Math.Exp(-dt * .08);          // пустой участок — горка едва-едва оседает
         }
+
+        /// <summary>Доехали до конца края: подчищаем всё, что осталось (за краем экрана, под окнами), и пишем итог проезда в журнал.</summary>
+        private void PlowFinish(WindowLedge fl, string kindOverride)
+        {
+            var d = fl.Depths; int n = d.Length;
+            double step = fl.Width / n;
+            int first = Math.Clamp((int)Math.Floor(_plowFrom / step), 0, n);
+            for (int i = first; i < n; i++)
+            {
+                double h = d[i], dust = PlowDust(i);
+                if (h <= dust) continue;
+                d[i] = dust;
+                if (i * step > _plowClearX) { _plowRemoved += h - dust; _plowCells++; }
+            }
+            _plowClearX = double.MaxValue;
+            fl.Dirty = true; fl.Settling = false; _capIn = 0;
+            double rest = 0, mx = 0;
+            foreach (double h in d) { rest += h; if (h > mx) mx = h; }
+            double sec = (System.Diagnostics.Stopwatch.GetTimestamp() - _plowT0) / (double)System.Diagnostics.Stopwatch.Frequency;
+            Journal.Debug("snow", $"бульдозер: {kindOverride ?? PlowKind(fl)} — проезд закончен за {sec:0.0} с, ячеек убрано {_plowCells} из {n}, снято {_plowRemoved:0.#}, "
+                + $"осталось: сумма высот {rest:0.#}, макс {mx:0.00}");
+        }
+
+        private string PlowKind(WindowLedge l) => ReferenceEquals(l, _runway) ? "низ экрана (пустая дорожка)" : ReferenceEquals(l, _floor) ? "низ экрана" : "окно 0x" + l.Hwnd.ToString("X");
+
+        private void PlowLogStart(WindowLedge l, string kind)
+        {
+            if (l.Depths == null) return;
+            _plowCells = 0; _plowRemoved = 0; _plowT0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double sum = 0, mx = 0;
+            foreach (double h in l.Depths) { sum += h; if (h > mx) mx = h; }
+            _plowSumBefore = sum;
+            Journal.Debug("snow", $"бульдозер: заезд — {kind ?? PlowKind(l)}, ширина {l.Width:0} т., ячеек {l.Depths.Length}, сумма высот {sum:0.#}, макс {mx:0.0}");
+        }
+
+        /// <summary>Лёгкая пыль, до которой сгребается ячейка (у каждой чуть своя — не ровная полоса).</summary>
+        private static double PlowDust(int i) => .42 + .18 * (i % 7) / 6.0;
 
         private static bool InSpans(WindowLedge l, double x)
         {
@@ -244,7 +301,7 @@ namespace Isle.Helpers
                 double right = prev.Left + Math.Min(prev.Width, Math.Max(0, _spanR - prev.Left));
                 SpawnClumps(right, prev.Top - 4, 6, Math.Min(5, _plowMound * .2), 80, -25, prev.Hwnd, 1.2, 2.6);
             }
-            _plowTravel = 0; _plowCleared = 0; _plowMound = 0;
+            _plowTravel = 0; _plowFrom = 0; _plowClearX = -1; _plowSnowT = 0; _plowMound = 0;
             _plowIdx++;
             if (!wasExit && _plowIdx >= _plowRoute.Count)
             {
@@ -254,6 +311,7 @@ namespace Isle.Helpers
             }
             if (wasExit) { EndPlow(); return; }
             _plowTrack = _plowRoute[_plowIdx];
+            PlowLogStart(_plowTrack, null);
         }
 
         /// <summary>После последнего окна: съезжает с его правого края, падает на низ экрана и уезжает вправо.</summary>
@@ -268,6 +326,9 @@ namespace Isle.Helpers
             _plowTravel = Math.Max(0, winRight + 6 - floor.Left - Math.Max(0, _spanL - floor.Left));
             _plowExitY = win.Top - _floorTop;
             _plowExitVy = 0;
+            _plowFrom = Math.Max(0, winRight - floor.Left);   // низ экрана левее места съезда не трогаем — его уже сгребали в начале
+            _plowClearX = _plowFrom - 1;
+            PlowLogStart(floor, "съезд по низу экрана");
             return true;
         }
 

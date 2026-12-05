@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Isle.Native;
 
 namespace Isle.Helpers
@@ -181,14 +182,34 @@ namespace Isle.Helpers
             private static readonly Brush Snow = MakeSnow(), Shadow = MakeShadow();
             private static readonly Brush Spray = Frozen(new SolidColorBrush(Color.FromArgb(215, 255, 255, 255)));
             private const int PuffLevels = 12;
-            private static readonly Brush[] PuffBrushes = MakePuffBrushes();
+            private static ImageSource[] _puffSprites;
+            private const double PuffBaseR = 2.0, PuffPad = 1.0;   // радиус, под который запечён спрайт, и поля вокруг него
 
-            // 12 уровней прозрачности для пылинок — чтобы не создавать кисти в кадре; самый слабый почти невидим, пылинка тает без «щелчка»
-            private static Brush[] MakePuffBrushes()
+            // 12 уровней прозрачности для пылинок — готовые картинки (мягкий диск), в кадре ничего не создаём: ни кистей, ни геометрий эллипсов;
+            // самый слабый уровень почти невидим, пылинка тает без «щелчка»
+            private static ImageSource[] PuffSprites()
             {
-                var a = new Brush[PuffLevels];
-                for (int i = 0; i < a.Length; i++) a[i] = Frozen(new SolidColorBrush(Color.FromArgb((byte)(18 + 205 * (i + 1) / PuffLevels), 246, 250, 255)));
-                return a;
+                if (_puffSprites != null) return _puffSprites;
+                var a = new ImageSource[PuffLevels];
+                const double scale = 3;
+                double size = 2 * (PuffBaseR + PuffPad);
+                for (int i = 0; i < a.Length; i++)
+                {
+                    byte alpha = (byte)(18 + 205 * (i + 1) / PuffLevels);
+                    var g = new RadialGradientBrush();
+                    g.GradientStops.Add(new GradientStop(Color.FromArgb(alpha, 246, 250, 255), 0));
+                    g.GradientStops.Add(new GradientStop(Color.FromArgb(alpha, 246, 250, 255), 0.7));
+                    g.GradientStops.Add(new GradientStop(Color.FromArgb(0, 246, 250, 255), 1));
+                    g.Freeze();
+                    var dv = new DrawingVisual();
+                    using (var dc = dv.RenderOpen()) dc.DrawEllipse(g, null, new Point(size / 2, size / 2), PuffBaseR + PuffPad * .6, PuffBaseR + PuffPad * .6);
+                    int px = (int)Math.Ceiling(size * scale);
+                    var bmp = new RenderTargetBitmap(px, px, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                    bmp.Render(dv);
+                    bmp.Freeze();
+                    a[i] = bmp;
+                }
+                return _puffSprites = a;
             }
 
             public ClumpLayer(TranslateTransform shift) { _shift = shift; IsHitTestVisible = false; }
@@ -218,7 +239,9 @@ namespace Isle.Helpers
             protected override void OnRender(DrawingContext dc)
             {
                 dc.PushTransform(_shift);
-                if (_puffs != null)
+                if (_puffs != null && _puffCount > 0)
+                {
+                    var spr = PuffSprites();
                     for (int i = 0; i < _puffCount && i < _puffs.Length; i++)
                     {
                         ref var p = ref _puffs[i];
@@ -226,8 +249,10 @@ namespace Isle.Helpers
                         // плавное угасание: к концу жизни пылинка почти прозрачна, растёт и расползается
                         int lvl = Math.Clamp((int)((1 - t) * (1 - t) * PuffLevels), 0, PuffLevels - 1);
                         double r = p.R * (1 + .9 * t);
-                        dc.DrawEllipse(PuffBrushes[lvl], null, new Point(p.X, p.Y), r, r);
+                        double sz = r / PuffBaseR * (PuffBaseR + PuffPad);   // половина стороны спрайта при радиусе r
+                        dc.DrawImage(spr[lvl], new Rect(p.X - sz, p.Y - sz, 2 * sz, 2 * sz));
                     }
+                }
                 if (_clumps != null)
                     for (int i = 0; i < _count && i < _clumps.Length; i++)
                     {
