@@ -127,7 +127,7 @@ namespace Isle.Helpers
                 if (_floor != null && (manual || NeedsPlow(_floor))) _plowRoute.Add(_floor);
                 else if (_floor == null && manual)
                 {
-                    _runway = new WindowLedge { Hwnd = IntPtr.Zero, Max = 5 };
+                    _runway = new WindowLedge { Hwnd = IntPtr.Zero, Max = FloorMax };
                     Place(_runway, new Rect(_spanL, _floorTop, _spanR - _spanL, 1));
                     _plowRoute.Add(_runway);
                 }
@@ -156,7 +156,7 @@ namespace Isle.Helpers
                     bool any = _floor != null && HasDepth(_floor.Depths) || _ledges.Exists(l => HasDepth(l.Depths));
                     if (!any) { _plowWait = Math.Min(_plowWait, 60); return; }
                     _plowWait -= dt;
-                    bool deep = _floor != null && Avg(_floor.Depths) >= _floor.Max * 0.55;
+                    bool deep = _floor != null && Avg(_floor.Depths) >= 9;   // средняя высота намёта ≥ 9 точек (потолок намёта — 36)
                     if (!deep && _plowWait > 0) return;
                 }
                 _plowReq = false;
@@ -213,7 +213,7 @@ namespace Isle.Helpers
                 double rest = 0;
                 for (int i = 0; i < n; i++) rest += Dust(fl, i);
                 _plowMound += rest * .2;
-                fl.Dirty = true; fl.Settling = false; fl.CapIn = 0;
+                fl.Dirty = true; fl.Settling = false; _capIn = 0;
                 NextTrack();
             }
         }
