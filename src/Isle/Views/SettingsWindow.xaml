@@ -1,4 +1,4 @@
-﻿<Window x:Class="Isle.Views.SettingsWindow"
+<Window x:Class="Isle.Views.SettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:h="clr-namespace:Isle.Helpers"
@@ -483,7 +483,7 @@
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Monitor" Width="15" Height="15"/></Border>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Ускорение видеокартой"/>
-                                    <TextBlock Style="{StaticResource RowNote}" Text="Если остров мигает или тормозит рядом с тяжёлыми играми — поставьте «Авто»" TextWrapping="Wrap" MaxWidth="360"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Если остров мигает или тормозит рядом с тяжёлыми играми — поставь «Авто»" TextWrapping="Wrap" MaxWidth="360"/>
                                 </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource SepIcon}"/>
@@ -492,7 +492,7 @@
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Monitor" Width="15" Height="15"/></Border>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Композиция острова видеокартой (эксперимент)"/>
-                                    <TextBlock Style="{StaticResource RowNote}" Text="Плавнее анимации. Если у острова пропадает фон или не нажимается — выключите (после перезапуска)" TextWrapping="Wrap" MaxWidth="360"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Плавнее анимации. Если у острова пропадает фон или не нажимается — выключи (после перезапуска)" TextWrapping="Wrap" MaxWidth="360"/>
                                 </StackPanel>
                             </DockPanel>
                             <!-- появляется, когда изменена настройка, которая применяется только при запуске -->
@@ -1439,6 +1439,16 @@
                                 <Border x:Name="UpdBar" CornerRadius="2" Background="{DynamicResource Accent}" HorizontalAlignment="Left" Width="0"/>
                             </Grid>
                             <TextBlock x:Name="UpdNotes" Style="{StaticResource Result}" Margin="56,0,16,12" MaxWidth="560" Visibility="Collapsed" FontFamily="Consolas, Segoe UI"/>
+                            <!-- что нового в установленной версии: всегда виден под проверкой обновлений -->
+                            <Border Style="{StaticResource SepIcon}"/>
+                            <StackPanel Margin="56,10,16,14">
+                                <TextBlock x:Name="WhatsNewTitle" Style="{StaticResource RowTitle}" Margin="0,0,0,6"/>
+                                <TextBlock x:Name="WhatsNewText" Style="{StaticResource Result}" MaxWidth="600" TextTrimming="None"/>
+                                <Button x:Name="WhatsNewMore" Style="{StaticResource SFlat}" Content="Все изменения" Margin="0,8,0,0"
+                                        HorizontalAlignment="Left" Visibility="Collapsed" Click="OnWhatsNewMore"/>
+                                <TextBlock x:Name="WhatsNewDetails" Style="{StaticResource Result}" MaxWidth="600" TextTrimming="None"
+                                           Margin="0,8,0,0" Visibility="Collapsed"/>
+                            </StackPanel>
                             <Border Style="{StaticResource SepIcon}"/>
                             <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="AutoUpdate" Click="OnToggle"/>

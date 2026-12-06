@@ -95,7 +95,7 @@ namespace Isle
             EventManager.RegisterClassHandler(typeof(ContextMenu), ContextMenu.OpenedEvent, new RoutedEventHandler((_, __) => _openMenus++));
             EventManager.RegisterClassHandler(typeof(ContextMenu), ContextMenu.ClosedEvent, new RoutedEventHandler((_, __) => _openMenus = Math.Max(0, _openMenus - 1)));
             var s = AppSettings.Current;
-            ScaleT.ScaleX = ScaleT.ScaleY = Math.Clamp(s.Scale, 0.7, 1.6);
+            ScaleT.ScaleX = ScaleT.ScaleY = Math.Clamp(s.Scale, 0.7, 2.0);
             DndChip.IsChecked = s.DoNotDisturb; // «Не беспокоить» сохраняется — кнопка должна это показывать после перезапуска
 
             AppHost.Timer = new TimerService();
@@ -129,7 +129,7 @@ namespace Isle
             AppHost.Lyrics = new LyricsState(AppHost.Media);
             _ = AppHost.Lyrics.LoadAsync(AppHost.Media.Current); // трек мог играть ещё до запуска — его смену мы не увидим
             AppHost.Lyrics.Changed += () => { if (State == IslandState.Collapsed) ShowCollapsedContent(true); };
-            Edge.Spectrum = () => AppHost.Spectrum.Running ? AppHost.Spectrum.Snapshot() : null;
+            Edge.Spectrum = ReadSpectrum;
             // гирлянда висит на нижнем крае и гнётся вместе с ним, когда край тянется под музыку
             Fx.EdgeDepth = x => Edge.DepthAt(x);
             Fx.EdgeMoving = () => Edge.Moving && Edge.IsVisible;
@@ -267,6 +267,14 @@ namespace Isle
                 NextToast();
                 e.Handled = true;
             };
+            // колёсико над свёрнутой чёлкой — громкость системы, шаг 5 %; плашка громкости (если включена) покажет результат
+            Island.MouseWheel += (_, e) =>
+            {
+                if (State != IslandState.Collapsed || AppHost.Audio == null) return;
+                float v = AppHost.Audio.Volume;
+                AppHost.Audio.Volume = Math.Clamp(v + (e.Delta > 0 ? 0.05f : -0.05f), 0f, 1f);
+                e.Handled = true;
+            };
             Island.MouseRightButtonUp += OnIslandRightClick;
             EdgeStrip.MouseEnter += (_, __) =>
             {
@@ -296,14 +304,15 @@ namespace Isle
             // таймер в свёрнутой чёлке: правый клик — отменить, средний — пауза/продолжить
             TimerRow.MouseRightButtonUp += (_, e) =>
             {
-                AppHost.Timer.Reset();
-                ToastBus.Show(new Toast { Title = "Таймер отменён", Icon = Icons.Timer, Duration = TimeSpan.FromSeconds(2) });
+                CancelIslandTimer();
                 e.Handled = true;
             };
             TimerRow.MouseDown += (_, e) =>
             {
                 if (e.ChangedButton != MouseButton.Middle) return;
-                if (AppHost.Timer.Running) AppHost.Timer.Pause(); else AppHost.Timer.Start();
+                var timer = AppHost.Timer;
+                if (timer == null) return;
+                if (timer.Running) timer.Pause(); else timer.Start();
                 e.Handled = true;
             };
             Snow.Source = Island;
@@ -336,7 +345,7 @@ namespace Isle
                 _topmost.Start();
                 KeepOnTop();
                 Helpers.FrameClock.MaxFps = AppSettings.Current.MaxFps;
-                Helpers.FrameClock.Tick += dt => { _frameDt = dt; Animate(); }; // общий кадр с Клоди и краем — в такт монитору
+                Helpers.FrameClock.Tick += Animate;
 
                 ApplyAppearance();
                 // отдаём кадр: остров рисуется первым, остальные службы запускаются следом
@@ -810,8 +819,10 @@ namespace Isle
 
         protected override void OnClosed(EventArgs e)
         {
+            Helpers.FrameClock.Tick -= Animate;
             foreach (var id in _registeredHotkeys) Win32.UnregisterHotKey(_hwnd, id);
             if (_kbHook != IntPtr.Zero) { Win32.UnhookWindowsHookEx(_kbHook); _kbHook = IntPtr.Zero; }
+            if (_displaySettingsHandler != null) { Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= _displaySettingsHandler; _displaySettingsHandler = null; }
             AppHost.Audio?.Dispose();
             AppHost.Spectrum?.Dispose();
             base.OnClosed(e);
@@ -899,6 +910,7 @@ namespace Isle
         }
 
         private bool _displayHooked;
+        private EventHandler _displaySettingsHandler; // храним, чтобы отписаться при закрытии (событие статическое, живёт дольше окна)
 
         private void PlaceWindow()
         {
@@ -906,7 +918,8 @@ namespace Isle
             {
                 _displayHooked = true;
                 // сменили разрешение, монитор или масштаб — чёлка должна остаться сверху по центру
-                Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, __) => Dispatcher.InvokeAsync(PlaceWindow, DispatcherPriority.Background);
+                _displaySettingsHandler = (_, __) => Dispatcher.InvokeAsync(PlaceWindow, DispatcherPriority.Background);
+                Microsoft.Win32.SystemEvents.DisplaySettingsChanged += _displaySettingsHandler;
                 DpiChanged += (_, __) => Dispatcher.InvokeAsync(PlaceWindow, DispatcherPriority.Background);
             }
             // размер окна в DIP не меняется, но физический (и Left) зависит от монитора/DPI — пересчитываем
@@ -2042,6 +2055,7 @@ namespace Isle
         public string SnowReason { get; private set; }
 
         private bool _lastWeatherSnow;
+        private long _snowCheckAt; // когда последний раз пересчитывали снег (мс), см. Animate
 
         /// <summary>Заново применить настройки снега (количество, на весь экран, режим) без ожидания погоды.</summary>
         public void RefreshSnow() => UpdateSnow(_lastWeatherSnow);
@@ -2732,7 +2746,7 @@ namespace Isle
         {
             var total = _currentToast?.RepeatTimer;
             AlarmService.Stop();
-            if (total is TimeSpan t && t > TimeSpan.Zero) AppHost.Timer.StartNew(t);
+            if (total is TimeSpan t && t > TimeSpan.Zero) AppHost.Timer?.StartNew(t);
             e.Handled = true;
         }
 
@@ -2774,7 +2788,7 @@ namespace Isle
         public static void ShowInExplorer(string file)
         {
             var path = Path.GetFullPath(file.Replace('/', '\\'));
-            Journal.Info("files", "показать в Проводнике: " + path);
+            Journal.Info("files", "показать файл в Проводнике"); // путь не пишем: в нём имя пользователя и название файла
             System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + path + "\"");
         }
 
@@ -2793,18 +2807,24 @@ namespace Isle
             catch (Exception ex) { App.Trace("не удалось открыть папку: " + ex.Message); }
         }
 
-        private void OnToastEdit(object sender, RoutedEventArgs e)
+        private async void OnToastEdit(object sender, RoutedEventArgs e)
         {
             e.Handled = true;
             if (ToastEditButton.Tag is not Toast t) return;
             try
             {
                 var img = t.EditImage;
-                if (img == null && t.EditFromFile && File.Exists(t.FilePath))
+                if (img == null && t.EditFromFile)
                 {
-                    var b = new System.Windows.Media.Imaging.BitmapImage();
-                    b.BeginInit(); b.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad; b.CreateOptions = System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreImageCache; b.UriSource = new Uri(t.FilePath); b.EndInit(); b.Freeze();
-                    img = b;
+                    // полный размер картинки для редактора декодируем на пуле потоков, а не на UI
+                    var path = t.FilePath;
+                    img = await Task.Run<System.Windows.Media.Imaging.BitmapSource>(() =>
+                    {
+                        if (!File.Exists(path)) return null;
+                        var b = new System.Windows.Media.Imaging.BitmapImage();
+                        b.BeginInit(); b.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad; b.CreateOptions = System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreImageCache; b.UriSource = new Uri(path); b.EndInit(); b.Freeze();
+                        return b;
+                    });
                 }
                 if (img != null) new Overlays.ImageEditor(img, t.FilePath).Show();
             }
@@ -2971,9 +2991,16 @@ namespace Isle
 
         private void OnTimerCancel(object sender, RoutedEventArgs e)
         {
+            CancelIslandTimer();
+            e.Handled = true;
+        }
+
+        /// <summary>Отмена таймера из чёлки (кнопка «×» или правый клик по таймеру). Таймера может не быть — тогда ничего не делаем.</summary>
+        private void CancelIslandTimer()
+        {
+            if (AppHost.Timer == null) return;
             AppHost.Timer.Reset();
             ToastBus.Show(new Toast { Title = "Таймер отменён", Icon = Icons.Timer, Duration = TimeSpan.FromSeconds(2) });
-            e.Handled = true;
         }
 
         private void RefreshSteamDownload()
@@ -2990,6 +3017,9 @@ namespace Isle
                 var result = await Task.Run(() =>
                 {
                     var steam = SteamDownloadService.ReadCurrent();
+                    // сведения об игре из живой сводки Steam — тоже здесь, в фоне (AppInfo читает файлы и обложку)
+                    var steamOverview = SteamClientApi.Last;
+                    var steamInfo = steamOverview is { AppId: not 0 } ? SteamDownloadService.AppInfo(steamOverview.AppId) : default;
                     var steamCompleted = new List<SteamDownload>();
                     while (SteamDownloadService.TakeCompleted() is { } completed) steamCompleted.Add(completed);
                     var steamPaused = new List<SteamDownload>();
@@ -3007,7 +3037,7 @@ namespace Isle
                     var partials = PartialDownloadService.Scan();
                     var partialDone = new List<FinishedDownload>();
                     while (PartialDownloadService.TakeFinished() is { } f) partialDone.Add(f);
-                    return (steam, steamCompleted, steamPaused, browser, partials, partialDone);
+                    return (steam, steamCompleted, steamPaused, browser, partials, partialDone, steamOverview, steamInfo);
                 });
 
                 foreach (var completed in result.steamCompleted)
@@ -3083,7 +3113,7 @@ namespace Isle
                 // Идущая загрузка живёт в самой чёлке (как музыка или таймер), а не всплывашками каждые 2 секунды
                 // «Точная скорость Steam»: загрузку Steam показываем ТОЛЬКО по сводке самого Steam (живая подписка),
                 // свой подсчёт по логу не используется. Лог Steam нужен лишь для «Загружено» и «Приостановлено».
-                var steam = AppSettings.Current.SteamExactSpeed ? FromOverview(SteamClientApi.Last) : result.steam;
+                var steam = AppSettings.Current.SteamExactSpeed ? FromOverview(result.steamOverview, result.steamInfo) : result.steam;
                 // для решения «перезапустить Steam с ключом» загрузку видим и по логу Steam: без ключа сводки ещё нет
                 SteamClientApi.DownloadActive = steam != null || result.steam is { IsPaused: false };
                 var download = result.browser.Active.FirstOrDefault();
@@ -3110,7 +3140,8 @@ namespace Isle
         /// Сводка Steam → загрузка для чёлки, один в один как на странице загрузок Steam:
         /// пока качаются данные — «Загрузка данных X / Y», скорость сети и остаток от Steam; потом — «Установка файлов».
         /// </summary>
-        private static SteamDownload FromOverview(SteamClientApi.Overview o)
+        // info — название/обложка/папка игры, посчитанные в фоне (AppInfo читает файлы и декодирует обложку)
+        private static SteamDownload FromOverview(SteamClientApi.Overview o, (string Name, ImageSource Icon, string Folder) info)
         {
             if (o == null || o.AppId == 0 || o.Paused) return null;
             if (string.Equals(o.State, "None", StringComparison.OrdinalIgnoreCase) || string.Equals(o.State, "Stopping", StringComparison.OrdinalIgnoreCase)) return null;
@@ -3119,7 +3150,6 @@ namespace Isle
             // процент — общий процент самого Steam
             double progress = o.OverallPercent > 0 ? Math.Clamp(o.OverallPercent / 100.0, 0, 1)
                 : total > 0 ? Math.Clamp((double)got / total, 0, 1) : 0;
-            var info = SteamDownloadService.AppInfo(o.AppId);
             return new SteamDownload
             {
                 AppId = o.AppId, Name = info.Name, Icon = info.Icon, FolderPath = info.Folder,
@@ -3154,11 +3184,38 @@ namespace Isle
         private bool _steamLiveShown;
         private DateTime _lastShownLog;
 
+        // сведения об игре из Steam для живой сводки: кэш окна, обновляется в фоне
+        private (int AppId, (string Name, ImageSource Icon, string Folder) Info, DateTime At)? _steamInfo;
+        private bool _steamInfoBusy;
+
+        /// <summary>Читает сведения об игре на пуле потоков, потом возвращает результат в UI и заново применяет последнюю сводку.</summary>
+        private async Task LoadSteamInfoAsync(int appId)
+        {
+            if (_steamInfoBusy) return; // уже считаем — следующая сводка придёт сама
+            _steamInfoBusy = true;
+            try
+            {
+                var info = await Task.Run(() => SteamDownloadService.AppInfo(appId));
+                _steamInfo = (appId, info, DateTime.Now);
+            }
+            catch (Exception ex) { App.Trace("сведения об игре Steam: " + ex.Message); }
+            finally { _steamInfoBusy = false; }
+            if (SteamClientApi.Last is { } last && last.AppId == appId) OnSteamOverview(last);
+        }
+
         /// <summary>Живая сводка от Steam — сразу в чёлку, без ожидания таймера.</summary>
         private void OnSteamOverview(SteamClientApi.Overview o)
         {
             if (!AppSettings.Current.SteamExactSpeed || _dlDone != null) return;
-            var s = FromOverview(o);
+            // сведения об игре нет в кэше окна (или обложка ещё не появилась — перечитаем, как и сервис, раз в 5 с) —
+            // считаем в фоне и вернёмся сюда сами, а UI-поток сейчас не трогаем
+            if (o != null && o.AppId != 0 && (_steamInfo is not { } cached || cached.AppId != o.AppId
+                || (cached.Info.Icon == null && DateTime.Now - cached.At > TimeSpan.FromSeconds(5))))
+            {
+                _ = LoadSteamInfoAsync(o.AppId);
+                return;
+            }
+            var s = FromOverview(o, _steamInfo is { } ready && o != null && ready.AppId == o.AppId ? ready.Info : default);
             if (s == null)
             {
                 if (_steamLiveShown) { _steamLiveShown = false; RefreshSteamDownload(); } // загрузка Steam закончилась — пусть решит общий опрос
@@ -3714,6 +3771,9 @@ namespace Isle
         }
 
         private double _specIdle;
+        // Оба визуализатора синхронно читают полосы в потоке интерфейса.
+        private readonly float[] _frameBands = new float[SpectrumService.BandCount];
+        private float[] ReadSpectrum() => AppHost.Spectrum.Running ? AppHost.Spectrum.Snapshot(_frameBands) : null;
         private double _frameDt = 1 / 30.0;
         private const double BarMax = 18;
         private Border[] _bars;
@@ -3774,6 +3834,7 @@ namespace Isle
         private System.Windows.Media.Imaging.BitmapSource _accCover;
         private LinearGradientBrush _accBrush;
         private Brush _outlineBase;
+        private readonly SolidColorBrush _accentOutline = new();
 
         private void StepCoverAccent(double dt)
         {
@@ -3792,6 +3853,7 @@ namespace Isle
             bool noCoverLong = _accNoCover >= AccentNoCoverSec; // 4 с без обложки — возвращаем обычный цвет
             bool want = AppSettings.Current.CoverTint && _accHas && !noCoverLong && State == IslandState.Collapsed && MediaRow.Visibility == Visibility.Visible;
             if (!want && _accStrength <= 0) { if (noCoverLong) _accHas = false; return; }
+            if (want && _accStrength == 1 && _accT == 1 && _accCur == _accTo) return;
             _accStrength = Math.Clamp(_accStrength + (want ? 1 : -1) * dt / AccentFadeSec, 0, 1);
             if (_accT < 1) { _accT = Math.Min(1, _accT + dt / AccentFadeSec); double k = _accT * _accT * (3 - 2 * _accT); _accCur = Lerp(_accFrom, _accTo, k); }
             else _accCur = _accTo;
@@ -3822,15 +3884,17 @@ namespace Isle
             }
             // обводка острова тянется к тому же оттенку, что и край (иначе на стыке была бы ступенька цвета)
             double m = AccentMix * s;
-            IslandOutline.Stroke = new SolidColorBrush(Color.FromRgb((byte)(0x23 + (_accCur.R - 0x23) * m), (byte)(0x23 + (_accCur.G - 0x23) * m), (byte)(0x2A + (_accCur.B - 0x2A) * m)));
+            _accentOutline.Color = Color.FromRgb((byte)(0x23 + (_accCur.R - 0x23) * m), (byte)(0x23 + (_accCur.G - 0x23) * m), (byte)(0x2A + (_accCur.B - 0x2A) * m));
+            if (IslandOutline.Stroke != _accentOutline) IslandOutline.Stroke = _accentOutline;
         }
 
         private const int TintStops = 8;
 
         private static Color Lerp(Color a, Color b, double k) => Color.FromRgb((byte)(a.R + (b.R - a.R) * k), (byte)(a.G + (b.G - a.G) * k), (byte)(a.B + (b.B - a.B) * k));
 
-        private void Animate()
+        private void Animate(double dt)
         {
+            _frameDt = dt;
             StepIslandSpring(_frameDt);
             FitLogTick();
             StepCoverAccent(_frameDt);
@@ -3850,8 +3914,12 @@ namespace Isle
             Edge.Raining = AppHost.Weather != null && (AppHost.Weather.Code >= 51 && AppHost.Weather.Code <= 67 || AppHost.Weather.Code >= 80);
 
             // снег — до раннего выхода: спрятали чёлку — он должен остановиться
+            // UpdateSnow собирает строки причины и опрашивает систему — это не каждый кадр: раз в 250 мс,
+            // а при смене «снег за окном» — сразу
             var wc = AppHost.Weather?.Code ?? 0;
-            UpdateSnow(wc is >= 71 and <= 77 or 85 or 86);
+            bool weatherSnow = wc is >= 71 and <= 77 or 85 or 86;
+            long nowMs = Environment.TickCount64;
+            if (weatherSnow != _lastWeatherSnow || nowMs - _snowCheckAt >= 250) { _snowCheckAt = nowMs; UpdateSnow(weatherSnow); }
             if (Scaler.Visibility != Visibility.Visible || _oledHidden) return;
             UpdateMiniLive();
             AnimateDownloadRing(_frameDt);
@@ -3898,8 +3966,9 @@ namespace Isle
             if (MediaRow.Visibility == Visibility.Visible && CollapsedView.Visibility == Visibility.Visible)
             {
                 var bars = _bars ??= InitBars();
-                var spec = AppHost.Spectrum.Running ? AppHost.Spectrum.Snapshot() : null;
-                float peak = AppHost.Audio?.Peak ?? 0;
+                var spec = ReadSpectrum();
+                float peak = spec == null ? (AppHost.Audio?.Peak ?? 0) : 0;
+                double rise = Helpers.FrameClock.Lerp(0.75), fall = Helpers.FrameClock.Lerp(0.28);
                 for (int i = 0; i < bars.Length; i++)
                 {
                     double level;
@@ -3919,7 +3988,7 @@ namespace Isle
                     // и раньше, сравнивая с уже нарисованным, полоски почти не двигались
                     var st = _barScale[i];
                     double cur = _barCur[i];
-                    double k = Helpers.FrameClock.Lerp(target > cur ? 0.75 : 0.28);
+                    double k = target > cur ? rise : fall;
                     double next = cur + (target - cur) * k;
                     _barCur[i] = next;
                     if (Math.Abs(next - st.ScaleY * BarMax) > 0.05) st.ScaleY = next / BarMax;

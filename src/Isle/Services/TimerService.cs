@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Windows.Threading;
@@ -11,13 +12,21 @@ namespace Isle.Services
     public class TimerService
     {
         private readonly DispatcherTimer _t = new() { Interval = TimeSpan.FromMilliseconds(250) };
-        private DateTime _end;
+        private readonly Stopwatch _elapsed = new();
         private TimeSpan _pausedLeft;
 
         public TimeSpan Total { get; private set; } = TimeSpan.FromMinutes(5);
         public bool Running { get; private set; }
-        public bool Paused => !Running && _pausedLeft > TimeSpan.Zero && _pausedLeft < Total;
-        public TimeSpan Left => Running ? (_end - DateTime.Now < TimeSpan.Zero ? TimeSpan.Zero : _end - DateTime.Now) : (_pausedLeft > TimeSpan.Zero ? _pausedLeft : Total);
+        public bool Paused => !Running && _pausedLeft > TimeSpan.Zero;
+        public TimeSpan Left
+        {
+            get
+            {
+                if (!Running) return Paused ? _pausedLeft : Total;
+                var left = _pausedLeft - _elapsed.Elapsed;
+                return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+            }
+        }
         public double Fraction => Total.TotalSeconds <= 0 ? 0 : Left.TotalSeconds / Total.TotalSeconds;
 
         public event Action Changed;
@@ -28,6 +37,7 @@ namespace Isle.Services
 
         public void Set(TimeSpan total)
         {
+            if (total <= TimeSpan.Zero) return; // нулевой таймер делил бы на ноль и сразу «вышел»
             Running = false; _t.Stop();
             Total = total; _pausedLeft = TimeSpan.Zero;
             Changed?.Invoke();
@@ -35,19 +45,26 @@ namespace Isle.Services
 
         public void Start()
         {
-            var left = _pausedLeft > TimeSpan.Zero ? _pausedLeft : Total;
-            _end = DateTime.Now + left;
+            if (Running) return; // повторное «старт» не должно сбрасывать уже идущий отсчёт
+            if (!Paused) _pausedLeft = Total;
+            _elapsed.Restart();
             Running = true;
             _t.Start();
             Changed?.Invoke();
         }
 
-        public void StartNew(TimeSpan total) { Set(total); Start(); }
+        public void StartNew(TimeSpan total)
+        {
+            if (total <= TimeSpan.Zero) return;
+            Set(total);
+            Start();
+        }
 
         public void Pause()
         {
             if (!Running) return;
             _pausedLeft = Left;
+            if (_pausedLeft == TimeSpan.Zero) { Tick(); return; }
             Running = false; _t.Stop();
             Changed?.Invoke();
         }
@@ -60,7 +77,7 @@ namespace Isle.Services
 
         private void Tick()
         {
-            if (Running && DateTime.Now >= _end)
+            if (Running && Left == TimeSpan.Zero)
             {
                 Running = false; _t.Stop(); _pausedLeft = TimeSpan.Zero;
                 Finished?.Invoke();
@@ -134,9 +151,21 @@ namespace Isle.Services
         public string Name => System.IO.Path.GetFileName(Path.TrimEnd('\\'));
         public bool IsFolder => Directory.Exists(Path);
         // у обычных файлов — свой значок типа (чёткий, векторный); у папок, программ и ярлыков — системный
-        public System.Windows.Media.ImageSource Icon => !IsFolder && Isle.Helpers.FileBadge.PrefersBadge(Path)
-            ? Isle.Helpers.FileBadge.ForName(Path) ?? Isle.Native.Win32.ShellIcon(Path)
-            : Isle.Native.Win32.ShellIcon(Path);
+        // значок читаем один раз (раньше — при каждом обращении, т. е. при каждой перерисовке полки)
+        private System.Windows.Media.ImageSource _icon;
+        private bool _iconLoaded;
+        public System.Windows.Media.ImageSource Icon
+        {
+            get
+            {
+                if (_iconLoaded) return _icon;
+                _icon = !IsFolder && Isle.Helpers.FileBadge.PrefersBadge(Path)
+                    ? Isle.Helpers.FileBadge.ForName(Path) ?? Isle.Native.Win32.ShellIcon(Path)
+                    : Isle.Native.Win32.ShellIcon(Path);
+                _iconLoaded = true;
+                return _icon;
+            }
+        }
         public bool HasIcon => Icon != null;
         public string Ext => IsFolder ? "ПАПКА" : (System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant() is var e && e.Length > 0 ? e : "ФАЙЛ");
     }

@@ -48,15 +48,17 @@ namespace Isle.Views
             _view.Filter = o => o is ClipItem c && InFolder(c) && (_type == null || c.Category == _type) && Matches(c);
             List.ItemsSource = _view;
             // очистка или отмена на N записей — одна перестройка, а не N
+            // вкладка скрыта — ничего не перестраиваем (буфер копится в фоне, а панели пересоберутся в OnShown);
+            // иначе каждое копирование в системе заново строило бы папки и полосы, которых никто не видит
             Svc.Items.CollectionChanged += (_, __) =>
             {
-                if (_refreshQueued) return;
+                if (_refreshQueued || !IsVisible) return;
                 _refreshQueued = true;
                 Dispatcher.InvokeAsync(() => { _refreshQueued = false; RefreshAll(); }, DispatcherPriority.Background);
             };
-            Svc.Folders.CollectionChanged += (_, __) => RebuildFolders();
-            Svc.ActiveFolderChanged += () => { RebuildFolders(); UpdateRecordBar(); };
-            Svc.FolderAppsChanged += () => { RebuildFolders(); UpdateAppsBar(); };
+            Svc.Folders.CollectionChanged += (_, __) => { if (IsVisible) RebuildFolders(); };
+            Svc.ActiveFolderChanged += () => { if (!IsVisible) return; RebuildFolders(); UpdateRecordBar(); };
+            Svc.FolderAppsChanged += () => { if (!IsVisible) return; RebuildFolders(); UpdateAppsBar(); };
             _undoTimer.Tick += (_, __) => FinishUndo();
             // чёлку свернули или ушли на другую вкладку — просмотр закрывается сразу, без анимации
             IsVisibleChanged += (_, __) => { if (!IsVisible) CloseViewer(instant: true); };
@@ -580,9 +582,14 @@ namespace Isle.Views
                         if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) url = "https://" + url;
                         if (Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == "http" || u.Scheme == "https"))
                         {
-                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true });
-                            AppHost.Window.Collapse();
+                            try
+                            {
+                                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true });
+                                AppHost.Window.Collapse();
+                            }
+                            catch (Exception ex) { App.Log("открыть ссылку: " + ex.Message); ShowActionError("Не получилось открыть ссылку", "Проверь, есть ли браузер по умолчанию"); }
                         }
+                        else ShowActionError("Не получилось открыть ссылку", "Адрес должен начинаться с http или https");
                         break;
                     case ClipKind.Files:
                         var first = item.Files.FirstOrDefault(f => File.Exists(f) || Directory.Exists(f));
@@ -600,7 +607,11 @@ namespace Isle.Views
 
         private static void SaveImage(ClipItem item)
         {
-            if (!File.Exists(item.ImagePath)) return;
+            if (!File.Exists(item.ImagePath))
+            {
+                ShowActionError("Картинки больше нет", "Файл удалили или перенесли");
+                return;
+            }
             var dlg = new Microsoft.Win32.SaveFileDialog
             {
                 FileName = "Isle " + item.Time.ToString("yyyy-MM-dd HH.mm.ss") + ".png",
@@ -613,8 +624,18 @@ namespace Isle.Views
                 File.Copy(item.ImagePath, dlg.FileName, true);
                 ToastBus.Show(new Toast { Kind = ToastKind.Success, Title = "Сохранено", Subtitle = System.IO.Path.GetFileName(dlg.FileName), Icon = Icons.Download, FilePath = dlg.FileName, Important = true });
             }
+            // файл занят или папка только для чтения — раньше это уходило в немой журнал или в падение окна
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                App.Log("сохранение картинки: " + ex.Message);
+                ShowActionError("Не получилось сохранить", "Выбери другую папку или закрой файл, если он открыт");
+            }
             finally { AppHost.Window.SuppressAutoCollapse = false; }
         }
+
+        /// <summary>Короткое сообщение об ошибке действия над записью (ссылка, картинка).</summary>
+        private static void ShowActionError(string title, string subtitle) =>
+            ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = title, Subtitle = subtitle, Icon = Icons.Info, Important = true });
 
         // ---------- меню «⋯» и очистка с отменой ----------
         private void OnMore(object sender, RoutedEventArgs e)

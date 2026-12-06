@@ -232,11 +232,12 @@ namespace Isle.Views
             }
             _grpIntro.SetResourceReference(TextBlock.ForegroundProperty, _step < StepSetup ? "Fg" : "Muted");
             _grpSetup.SetResourceReference(TextBlock.ForegroundProperty, _step is >= StepSetup and < StepDone ? "Fg" : "Muted");
+            // Esc работает на любом шаге (спрашивает подтверждение или сразу улетает в чёлку) — пишем об этом
             _hint.Text = _step switch
             {
-                StepDone => "Enter — начать",
-                _ when IsInfo(_step) => "← → — листать  ·  Enter — дальше",
-                _ => "",
+                StepDone => "Enter — начать  ·  Esc — закрыть",
+                _ when IsInfo(_step) => "← → — листать  ·  Enter — дальше  ·  Esc — закрыть",
+                _ => "Esc — закрыть",
             };
             _skip.Visibility = _step == StepDone ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -282,7 +283,8 @@ namespace Isle.Views
                     var dot = new Border { Width = 7, Height = 7, CornerRadius = new CornerRadius(3.5), Margin = new Thickness(3, 0, 3, 0), Cursor = Cursors.Hand };
                     dot.SetResourceReference(Border.BackgroundProperty, "SelBg");
                     // невидимая «подушка» вокруг точки — по ней легче попасть
-                    var hit = new Border { Background = Brushes.Transparent, Padding = new Thickness(0, 6, 0, 6), Child = dot, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
+                    var hit = new Border { Background = Brushes.Transparent, Padding = new Thickness(0, 6, 0, 6), Child = dot, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center,
+                        ToolTip = $"Перейти к шагу {target + 1} из {Steps}" };
                     hit.MouseLeftButtonUp += (_, e) => { if (!_flying && target != _step) Go(target); e.Handled = true; };
                     _dotEls.Add(dot);
                     g.Children.Add(hit);
@@ -1988,7 +1990,9 @@ namespace Isle.Views
                     box.Text = s.City;
                     status.Text = "Готово: " + s.City;
                     Journal.Info("welcome", "город выбран");
-                    if (AppHost.Window != null) await AppHost.Window.RefreshWeather();
+                    // город уже сохранён: сбой обновления погоды не должен стирать «Готово» и выдавать ошибку связи
+                    try { if (AppHost.Window != null) await AppHost.Window.RefreshWeather(); }
+                    catch (Exception ex) { Journal.Warn("welcome", "погода после выбора города: " + ex.Message); }
                     preview.Refresh();
                 }
                 catch (Exception ex) { status.Text = "Нет связи: " + ex.Message; }
@@ -2236,6 +2240,9 @@ namespace Isle.Views
         /// <summary>Конфетти на последнем шаге: разноцветные кусочки разлетаются из-под заголовка и падают.</summary>
         private void BurstConfetti()
         {
+            // прошлый залп ещё летит — снимаем его кадровый обработчик, иначе два залпа писали бы в одни и те же кусочки
+            if (_confettiTick != null) CompositionTarget.Rendering -= _confettiTick;
+            _confettiTick = null;
             _confetti.Children.Clear();
             var rnd = new Random();
             Color[] colors = { Color.FromRgb(0x4A, 0xDE, 0x80), Color.FromRgb(0xFB, 0xBF, 0x24), Color.FromRgb(0x60, 0xA5, 0xFA),
@@ -2273,10 +2280,15 @@ namespace Isle.Views
                 }
                 if (t < 1.9 && IsLoaded) return;
                 CompositionTarget.Rendering -= tick;
+                if (ReferenceEquals(_confettiTick, tick)) _confettiTick = null;
                 _confetti.Children.Clear();
             };
+            _confettiTick = tick;
             CompositionTarget.Rendering += tick;
         }
+
+        /// <summary>Текущий залп конфетти: его кадровый обработчик (один на всё окно).</summary>
+        private EventHandler _confettiTick;
 
         // ---------- финал: карточка сжимается в чёрную пилюлю и улетает на место чёлки ----------
 

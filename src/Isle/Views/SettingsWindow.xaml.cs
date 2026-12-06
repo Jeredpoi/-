@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -20,6 +20,8 @@ namespace Isle.Views
         private bool _loading = true;
         private AppSettings S => AppSettings.Current;
         internal static readonly string[] AccentColors = { "#ECECF1", "#F5B544", "#D97757", "#FB7185", "#2DD4BF", "#6EA8FE", "#A78BFA" };
+        /// <summary>Подписи к AccentColors по порядку (всплывающая подсказка у кружка).</summary>
+        private static readonly string[] AccentNames = { "Белый", "Янтарный", "Терракотовый", "Розовый", "Бирюзовый", "Голубой", "Фиолетовый" };
 
         public SettingsWindow()
         {
@@ -35,14 +37,23 @@ namespace Isle.Views
             _loading = false;
             // Esc — закрыть окно (запись сочетания клавиш перехватывает Esc раньше, сюда он не доходит);
             // Enter в полях ключей и пароля — сохранить, не тянуться к кнопке
-            KeyDown += (_, e) => { if (e.Key == Key.Escape && !e.Handled) { e.Handled = true; Close(); } };
+            // в поле поиска по меню Esc сначала стирает запрос, и только потом закрывает окно
+            KeyDown += (_, e) =>
+            {
+                if (e.Key != Key.Escape || e.Handled) return;
+                e.Handled = true;
+                if (NavSearch.IsKeyboardFocusWithin && NavSearch.Text.Length > 0) NavSearch.Text = ""; else Close();
+            };
             AiKey.KeyDown += (_, e) => { if (e.Key == Key.Enter) { OnAiSaveKey(AiKey, null); e.Handled = true; } };
             VoiceKey.KeyDown += (_, e) => { if (e.Key == Key.Enter) { OnVoiceSaveKey(VoiceKey, null); e.Handled = true; } };
-            ObsPass.KeyDown += (_, e) => { if (e.Key == Key.Enter) { OnObsSave(ObsPass, null); e.Handled = true; } };
+            // Enter в пустом поле пароля не должен стирать уже сохранённый пароль OBS (стереть можно кнопкой «Сохранить»)
+            ObsPass.KeyDown += (_, e) => { if (e.Key == Key.Enter && ObsPass.Password.Length > 0) { OnObsSave(ObsPass, null); e.Handled = true; } };
             foreach (var tb in new[] { AiBase, AiModel })
                 tb.KeyDown += (_, e) => { if (e.Key == Key.Enter) { OnAiFieldsChanged(tb, null); e.Handled = true; } };
             UpdateService.Changed += RenderUpdate;
             Closed += (_, __) => UpdateService.Changed -= RenderUpdate;
+            // отложенная запись ползунка — дописываем сразу при закрытии, чтобы последнее движение не потерялось
+            Closed += (_, __) => AppSettings.FlushPending();
             // поля ИИ, голоса и OBS сохраняются при уходе из поля — а при закрытии окна фокус не уходит
             Closing += (_, __) =>
             {
@@ -58,6 +69,22 @@ namespace Isle.Views
             Closed += (_, __) => { Services.SpicyLyrics.KeyProblemChanged -= OnSpicyProblem; Services.SpicyLyrics.LimitChanged -= OnSpicyProblem; };
             UpdateSpicyStatus();
             RenderUpdate();
+        }
+
+        private static System.Windows.Media.Imaging.BitmapSource _sunsetPhoto;
+
+        /// <summary>Фото заката декодируем один раз и в размере окна настроек, а не полные 1920 px на каждое открытие.</summary>
+        private static System.Windows.Media.Imaging.BitmapSource SunsetPhoto()
+        {
+            if (_sunsetPhoto != null) return _sunsetPhoto;
+            var img = new System.Windows.Media.Imaging.BitmapImage();
+            img.BeginInit();
+            img.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            img.UriSource = new Uri("pack://application:,,,/Assets/sunset-palms.jpg");
+            img.DecodePixelWidth = 960;
+            img.EndInit();
+            img.Freeze();
+            return _sunsetPhoto = img;
         }
 
         private static void HookPlaceholder(PasswordBox pb)
@@ -81,12 +108,12 @@ namespace Isle.Views
         {
             Dispatcher.InvokeAsync(() =>
             {
-                var cur = UpdateService.Current.ToString(3);
+                var cur = UpdateService.Pretty(UpdateService.Current);
                 var a = UpdateService.Available;
                 UpdateDot.Visibility = a != null ? Visibility.Visible : Visibility.Collapsed;
                 if (a != null)
                 {
-                    UpdTitle.Text = "Доступна версия " + a.Version.ToString(3);
+                    UpdTitle.Text = "Доступна версия " + UpdateService.Pretty(a.Version);
                     UpdStatus.Text = "Сейчас установлена " + cur + " · вышла " + a.Published.ToString("dd.MM.yyyy HH:mm") + (a.Size > 0 ? " · " + (a.Size / 1048576.0).ToString("0.#") + " МБ" : "");
                     UpdInstallBtn.Visibility = Visibility.Visible;
                     UpdNotes.Text = string.IsNullOrWhiteSpace(a.Notes) ? "" : a.Notes.Trim();
@@ -100,6 +127,45 @@ namespace Isle.Views
                     UpdNotes.Visibility = Visibility.Collapsed;
                 }
             });
+        }
+
+        private void RenderWhatsNew()
+        {
+            if (WhatsNewText.Text.Length != 0) return;
+            var version = UpdateService.Current;
+            var exact = UpdateService.Pretty(version);
+            var series = version.ToString(2);
+            var assembly = typeof(SettingsWindow).Assembly;
+            var notesVersion = exact;
+            var stream = assembly.GetManifestResourceStream("notes." + exact + ".md");
+            if (stream == null && exact != series)
+            {
+                notesVersion = series;
+                stream = assembly.GetManifestResourceStream("notes." + series + ".md");
+            }
+            WhatsNewTitle.Text = "Что нового в Isle " + notesVersion;
+            using (stream)
+            {
+                if (stream != null)
+                {
+                    using var reader = new System.IO.StreamReader(stream);
+                    var lines = reader.ReadToEnd().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                        .Select(line => line.StartsWith("- ") ? "•  " + line.Substring(2) : line.TrimStart('#', ' '))
+                        .ToArray();
+                    WhatsNewDetails.Text = string.Join("\n", lines.Skip(5));
+                    WhatsNewText.Text = string.Join("\n", lines.Take(5));
+                    WhatsNewMore.Visibility = lines.Length > 5 ? Visibility.Visible : Visibility.Collapsed;
+                }
+            }
+            if (string.IsNullOrWhiteSpace(WhatsNewText.Text))
+                WhatsNewText.Text = "Описание этой версии пока не опубликовано.";
+        }
+
+        private void OnWhatsNewMore(object sender, RoutedEventArgs e)
+        {
+            bool expand = WhatsNewDetails.Visibility == Visibility.Collapsed;
+            WhatsNewDetails.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+            WhatsNewMore.Content = expand ? "Свернуть" : "Все изменения";
         }
 
         private async void OnUpdateCheck(object s, RoutedEventArgs e)
@@ -186,6 +252,7 @@ namespace Isle.Views
         {
             if (SecGeneral == null || SecUpdates == null) return;
             foreach (var (nav, sec) in Sections()) sec.Visibility = nav.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            if (NavUpdates.IsChecked == true) RenderWhatsNew();
             Scroll?.ScrollToTop();
         }
 
@@ -204,17 +271,18 @@ namespace Isle.Views
             (NavAi, "ии ai сервис ключ api модель groq gemini openrouter polza openai claude ollama"),
             (NavVoice, "диктовка голос текст whisper распознавание язык знаки препинания вставлять"),
             (NavKeys, "клавиши сочетания горячие hotkey"),
-            (NavUpdates, "о программе обновления версия данные папка журнал отладка знакомство приветствие закрыть выйти"),
+            (NavUpdates, "о программе обновления версия что нового список изменений changelog данные папка журнал отладка знакомство приветствие закрыть выйти"),
         };
 
         private void OnNavSearch(object s, TextChangedEventArgs e)
         {
             if (NavPanel == null || NavUpdates == null || NavSep == null) return;
-            var q = NavSearch.Text.Trim().ToLowerInvariant();
+            // каждое слово запроса должно встретиться в разделе: «снег окна» найдёт «Праздники»
+            var parts = NavSearch.Text.Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
             var all = NavWords();
             foreach (var (nav, words) in all)
-                nav.Visibility = q.Length == 0 || words.Contains(q) ? Visibility.Visible : Visibility.Collapsed;
-            NavSep.Visibility = q.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                nav.Visibility = parts.All(p => words.Contains(p)) ? Visibility.Visible : Visibility.Collapsed;
+            NavSep.Visibility = parts.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             // если выбранный раздел скрыт поиском — открываем первый найденный
             var cur = all.FirstOrDefault(x => x.nav.IsChecked == true).nav;
             var first = all.FirstOrDefault(x => x.nav.Visibility == Visibility.Visible).nav;
@@ -274,7 +342,7 @@ namespace Isle.Views
             VersionText.Text = "Версия " + v.Major + "." + v.Minor + "." + v.Build;
             DataDirText.Text = Storage.Dir;
 
-            Autostart.IsChecked = SystemControls.Autostart;
+            ReadAutostart();
             Fullscreen.IsChecked = S.HideInFullscreen;
             Oled.IsChecked = S.OledMode;
             Captures.IsChecked = S.ShowInCaptures;
@@ -495,6 +563,16 @@ namespace Isle.Views
             AppHost.Window.ApplyMusicSettings();
         }
 
+        private void ReadAutostart()
+        {
+            try { Autostart.IsChecked = SystemControls.Autostart; }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                Autostart.IsEnabled = false;
+                Autostart.ToolTip = "Windows ограничивает доступ к настройке автозапуска.";
+            }
+        }
+
         private void OnAutostart(object s, RoutedEventArgs e)
         {
             try
@@ -509,7 +587,7 @@ namespace Isle.Views
             }
             catch (Exception ex)
             {
-                Autostart.IsChecked = SystemControls.Autostart;
+                ReadAutostart();
                 ToastBus.Show(new Toast { Title = "Не удалось изменить автозапуск", Subtitle = ex.Message, Icon = Icons.Info, Important = true });
             }
         }
@@ -589,7 +667,9 @@ namespace Isle.Views
 
         private void BuildAccents()
         {
-            var all = AccentColors.Select(h => (h, h)).Concat(AccentGradients.Select(g => (g.value, "Градиент «" + g.name + "»")));
+            // у одноцветных акцентов подписи — по названию цвета, а не по коду #RRGGBB
+            var all = AccentColors.Select((h, i) => (h, i < AccentNames.Length ? AccentNames[i] : h))
+                .Concat(AccentGradients.Select(g => (g.value, "Градиент «" + g.name + "»")));
             foreach (var (hex, tip) in all)
             {
                 var rb = new RadioButton
@@ -658,7 +738,7 @@ namespace Isle.Views
             Brush back;
             try
             {
-                var photo = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/sunset-palms.jpg"));
+                var photo = SunsetPhoto();
                 var dg = new DrawingGroup();
                 dg.Children.Add(new ImageDrawing(photo, new Rect(0, 0, 1, (double)photo.PixelHeight / photo.PixelWidth)));
                 dg.Children.Add(new GeometryDrawing(A(0xD0, 0x14, 0x0C, 0x22), null, new RectangleGeometry(new Rect(0, 0, 1, (double)photo.PixelHeight / photo.PixelWidth))));
@@ -772,7 +852,7 @@ namespace Isle.Views
             SnowAmountText.Text = (int)e.NewValue + "%";
             if (_loading) return;
             S.SnowAmount = (int)e.NewValue;
-            S.Save();
+            S.SaveSoon();
             AppHost.Window?.RefreshSnow();
         }
 
@@ -812,7 +892,7 @@ namespace Isle.Views
             ScaleText.Text = (int)e.NewValue + "%";
             if (_loading) return;
             S.Scale = e.NewValue / 100.0;
-            S.Save();
+            S.SaveSoon(); // на диск — с паузой, а не на каждое движение ползунка
             AppHost.Window.ApplyScale();
             UpdatePreview();
         }
@@ -823,7 +903,7 @@ namespace Isle.Views
             OpacityText.Text = (int)e.NewValue + "%";
             if (_loading) return;
             S.IslandOpacity = e.NewValue / 100.0;
-            S.Save();
+            S.SaveSoon();
             UpdatePreview();
             AppHost.Window.ApplyAppearance();
         }
@@ -867,7 +947,7 @@ namespace Isle.Views
                 Button Arrow(string glyph, int delta, bool enabled)
                 {
                     var b = new Button { Style = (Style)FindResource("SBtnBase"), Width = 28, Height = 28, Padding = new Thickness(0), IsEnabled = enabled,
-                        Content = new TextBlock { Text = glyph, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center }, ToolTip = delta < 0 ? "Левее" : "Правее" };
+                        Content = new TextBlock { Text = glyph, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center }, ToolTip = delta < 0 ? "Левее в чёлке" : "Правее в чёлке" };
                     b.Click += (_, __) => MoveTab(index, delta);
                     return b;
                 }
@@ -1054,6 +1134,8 @@ namespace Isle.Views
 
         private void OnVoiceSaveKey(object s, RoutedEventArgs e)
         {
+            // пустое поле ничего не делает: сохранённый ключ удаляется только кнопкой «Удалить ключ»
+            if (VoiceKey.Password.Trim().Length == 0) return;
             S.VoiceKey = VoiceKey.Password.Trim();
             S.Save();
             VoiceKey.Password = "";
@@ -1132,6 +1214,12 @@ namespace Isle.Views
         {
             if (_loading) return;
             if (int.TryParse(ObsPort.Text.Trim(), out var port) && port > 0 && port < 65536) { S.ObsPort = port; S.Save(); }
+            else
+            {
+                // неверный порт не сохраняем — возвращаем прежнее значение и говорим почему
+                ObsPort.Text = S.ObsPort.ToString();
+                ObsResult.Text = "Порт — число от 1 до 65535";
+            }
         }
 
         private void ShowObsFolder() => ObsFolder.Text = string.IsNullOrWhiteSpace(S.ObsRecordFolder)
@@ -1159,10 +1247,11 @@ namespace Isle.Views
 
         private void OnObsSave(object s, RoutedEventArgs e)
         {
+            bool clear = ObsPass.Password.Length == 0;
             S.ObsPassword = ObsPass.Password;
             S.Save();
             ObsPass.Password = "";
-            ObsResult.Text = "Пароль сохранён";
+            ObsResult.Text = clear ? "Пароль убран" : "Пароль сохранён";
         }
 
         private async void OnObsTest(object s, RoutedEventArgs e)
@@ -1180,10 +1269,12 @@ namespace Isle.Views
 
         private async void OnCity(object s, RoutedEventArgs e)
         {
+            var query = CityBox.Text.Trim();
+            if (query.Length == 0) { SetCityStatus("Напиши название города"); return; }
             SetCityStatus("Ищу…");
             try
             {
-                var r = await WeatherService.GeocodeAsync(CityBox.Text.Trim());
+                var r = await WeatherService.GeocodeAsync(query);
                 if (r == null) { SetCityStatus("Город не найден"); return; }
                 S.City = r.Value.name; S.Latitude = r.Value.lat; S.Longitude = r.Value.lon;
                 S.Save();
@@ -1297,7 +1388,7 @@ namespace Isle.Views
                 void Record()
                 {
                     recording = true;
-                    host.Child = new TextBlock { Text = "Нажми сочетание…", FontSize = 12, Foreground = CapFg, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 3, 4, 3) };
+                    host.Child = new TextBlock { Text = name == "collapse" ? "Нажми сочетание…" : "Нажми сочетание… · Esc — отмена", FontSize = 12, Foreground = CapFg, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 3, 4, 3) };
                     host.SetResourceReference(Border.BorderBrushProperty, "Accent"); // фокус — акцентом
                     host.Background = HostRec;
                 }
@@ -1344,7 +1435,7 @@ namespace Isle.Views
             }
         }
 
-        private static string KeyName(string hotkey) => hotkey.Replace("Space", "Пробел");
+        private static string KeyName(string hotkey) => hotkey.Replace("Space", "Пробел").Replace("Escape", "Esc");
 
         /// <summary>Подсказки с сочетаниями клавиш — по текущим настройкам (их можно поменять или убрать).</summary>
         private void RefreshHotkeyNotes()

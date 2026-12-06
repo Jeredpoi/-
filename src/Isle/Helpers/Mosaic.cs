@@ -51,30 +51,6 @@ namespace Isle.Helpers
             return dst;
         }
 
-        /// <summary>Пикселизованная копия всего BGRA-буфера (сетка квадратов от левого верхнего угла).</summary>
-        public static byte[] Build(byte[] px, int w, int h, int block)
-        {
-            var dst = new byte[px.Length];
-            int stride = w * 4;
-            for (int by = 0; by < h; by += block)
-                for (int bx = 0; bx < w; bx += block)
-                {
-                    int bw = Math.Min(block, w - bx), bh = Math.Min(block, h - by);
-                    long sb = 0, sg = 0, sr = 0; int n = bw * bh;
-                    for (int y = 0; y < bh; y++)
-                    {
-                        int row = (by + y) * stride + bx * 4;
-                        for (int x = 0; x < bw; x++) { int i = row + x * 4; sb += px[i]; sg += px[i + 1]; sr += px[i + 2]; }
-                    }
-                    byte b = (byte)(sb / n), g = (byte)(sg / n), r = (byte)(sr / n);
-                    for (int y = 0; y < bh; y++)
-                    {
-                        int row = (by + y) * stride + bx * 4;
-                        for (int x = 0; x < bw; x++) { int i = row + x * 4; dst[i] = b; dst[i + 1] = g; dst[i + 2] = r; dst[i + 3] = 255; }
-                    }
-                }
-            return dst;
-        }
     }
 }
 
@@ -87,17 +63,26 @@ namespace Isle.Helpers
     public sealed class LiveMosaic
     {
         private readonly System.Windows.Media.Imaging.WriteableBitmap _bmp;
-        private readonly byte[] _mosaic;   // вся картинка в квадратах
         private readonly byte[] _before;   // пиксели до этого перетаскивания
         private System.Windows.Int32Rect _cur = System.Windows.Int32Rect.Empty;
         private readonly int _w, _h;
+        // квадраты считаются лениво, только для рамки, и запоминаются: вся картинка сразу в квадраты при нажатии
+        // раньше занимала заметное время на UI-потоке (на 4K — десятки миллисекунд, и тянуть рамку начинало с рывка)
+        private readonly int _block;
+        private readonly int _bw, _bh;     // размер сетки квадратов в штуках
+        private readonly byte[] _avg;      // средний цвет квадрата: B, G, R (3 байта на квадрат)
+        private readonly bool[] _have;     // посчитан ли средний цвет квадрата
 
         public LiveMosaic(System.Windows.Media.Imaging.WriteableBitmap bmp)
         {
             _bmp = bmp; _w = bmp.PixelWidth; _h = bmp.PixelHeight;
             _before = new byte[_w * _h * 4];
             bmp.CopyPixels(_before, _w * 4, 0);
-            _mosaic = Mosaic.Build(_before, _w, _h, Mosaic.BlockFor(_w, _h));
+            _block = Mosaic.BlockFor(_w, _h);
+            _bw = (_w + _block - 1) / _block;
+            _bh = (_h + _block - 1) / _block;
+            _avg = new byte[_bw * _bh * 3];
+            _have = new bool[_bw * _bh];
         }
 
         /// <summary>Рамка в пикселях картинки (обрезается по краям).</summary>
@@ -113,7 +98,47 @@ namespace Isle.Helpers
         {
             if (!_cur.IsEmpty && _cur.Width > 0 && _cur.Height > 0) Write(_cur, _before);
             _cur = r;
-            if (r.Width > 0 && r.Height > 0) Write(r, _mosaic);
+            if (r.Width > 0 && r.Height > 0) _bmp.WritePixels(r, MosaicPatch(r), r.Width * 4, 0);
+        }
+
+        /// <summary>Квадраты для рамки r (только её кусок): те же средние цвета, что и для всей картинки.</summary>
+        private byte[] MosaicPatch(System.Windows.Int32Rect r)
+        {
+            var patch = new byte[r.Width * r.Height * 4];
+            int bx0 = r.X / _block, bx1 = (r.X + r.Width - 1) / _block;
+            int by0 = r.Y / _block, by1 = (r.Y + r.Height - 1) / _block;
+            for (int by = by0; by <= by1; by++)
+                for (int bx = bx0; bx <= bx1; bx++)
+                {
+                    int bi = by * _bw + bx;
+                    if (!_have[bi]) ComputeAverage(bx, by, bi);
+                    byte b = _avg[bi * 3], g = _avg[bi * 3 + 1], rr = _avg[bi * 3 + 2];
+                    // пересечение квадрата с рамкой
+                    int x0 = Math.Max(r.X, bx * _block), x1 = Math.Min(r.X + r.Width, Math.Min(_w, (bx + 1) * _block));
+                    int y0 = Math.Max(r.Y, by * _block), y1 = Math.Min(r.Y + r.Height, Math.Min(_h, (by + 1) * _block));
+                    for (int y = y0; y < y1; y++)
+                        for (int x = x0; x < x1; x++)
+                        {
+                            int i = ((y - r.Y) * r.Width + (x - r.X)) * 4;
+                            patch[i] = b; patch[i + 1] = g; patch[i + 2] = rr; patch[i + 3] = 255;
+                        }
+                }
+            return patch;
+        }
+
+        /// <summary>Средний цвет квадрата (bx, by) по исходным пикселям (квадрат — от левого верхнего угла картинки).</summary>
+        private void ComputeAverage(int bx, int by, int bi)
+        {
+            int x0 = bx * _block, y0 = by * _block;
+            int bw = Math.Min(_block, _w - x0), bh = Math.Min(_block, _h - y0);
+            long sb = 0, sg = 0, sr = 0; int n = bw * bh;
+            for (int y = 0; y < bh; y++)
+            {
+                int row = (y0 + y) * _w * 4 + x0 * 4;
+                for (int x = 0; x < bw; x++) { int i = row + x * 4; sb += _before[i]; sg += _before[i + 1]; sr += _before[i + 2]; }
+            }
+            _avg[bi * 3] = (byte)(sb / n); _avg[bi * 3 + 1] = (byte)(sg / n); _avg[bi * 3 + 2] = (byte)(sr / n);
+            _have[bi] = true;
         }
 
         /// <summary>Отменить показ (рамка слишком мала) — вернуть исходные пиксели.</summary>

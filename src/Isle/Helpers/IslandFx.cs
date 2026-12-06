@@ -340,7 +340,6 @@ namespace Isle.Helpers
             return (Math.Cosh(a) - Math.Cosh(a * (2 * u - 1))) / (Math.Cosh(a) - 1);
         }
 
-        private double _pw, _ph, _pr; // размеры текущей раскладки (для PieceAt)
         private int _nextColor;
 
         /// <summary>Длина участка контура: 0 — правый бок (сверху вниз), 1 — низ с углами (справа налево), 2 — левый бок (снизу вверх). Верха нет: он прижат к краю экрана.</summary>

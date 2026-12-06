@@ -17,8 +17,7 @@ namespace Isle.Helpers
         private const double BaseStep = 1 / 30.0; // все «шаги за кадр» в коде подобраны под 30 кадров/с
 
         private static readonly Stopwatch Watch = Stopwatch.StartNew();
-        private static double _last;
-        private static TimeSpan _lastRenderTime;
+        private static FramePacer _pacer;
         private static bool _hooked;
         private static event Action<double> _tick;
         private static Action<double>[] _handlers = Array.Empty<Action<double>>();
@@ -68,7 +67,7 @@ namespace Isle.Helpers
             var list = _tick?.GetInvocationList();
             _handlers = list == null ? Array.Empty<Action<double>>() : Array.ConvertAll(list, h => (Action<double>)h);
             bool want = _handlers.Length > 0;
-            if (want && !_hooked) { _last = Watch.Elapsed.TotalSeconds; CompositionTarget.Rendering += OnRendering; _hooked = true; }
+            if (want && !_hooked) { _pacer = default; CompositionTarget.Rendering += OnRendering; _hooked = true; }
             else if (!want && _hooked) { CompositionTarget.Rendering -= OnRendering; _hooked = false; }
         }
 
@@ -76,25 +75,22 @@ namespace Isle.Helpers
         public static event Action<double> Tick
         {
             add { if (value == null) return; _tick += value; RefreshHandlers(); }
-            remove { if (value == null) return; _tick -= value; RefreshHandlers(); }
+            remove
+            {
+                if (value == null) return;
+                _tick -= value;
+                FailingSince.Remove(value);
+                SlowLogged.Remove(value);
+                RefreshHandlers();
+            }
         }
 
         private static readonly System.Collections.Generic.Dictionary<Action<double>, double> SlowLogged = new();
 
         private static void OnRendering(object sender, EventArgs e)
         {
-            // Rendering может прийти несколько раз за один кадр — берём только новые кадры
-            if (e is RenderingEventArgs r)
-            {
-                if (r.RenderingTime == _lastRenderTime) return;
-                _lastRenderTime = r.RenderingTime;
-            }
+            if (e is not RenderingEventArgs r || !_pacer.TryStep(r.RenderingTime.TotalSeconds, MaxFps, out double elapsed)) return;
             double now = Watch.Elapsed.TotalSeconds;
-            double elapsed = now - _last;
-            int max = MaxFps;
-            if (max > 0 && elapsed < 1.0 / max - 0.002) return; // ограничение частоты
-            if (elapsed < 0.003) return;                        // слишком частые события Rendering — пропускаем кадр
-            _last = now;
             _statFrames++; if (elapsed > _statWorst) _statWorst = elapsed;
             double dt = Math.Clamp(elapsed, 0.001, 0.1);
             K = dt / BaseStep;
@@ -105,7 +101,8 @@ namespace Isle.Helpers
                 {
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     handler(dt);
-                    FailingSince.Remove(handler);
+                    // на каждом кадре лезть в словарь незачем, пока никто не падает
+                    if (FailingSince.Count > 0) FailingSince.Remove(handler);
                     // подробный журнал: какая часть анимации «съела» кадр (не чаще раза в 10 с на обработчик)
                     double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     if (ms > 40 && Services.Journal.Verbose && (!SlowLogged.TryGetValue(handler, out var at) || now - at > 10))
@@ -128,6 +125,40 @@ namespace Isle.Helpers
                     }
                 }
             }
+        }
+    }
+
+    internal struct FramePacer
+    {
+        private bool _started;
+        private int _limit;
+        private double _last, _next;
+
+        public bool TryStep(double time, int limit, out double elapsed)
+        {
+            elapsed = time - _last;
+            double interval = limit > 0 ? 1.0 / limit : 0;
+            if (!_started || time < _last)
+            {
+                _started = true;
+                _last = time;
+                _limit = limit;
+                _next = time + interval;
+                return false;
+            }
+            if (limit != _limit)
+            {
+                _limit = limit;
+                _next = _last + interval;
+            }
+            // WPF округляет метки кадров. Сохраняем фазу ограничения, чтобы при
+            // 144 Гц и лимите 60 чередовать два и три такта вместо постоянных трёх.
+            const double tolerance = 0.001;
+            if (elapsed == 0 || time + tolerance < _next) return false;
+            _last = time;
+            if (interval > 0)
+                _next += (Math.Floor((time + tolerance - _next) / interval) + 1) * interval;
+            return true;
         }
     }
 }

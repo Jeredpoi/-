@@ -60,7 +60,7 @@ namespace Isle.Views
             _viewFrom = ThumbRect(thumb);
             _viewTo = FitRect();
             ViewerSaveBtn.Visibility = item.IsImage ? Visibility.Visible : Visibility.Collapsed;
-            ViewerInfo.Text = (int)_viewPx.Width + "×" + (int)_viewPx.Height + " · колёсико — масштаб · Esc — закрыть";
+            ViewerInfo.Text = (int)_viewPx.Width + "×" + (int)_viewPx.Height + " · колёсико или + / − — масштаб · Esc — закрыть";
             StartViewerAnim(opening: true);
             Journal.Info("clipboard", "просмотр картинки " + (int)_viewPx.Width + "×" + (int)_viewPx.Height);
 
@@ -90,7 +90,7 @@ namespace Isle.Views
                 if (version != _viewVersion || t.Result == null) return;
                 _viewPx = new Size(t.Result.PixelWidth, t.Result.PixelHeight);
                 ViewerImage.Source = t.Result;
-                ViewerInfo.Text = t.Result.PixelWidth + "×" + t.Result.PixelHeight + " · колёсико — масштаб · Esc — закрыть";
+                ViewerInfo.Text = t.Result.PixelWidth + "×" + t.Result.PixelHeight + " · колёсико или + / − — масштаб · Esc — закрыть";
                 if (!_animating) { _viewTo = FitRect(); PlaceFrame(_viewTo); }
                 else if (_animOpening) _viewTo = FitRect();
             }));
@@ -203,7 +203,20 @@ namespace Isle.Views
         /// <summary>Esc сначала закрывает просмотр, а не сворачивает чёлку.</summary>
         protected override void OnPreviewKeyDown(KeyEventArgs e)
         {
-            if (Viewer.Visibility == Visibility.Visible && e.Key == Key.Escape) { CloseViewer(); e.Handled = true; return; }
+            if (Viewer.Visibility == Visibility.Visible && !(Keyboard.FocusedElement is TextBox))
+            {
+                switch (e.Key)
+                {
+                    case Key.Escape: CloseViewer(); e.Handled = true; return;
+                    // + / − и 0 — как колёсико и двойной клик, но с клавиатуры, от центра рамки
+                    case Key.OemPlus or Key.Add when !_animating:
+                        ZoomAt(new Point(ViewerFrame.ActualWidth / 2, ViewerFrame.ActualHeight / 2), 1.25); e.Handled = true; return;
+                    case Key.OemMinus or Key.Subtract when !_animating:
+                        ZoomAt(new Point(ViewerFrame.ActualWidth / 2, ViewerFrame.ActualHeight / 2), 0.8); e.Handled = true; return;
+                    case Key.D0 or Key.NumPad0 when !_animating:
+                        ResetZoom(); e.Handled = true; return;
+                }
+            }
             base.OnPreviewKeyDown(e);
         }
 
@@ -287,7 +300,11 @@ namespace Isle.Views
                 CloseViewer(instant: true);
                 AppHost.Window.Collapse();
             }
-            catch (Exception ex) { App.Log("открыть картинку: " + ex.Message); }
+            catch (Exception ex)
+            {
+                App.Log("открыть картинку: " + ex.Message);
+                ShowActionError("Не получилось открыть картинку", "Проверь, есть ли программа для PNG по умолчанию");
+            }
         }
     }
 }

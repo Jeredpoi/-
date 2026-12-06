@@ -45,9 +45,33 @@ namespace Isle.Views
             _downAt = e.GetPosition(this);
             if (e.ClickCount == 2 && _downItem != null)
             {
-                SystemControls.Shell(_downItem.Path);
+                OpenItem(_downItem);
                 _downItem = null;
             }
+        }
+
+        /// <summary>Открывает файл или папку; если их уже переместили или удалили — говорим об этом, а не молчим.</summary>
+        private static void OpenItem(ShelfItem item)
+        {
+            if (!System.IO.File.Exists(item.Path) && !System.IO.Directory.Exists(item.Path))
+            {
+                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Файл не найден", Subtitle = "Его переместили или удалили. Убери его с полки", Icon = Icons.Info, Important = true, Duration = System.TimeSpan.FromSeconds(3) });
+                return;
+            }
+            SystemControls.Shell(item.Path);
+        }
+
+        private void OnMenuOpen(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.Tag is ShelfItem i) OpenItem(i);
+        }
+
+        private void OnMenuShowInFolder(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.Tag is not ShelfItem i) return;
+            if (!System.IO.File.Exists(i.Path) && !System.IO.Directory.Exists(i.Path)) { OpenItem(i); return; }
+            try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + i.Path + "\""); }
+            catch (System.Exception ex) { Isle.Services.Journal.Warn("shelf", "показать в папке: " + ex.GetType().Name); }
         }
 
         private void OnTileMove(object sender, MouseEventArgs e)

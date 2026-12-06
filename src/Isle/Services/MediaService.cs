@@ -238,18 +238,18 @@ namespace Isle.Services
                 var ms = new MemoryStream();
                 await net.CopyToAsync(ms);
                 ms.Position = 0;
-                BitmapImage bmp = null;
-                System.Windows.Application.Current.Dispatcher.Invoke(() =>
+                // Декодируем на пуле потоков, а не на UI: после Freeze() BitmapImage можно передать в UI без Dispatcher.Invoke
+                return await Task.Run(() =>
                 {
-                    bmp = new BitmapImage();
+                    var bmp = new BitmapImage();
                     bmp.BeginInit();
                     bmp.CacheOption = BitmapCacheOption.OnLoad;
                     bmp.DecodePixelWidth = 200;
                     bmp.StreamSource = ms;
                     bmp.EndInit();
                     bmp.Freeze();
+                    return bmp;
                 });
-                return bmp;
             }
             catch { return null; }
         }

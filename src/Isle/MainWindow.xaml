@@ -135,7 +135,7 @@
                         </Grid>
 
                         <!-- таймер -->
-                        <Grid x:Name="TimerRow" Visibility="Collapsed" VerticalAlignment="Center">
+                        <Grid x:Name="TimerRow" Visibility="Collapsed" VerticalAlignment="Center" ToolTip="Правый клик — отменить · средний клик — пауза или продолжить">
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
                                 <h:Character x:Name="BuddyTimer" Width="36" Height="26" VerticalAlignment="Center" Margin="-4,0,6,0" Visibility="Collapsed"/>
                                 <!-- кольцо прогресса: дуга — сколько осталось (у секундомера — полная) -->
@@ -354,7 +354,8 @@
                             <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
                                 <!-- VPN: клик — отключить, правый клик — проверить заново -->
                                 <Button x:Name="VpnChip" Style="{StaticResource Ghost}" Padding="0" Margin="0,0,6,0" Visibility="Collapsed"
-                                        Click="OnVpnClick" MouseRightButtonUp="OnVpnRightClick" MouseEnter="OnVpnEnter" MouseLeave="OnVpnLeave">
+                                        Click="OnVpnClick" MouseRightButtonUp="OnVpnRightClick" MouseEnter="OnVpnEnter" MouseLeave="OnVpnLeave"
+                                        ToolTip="Клик — открыть приложение VPN · Shift+клик — отключить · правый клик — проверить снова">
                                     <Border x:Name="VpnBox" Background="#123A26" CornerRadius="13" Height="26" Padding="10,0">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                             <h:Icon Kind="Shield" Width="12" Height="12" StrokeWidth="2" Foreground="#4ADE80"/>

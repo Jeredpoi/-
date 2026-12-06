@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -38,7 +39,7 @@ namespace Isle.Views
             _sGpu = new Helpers.Smoother(v => _barGpu.ScaleX = v); _sNet = new Helpers.Smoother(v => _barNet.ScaleX = v);
             IsVisibleChanged += (_, __) =>
             {
-                if (IsVisible) { ShowLoad(); _load.Start(); if (_panel == "bt") _btTimer.Start(); SubscribeLoad(true); }
+                if (IsVisible) { SubscribeLoad(true); ShowLoad(); _load.Start(); if (_panel == "bt") _btTimer.Start(); }
                 else { _load.Stop(); _btTimer.Stop(); SubscribeLoad(false); _loadShown = false; foreach (var sm in new[] { _sCpu, _sRam, _sGpu, _sNet }) sm.Enabled = false; } // вкладка скрыта — никакого опроса устройств и замеров нагрузки
             };
             Unloaded += (_, __) => SubscribeLoad(false);
@@ -66,7 +67,8 @@ namespace Isle.Views
             MicBtn.IsChecked = !AppHost.Audio.MicMuted; // подсвечено = микрофон работает, как у остальных кнопок
             MicBtn.ToolTip = AppHost.Audio.MicMuted ? "Микрофон выключен — нажми, чтобы включить" : "Микрофон включён — нажми, чтобы выключить";
 
-            var net = SystemControls.Network();
+            // Network() синхронный (адаптеры, WinRT) — на вкладке «Управление» при каждом показе считаем в фоне
+            var net = await Task.Run(SystemControls.Network);
             NetName.Text = net.name;
             NetStatus.Text = net.status;
             SetTile(NetBtn, NetDot, null, net.up);
@@ -148,6 +150,14 @@ namespace Isle.Views
 
         private void ShowLoad()
         {
+            // пока вкладка открыта, берём замер фонового сервиса: он же двигает полоски, и два счётчика не спорят.
+            // Отдельный замер давал «ЦП 0%» на первом показе (нет прошлой точки для разности)
+            if (_loadOn)
+            {
+                var s = SystemLoad.Latest;
+                LoadText.Text = "ЦП " + s.Cpu + "% · ОЗУ " + s.Ram + "%";
+                return;
+            }
             var (cpu, ram) = SystemControls.Load();
             LoadText.Text = "ЦП " + cpu + "% · ОЗУ " + ram + "%";
         }
@@ -257,7 +267,10 @@ namespace Isle.Views
             {
                 var (nets, error) = await SystemControls.WifiNetworksAsync();
                 if (_panel != "wifi") return; // пока искали, открыли другой список или закрыли
-                ShowWifiNets(nets, SystemControls.Network().status, error);
+                // Network() опрашивает адаптеры и WinRT-профиль подключения синхронно — считаем не на UI-потоке
+                var current = await Task.Run(SystemControls.Network);
+                if (_panel != "wifi") return;
+                ShowWifiNets(nets, current.status, error);
             }
             finally
             {
@@ -487,7 +500,12 @@ namespace Isle.Views
                 ShowBtDevices(list, radio, first);
                 _btShownOnce = true;
             }
-            catch (Exception ex) { Journal.Debug("bluetooth", "список: " + ex.GetType().Name); } // async void — исключение не должно уйти в диспетчер
+            catch (Exception ex)
+            {
+                // async void — исключение не должно уйти в диспетчер; подсказка «ищу устройства…» не должна зависнуть
+                Journal.Debug("bluetooth", "список: " + ex.GetType().Name);
+                if (_panel == "bt") WifiHint.Text = "не получилось проверить";
+            }
             finally
             {
                 rot.BeginAnimation(RotateTransform.AngleProperty, null);
@@ -691,6 +709,13 @@ namespace Isle.Views
             VolIcon.Kind = AppHost.Audio.Muted || e.NewValue < 0.5 ? "Mute" : "Volume"; // на нуле — перечёркнутый динамик
             if (_settingVolume) return;
             AppHost.Audio.Volume = (float)(e.NewValue / 100.0);
+        }
+
+        /// <summary>Колёсико над ползунком: шаг 2 % (как в системном микшере), вверх — громче. Прокрутку чёлки не трогаем.</summary>
+        private void OnVolumeWheel(object s, MouseWheelEventArgs e)
+        {
+            Volume.Value = Math.Clamp(Volume.Value + (e.Delta > 0 ? 2 : -2), 0, 100);
+            e.Handled = true;
         }
 
         private void OnMute(object s, RoutedEventArgs e)

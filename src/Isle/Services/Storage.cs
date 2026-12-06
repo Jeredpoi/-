@@ -33,17 +33,33 @@ namespace Isle.Services
             return new T();
         }
 
-        public static void Save<T>(string name, T value)
+        // одно общее .tmp на файл: две записи сразу (UI и фоновый поток) не должны перемешаться
+        private static readonly object SaveLock = new();
+
+        /// <summary>Сериализация в том же виде, что и при записи файла (для тех, кто пишет в фоне готовым текстом).</summary>
+        public static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Opts);
+
+        public static void Save<T>(string name, T value) => SaveText(name, Serialize(value));
+
+        /// <summary>Атомарная запись готового текста: временный файл и замена. Потокобезопасна (общий замок).</summary>
+        public static void SaveText(string name, string json)
         {
-            try
+            lock (SaveLock)
             {
-                Directory.CreateDirectory(Dir);
-                var path = Path.Combine(Dir, name);
-                var tmp = path + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(value, Opts));
-                File.Move(tmp, path, true);
+                try
+                {
+                    Directory.CreateDirectory(Dir);
+                    var path = Path.Combine(Dir, name);
+                    var tmp = path + ".tmp";
+                    File.WriteAllText(tmp, json);
+                    File.Move(tmp, path, true);
+                }
+                catch (Exception ex)
+                {
+                    // настройки не записались — хотя бы в журнал, а не молча
+                    try { Journal.Error("storage", name + " не записался: " + ex.Message); } catch { }
+                }
             }
-            catch { }
         }
     }
 
@@ -373,7 +389,15 @@ namespace Isle.Services
         /// <summary>Старые значения по умолчанию → новые (облегчённый turbo хуже ставит знаки препинания).</summary>
         private static AppSettings Migrate(AppSettings s)
         {
-            if (s != null && s.VoiceModel == "whisper-large-v3-turbo") s.VoiceModel = "whisper-large-v3";
+            if (s == null) return new AppSettings();
+            // файл, отредактированный руками или битый по полям, может прислать null вместо списка — иначе падают вкладки и уведомления
+            s.BannersOff ??= new();
+            s.Launcher ??= new();
+            s.HiddenTabs ??= new();
+            s.Cities ??= new();
+            s.AiPreset ??= "groq";
+            s.Theme ??= "dark";
+            if (s.VoiceModel == "whisper-large-v3-turbo") s.VoiceModel = "whisper-large-v3";
             if (s != null && s.AiPreset is "deepseek" or "pollinations") s.AiPreset = "custom"; // убранные из списка сервисы — адрес и ключ остаются
             if (s != null && s.VoicePreset == "pollinations") s.VoicePreset = "custom";
             // Раньше «Зеркало» было только стилем по умолчанию. Новое «Свечение» — новый дефолт;
@@ -396,7 +420,8 @@ namespace Isle.Services
                 object v;
                 try { v = p.GetValue(this); } catch { continue; }
                 var str = v is System.Collections.IEnumerable && v is not string ? JsonSerializer.Serialize(v) : v?.ToString() ?? "null";
-                if (System.Text.RegularExpressions.Regex.IsMatch(p.Name, "Key|Password|Token|Protected")) str = string.IsNullOrEmpty(str) || str == "null" ? "(пусто)" : "***";
+                // ключи и пароли, а также имена и места, которые ввёл пользователь (город, аккаунт, телефон, папки, программы), — звёздочками
+                if (System.Text.RegularExpressions.Regex.IsMatch(p.Name, "Key|Password|Token|Protected|UserName|PairedName|City|Cities|Launcher|Folder")) str = string.IsNullOrEmpty(str) || str == "null" ? "(пусто)" : "***";
                 now[p.Name] = str;
             }
             return now;
@@ -404,6 +429,35 @@ namespace Isle.Services
 
         /// <summary>Запомнить настройки как исходные — следующие сохранения пишут в журнал только отличия.</summary>
         public void LogBaseline() { try { _lastSaved = SnapshotForLog(); } catch { } }
+
+        // ---------- отложенная запись (ползунки) ----------
+        private static System.Windows.Threading.DispatcherTimer _saveTimer;
+        private static AppSettings _pendingSave;
+
+        /// <summary>
+        /// Запись с паузой: ползунок шлёт десятки изменений за секунду — на диск пишем один раз,
+        /// когда пользователь перестал двигать на 400 мс. Вызывать с UI-потока.
+        /// </summary>
+        public void SaveSoon()
+        {
+            if (_saveTimer == null)
+            {
+                _saveTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+                _saveTimer.Tick += (_, __) => FlushPending();
+            }
+            _pendingSave = this;
+            _saveTimer.Stop();
+            _saveTimer.Start();
+        }
+
+        /// <summary>Дописать отложенное сохранение сразу (при закрытии окна настроек, чтобы последнее движение не потерялось).</summary>
+        public static void FlushPending()
+        {
+            _saveTimer?.Stop();
+            var p = _pendingSave;
+            _pendingSave = null;
+            p?.Save();
+        }
 
         public void Save()
         {

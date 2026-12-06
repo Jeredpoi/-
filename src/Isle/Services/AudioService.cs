@@ -187,10 +187,14 @@ namespace Isle.Services
         }
 
         /// <summary>Программы со звуковыми сессиями на текущем устройстве: играющие выше, «Системные звуки» — в конце.</summary>
+        /// <summary>Путь exe по PID, уже известные PID не опрашиваются заново (раз в секунду это были бы открытия всех процессов).</summary>
+        private readonly Dictionary<int, string> _pidExe = new();
+
         public List<AppAudioGroup> AppSessions()
         {
             var groups = new Dictionary<string, AppAudioGroup>();
             if (_device == null) return new List<AppAudioGroup>();
+            var seenPids = new HashSet<int>();
             try
             {
                 var mgr = _device.AudioSessionManager;
@@ -212,8 +216,13 @@ namespace Isle.Services
                         {
                             int pid = (int)ses.GetProcessID;
                             if (pid == me || pid == 0) continue;
-                            var exe = PathOfProcess(pid);
-                            if (exe == null) { try { using var p = System.Diagnostics.Process.GetProcessById(pid); exe = p.ProcessName + ".exe"; } catch { continue; } }
+                            seenPids.Add(pid);
+                            if (!_pidExe.TryGetValue(pid, out var exe))
+                            {
+                                exe = PathOfProcess(pid);
+                                if (exe == null) { try { using var p = System.Diagnostics.Process.GetProcessById(pid); exe = p.ProcessName + ".exe"; } catch { continue; } }
+                                _pidExe[pid] = exe;
+                            }
                             var key = System.IO.Path.GetFileNameWithoutExtension(exe).ToLowerInvariant();
                             if (!groups.TryGetValue(key, out g)) groups[key] = g = new AppAudioGroup { Key = key, Name = FriendlyName(exe), ExePath = exe };
                         }
@@ -221,6 +230,13 @@ namespace Isle.Services
                         if (ses.State == AudioSessionState.AudioSessionStateActive) g.Active = true;
                     }
                     catch { }
+                }
+                // забываем PID, которых уже нет в списке сессий (процесс закрылся и номер могли занять другие)
+                if (_pidExe.Count > seenPids.Count)
+                {
+                    var stale = new List<int>();
+                    foreach (var k in _pidExe.Keys) if (!seenPids.Contains(k)) stale.Add(k);
+                    foreach (var k in stale) _pidExe.Remove(k);
                 }
             }
             catch { }

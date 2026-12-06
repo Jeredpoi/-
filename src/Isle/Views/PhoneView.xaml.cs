@@ -93,12 +93,19 @@ namespace Isle.Views
             });
         }
 
+        // миниатюры кэшируем: список перестраивается на каждое изменение (приход файла, новый QR-статус), а фото декодировать дорого
+        private static readonly System.Collections.Generic.Dictionary<string, BitmapSource> ThumbCache = new();
+
         private static BitmapSource LoadThumb(string path, int h)
         {
+            string key = path + "|" + h;
+            if (ThumbCache.TryGetValue(key, out var cached) && File.Exists(path)) return cached;
             try
             {
                 var b = new BitmapImage();
                 b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.DecodePixelHeight = h; b.UriSource = new Uri(path); b.EndInit(); b.Freeze();
+                if (ThumbCache.Count >= 80) ThumbCache.Clear(); // предел памяти: старые миниатюры просто перечитаются
+                ThumbCache[key] = b;
                 return b;
             }
             catch { return null; }
@@ -142,20 +149,25 @@ namespace Isle.Views
         }
 
         private static readonly Color Green = Color.FromRgb(0x4A, 0xDE, 0x80);
+        // кисти статуса — общие и замороженные: UpdateStatus вызывается каждую секунду, раньше создавал новые кисти на каждом тике
+        private static readonly Brush GreenBrush = FreezeBrush(new SolidColorBrush(Green));
+        private static readonly Brush GrayBrush = FreezeBrush(new SolidColorBrush(Color.FromRgb(0x6F, 0x6F, 0x79)));
+        private static readonly Brush OnlinePillBrush = FreezeBrush(new SolidColorBrush(Color.FromRgb(0x0F, 0x24, 0x18)));
+        private static Brush FreezeBrush(Brush b) { b.Freeze(); return b; }
 
         private void UpdateStatus()
         {
             bool online = PhoneLink.PhoneOnline;
-            StatusDot.Fill = new SolidColorBrush(online ? Green : Color.FromRgb(0x6F, 0x6F, 0x79));
+            StatusDot.Fill = online ? GreenBrush : GrayBrush;
             StatusText.Text = !PhoneLink.Running ? "QR-передача не запущена" : _ip == null ? "Нет сети для QR" : online ? "QR-страница активна" : "Ждёт QR-страницу";
-            StatusText.Foreground = online ? new SolidColorBrush(Green) : (Brush)FindResource("Muted");
-            if (online) StatusPill.Background = new SolidColorBrush(Color.FromRgb(0x0F, 0x24, 0x18));
+            StatusText.Foreground = online ? GreenBrush : (Brush)FindResource("Muted");
+            if (online) StatusPill.Background = OnlinePillBrush;
             else StatusPill.SetResourceReference(Border.BackgroundProperty, "Plate");
             if (PhoneLink.Paired)
             {
                 PairedName.Text = PhoneLink.PairedName;
                 PairedState.Text = online ? "страница открыта" : "страница закрыта";
-                PairedDot.Fill = new SolidColorBrush(online ? Green : Color.FromRgb(0x6F, 0x6F, 0x79));
+                PairedDot.Fill = online ? GreenBrush : GrayBrush;
             }
             if (online != _wasOnline)
             {
@@ -399,7 +411,12 @@ namespace Isle.Views
 
         private void OnCopyLink(object s, RoutedEventArgs e)
         {
-            if (_url == null) return;
+            if (_url == null)
+            {
+                // раньше кнопка молчала: без сети адреса нет — так и скажем, почему
+                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Адреса пока нет", Subtitle = "Подключи компьютер к Wi-Fi или кабелю", Icon = Icons.Link, Important = true, Duration = TimeSpan.FromSeconds(2.5) });
+                return;
+            }
             ClipboardService.SetText(_url);
             ToastBus.Show(new Toast { Kind = ToastKind.Success, Title = "Ссылка скопирована", Subtitle = "Открой её в браузере телефона", Icon = Icons.Link, Important = true, Duration = TimeSpan.FromSeconds(1.6) });
         }
@@ -684,7 +701,7 @@ namespace Isle.Views
             try
             {
                 var dlg = new Microsoft.Win32.OpenFileDialog { Title = "Отправить на телефон", Multiselect = true };
-                if (dlg.ShowDialog() == true) PhoneLink.Offer(dlg.FileNames);
+                if (dlg.ShowDialog() == true) { PhoneLink.Start(); PhoneLink.Offer(dlg.FileNames); } // как при перетаскивании: сервер должен работать, иначе телефон файлов не увидит
             }
             finally { AppHost.Window.SuppressAutoCollapse = false; }
         }

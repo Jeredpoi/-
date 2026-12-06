@@ -33,7 +33,8 @@ namespace Isle.Views
         {
             InitializeComponent();
             CalendarService.Load();
-            CalendarService.Changed += () => Dispatcher.InvokeAsync(Render);
+            // вкладка скрыта — сетку не перестраиваем: OnShown перерисует при показе
+            CalendarService.Changed += () => Dispatcher.InvokeAsync(() => { if (IsVisible) Render(); });
             foreach (var d in new[] { "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс" })
                 WeekDays.Children.Add(new TextBlock { Text = d, FontSize = 10.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center,
                     Foreground = (Brush)FindResource("Muted"), Margin = new Thickness(0, 0, 0, 4) });
@@ -50,7 +51,14 @@ namespace Isle.Views
             // ошибка в форме прячется, как только начали исправлять
             foreach (var t in new[] { FTitle, FFrom, FTo }) t.TextChanged += (_, __) => FError.Visibility = Visibility.Collapsed;
             SetupTimeBox(FTo, isStart: false);
-            IsVisibleChanged += (_, __) => { if (IsVisible) { if (_day.Date != DateTime.Today && _shownToday != DateTime.Today) GoToday(); Render(); } };
+            // после полуночи перескакиваем на сегодня один раз; дальше выбранный день не сбрасываем при каждом открытии
+            IsVisibleChanged += (_, __) =>
+            {
+                if (!IsVisible) return;
+                if (_day.Date != DateTime.Today && _shownToday != DateTime.Today) GoToday();
+                _shownToday = DateTime.Today;
+                Render();
+            };
             Render();
         }
 

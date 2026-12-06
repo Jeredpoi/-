@@ -55,7 +55,9 @@ namespace Isle.Services
             var px = new byte[w * h * 4];
             if (src.Format == PixelFormats.Bgra32 || src.Format == PixelFormats.Bgr32 || src.Format == PixelFormats.Pbgra32) src.CopyPixels(px, w * 4, 0);
             else new FormatConvertedBitmap(src, PixelFormats.Bgr32, null, 0).CopyPixels(px, w * 4, 0);
-            for (int i = 3; i < px.Length; i += 4) px[i] = 255;
+            // альфа — старший байт каждого пикселя (little-endian): одной операцией на 4 байта, без побайтового цикла на 4K
+            var words = MemoryMarshal.Cast<byte, uint>(px.AsSpan());
+            for (int i = 0; i < words.Length; i++) words[i] |= 0xFF000000u;
             var opaque = BitmapSource.Create(w, h, src.DpiX > 0 ? src.DpiX : 96, src.DpiY > 0 ? src.DpiY : 96, PixelFormats.Bgr32, null, px, w * 4);
             opaque.Freeze();
             return opaque;
@@ -134,6 +136,9 @@ namespace Isle.Services
             }
             catch { return null; }
         }
+
+        /// <summary>Есть ли в Windows язык для распознавания текста (без него OCR не работает совсем).</summary>
+        public static bool OcrAvailable() => Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages() != null;
 
         public static async Task<string> OcrAsync(BitmapSource bmp)
         {

@@ -118,6 +118,7 @@ namespace Isle.Views
         private readonly List<Border> _rows = new();
         private readonly List<Act> _acts = Actions();
         private int _sel;
+        private Item _web; // строка «Искать в интернете» — Ctrl+Enter открывает её сразу
         private bool _seenActive, _closing;
 
         public static void Toggle()
@@ -128,6 +129,8 @@ namespace Isle.Views
         }
 
         private static Brush Res(string key, Brush fallback) => Application.Current?.TryFindResource(key) as Brush ?? fallback;
+
+        private static readonly Brush SelFallback = new SolidColorBrush(Color.FromRgb(0x2A, 0x2A, 0x31));
 
         private CommandBarWindow()
         {
@@ -207,7 +210,12 @@ namespace Isle.Views
                 case Key.Escape: CloseBar(); e.Handled = true; break;
                 case Key.Down: Select(_sel + 1); e.Handled = true; break;
                 case Key.Up: Select(_sel - 1); e.Handled = true; break;
-                case Key.Enter: if (_sel >= 0 && _sel < _items.Count) Run(_items[_sel]); e.Handled = true; break;
+                case Key.Enter:
+                    // Ctrl+Enter — сразу в интернет по тексту запроса, даже если выше есть программа с таким именем
+                    if ((Keyboard.Modifiers & ModifierKeys.Control) != 0 && _web != null) Run(_web);
+                    else if (_sel >= 0 && _sel < _items.Count) Run(_items[_sel]);
+                    e.Handled = true;
+                    break;
             }
         }
 
@@ -274,14 +282,16 @@ namespace Isle.Views
                 _items.Add(it);
             }
 
+            _web = null;
             if (any)
             {
                 var query = q;
-                _items.Add(new Item("Искать в интернете: " + (q.Length > 40 ? q.Substring(0, 40) + "…" : q), "Откроется в браузере по умолчанию", Icons.Search, null, () =>
+                _web = new Item("Искать в интернете: " + (q.Length > 40 ? q.Substring(0, 40) + "…" : q), "Откроется в браузере · Ctrl+Enter — сразу", Icons.Search, null, () =>
                 {
                     try { Process.Start(new ProcessStartInfo("https://www.google.com/search?q=" + Uri.EscapeDataString(query)) { UseShellExecute = true }); }
                     catch (Exception ex) { Journal.Error("cmdbar", "поиск в интернете: " + ex.Message); }
-                }, 0, false));
+                }, 0, false);
+                _items.Add(_web);
             }
 
             _rows.Clear(); _list.Children.Clear();
@@ -292,7 +302,7 @@ namespace Isle.Views
                 {
                     Width = 30, Height = 30, CornerRadius = new CornerRadius(9), Background = Res("Plate", Brushes.DimGray),
                     Child = it.Path != null
-                        ? new Image { Source = Win32.ShellIcon(it.Path), Width = 18, Height = 18, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+                        ? IconLater(it.Path)
                         : new Icon { Data = it.IconData, Width = 15, Height = 15, StrokeWidth = 2, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
                 };
                 var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
@@ -310,9 +320,22 @@ namespace Isle.Views
             Paint();
         }
 
+        /// <summary>
+        /// Значок программы берём с диска уже после обработки клавиши (фоновый приоритет):
+        /// первое извлечение иконки из ярлыка может занимать заметное время и не должно тормозить ввод.
+        /// Повторно значок берётся из кэша Win32.ShellIcon мгновенно.
+        /// </summary>
+        private Image IconLater(string path)
+        {
+            var img = new Image { Width = 18, Height = 18, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            Dispatcher.BeginInvoke(new Action(() => img.Source = Win32.ShellIcon(path)), DispatcherPriority.Background);
+            return img;
+        }
+
         private void Paint()
         {
-            var on = Res("SelBg", new SolidColorBrush(Color.FromRgb(0x2A, 0x2A, 0x31)));
+            // запасная кисть — одна на все нажатия стрелок (раньше новая создавалась при каждом Paint, даже когда ресурс есть)
+            var on = Res("SelBg", SelFallback);
             for (int i = 0; i < _rows.Count; i++) _rows[i].Background = i == _sel ? on : Brushes.Transparent;
         }
     }

@@ -4,7 +4,7 @@
              xmlns:h="clr-namespace:Isle.Helpers">
     <DockPanel>
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-            <Button x:Name="BackBtn" DockPanel.Dock="Left" Style="{StaticResource Ghost}" Width="28" Height="28" Padding="0" Click="OnBack" ToolTip="Назад к плееру">
+            <Button x:Name="BackBtn" DockPanel.Dock="Left" Style="{StaticResource Ghost}" Width="28" Height="28" Padding="0" Click="OnBack" ToolTip="Назад к плееру (Esc)">
                 <TextBlock Text="‹" FontSize="22" FontWeight="SemiBold" Margin="0,-4,0,0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Button>
             <TextBlock Text="Громкость программ" FontSize="14" FontWeight="SemiBold" Margin="6,0,0,0" VerticalAlignment="Center"/>
@@ -39,7 +39,7 @@
                                         PreviewMouseLeftButtonDown="OnSliderDown" LostMouseCapture="OnSliderUp"/>
                             </Grid>
                             <TextBlock Grid.Column="3" Text="{Binding VolumeText}" FontSize="12" Foreground="{DynamicResource Muted}" TextAlignment="Right" VerticalAlignment="Center"/>
-                            <Button Grid.Column="4" Style="{StaticResource Ghost}" Click="OnMuteClick" ToolTip="Выключить / включить звук" HorizontalAlignment="Right">
+                            <Button Grid.Column="4" Style="{StaticResource Ghost}" Click="OnMuteClick" ToolTip="{Binding MuteTip}" HorizontalAlignment="Right">
                                 <h:Icon Width="15" Height="15" Kind="{Binding MuteIcon}"/>
                             </Button>
                         </Grid>

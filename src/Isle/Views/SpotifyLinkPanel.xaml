@@ -68,7 +68,7 @@
                    Text="Перепривяжи, чтобы управлять Spotify"/>
 
         <!-- Client ID -->
-        <TextBox x:Name="ClientIdBox" Margin="0,10,0,0" Tag="Client ID приложения Spotify" LostFocus="OnClientIdLostFocus"/>
+        <TextBox x:Name="ClientIdBox" Margin="0,10,0,0" Tag="Client ID приложения Spotify" LostFocus="OnClientIdLostFocus" KeyDown="OnClientIdKeyDown"/>
 
         <!-- Redirect URI: его надо вставить в настройки приложения на developer.spotify.com -->
         <DockPanel Margin="0,6,0,0">

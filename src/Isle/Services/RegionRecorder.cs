@@ -32,6 +32,8 @@ namespace Isle.Services
     public sealed class RegionRecorder
     {
         public static RegionRecorder Current { get; private set; }
+        /// <summary>Последняя остановленная запись сохранилась без звука (звук не удалось свести с видео).</summary>
+        public static bool LastAudioLost { get; private set; }
         /// <summary>Начало, конец, ошибка записи — для острова (точка REC и таймер).</summary>
         public static event Action StateChanged;
 
@@ -394,10 +396,13 @@ namespace Isle.Services
             if (_transcode != null) await _transcode;
             if (!_t0.HasValue) throw new InvalidOperationException("ни одного кадра — Windows не дала записать экран");
 
-            var name = "Запись " + DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss") + ".mp4";
-            var final = Path.Combine(Folder, name);
+            // имя — с секундами; если такой файл уже есть (две записи в одну секунду), добавляем «(2)», а не затираем
+            var baseName = "Запись " + DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss");
+            var final = Path.Combine(Folder, baseName + ".mp4");
+            for (int i = 2; File.Exists(final); i++) final = Path.Combine(Folder, baseName + " (" + i + ").mp4");
             var tracks = new[] { _sysPath, _micPath };
             bool anyAudio = tracks[0] != null || tracks[1] != null;
+            LastAudioLost = false;
             if (!anyAudio) { File.Move(_videoTmp, final); return final; }
 
             // сводим видео и звук в один файл; звук начали писать чуть раньше первого кадра — эту долю отрезаем
@@ -406,7 +411,8 @@ namespace Isle.Services
             var lead = _t0.Value - audioStart;
             if (!await MuxAsync(_videoTmp, tracks, lead, final, VideoProfile(withAudio: true)))
             {
-                // не свелось — сохраняем хотя бы видео без звука
+                // не свелось — сохраняем хотя бы видео без звука; вызывающий предупредит пользователя
+                LastAudioLost = true;
                 if (File.Exists(final)) File.Delete(final);
                 File.Move(_videoTmp, final);
             }

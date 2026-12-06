@@ -266,7 +266,7 @@
                 <Button Style="{StaticResource Ghost}" Click="OnMute" ToolTip="Выключить / включить звук">
                     <h:Icon x:Name="VolIcon" Kind="Volume" Width="18" Height="18"/>
                 </Button>
-                <Slider x:Name="Volume" Grid.Column="1" Minimum="0" Maximum="100" Margin="8,0" VerticalAlignment="Center" ValueChanged="OnVolume"/>
+                <Slider x:Name="Volume" Grid.Column="1" Minimum="0" Maximum="100" Margin="8,0" VerticalAlignment="Center" ValueChanged="OnVolume" PreviewMouseWheel="OnVolumeWheel" ToolTip="Колёсико мыши — громче или тише"/>
                 <TextBlock x:Name="VolText" Grid.Column="2" Text="0" Width="30" FontSize="14" FontWeight="SemiBold" Foreground="#ECECF1" VerticalAlignment="Center" TextAlignment="Right" Typography.NumeralAlignment="Tabular"/>
                 <ComboBox x:Name="Devices" Grid.Column="3" Width="240" Height="38" Margin="12,0,0,0" VerticalAlignment="Center" SelectionChanged="OnDevice" DropDownOpened="OnDevicesOpen" DropDownClosed="OnDevicesClosed"/>
                 <ToggleButton x:Name="MicBtn" Grid.Column="4" Style="{StaticResource Chip}" Margin="8,0,0,0" Width="38" Height="38" Padding="0" VerticalAlignment="Center" Click="OnMic" ToolTip="Микрофон: выключить / включить">
@@ -277,7 +277,7 @@
 
         <!-- Питание: первое нажатие краснеет и запускает полоску, второе — выполняет -->
         <UniformGrid x:Name="PowerRow" Grid.Row="6" Columns="4">
-            <Button x:Name="LockBtn" Style="{StaticResource Power}" Margin="0,0,5,0" Click="OnPower" Tag="lock">
+            <Button x:Name="LockBtn" Style="{StaticResource Power}" Margin="0,0,5,0" Click="OnPower" Tag="lock" ToolTip="Блокировка: нажми дважды">
                 <Grid Height="50"> <!-- кнопка центрирует содержимое: без высоты полоска подтверждения шла по тексту -->
                     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <StackPanel Grid.Row="0" Grid.RowSpan="2" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
@@ -289,7 +289,7 @@
                     </Border>
                 </Grid>
             </Button>
-            <Button x:Name="SleepBtn" Style="{StaticResource Power}" Margin="5,0" Click="OnPower" Tag="sleep">
+            <Button x:Name="SleepBtn" Style="{StaticResource Power}" Margin="5,0" Click="OnPower" Tag="sleep" ToolTip="Сон: нажми дважды">
                 <Grid Height="50"> <!-- кнопка центрирует содержимое: без высоты полоска подтверждения шла по тексту -->
                     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <StackPanel Grid.Row="0" Grid.RowSpan="2" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
@@ -301,7 +301,7 @@
                     </Border>
                 </Grid>
             </Button>
-            <Button x:Name="RestartBtn" Style="{StaticResource Power}" Margin="5,0" Click="OnPower" Tag="restart">
+            <Button x:Name="RestartBtn" Style="{StaticResource Power}" Margin="5,0" Click="OnPower" Tag="restart" ToolTip="Перезагрузка: нажми дважды">
                 <Grid Height="50"> <!-- кнопка центрирует содержимое: без высоты полоска подтверждения шла по тексту -->
                     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <StackPanel Grid.Row="0" Grid.RowSpan="2" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
@@ -313,7 +313,7 @@
                     </Border>
                 </Grid>
             </Button>
-            <Button x:Name="ShutdownBtn" Style="{StaticResource Power}" Margin="5,0,0,0" Click="OnPower" Tag="shutdown">
+            <Button x:Name="ShutdownBtn" Style="{StaticResource Power}" Margin="5,0,0,0" Click="OnPower" Tag="shutdown" ToolTip="Выключение: нажми дважды">
                 <Grid Height="50"> <!-- кнопка центрирует содержимое: без высоты полоска подтверждения шла по тексту -->
                     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <StackPanel Grid.Row="0" Grid.RowSpan="2" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">

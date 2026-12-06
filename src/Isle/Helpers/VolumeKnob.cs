@@ -23,8 +23,16 @@ namespace Isle.Helpers
         /// <summary>Проценты в центре всегда, а не только при наведении.</summary>
         public bool ShowValue { get; set; } = true;
 
-        public Brush Track { get; set; } = new SolidColorBrush(Color.FromRgb(0x2A, 0x2A, 0x30));
-        public Brush Fill { get; set; } = new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xF1));
+        // Заморожены: кисти рисуются в OnRender на каждом кадре движения, замороженные дешевле и потокобезопасны
+        public Brush Track { get; set; } = Frozen(Color.FromRgb(0x2A, 0x2A, 0x30));
+        public Brush Fill { get; set; } = Frozen(Color.FromRgb(0xEC, 0xEC, 0xF1));
+
+        private static Brush Frozen(Color c)
+        {
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
 
         public VolumeKnob()
         {

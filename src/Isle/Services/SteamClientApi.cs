@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Buffers;
 using System.Linq;
 using System.Net.Http;
 using System.Net.WebSockets;
@@ -424,7 +425,9 @@ namespace Isle.Services
                 CloseSocket();
                 if (Last != null) { Last = null; Updated?.Invoke(null); }
                 if (problem != lastProblem) { Diag.Write(problem); lastProblem = problem; } // одну и ту же причину не повторяем каждые 5 с
-                try { await Task.Delay(5000, token); } catch { }
+                // Steam закрыт (отладчик не отвечает) — заглядываем реже: пока его нет, пустые проверки каждые 5 с не нужны
+                var pause = problem != null && problem.StartsWith("Steam не отвечает", StringComparison.Ordinal) ? 15000 : 5000;
+                try { await Task.Delay(pause, token); } catch { }
             }
             Diag.Write("=== живая сводка остановлена ===");
         }
@@ -507,10 +510,21 @@ namespace Isle.Services
         /// <summary>Событие от Steam: если это наша сводка — разбираем и сразу отдаём окну.</summary>
         private static void HandleEvent(JsonElement root)
         {
+            // одна непонятная запись не должна рвать связь со Steam: всё, что не разобрали, просто пропускаем
+            try { HandleEventCore(root); }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException or NullReferenceException)
+            {
+                Diag.Write("Steam: непонятное событие пропущено: " + ex.GetType().Name);
+            }
+        }
+
+        private static void HandleEventCore(JsonElement root)
+        {
             if (!root.TryGetProperty("method", out var m) || m.GetString() != "Runtime.bindingCalled") return;
-            var p = root.GetProperty("params");
-            if (p.GetProperty("name").GetString() != "isleDl") return;
-            var json = p.GetProperty("payload").GetString();
+            if (!root.TryGetProperty("params", out var p)) return;
+            if (!p.TryGetProperty("name", out var nameEl) || nameEl.GetString() != "isleDl") return;
+            var json = p.TryGetProperty("payload", out var payloadEl) ? payloadEl.GetString() : null;
+            if (string.IsNullOrEmpty(json)) return;
             var parsed = Parse(json);
             if (parsed == null) return; // загрузка на другом компьютере
             Last = parsed;
@@ -554,18 +568,25 @@ namespace Isle.Services
 
         private static async Task<JsonDocument> ReceiveAsync(CancellationToken token, TimeSpan timeout)
         {
-            var buf = new byte[64 * 1024];
-            var sb = new StringBuilder();
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            cts.CancelAfter(timeout);
-            WebSocketReceiveResult r;
-            do
+            // буфер берём из пула: сводка приходит часто (при загрузке — каждые доли секунды), и 64 КБ на каждое сообщение — лишний мусор
+            var buf = ArrayPool<byte>.Shared.Rent(64 * 1024);
+            try
             {
-                r = await _ws.ReceiveAsync(buf, cts.Token);
-                if (r.MessageType == WebSocketMessageType.Close) throw new Exception("Steam закрыл подключение");
-                sb.Append(Encoding.UTF8.GetString(buf, 0, r.Count));
-            } while (!r.EndOfMessage);
-            return JsonDocument.Parse(sb.ToString());
+                // собираем байты целого сообщения и декодируем один раз: кусок многобайтного символа (кириллица в названии игры)
+                // может прийтись на границу фрагментов, и по отдельности его не декодировать
+                using var bytes = new MemoryStream();
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                cts.CancelAfter(timeout);
+                WebSocketReceiveResult r;
+                do
+                {
+                    r = await _ws.ReceiveAsync(new ArraySegment<byte>(buf, 0, 64 * 1024), cts.Token);
+                    if (r.MessageType == WebSocketMessageType.Close) throw new Exception("Steam закрыл подключение");
+                    bytes.Write(buf, 0, r.Count);
+                } while (!r.EndOfMessage);
+                return JsonDocument.Parse(Encoding.UTF8.GetString(bytes.GetBuffer(), 0, (int)bytes.Length));
+            }
+            finally { ArrayPool<byte>.Shared.Return(buf); }
         }
 
         /// <summary>Строка и в общий журнал запуска, и в подробный журнал загрузок.</summary>

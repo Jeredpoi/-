@@ -417,12 +417,15 @@ namespace Isle.Views
             try
             {
                 var bytes = await CoverHttp.GetByteArrayAsync(url);
-                var bmp = new BitmapImage();
-                using (var ms = new System.IO.MemoryStream(bytes))
+                // декодирование — на пуле потоков, UI не ждёт (картинка 64 px, но их до 10 в очереди)
+                var bmp = await Task.Run(() =>
                 {
-                    bmp.BeginInit(); bmp.CacheOption = BitmapCacheOption.OnLoad; bmp.DecodePixelWidth = 64; bmp.StreamSource = ms; bmp.EndInit();
-                }
-                bmp.Freeze();
+                    var b = new BitmapImage();
+                    using var ms = new System.IO.MemoryStream(bytes);
+                    b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.DecodePixelWidth = 64; b.StreamSource = ms; b.EndInit();
+                    b.Freeze();
+                    return b;
+                });
                 target.Background = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };
             }
             catch (Exception ex) { Journal.Debug("spotify", "обложка очереди: " + ex.GetType().Name); }
@@ -590,7 +593,8 @@ namespace Isle.Views
             };
             h.Click += (_, e) =>
             {
-                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+                // ShellExecute может заметно задумываться (браузер запускается) — не держим на нём UI
+                _ = Task.Run(() => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { } });
             };
             return h;
         }
@@ -916,7 +920,9 @@ namespace Isle.Views
             var v = AppHost.Audio.Volume * 100;
             Volume.Value = v;
             VolText.Text = ((int)Math.Round(v)).ToString() + " %";
-            VolIcon.Kind = AppHost.Audio.Muted || v < 0.5 ? "Mute" : "Volume"; // как на «Управлении»: на нуле — перечёркнутый
+            bool muted = AppHost.Audio.Muted;
+            VolIcon.Kind = muted || v < 0.5 ? "Mute" : "Volume"; // как на «Управлении»: на нуле — перечёркнутый
+            MuteBtn.ToolTip = muted ? "Включить звук" : "Выключить звук";
             _settingVolume = false;
         }
 
@@ -960,7 +966,8 @@ namespace Isle.Views
         private void OnMute(object s, RoutedEventArgs e)
         {
             AppHost.Audio.Muted = !AppHost.Audio.Muted;
-            VolIcon.Kind = AppHost.Audio.Muted ? "Mute" : "Volume";
+            // та же логика значка и подсказки, что и при обычной синхронизации (на нулевой громкости значок не «включён»)
+            SyncVolume();
         }
 
         private void FillDevices()

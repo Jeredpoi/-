@@ -81,8 +81,14 @@ namespace Isle
                 g.FillRectangle(white, 11, 12, 3, 8);
                 g.FillRectangle(white, 18, 12, 3, 8);
             }
-            return Drawing.Icon.FromHandle(bmp.GetHicon());
+            // копия значка владеет своим дескриптором, исходный (нативный) освобождаем — иначе он утекал при каждом запуске
+            var handle = bmp.GetHicon();
+            try { return (Drawing.Icon)Drawing.Icon.FromHandle(handle).Clone(); }
+            finally { DestroyIcon(handle); }
         }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr handle);
 
         public void Dispose()
         {

@@ -92,7 +92,32 @@ namespace Isle.Services
             return Start(key, extraArgs);
         }
 
+        // Кэш поиска программ. Поиск ходит по «Пуску», рабочему столу (рекурсивно) и реестру,
+        // а один и тот же запрос (голос, командная строка, уведомления) дёргает его по несколько раз подряд.
+        private static readonly Dictionary<string, (string Path, DateTime At)> FindCache = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly object FindLock = new();
+        private static readonly TimeSpan FindTtl = TimeSpan.FromMinutes(3);
+
         public static string Find(string name)
+        {
+            var key = (name ?? "").Trim();
+            lock (FindLock)
+            {
+                if (FindCache.TryGetValue(key, out var hit) && DateTime.UtcNow - hit.At < FindTtl
+                    && (hit.Path == null || hit.Path.EndsWith(":") || File.Exists(hit.Path.Split('|')[0])))
+                    return hit.Path;
+            }
+            var found = FindUncached(key);
+            lock (FindLock)
+            {
+                // имена приходят из пользовательского ввода — кэш не даём расти без предела
+                if (FindCache.Count > 200) FindCache.Clear();
+                FindCache[key] = (found, DateTime.UtcNow);
+            }
+            return found;
+        }
+
+        private static string FindUncached(string name)
         {
             name = Aliases.TryGetValue(name, out var a) ? a : name;
             if (KnownPaths.TryGetValue(name.ToLowerInvariant(), out var paths))
@@ -218,6 +243,8 @@ namespace Isle.Services
                 Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
             };
             var n = NormalizeAppName(name);
+            // название из одних знаков («…», «?») без букв и цифр не ищем: пустая строка совпала бы с любым ярлыком
+            if (n.Length == 0) return null;
             string best = null; int bestScore = int.MaxValue;
             foreach (var d in dirs.Where(Directory.Exists))
             {
@@ -323,7 +350,12 @@ namespace Isle.Services
                 Process.Start(psi);
                 return true;
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                // в журнал — только тип ошибки: сама цель запуска может быть личным путём
+                Journal.Warn("launch", "не запустилось: " + ex.GetType().Name);
+                return false;
+            }
         }
     }
 }

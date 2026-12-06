@@ -222,7 +222,22 @@ namespace Isle.Native
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
         }
 
+        // значки могут запрашивать и фоновые потоки — доступ к словарю только под замком; предел памяти 300 значков
         private static readonly System.Collections.Generic.Dictionary<string, System.Windows.Media.ImageSource> IconCache = new();
+
+        private static bool TryCachedIcon(string path, out System.Windows.Media.ImageSource icon)
+        {
+            lock (IconCache) return IconCache.TryGetValue(path, out icon);
+        }
+
+        private static void CacheIcon(string path, System.Windows.Media.ImageSource icon)
+        {
+            lock (IconCache)
+            {
+                if (IconCache.Count >= 300) IconCache.Clear(); // старые значки просто извлекутся заново
+                IconCache[path] = icon;
+            }
+        }
 
         /// <summary>Настоящая иконка файла/папки/ярлыка из оболочки Windows.</summary>
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
@@ -320,7 +335,7 @@ namespace Isle.Native
         public static System.Windows.Media.ImageSource ShellIcon(string path)
         {
             if (string.IsNullOrEmpty(path)) return null;
-            if (IconCache.TryGetValue(path, out var cached)) return cached;
+            if (TryCachedIcon(path, out var cached)) return cached;
             System.Windows.Media.ImageSource result = null;
             try
             {
@@ -334,7 +349,7 @@ namespace Isle.Native
                 if (result == null && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) result = ExtractIcon(path, 0);
             }
             catch { }
-            if (result != null) { IconCache[path] = result; return result; }
+            if (result != null) { CacheIcon(path, result); return result; }
             try
             {
                 var info = new SHFILEINFO();
@@ -350,7 +365,7 @@ namespace Isle.Native
                 }
             }
             catch { }
-            IconCache[path] = result;
+            CacheIcon(path, result);
             return result;
         }
 

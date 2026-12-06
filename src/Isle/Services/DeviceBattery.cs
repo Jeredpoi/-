@@ -114,8 +114,9 @@ namespace Isle.Services
                                 readings.Add(r);
                     }
                     catch (Exception ex) { Journal.Debug("devbattery", "G HUB: " + ex.GetType().Name); }
+                    // имена устройств в журнал не пишем (даже в Debug): только тип и заряд
                     Journal.Debug("devbattery", why + ": " + readings.Count + " устр. с зарядом"
-                        + (readings.Count > 0 ? " — " + string.Join(", ", readings.Select(r => r.Name + " " + r.Percent + "%" + (r.Charging ? "⚡" : ""))) : ""));
+                        + (readings.Count > 0 ? " — " + string.Join(", ", readings.Select(r => r.Kind + " " + r.Percent + "%" + (r.Charging ? "⚡" : ""))) : ""));
                     foreach (var r in readings) Evaluate(r);
                 }
                 catch (Exception ex) { Journal.Debug("devbattery", "проверка: " + ex.GetType().Name); }

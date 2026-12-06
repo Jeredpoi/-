@@ -102,13 +102,20 @@ namespace Isle.Services
             return ReadCurrent(FindSteamRoot(), DateTime.Now);
         }
 
-        internal static SteamDownload ReadCurrent(string root, DateTime now)
+        // Разбор лога Steam (600 КБ хвоста) занимает время, а лог меняется раз в несколько секунд:
+        // пока файл не изменился (длина и время записи те же), берём результат прошлого разбора.
+        private static readonly object LogCacheGate = new();
+        private static string _logCacheKey;
+        private static Dictionary<int, AppState> _logCacheStates;
+        private static List<RateSample> _logCacheRates;
+
+        private static (Dictionary<int, AppState> States, List<RateSample> Rates) ParseLogCached(string log)
         {
-            try
+            var file = new FileInfo(log);
+            var key = file.FullName + "|" + file.Length + "|" + file.LastWriteTimeUtc.Ticks;
+            lock (LogCacheGate)
             {
-                if (root == null) return null;
-                var log = Path.Combine(root, "logs", "content_log.txt");
-                if (!File.Exists(log)) return null;
+                if (key == _logCacheKey) return (_logCacheStates, _logCacheRates);
                 var text = ReadTail(log, 600_000);
                 var states = new Dictionary<int, AppState>();
                 var rates = new List<RateSample>();
@@ -189,6 +196,19 @@ namespace Isle.Services
                     }
                     states[id] = state;
                 }
+                _logCacheKey = key; _logCacheStates = states; _logCacheRates = rates;
+                return (states, rates);
+            }
+        }
+
+        internal static SteamDownload ReadCurrent(string root, DateTime now)
+        {
+            try
+            {
+                if (root == null) return null;
+                var log = Path.Combine(root, "logs", "content_log.txt");
+                if (!File.Exists(log)) return null;
+                var (states, rates) = ParseLogCached(log);
 
                 foreach (var state in states.Values)
                 {
@@ -198,11 +218,11 @@ namespace Isle.Services
                         if (ObservedActive.Remove(state.Id))
                         {
                             var paused = ReadManifestProgress(root, state.Id);
-                            long done = paused?.Staged ?? 0, total = paused?.StageTotal ?? 0;
+                            var counters = ReadProgressCounters(state, paused);
                             Paused.Enqueue(new SteamDownload
                             {
                                 Name = !string.IsNullOrWhiteSpace(paused?.Name) ? paused.Name : FindAppName(root, state.Id) ?? "Steam · App " + state.Id,
-                                Progress = total > 0 ? Math.Clamp((double)done / total, 0, 1) : 0,
+                                Progress = DisplayProgress(counters.Done, counters.Total, counters.UseStage, state, paused),
                                 Icon = FindAppIcon(root, state.Id),
                                 FolderPath = paused == null ? null : GetInstallFolder(paused),
                                 IsPaused = true
@@ -249,35 +269,19 @@ namespace Isle.Services
                     rateBytes = samples[^1].BytesPerSecond; // последняя известная скорость из лога — как оценка
                     estimatedSpeed = rateBytes > 0;
                 }
-                // Steam качает и распаковывает одновременно: «Загрузка данных 3,3 / 97,3 ГБ» и «Установка файлов 3%».
-                // Пока данные ещё качаются, показываем именно загрузку (как главная строка в Steam);
-                // установку (BytesStaged / BytesToStage) — только когда скачивать уже нечего.
-                long dlDone = manifest?.Downloaded ?? current.Done, dlTotal = manifest?.DownloadTotal ?? current.Total;
-                if (dlTotal <= 0 && current.Total > 0) { dlDone = current.Done; dlTotal = current.Total; }
-                bool downloadLeft = dlTotal > 0 && dlDone < dlTotal;
-                // Обновление установленной игры: почти всё берётся с диска, и главный процент в Steam — установка файлов.
-                // Новая установка: главное — «Загрузка данных», установка показывается, только когда скачивать уже нечего.
-                var useStage = current.Installed
-                    ? current.Staging || (!current.Downloading && manifest?.Staged > 0)
-                    : !downloadLeft && manifest?.StageTotal > 0 && manifest.Staged < manifest.StageTotal;
-                long progressDone = useStage ? manifest?.Staged ?? 0 : dlDone;
-                long progressTotal = useStage ? manifest?.StageTotal ?? 0 : dlTotal;
-                if (useStage && !downloadLeft) { rateBytes = 0; estimatedSpeed = false; } // данные скачаны, идёт только установка — сеть не при чём
+                var (progressDone, progressTotal, useStage, downloadRemaining) = ReadProgressCounters(current, manifest);
+                if (useStage && downloadRemaining == 0) { rateBytes = 0; estimatedSpeed = false; } // данные скачаны, идёт только установка — сеть не при чём
                 // Steam пишет байты в appmanifest редко (раз в десятки секунд), поэтому проценты «прыгали».
                 // Между записями досчитываем по реальной скорости записи данных (не по сети — та чуть выше из-за заголовков).
                 double fillRate = manifestRate > 0 ? manifestRate : rateBytes;
                 if (!useStage) progressDone = Smooth(current.Id, progressDone, progressTotal, fillRate, now);
-                var progress = progressTotal > 0 ? Math.Clamp((double)progressDone / progressTotal, 0, 1) : 0;
-                // Новая установка: Steam пишет скачанные байты в appmanifest редко, а «Установка файлов» растёт заметно —
-                // процент берём больший из двух (сжатые данные скачиваются раньше, чем распаковываются)
-                if (!useStage && !current.Installed && manifest?.StageTotal > 0)
-                    progress = Math.Max(progress, Math.Clamp((double)manifest.Staged / manifest.StageTotal, 0, 1));
+                var progress = DisplayProgress(progressDone, progressTotal, useStage, current, manifest);
                 var remainingBytes = Math.Max(0, progressTotal - progressDone);
                 // Остаток времени Steam считает по тому, как быстро реально растут скачанные данные
                 // (у него это ближе к «использованию диска», чем к скорости сети) — делаем так же.
                 double etaRate = manifestRate > 0 ? manifestRate : rateBytes;
                 // при обновлении время зависит от того, сколько ещё качать (установка с диска идёт параллельно)
-                long etaBytes = useStage ? (downloadLeft ? dlTotal - dlDone : 0) : remainingBytes;
+                long etaBytes = useStage ? downloadRemaining : remainingBytes;
                 var remaining = etaRate > 0 && etaBytes > 0
                     ? TimeSpan.FromSeconds(SmoothEta(current.Id, etaBytes / etaRate, now))
                     : (TimeSpan?)null;
@@ -297,6 +301,30 @@ namespace Isle.Services
                 };
             }
             catch { return null; }
+        }
+
+        private static (long Done, long Total, bool UseStage, long DownloadRemaining)
+            ReadProgressCounters(AppState state, ManifestProgress manifest)
+        {
+            long dlDone = manifest?.Downloaded ?? state.Done, dlTotal = manifest?.DownloadTotal ?? state.Total;
+            if (dlTotal <= 0 && state.Total > 0) { dlDone = state.Done; dlTotal = state.Total; }
+            bool downloadLeft = dlTotal > 0 && dlDone < dlTotal;
+            // Обновление установленной игры: почти всё берётся с диска, и главный процент в Steam — установка файлов.
+            // Новая установка: главное — «Загрузка данных», установка показывается, только когда скачивать уже нечего.
+            var useStage = state.Installed
+                ? state.Staging || (!state.Downloading && manifest?.Staged > 0)
+                : !downloadLeft && manifest?.StageTotal > 0 && manifest.Staged < manifest.StageTotal;
+            long progressDone = useStage ? manifest?.Staged ?? 0 : dlDone;
+            long progressTotal = useStage ? manifest?.StageTotal ?? 0 : dlTotal;
+            return (progressDone, progressTotal, useStage, downloadLeft ? dlTotal - dlDone : 0);
+        }
+
+        private static double DisplayProgress(long done, long total, bool useStage, AppState state, ManifestProgress manifest)
+        {
+            double progress = total > 0 ? Math.Clamp((double)done / total, 0, 1) : 0;
+            if (!useStage && !state.Installed && manifest?.StageTotal > 0)
+                progress = Math.Max(progress, Math.Clamp((double)manifest.Staged / manifest.StageTotal, 0, 1));
+            return progress;
         }
 
         private static readonly Dictionary<int, (long Real, double Est, DateTime At)> Estimates = new();
@@ -404,9 +432,12 @@ namespace Isle.Services
             return reader.ReadToEnd();
         }
 
+        // лог Steam читается каждые полсекунды и содержит тысячи строк — регулярку компилируем один раз
+        private static readonly Regex LogStamp = new(@"\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]", RegexOptions.Compiled);
+
         private static DateTime ParseTime(string line)
         {
-            var match = Regex.Match(line, @"\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]");
+            var match = LogStamp.Match(line);
             return match.Success && DateTime.TryParseExact(match.Groups[1].Value, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
                 ? DateTime.SpecifyKind(time, DateTimeKind.Local) : DateTime.MinValue;
         }
@@ -511,9 +542,13 @@ namespace Isle.Services
         private static double GetSystemReceiveRate(DateTime now)
         {
             double bestRate = 0;
-            try
+            NetworkInterface[] networks;
+            try { networks = NetworkInterface.GetAllNetworkInterfaces(); }
+            catch { return 0; }
+            foreach (var network in networks)
             {
-                foreach (var network in NetworkInterface.GetAllNetworkInterfaces())
+                // один сломанный адаптер (виртуальный VPN, выключающийся на лету) не должен обнулять скорость у всех остальных
+                try
                 {
                     if (network.OperationalStatus != OperationalStatus.Up || network.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
                     long bytes = network.GetIPStatistics().BytesReceived;
@@ -525,15 +560,19 @@ namespace Isle.Services
                     }
                     NetworkSamples[network.Id] = (bytes, now);
                 }
+                catch { }
             }
-            catch { return 0; }
             return bestRate;
         }
+
+        /// <summary>Игры без картинок в кэше: не перебирать папки каждые полсекунды, а заглянуть снова через 10 с.</summary>
+        private static readonly ConcurrentDictionary<string, DateTime> IconMiss = new(StringComparer.OrdinalIgnoreCase);
 
         private static ImageSource FindAppIcon(string root, int appId)
         {
             string cacheKey = root + "|" + appId;
             if (IconCache.TryGetValue(cacheKey, out var cached)) return cached;
+            if (IconMiss.TryGetValue(cacheKey, out var missedAt) && DateTime.Now - missedAt < TimeSpan.FromSeconds(10)) return null;
             foreach (var path in ArtCandidates(root, appId))
             {
                 try
@@ -542,10 +581,12 @@ namespace Isle.Services
                     var image = new BitmapImage();
                     image.BeginInit(); image.UriSource = new Uri(path); image.CacheOption = BitmapCacheOption.OnLoad;
                     image.DecodePixelHeight = 192; image.EndInit(); image.Freeze(); // 192 — запас под масштаб экрана 150–200 %
+                    IconMiss.TryRemove(cacheKey, out _);
                     return IconCache[cacheKey] = image;
                 }
                 catch { }
             }
+            IconMiss[cacheKey] = DateTime.Now;
             return null;
         }
 

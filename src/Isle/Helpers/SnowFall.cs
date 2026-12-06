@@ -220,7 +220,7 @@ namespace Isle.Helpers
         public void Hold(int ms) => _holdUntil = Environment.TickCount64 + ms;
 
         // ---------- строка производительности в журнал (раз в ~10 с) ----------
-        private long _perfT0, _perfLast;
+        private long _perfT0;
         private double _perfSum, _perfMax;
         private int _perfFrames;
 

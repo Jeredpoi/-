@@ -60,6 +60,7 @@ namespace Isle.Helpers
         {
             if (s.HasGpu != _hasGpu) { _hasGpu = s.HasGpu; _gpuIcon.Visibility = _hasGpu ? Visibility.Visible : Visibility.Collapsed; }
             ApplyText(s);
+            _shown = true; // первое реальное значение — сразу, без прокрутки от нулевых заглушек конструктора
         }
 
         private void ApplyText(LoadSnapshot s)
@@ -68,7 +69,6 @@ namespace Isle.Helpers
             Put(_ram, s.Ram + "%");
             if (s.HasGpu) Put(_gpu, s.Gpu + "%");
             Put(_net, SystemLoad.FormatShort(s.NetDown));
-            _shown = true;
         }
 
         private void Put(RollingNumber n, string text)

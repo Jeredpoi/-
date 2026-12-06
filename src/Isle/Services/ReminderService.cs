@@ -32,8 +32,12 @@ namespace Isle.Services
         private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(5) };
         public ObservableCollection<Reminder> Items { get; } = new();
 
+        private bool _started;
+
         public void Start()
         {
+            if (_started) return; // повторный вызов не должен удваивать проверку
+            _started = true;
             foreach (var r in Storage.Load<RemindersData>("reminders.json").Items.OrderBy(x => x.When)) Items.Add(r);
             _timer.Tick += (_, __) => Check();
             _timer.Start();
@@ -62,19 +66,24 @@ namespace Isle.Services
 
         private void Check()
         {
-            var now = DateTime.Now;
-            bool changed = false;
-            var due = Items.Where(x => x.When <= now).ToList();
-            // несколько напоминаний сразу (например, пока компьютер был выключен) — одной всплывашкой, а не затирая друг друга
-            if (due.Count == 1) AlarmService.Ring("Напоминание", due[0].Text);
-            else if (due.Count > 1) AlarmService.Ring("Напоминания · " + due.Count, string.Join(" · ", due.Select(x => x.Text)));
-            foreach (var r in due)
+            // ошибка в одной проверке не должна ронять таймер (и приложение) — попробуем на следующем тике
+            try
             {
-                if (r.Daily) { while (r.When <= now) r.When = r.When.AddDays(1); }
-                else Items.Remove(r);
-                changed = true;
+                var now = DateTime.Now;
+                bool changed = false;
+                var due = Items.Where(x => x.When <= now).ToList();
+                // несколько напоминаний сразу (например, пока компьютер был выключен) — одной всплывашкой, а не затирая друг друга
+                if (due.Count == 1) AlarmService.Ring("Напоминание", due[0].Text);
+                else if (due.Count > 1) AlarmService.Ring("Напоминания · " + due.Count, string.Join(" · ", due.Select(x => x.Text)));
+                foreach (var r in due)
+                {
+                    if (r.Daily) { while (r.When <= now) r.When = r.When.AddDays(1); }
+                    else Items.Remove(r);
+                    changed = true;
+                }
+                if (changed) { Resort(); Save(); }
             }
-            if (changed) { Resort(); Save(); }
+            catch (Exception ex) { Journal.Warn("remind", "проверка напоминаний: " + ex.Message); }
         }
 
         // ---------- Разбор фразы ----------
@@ -97,6 +106,8 @@ namespace Isle.Services
             {
                 double n = 1;
                 if (mIn.Groups[1].Success) double.TryParse(mIn.Groups[1].Value.Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out n);
+                // огромный срок («через 99999999999 минут») не разбираем: иначе переполнение времени и падение на вводе
+                if (!(n <= 1_000_000)) return null;
                 var unit = mIn.Groups[2].Value.ToLowerInvariant();
                 TimeSpan span = unit.StartsWith("пол") ? TimeSpan.FromMinutes(30)
                     : unit.StartsWith("с") ? TimeSpan.FromSeconds(n)

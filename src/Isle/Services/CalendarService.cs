@@ -244,12 +244,14 @@ namespace Isle.Services
                 FeedEvents[f.Id] = list;
                 await File.WriteAllTextAsync(FeedFile(f.Id), text);
                 f.LastSync = DateTime.Now; f.Error = null; f.Count = list.Count;
-                Journal.Info("calendar", "«" + f.Name + "» обновлён: " + list.Count + " событий");
+                // имя календаря в журнал не пишем (пользовательский текст), только число событий
+                Journal.Info("calendar", "подключённый календарь обновлён: " + list.Count + " событий");
             }
             catch (Exception ex)
             {
                 f.Error = ex is HttpRequestException ? "нет связи или ссылка закрыта" : ex.Message;
-                Journal.Warn("calendar", "«" + f.Name + "» не обновился: " + ex.Message);
+                // в журнале — только тип ошибки: текст исключения может содержать адрес календаря
+                Journal.Warn("calendar", "подключённый календарь не обновился: " + ex.GetType().Name);
                 if (throwOnError) throw;
             }
         }
@@ -357,10 +359,11 @@ namespace Isle.Services
                 catch (ArgumentOutOfRangeException) { yield break; }
                 if (s == DateTime.MaxValue || s > to) yield break;
                 if (r.Until.HasValue && s > r.Until.Value) yield break;
+                // 31-е число в коротком месяце: AddMonths даёт 30-е — такие пропускаем, как делают календари.
+                // По RFC 5545 несуществующая дата в счёт COUNT не входит, поэтому проверка до счётчика
+                if (r.Freq == "MONTHLY" && s.Day != e.Start.Day) continue;
                 if (r.Count.HasValue && made >= r.Count.Value) yield break;
                 made++;
-                // 31-е число в коротком месяце: AddMonths даёт 30-е — такие пропускаем, как делают календари
-                if (r.Freq == "MONTHLY" && s.Day != e.Start.Day) continue;
                 if (ex.Contains(s)) continue;
                 if (s + len >= from) yield return (s, s + len);
             }

@@ -202,7 +202,7 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Button Style="{StaticResource Ghost}" Click="OnMute" ToolTip="Выключить / включить звук">
+                <Button x:Name="MuteBtn" Style="{StaticResource Ghost}" Click="OnMute" ToolTip="Выключить звук">
                     <h:Icon x:Name="VolIcon" Kind="Volume" Width="16" Height="16"/>
                 </Button>
                 <Slider x:Name="Volume" Grid.Column="1" Minimum="0" Maximum="100" Margin="8,0" VerticalAlignment="Center" ValueChanged="OnVolume"/>

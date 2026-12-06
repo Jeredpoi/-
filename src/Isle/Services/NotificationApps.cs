@@ -37,7 +37,7 @@ namespace Isle.Services
             ("firefox", K("Firefox", "F", 0xFF7139)), ("opera", K("Opera", "O", 0xFF1B2D)), ("yandex", K("Яндекс Браузер", "Я", 0xFC3F1D)),
             ("outlook", K("Outlook", "O", 0x0078D4)), ("microsoft.windowscommunicationsapps", K("Почта", "П", 0x0078D4)),
             ("teams", K("Teams", "T", 0x6264A7)), ("vk", K("VK", "VK", 0x0077FF)), ("slack", K("Slack", "S", 0x4A154B)),
-            ("obs", K("OBS", "O", 0x302E31)), ("epicgames", K("Epic Games", "E", 0x2A2A2A)), ("spotify", K("Spotify", "S", 0x1DB954)),
+            ("obs", K("OBS", "O", 0x302E31)), ("obsstudio", K("OBS", "O", 0x302E31)), ("epicgames", K("Epic Games", "E", 0x2A2A2A)), ("spotify", K("Spotify", "S", 0x1DB954)),
             ("viber", K("Viber", "V", 0x7360F2)), ("skype", K("Skype", "S", 0x00AFF0)), ("signal", K("Signal", "S", 0x3A76F0)),
         };
 
@@ -45,8 +45,24 @@ namespace Isle.Services
         {
             if (string.IsNullOrEmpty(text)) return null;
             foreach (var (key, app) in DesktopApps)
-                if (text.Contains(key, StringComparison.OrdinalIgnoreCase)) return app;
+            {
+                // короткие ключи («obs», «vk») ищем только как отдельное слово: иначе «Obsidian» стал бы «OBS»
+                bool hit = key.Length <= 3 ? HasWord(text, key) : text.Contains(key, StringComparison.OrdinalIgnoreCase);
+                if (hit) return app;
+            }
             return null;
+        }
+
+        /// <summary>Есть ли в тексте слово key (разделители — точка, подчёркивание, восклицательный знак, дефис, пробел, слэш). «obs64» тоже подходит.</summary>
+        private static bool HasWord(string text, string key)
+        {
+            foreach (var part in text.Split(new[] { '.', '_', '!', '-', ' ', '\\', '/' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part.Equals(key, StringComparison.OrdinalIgnoreCase)) return true;
+                if (part.StartsWith(key, StringComparison.OrdinalIgnoreCase) && part.Length > key.Length
+                    && part.Substring(key.Length).All(char.IsDigit)) return true;
+            }
+            return false;
         }
 
         /// <summary>Имя приложения из AUMID, когда DisplayName пустой: «Telegram.Desktop» → «Telegram», «Vendor.App_xxx!App» → «App».</summary>
