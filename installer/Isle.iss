@@ -48,6 +48,7 @@ Filename: "{app}\Isle.exe"; Description: "Запустить Isle"; Flags: nowai
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im Isle.exe"; Flags: runhidden; RunOnceId: "KillIsle"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN Isle /F"; Flags: runhidden; RunOnceId: "DelIsleTask"
 
 [Code]
 // Перед установкой закрываем все запущенные копии Isle (в том числе «невидимые» старые).
