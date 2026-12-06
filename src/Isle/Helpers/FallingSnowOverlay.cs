@@ -39,7 +39,7 @@ namespace Isle.Helpers
             Topmost = true;
             IsHitTestVisible = false;
             Focusable = false;
-            var grid = new Grid { IsHitTestVisible = false };
+            var grid = _root = new Grid { IsHitTestVisible = false };
             grid.Children.Add(_piles);
             grid.Children.Add(_flakes);
             grid.Children.Add(_clumps);
@@ -56,6 +56,15 @@ namespace Isle.Helpers
         }
 
         private readonly bool _gpu;
+        private Grid _root;
+
+        /// <summary>Слой снова показан (вернулись на рабочий стол) — снег мягко проявляется, а не возникает рывком.</summary>
+        private void FadeIn()
+        {
+            var a = new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220))
+            { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } };
+            _root.BeginAnimation(OpacityProperty, a);
+        }
 
         private const int WsExLayered = 0x80000, WsExTransparent = 0x20, WsExToolWindow = 0x80, WsExNoActivate = 0x08000000;
         private const int ClickThroughBits = WsExLayered | WsExTransparent | WsExToolWindow | WsExNoActivate;
@@ -125,7 +134,7 @@ namespace Isle.Helpers
             _flakes.Draw = plowDraw;
             _clumps.Set(clumps, count, puffs, puffCount);
             bool wasShown = IsVisible;
-            if (!wasShown) Show();
+            if (!wasShown) { Show(); FadeIn(); }
             SetClickThrough(new WindowInteropHelper(this).Handle);
             Invalidate(redrawPiles || moved || !wasShown, redrawFlakes || moved || !wasShown, redrawClumps || moved || !wasShown);
         }
@@ -151,7 +160,7 @@ namespace Isle.Helpers
             _flakes.Draw = drawFlakes;
             _clumps.Set(clumps, count, puffs, puffCount);
             bool wasShown = IsVisible;
-            if (!wasShown) Show();
+            if (!wasShown) { Show(); FadeIn(); }
             SetClickThrough(new WindowInteropHelper(this).Handle);
             bool all = moved || !wasShown;
             Invalidate(redrawPiles || all, redrawFlakes || all, redrawClumps || all);
