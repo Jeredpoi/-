@@ -39,7 +39,7 @@ namespace Isle.Helpers
             Topmost = true;
             IsHitTestVisible = false;
             Focusable = false;
-            var grid = new Grid { IsHitTestVisible = false };
+            var grid = _root = new Grid { IsHitTestVisible = false };
             grid.Children.Add(_piles);
             grid.Children.Add(_flakes);
             grid.Children.Add(_clumps);
@@ -47,21 +47,55 @@ namespace Isle.Helpers
             SourceInitialized += (_, __) =>
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
+                HwndSource.FromHwnd(hwnd)?.AddHook(Hook);
                 SetClickThrough(hwnd);
                 if (_gpu) GpuWindow.Apply(hwnd, "snow");
+                SetClickThrough(hwnd);
             };
             ContentRendered += (_, __) => SetClickThrough(new WindowInteropHelper(this).Handle);
         }
 
         private readonly bool _gpu;
+        private Grid _root;
 
+        /// <summary>Слой снова показан (вернулись на рабочий стол) — снег мягко проявляется, а не возникает рывком.</summary>
+        private void FadeIn()
+        {
+            var a = new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220))
+            { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } };
+            _root.BeginAnimation(OpacityProperty, a);
+        }
+
+        private const int WsExLayered = 0x80000, WsExTransparent = 0x20, WsExToolWindow = 0x80, WsExNoActivate = 0x08000000;
+        private const int ClickThroughBits = WsExLayered | WsExTransparent | WsExToolWindow | WsExNoActivate;
+
+        /// <summary>
+        /// Окно «сквозь мышь»: клики проходят насквозь, только если стоят ОБА бита — WS_EX_LAYERED и WS_EX_TRANSPARENT.
+        /// На GPU-пути окно не layered от рождения, поэтому layered ставим и здесь. Пишем стиль, только если бит слетел (не каждый кадр).
+        /// </summary>
         private static void SetClickThrough(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return;
             const int GwlExStyle = -20;
-            const int WsExTransparent = 0x20, WsExToolWindow = 0x80, WsExNoActivate = 0x08000000;
             int ex = Win32.GetWindowLong(hwnd, GwlExStyle);
-            Win32.SetWindowLong(hwnd, GwlExStyle, ex | WsExTransparent | WsExToolWindow | WsExNoActivate);
+            if ((ex & ClickThroughBits) != ClickThroughBits) Win32.SetWindowLong(hwnd, GwlExStyle, ex | ClickThroughBits);
+        }
+
+        /// <summary>Страховка на уровне сообщений: окно не принимает мышь и не активируется, а стиль «сквозь мышь» нельзя снять.</summary>
+        private static IntPtr Hook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            const int WmNcHitTest = 0x0084, WmMouseActivate = 0x0021, WmStyleChanging = 0x007C;
+            switch (msg)
+            {
+                case WmNcHitTest: handled = true; return new IntPtr(-1);          // HTTRANSPARENT
+                case WmMouseActivate: handled = true; return new IntPtr(3);       // MA_NOACTIVATE
+                case WmStyleChanging when wParam == new IntPtr(-20) && lParam != IntPtr.Zero:
+                    // STYLESTRUCT { old, new }: не даём никому (в том числе WPF) снять биты «сквозь мышь»
+                    int nw = Marshal.ReadInt32(lParam, 4);
+                    if ((nw & ClickThroughBits) != ClickThroughBits) Marshal.WriteInt32(lParam, 4, nw | ClickThroughBits);
+                    break;
+            }
+            return IntPtr.Zero;
         }
 
         private void SetBounds(double left, double top, double width, double height)
@@ -100,7 +134,7 @@ namespace Isle.Helpers
             _flakes.Draw = plowDraw;
             _clumps.Set(clumps, count, puffs, puffCount);
             bool wasShown = IsVisible;
-            if (!wasShown) Show();
+            if (!wasShown) { Show(); FadeIn(); }
             SetClickThrough(new WindowInteropHelper(this).Handle);
             Invalidate(redrawPiles || moved || !wasShown, redrawFlakes || moved || !wasShown, redrawClumps || moved || !wasShown);
         }
@@ -126,7 +160,7 @@ namespace Isle.Helpers
             _flakes.Draw = drawFlakes;
             _clumps.Set(clumps, count, puffs, puffCount);
             bool wasShown = IsVisible;
-            if (!wasShown) Show();
+            if (!wasShown) { Show(); FadeIn(); }
             SetClickThrough(new WindowInteropHelper(this).Handle);
             bool all = moved || !wasShown;
             Invalidate(redrawPiles || all, redrawFlakes || all, redrawClumps || all);
