@@ -83,6 +83,9 @@ namespace Isle.Services
                     var texts = ReadTexts(n);
                     string appId = null;
                     try { appId = n.AppInfo?.AppUserModelId; } catch { }
+                    // когда пришло — для подписи «5 мин назад»
+                    DateTime created = DateTime.Now;
+                    try { created = n.CreationTime.LocalDateTime; } catch { }
                     // у части приложений DisplayName пустой — берём имя из AUMID
                     if (string.IsNullOrWhiteSpace(app)) app = NotificationApps.NameFromAumid(appId);
                     var title = texts.Count > 0 ? texts[0] : app;
@@ -100,7 +103,9 @@ namespace Isle.Services
                     // повторы от того же отправителя подряд — одна плашка «3 новых», а не очередь одинаковых
                     string group = (appId ?? app) + "|" + title;
                     int count = updated ? CurrentCount(group) : CountRepeat(group);
-                    ToastBus.Show(BuildToast(name, appId, title, body, icon, phone, count));
+                    var toast = BuildToast(name, appId, title, body, icon, phone, count);
+                    toast.At = created;
+                    ToastBus.Show(toast);
                     if (BannersSuppressed && appId != null) SuppressBanner(appId); // следующие от этого приложения — без всплывашки Windows
                     // «только в острове»: убираем уведомление у Windows — плашка справа снизу исчезает (без дубля).
                     // В «Не беспокоить» остров уведомление не покажет — тогда оставляем его Windows, чтобы не потерялось.
@@ -108,7 +113,7 @@ namespace Isle.Services
                     // в центре уведомлений Windows: раньше такое уведомление терялось совсем
                     if (AppSettings.Current.NotificationsOnlyInIsland && !AppSettings.Current.DoNotDisturb && AppHost.Window?.CanShowNotifications == true)
                     {
-                        try { _listener.RemoveNotification(n.Id); Journal.Debug("notify", "убрано у Windows (только в острове): " + Journal.Short(name, 40)); }
+                        try { _listener.RemoveNotification(n.Id); Journal.Debug("notify", "убрано у Windows (только в острове)"); }
                         catch (Exception ex) { Journal.Debug("notify", "не удалось убрать у Windows: " + ex.Message); }
                     }
                 }
@@ -307,7 +312,8 @@ namespace Isle.Services
             // на части систем это оставляет открытое окно Проводника вместо активации выбранного приложения.
             try
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                // Process.Start отдаёт дескриптор процесса — освобождаем его сразу (иначе копится при каждом запуске)
+                using var started = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                 {
                     FileName = "shell:AppsFolder\\" + appId,
                     UseShellExecute = true,

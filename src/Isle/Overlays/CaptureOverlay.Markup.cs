@@ -150,8 +150,8 @@ namespace Isle.Overlays
                 // чуть меняет прозрачность — для видеокарты целый кадр 4K ничего не стоит, а частичных обновлений нет.
                 _repaint = new System.Windows.Shapes.Rectangle { Fill = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), IsHitTestVisible = false };
                 _root.Children.Add(_repaint);
-                CompositionTarget.Rendering += OnFullRepaint;
-                Closed += (_, __) => CompositionTarget.Rendering -= OnFullRepaint;
+                // подписку ставим только на время рисования (см. SetFullRepaint): пока просто смотришь снимок, цикл кадров не будим
+                Closed += (_, __) => SetFullRepaint(false);
             }
             Journal.Info("capture", "пометки: отрисовка " + (gpu ? "видеокартой (из настроек), целыми кадрами" : "процессором"));
 
@@ -403,6 +403,7 @@ namespace Isle.Overlays
             if (_mark == Mark.Text) { StartMarkText(p); return; }
             _from = p;
             _drawing = true;
+            SetFullRepaint(true);
             _page.CaptureMouse();
             var brush = Frz(_markColor);
             switch (_mark)
@@ -504,6 +505,7 @@ namespace Isle.Overlays
         {
             if (!_drawing) return;
             _drawing = false;
+            SetFullRepaint(false);
             _page.ReleaseMouseCapture();
             var r = new Rect(_from, PagePoint(e));
             switch (_mark)
@@ -549,13 +551,26 @@ namespace Isle.Overlays
         }
 
         private System.Windows.Shapes.Rectangle _repaint;
-        private bool _repaintFlip;
+        private bool _repaintFlip, _repaintHooked;
         /// <summary>Видеокарта: пока рисуешь — каждый кадр окно перерисовывается целиком (без частичных обновлений).</summary>
         private void OnFullRepaint(object s, EventArgs e)
         {
             if (_repaint == null || !_drawing) return;
             _repaintFlip = !_repaintFlip;
             _repaint.Opacity = _repaintFlip ? 1 : 0.99;
+        }
+
+        /// <summary>
+        /// Подписка на кадры монитора держит цикл отрисовки живым каждый кадр. Ставим её только между нажатием и отпусканием,
+        /// а не на всё время, пока открыт слой снимка (он может висеть долго, пока пользователь думает).
+        /// </summary>
+        private void SetFullRepaint(bool on)
+        {
+            if (_repaint == null) return;
+            if (on == _repaintHooked) return;
+            _repaintHooked = on;
+            if (on) CompositionTarget.Rendering += OnFullRepaint;
+            else CompositionTarget.Rendering -= OnFullRepaint;
         }
 
         private Rect? _pendingMosaic;   // последняя рамка от мыши, ещё не показанная

@@ -33,6 +33,7 @@ namespace Isle.Views
         {
             InitializeComponent();
             Messages.ItemsSource = _msgs;
+            _searchDebounce.Tick += (_, __) => { _searchDebounce.Stop(); BuildHistoryList(HistorySearch.Text.Trim()); };
             // Клоди в чате одет по погоде, ночью — в колпаке и зевает
             ChatBuddy.IsVisibleChanged += (_, __) =>
             {
@@ -202,7 +203,14 @@ namespace Isle.Views
         public async void Ask(string text, List<string> files)
         {
             // ИИ ещё отвечает — не теряем вопрос: кладём его в поле ввода, отправить можно следом
-            if (_busy) { if (!string.IsNullOrWhiteSpace(text)) { Input.Text = text; Input.CaretIndex = text.Length; } return; }
+            if (_busy)
+            {
+                // вопрос кладём в поле, но не затираем то, что человек уже печатает (раньше затирал молча)
+                if (string.IsNullOrWhiteSpace(text)) return;
+                if (Input.Text.Trim().Length == 0) { Input.Text = text; Input.CaretIndex = text.Length; }
+                else ToastBus.Show(new Toast { Kind = ToastKind.Info, Title = "ИИ ещё отвечает", Subtitle = "Вопрос не отправлен — нажми ещё раз, когда ответ придёт", Icon = Icons.Info, Important = true, Duration = TimeSpan.FromSeconds(2.5) });
+                return;
+            }
             _busy = true;
             SendBtn.IsEnabled = false;
             Welcome.Visibility = Visibility.Collapsed;
@@ -384,23 +392,38 @@ namespace Isle.Views
             catch (Exception ex) { Journal.Debug("chat", "перетаскивание: " + ex.Message); }
         }
 
+        /// <summary>Предел вложений на одно сообщение; при превышении говорим прямо, а не молча игнорируем.</summary>
+        private bool AttachFull()
+        {
+            if (_attach.Count < 8) return false;
+            ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Больше 8 вложений не прикрепить", Subtitle = "Отправь сообщение или убери лишние", Icon = Icons.Info, Important = true, Duration = TimeSpan.FromSeconds(2.5) });
+            return true;
+        }
+
         private void AddImage(System.Windows.Media.Imaging.BitmapSource img)
         {
-            if (_attach.Count >= 8) return; // тот же предел, что для файлов
+            if (AttachFull()) return;
             try { _attach.Add(ChatFiles.SaveImage(img)); RenderAttachments(); }
-            catch (Exception ex) { Journal.Debug("chat", "картинка не сохранилась: " + ex.Message); }
+            catch (Exception ex) { Journal.Debug("chat", "картинка не сохранилась: " + ex.Message); ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Картинка не прикрепилась", Icon = Icons.Info, Important = true, Duration = TimeSpan.FromSeconds(2.5) }); }
         }
 
         private void AddAttachment(string path)
         {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path) || _attach.Count >= 8) return;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            if (AttachFull()) return;
             try
             {
                 // картинки — уменьшенной копией в папку чата: история не зависит от исходного файла, запрос меньше
                 var p = ChatFiles.IsImage(path) ? ChatFiles.SaveImageFile(path) : path;
                 if (!_attach.Contains(p)) _attach.Add(p);
             }
-            catch (Exception ex) { Journal.Debug("chat", "вложение: " + ex.Message); return; }
+            catch (Exception ex)
+            {
+                // раньше молчали: картинка в непонятном формате просто исчезала. Теперь говорим, что не вышло и с каким файлом
+                Journal.Debug("chat", "вложение: " + ex.Message);
+                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Не удалось прикрепить файл", Subtitle = Path.GetFileName(path), Icon = Icons.Info, Important = true, Duration = TimeSpan.FromSeconds(2.5) });
+                return;
+            }
             RenderAttachments();
             Journal.Info("chat", "вложение: " + (ChatFiles.IsImage(path) ? "картинка" : "файл " + Path.GetExtension(path)));
         }
@@ -487,8 +510,10 @@ namespace Isle.Views
             _session.Messages = real.Select(m => new ChatMessage { Role = m.Role, Text = m.Text, Attachments = m.Attachments }).ToList();
             if (!_session.AiTitle)
             {
-                _session.Title = real.FirstOrDefault(m => m.IsUser)?.Text ?? "Разговор";
-                if (_session.Title.Length > 48) _session.Title = _session.Title.Substring(0, 48) + "…";
+                // первая реплика — название; переносы строк в название не нужны, а пустая реплика (только картинка) даёт «Вложение»
+                var first = (real.FirstOrDefault(m => m.IsUser)?.Text ?? "").Replace('\n', ' ').Replace('\r', ' ').Trim();
+                if (first.Length == 0) first = "Вложение";
+                _session.Title = first.Length > 48 ? first.Substring(0, 48) + "…" : first;
             }
             _session.Updated = DateTime.Now;
             ChatHistory.Save(_session);
@@ -510,6 +535,7 @@ namespace Isle.Views
         private void OnHistory(object s, MouseButtonEventArgs e)
         {
             HistorySearch.Text = "";
+            _searchDebounce.Stop(); // отложенную перестройку от очистки поля не ждём — список строим сразу
             BuildHistoryList("");
             HistoryScroll.MaxHeight = Math.Clamp(SpaceAbove(HistoryBadge) - 150, 100, 300);
             AppHost.Window.SuppressAutoCollapse = true;
@@ -526,7 +552,11 @@ namespace Isle.Views
             HistoryBadge.SetResourceReference(Border.BackgroundProperty, "ChipBg");
         }
 
-        private void OnHistorySearch(object s, TextChangedEventArgs e) => BuildHistoryList(HistorySearch.Text.Trim());
+        // поиск по истории: список перестраивается не на каждую букву, а когда пользователь на секунду притормозил
+        // (поиск пробегает по тексту всех сохранённых разговоров — на длинной истории это заметно на UI-потоке)
+        private readonly DispatcherTimer _searchDebounce = new() { Interval = TimeSpan.FromMilliseconds(160) };
+
+        private void OnHistorySearch(object s, TextChangedEventArgs e) { _searchDebounce.Stop(); _searchDebounce.Start(); }
 
         private void BuildHistoryList(string q)
         {

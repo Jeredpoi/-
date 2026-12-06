@@ -10,14 +10,18 @@ namespace Isle.Helpers
     {
         public static (Color a, Color? b) Parse(string s)
         {
-            try
-            {
-                var parts = (s ?? "").Split('>');
-                var a = (Color)ColorConverter.ConvertFromString(parts[0].Trim());
-                Color? b = parts.Length > 1 ? (Color)ColorConverter.ConvertFromString(parts[1].Trim()) : null;
-                return (a, b);
-            }
-            catch { return (Color.FromRgb(0xEC, 0xEC, 0xF1), null); }
+            var parts = (s ?? "").Split('>');
+            // каждый конец разбираем отдельно: опечатка во втором цвете не должна отменять первый
+            var a = TryColor(parts[0]) ?? Color.FromRgb(0xEC, 0xEC, 0xF1);
+            Color? b = parts.Length > 1 ? TryColor(parts[1]) : null;
+            return (a, b);
+        }
+
+        /// <summary>Цвет из текста («#RRGGBB» и т. п.) или null, если текст не цвет.</summary>
+        private static Color? TryColor(string text)
+        {
+            try { return (Color)ColorConverter.ConvertFromString(text.Trim()); }
+            catch { return null; }
         }
 
         /// <summary>

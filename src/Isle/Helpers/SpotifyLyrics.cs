@@ -26,7 +26,12 @@ namespace Isle.Helpers
         public static LyricPalette For(Color c)
         {
             c = Color.FromRgb(c.R, c.G, c.B);
-            if (!All.TryGetValue(c, out var p)) All[c] = p = new LyricPalette(c);
+            if (!All.TryGetValue(c, out var p))
+            {
+                // палитры по цветам обложек: программа работает днями — ограничиваем, лишние пересоздадутся по надобности
+                if (All.Count >= 32) All.Clear();
+                All[c] = p = new LyricPalette(c);
+            }
             return p;
         }
 
@@ -916,7 +921,8 @@ namespace Isle.Helpers
             var h = new Hyperlink(new Run(text)) { Foreground = _pal[0.62], Cursor = Cursors.Hand, ToolTip = url };
             h.Click += (_, __) =>
             {
-                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+                // ShellExecute может заметно задумываться (браузер запускается) — не держим на нём UI
+                _ = System.Threading.Tasks.Task.Run(() => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { } });
             };
             return h;
         }

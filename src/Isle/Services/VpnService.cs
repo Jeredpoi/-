@@ -19,7 +19,8 @@ namespace Isle.Services
             "tunnel", "sing-box", "v2ray", "hiddify", "clash", "zerotier", "tailscale"
         };
 
-        private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(10) };
+        // страховочный опрос: смену адаптера и так ловит NetworkChange, поэтому раз в 30 с, а не раз в 10 с (меньше пробуждений в простое)
+        private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(30) };
         private bool? _last;
 
         public bool Active { get; private set; }
@@ -113,7 +114,7 @@ namespace Isle.Services
                     var exe = p.MainModule?.FileName;
                     if (!string.IsNullOrEmpty(exe) && !pn.StartsWith("xray") && !pn.StartsWith("sing-box") && !pn.StartsWith("v2ray") && !pn.StartsWith("mihomo"))
                     {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = true });
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = true })?.Dispose();
                         return null;
                     }
                 }

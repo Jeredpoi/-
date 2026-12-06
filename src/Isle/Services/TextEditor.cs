@@ -68,6 +68,14 @@ namespace Isle.Services
                 return;
             }
 
+            // пустой ответ вставился бы как «удаление» текста, а если буфер не записался — вставилась бы старая копия
+            if (string.IsNullOrWhiteSpace(result))
+            {
+                Restore(saved);
+                Show("Пустой ответ", "ИИ ничего не вернул — попробуй ещё раз", 5, failed: true);
+                return;
+            }
+
             // текст в поле всё ещё выделен — вставка заменит его
             ClipboardService.IgnoreUntil = DateTime.Now.AddSeconds(4);
             ClipboardService.SetText(result);

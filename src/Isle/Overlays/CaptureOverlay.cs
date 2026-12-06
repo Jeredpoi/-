@@ -216,6 +216,8 @@ namespace Isle.Overlays
             var p = e.GetPosition(_canvas);
             if (_mode == CaptureMode.Pipette)
             {
+                // пиксели ещё готовятся (4K, несколько мониторов) — не показываем чёрный как настоящий цвет
+                if (_px == null) { _hintText.Text = "Готовлю цвета экрана… · Esc — отмена"; return; }
                 var c = ColorAt(p);
                 _swatch.Background = new SolidColorBrush(c);
                 _hintText.Text = Hex(c) + "  ·  rgb(" + c.R + ", " + c.G + ", " + c.B + ")  ·  клик — скопировать";

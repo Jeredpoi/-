@@ -82,11 +82,13 @@ namespace Isle.Helpers
         /// <summary>Впереди браузер, развёрнутый на весь экран. Браузер в обычном окне полосу не включает — там она только мешала бы.</summary>
         private static bool BrowserInFront()
         {
-            var name = Win32.ForegroundProcessName().ToLowerInvariant();
-            if (name == System.Diagnostics.Process.GetCurrentProcess().ProcessName.ToLowerInvariant()) return _registered; // своё окно впереди — не дёргаем
-            if (!Browsers.Contains(name)) return false;
+            // сначала дешёвые проверки по окну и pid: поиск имени процесса перечисляет все процессы системы и идёт на UI-потоке
             var fg = Win32.GetForegroundWindow();
-            return fg != IntPtr.Zero && Win32.IsZoomed(fg);
+            if (fg == IntPtr.Zero) return false;
+            Win32.GetWindowThreadProcessId(fg, out uint pid);
+            if (pid == (uint)Environment.ProcessId) return _registered; // своё окно впереди — не дёргаем
+            if (!Win32.IsZoomed(fg)) return false;                       // не развёрнуто — полоса не нужна, имя не ищем
+            return Browsers.Contains(Win32.ForegroundProcessName().ToLowerInvariant());
         }
 
         private static void Register()

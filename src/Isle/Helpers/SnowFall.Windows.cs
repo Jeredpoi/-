@@ -70,7 +70,7 @@ namespace Isle.Helpers
         private double _floorTop = double.NaN, _floorIn;
         private bool _floorRedraw, _slumpFlip;
         private FallingSnowOverlay _overlay;
-        private double _scanIn, _meltAcc, _dustAcc, _screenBottom = 2000;
+        private double _scanIn, _meltAcc, _screenBottom = 2000;
         private IntPtr _tray; private double _trayIn, _trayPoll;
         private double _capIn, _pilesAcc, _flakeAcc, _clumpAcc;   // троттлинг: пересборка силуэтов и перерисовка слоёв
         private bool _pilesPending, _flakeWas, _clumpWas;

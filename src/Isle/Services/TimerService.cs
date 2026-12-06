@@ -28,6 +28,7 @@ namespace Isle.Services
 
         public void Set(TimeSpan total)
         {
+            if (total <= TimeSpan.Zero) return; // нулевой таймер делил бы на ноль и сразу «вышел»
             Running = false; _t.Stop();
             Total = total; _pausedLeft = TimeSpan.Zero;
             Changed?.Invoke();
@@ -35,6 +36,7 @@ namespace Isle.Services
 
         public void Start()
         {
+            if (Running) return; // повторное «старт» не должно сбрасывать уже идущий отсчёт
             var left = _pausedLeft > TimeSpan.Zero ? _pausedLeft : Total;
             _end = DateTime.Now + left;
             Running = true;
@@ -134,9 +136,21 @@ namespace Isle.Services
         public string Name => System.IO.Path.GetFileName(Path.TrimEnd('\\'));
         public bool IsFolder => Directory.Exists(Path);
         // у обычных файлов — свой значок типа (чёткий, векторный); у папок, программ и ярлыков — системный
-        public System.Windows.Media.ImageSource Icon => !IsFolder && Isle.Helpers.FileBadge.PrefersBadge(Path)
-            ? Isle.Helpers.FileBadge.ForName(Path) ?? Isle.Native.Win32.ShellIcon(Path)
-            : Isle.Native.Win32.ShellIcon(Path);
+        // значок читаем один раз (раньше — при каждом обращении, т. е. при каждой перерисовке полки)
+        private System.Windows.Media.ImageSource _icon;
+        private bool _iconLoaded;
+        public System.Windows.Media.ImageSource Icon
+        {
+            get
+            {
+                if (_iconLoaded) return _icon;
+                _icon = !IsFolder && Isle.Helpers.FileBadge.PrefersBadge(Path)
+                    ? Isle.Helpers.FileBadge.ForName(Path) ?? Isle.Native.Win32.ShellIcon(Path)
+                    : Isle.Native.Win32.ShellIcon(Path);
+                _iconLoaded = true;
+                return _icon;
+            }
+        }
         public bool HasIcon => Icon != null;
         public string Ext => IsFolder ? "ПАПКА" : (System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant() is var e && e.Length > 0 ? e : "ФАЙЛ");
     }

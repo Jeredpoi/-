@@ -132,7 +132,8 @@ namespace Isle.Services
 
         public static async Task<WeatherNow> LoadAsync(double lat, double lon, string city)
         {
-            Journal.Info("weather", "запрос " + city + " (" + lat.ToString("0.###", CultureInfo.InvariantCulture) + "," + lon.ToString("0.###", CultureInfo.InvariantCulture) + ")");
+            // название города в журнал не пишем (это пользовательский текст), только координаты
+            Journal.Info("weather", "запрос (" + lat.ToString("0.###", CultureInfo.InvariantCulture) + "," + lon.ToString("0.###", CultureInfo.InvariantCulture) + ")");
             var inv = CultureInfo.InvariantCulture;
             lat = Math.Round(lat, 4);
             lon = Math.Round(lon, 4);
@@ -168,7 +169,8 @@ namespace Isle.Services
                     Forecasts[key] = new ForecastCache(weather, now + minInterval, response.Headers.ETag?.ToString(), json, true);
                     return weather;
                 }
-                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException)
+                // FormatException — битая дата в ответе (DateTime.Parse): раньше она мимо резервного источника уходила в ошибку
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
                 {
                     // При временной ошибке сети оставляем уже показанный прогноз. Если кэша ещё нет,
                     // используем MET Norway как запасной источник вместо пустого окна погоды.
@@ -338,7 +340,8 @@ namespace Isle.Services
             var days = points.GroupBy(p => p.At.Date).Where(g => g.Key >= now.Date).Take(7).ToList();
             double globalMin = days.Min(g => g.Min(p => p.Min));
             double globalMax = days.Max(g => g.Max(p => p.Max));
-            const double barTotal = 160;
+            // та же ширина полоски, что у Open-Meteo (210): иначе запасной источник рисовал короткие полоски температур
+            const double barTotal = 210;
             foreach (var group in days)
             {
                 var samples = group.ToList();

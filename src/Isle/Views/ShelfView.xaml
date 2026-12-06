@@ -31,6 +31,14 @@
                             <Border x:Name="tile" Width="128" Height="112" Margin="0,0,8,8" CornerRadius="14" Background="{DynamicResource Card}"
                                     BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" Cursor="Hand" Tag="{Binding}"
                                     PreviewMouseLeftButtonDown="OnTileDown" MouseMove="OnTileMove">
+                                <Border.ContextMenu>
+                                    <ContextMenu>
+                                        <MenuItem Header="Открыть" Tag="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Click="OnMenuOpen"/>
+                                        <MenuItem Header="Показать в папке" Tag="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Click="OnMenuShowInFolder"/>
+                                        <Separator/>
+                                        <MenuItem Header="Убрать с полки" Tag="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Click="OnRemove"/>
+                                    </ContextMenu>
+                                </Border.ContextMenu>
                                 <Grid>
                                     <StackPanel VerticalAlignment="Center" Margin="10">
                                         <Grid Width="44" Height="44" HorizontalAlignment="Center">

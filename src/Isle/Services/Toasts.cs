@@ -65,6 +65,21 @@ namespace Isle.Services
         public TimeSpan? RepeatTimer { get; set; }
         /// <summary>«Внимание» (не ошибка): янтарная плитка — загрузка на паузе и т. п.</summary>
         public bool Warning { get; set; }
+        /// <summary>Когда пришло уведомление (для подписи «5 мин назад»); null — не задано.</summary>
+        public DateTime? At { get; set; }
+        /// <summary>Подпись давности: «только что», «5 мин назад», «2 ч назад». Пусто, если время не задано.</summary>
+        public string AgoText => At is { } t ? Ago(t, DateTime.Now) : "";
+
+        /// <summary>Давность в человеческом виде (для подписи); старше недели — дата.</summary>
+        public static string Ago(DateTime when, DateTime now)
+        {
+            var span = now - when;
+            if (span < TimeSpan.FromMinutes(1)) return "только что";
+            if (span < TimeSpan.FromHours(1)) return (int)span.TotalMinutes + " мин назад";
+            if (span < TimeSpan.FromDays(1)) return (int)span.TotalHours + " ч назад";
+            if (span < TimeSpan.FromDays(7)) return (int)span.TotalDays + " д назад";
+            return when.ToString("dd.MM.yyyy");
+        }
     }
 
     public static class ToastBus
@@ -79,6 +94,7 @@ namespace Isle.Services
 
         public static void Show(Toast t)
         {
+            if (t == null) return; // пустой тост — ничего не показываем, иначе падало бы на журнале
             Journal.Info("toast", t.Kind + (t.Warning ? "/внимание" : "") + (t.On.HasValue ? "/" + (t.On.Value ? "вкл" : "выкл") : "") + " " + LogTitle(t)
                 + (string.IsNullOrEmpty(t.Subtitle) ? "" : " · " + (t.Private || t.Kind == ToastKind.Notification ? "(" + t.Subtitle.Length + " симв. — не пишем)" : Journal.Short(t.Subtitle, 120)))
                 // ключ чужого уведомления — «notif|приложение|заголовок»: в заголовке имя отправителя или текст, в журнал не пишем

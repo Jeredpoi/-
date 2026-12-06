@@ -474,6 +474,59 @@ namespace Isle.Services
         private static ChatHistoryData _data;
         private static ChatHistoryData Data => _data ??= Storage.Load<ChatHistoryData>("chats.json");
 
+        // Запись на диск отложенная и в фоне: серия быстрых изменений даёт одну запись.
+        // Все изменения данных идут с UI-потока, поэтому снимок сериализуем там же (без гонок),
+        // а сам файл пишем в фоновом потоке. Номер снимка не даёт более старому догнать новый.
+        private const int FlushDelayMs = 1500;
+        private static System.Windows.Threading.DispatcherTimer _flushTimer;
+        private static bool _dirty;
+        private static long _seq, _written;
+        private static readonly object FlushLock = new();
+
+        private static void MarkDirty()
+        {
+            _dirty = true;
+            if (_flushTimer == null)
+            {
+                _flushTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(FlushDelayMs) };
+                _flushTimer.Tick += (_, __) => { _flushTimer.Stop(); WriteInBackground(); };
+                // при выходе дописываем синхронно — последний ответ не должен потеряться
+                var app = System.Windows.Application.Current;
+                if (app != null) app.Exit += (_, __) => { _flushTimer.Stop(); if (_dirty) WriteNow(); };
+            }
+            _flushTimer.Stop();
+            _flushTimer.Start();
+        }
+
+        /// <summary>Снимок данных (на UI-потоке) — сериализуем здесь, файл пишем где угодно.</summary>
+        private static (long seq, string json) Snapshot()
+        {
+            _dirty = false;
+            return (++_seq, Storage.Serialize(Data));
+        }
+
+        private static void WriteInBackground()
+        {
+            var (seq, json) = Snapshot();
+            Task.Run(() => WriteFile(seq, json));
+        }
+
+        private static void WriteNow()
+        {
+            var (seq, json) = Snapshot();
+            WriteFile(seq, json);
+        }
+
+        private static void WriteFile(long seq, string json)
+        {
+            lock (FlushLock)
+            {
+                if (seq <= _written) return; // уже записан более новый снимок
+                Storage.SaveText("chats.json", json);
+                _written = seq;
+            }
+        }
+
         public static List<ChatSession> All() => Data.Chats.OrderByDescending(c => c.Updated).ToList();
 
         public static void Save(ChatSession s)
@@ -481,13 +534,13 @@ namespace Isle.Services
             Data.Chats.RemoveAll(c => c.Id == s.Id);
             Data.Chats.Add(s);
             foreach (var old in Data.Chats.OrderByDescending(c => c.Updated).Skip(50).ToList()) Data.Chats.Remove(old);
-            Storage.Save("chats.json", Data);
+            MarkDirty();
         }
 
         public static void Clear()
         {
             Data.Chats.Clear();
-            Storage.Save("chats.json", Data);
+            MarkDirty();
             Changed?.Invoke();
         }
 
@@ -495,7 +548,7 @@ namespace Isle.Services
         public static void Delete(string id)
         {
             if (Data.Chats.RemoveAll(c => c.Id == id) == 0) return;
-            Storage.Save("chats.json", Data);
+            MarkDirty();
             Changed?.Invoke();
         }
 
@@ -530,6 +583,8 @@ namespace Isle.Services
                 t = b;
             }
             catch { t = null; }
+            // предел памяти: миниатюры дешёвые, старые просто перечитаются
+            if (Thumbs.Count >= 64) Thumbs.Clear();
             return Thumbs[path] = t;
         }
 

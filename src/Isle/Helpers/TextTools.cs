@@ -98,7 +98,15 @@ namespace Isle.Helpers
         public static string FromBase64(string s) => Encoding.UTF8.GetString(Convert.FromBase64String(s.Trim()));
         public static string UrlEncode(string s) => Uri.EscapeDataString(s);
         public static string UrlDecode(string s) => Uri.UnescapeDataString(s);
-        public static string Reverse(string s) => new string(s.Reverse().ToArray());
+        /// <summary>Задом наперёд по символам: эмодзи и буквы с надстрочными знаками не разваливаются.</summary>
+        public static string Reverse(string s)
+        {
+            var parts = new List<string>();
+            var e = StringInfo.GetTextElementEnumerator(s);
+            while (e.MoveNext()) parts.Add((string)e.Current);
+            parts.Reverse();
+            return string.Concat(parts);
+        }
         public static string SortLines(string s) => string.Join("\n", s.Replace("\r", "").Split('\n').OrderBy(x => x, StringComparer.CurrentCultureIgnoreCase));
         public static string UniqueLines(string s) => string.Join("\n", s.Replace("\r", "").Split('\n').Distinct());
 

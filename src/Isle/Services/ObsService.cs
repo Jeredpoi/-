@@ -163,8 +163,17 @@ namespace Isle.Services
                 }
                 return text;
             }
-            catch (Exception ex) { return "Ошибка: " + ex.Message; }
+            catch (Exception ex) { return "Ошибка: " + ObsErrorText(ex); }
         }
+
+        /// <summary>Понятный текст ошибки для окна настроек (вместо английских сообщений сети).</summary>
+        private static string ObsErrorText(Exception ex) => ex switch
+        {
+            OperationCanceledException => "OBS не ответил за 6 секунд — проверь, что он открыт",
+            System.Net.WebSockets.WebSocketException or System.Net.Sockets.SocketException =>
+                "нет связи с OBS на порту " + AppSettings.Current.ObsPort + " — включи сервер WebSocket в OBS",
+            _ => ex.Message
+        };
 
         private static async Task<JsonElement> RequestAsync(string requestType, object requestData = null)
         {

@@ -245,7 +245,7 @@ namespace Isle.Views
             var (top, bottom) = Palette(weather.Code, weather.IsDay);
             // в «Закате» — сумеречный лилово-розовый, чтобы карточка не спорила с фиолетовым небом темы
             if (Isle.Helpers.SunsetTheme.On) { top = Color.FromRgb(0x24, 0x1C, 0x2C); bottom = Color.FromRgb(0x4A, 0x2A, 0x34); }
-            HeroBackground.Background = new LinearGradientBrush(top, bottom, 90);
+            HeroBackground.Background = Frozen(new LinearGradientBrush(top, bottom, 90));
 
             bool snow = IsSnow(weather.Code);
             bool rain = IsRain(weather.Code) || IsThunder(weather.Code);
@@ -266,12 +266,19 @@ namespace Isle.Views
             if (weather.Wind >= 8) AddWind(width, height);
         }
 
+        // Кисти для фона погоды: создаём один раз и замораживаем — дождь/туман/порывы рисуют десятки элементов,
+        // и раньше на каждый элемент создавалась новая незамороженная кисть.
+        private static T Frozen<T>(T f) where T : System.Windows.Freezable { f.Freeze(); return f; }
+        private static readonly Brush RainDropBrush = Frozen(new SolidColorBrush(Color.FromArgb(205, 0xC8, 0xE8, 0xFF)));
+        private static readonly Brush HazeBrush = Frozen(new SolidColorBrush(Color.FromArgb(45, 0xE1, 0xE9, 0xF0)));
+        private static readonly Brush GustBrush = Frozen(new SolidColorBrush(Color.FromArgb(90, 0xFF, 0xFF, 0xFF)));
+
         private void AddSun(double width, double opacity)
         {
             var sun = new Ellipse
             {
                 Width = 84, Height = 84, Opacity = opacity,
-                Fill = new RadialGradientBrush(Color.FromArgb(230, 0xFF, 0xD8, 0x8A), Color.FromArgb(0, 0xFF, 0xD8, 0x8A))
+                Fill = Frozen(new RadialGradientBrush(Color.FromArgb(230, 0xFF, 0xD8, 0x8A), Color.FromArgb(0, 0xFF, 0xD8, 0x8A)))
             };
             Canvas.SetLeft(sun, width - 115);
             Canvas.SetTop(sun, -30); // свечение из угла, над градусами, а не за ними
@@ -302,7 +309,7 @@ namespace Isle.Views
             {
                 Width = cloudWidth, Height = cloudHeight, Opacity = opacity, RenderTransform = new TranslateTransform(),
                 Stretch = Stretch.Fill,
-                Fill = new LinearGradientBrush(color, Color.FromArgb(235, (byte)(color.R * 0.86), (byte)(color.G * 0.88), (byte)(color.B * 0.95)), 90),
+                Fill = Frozen(new LinearGradientBrush(color, Color.FromArgb(235, (byte)(color.R * 0.86), (byte)(color.G * 0.88), (byte)(color.B * 0.95)), 90)),
                 Data = shape,
                 Effect = new System.Windows.Media.Effects.BlurEffect { Radius = 3.5 * Math.Max(scale, 0.7), KernelType = System.Windows.Media.Effects.KernelType.Gaussian }
             };
@@ -343,7 +350,7 @@ namespace Isle.Views
             int count = (int)Math.Clamp(width / 6, 20, 32);
             for (int i = 0; i < count; i++)
             {
-                var drop = new Border { Width = 1.5, Height = 10 + _weatherRandom.NextDouble() * 7, CornerRadius = new CornerRadius(1), Background = new SolidColorBrush(Color.FromArgb(205, 0xC8, 0xE8, 0xFF)), Opacity = 0.35 + _weatherRandom.NextDouble() * 0.35, RenderTransform = new TranslateTransform() };
+                var drop = new Border { Width = 1.5, Height = 10 + _weatherRandom.NextDouble() * 7, CornerRadius = new CornerRadius(1), Background = RainDropBrush, Opacity = 0.35 + _weatherRandom.NextDouble() * 0.35, RenderTransform = new TranslateTransform() };
                 Canvas.SetLeft(drop, _weatherRandom.NextDouble() * width);
                 Canvas.SetTop(drop, -_weatherRandom.NextDouble() * height);
                 WeatherFx.Children.Add(drop);
@@ -351,7 +358,8 @@ namespace Isle.Views
                 {
                     BeginTime = TimeSpan.FromSeconds(_weatherRandom.NextDouble() * 1.8), RepeatBehavior = RepeatBehavior.Forever
                 };
-                var drift = new DoubleAnimation(0, 12, TimeSpan.FromSeconds(0.72 + _weatherRandom.NextDouble() * 0.72)) { RepeatBehavior = RepeatBehavior.Forever };
+                // туда-обратно: без AutoReverse капля каждый цикл резко «прыгала» назад на 12 px
+                var drift = new DoubleAnimation(0, 12, TimeSpan.FromSeconds(0.72 + _weatherRandom.NextDouble() * 0.72)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
                 ((TranslateTransform)drop.RenderTransform).BeginAnimation(TranslateTransform.YProperty, fall);
                 ((TranslateTransform)drop.RenderTransform).BeginAnimation(TranslateTransform.XProperty, drift);
             }
@@ -361,7 +369,7 @@ namespace Isle.Views
         {
             for (int i = 0; i < 4; i++)
             {
-                var haze = new Border { Width = width * 0.72, Height = 12, CornerRadius = new CornerRadius(8), Background = new SolidColorBrush(Color.FromArgb(45, 0xE1, 0xE9, 0xF0)), RenderTransform = new TranslateTransform() };
+                var haze = new Border { Width = width * 0.72, Height = 12, CornerRadius = new CornerRadius(8), Background = HazeBrush, RenderTransform = new TranslateTransform() };
                 Canvas.SetLeft(haze, (i % 2 == 0) ? 8 : width * 0.24);
                 Canvas.SetTop(haze, height * (0.35 + i * 0.11));
                 WeatherFx.Children.Add(haze);
@@ -404,7 +412,7 @@ namespace Isle.Views
         {
             for (int i = 0; i < 5; i++)
             {
-                var gust = new Border { Width = 26 + _weatherRandom.NextDouble() * 30, Height = 1.6, CornerRadius = new CornerRadius(1), Background = new SolidColorBrush(Color.FromArgb(90, 0xFF, 0xFF, 0xFF)), RenderTransform = new TranslateTransform() };
+                var gust = new Border { Width = 26 + _weatherRandom.NextDouble() * 30, Height = 1.6, CornerRadius = new CornerRadius(1), Background = GustBrush, RenderTransform = new TranslateTransform() };
                 Canvas.SetLeft(gust, -60);
                 Canvas.SetTop(gust, height * (0.2 + _weatherRandom.NextDouble() * 0.6));
                 WeatherFx.Children.Add(gust);
@@ -435,7 +443,11 @@ namespace Isle.Views
         {
             Desc.Text = "Обновляю…";
             _cities.Clear();
-            if (_sel == 0 && TestLoader == null) await AppHost.Window.RefreshWeather();
+            // окна ещё нет (старт, стенд) — не падаем: async void без обработки уронил бы приложение
+            if (_sel == 0 && TestLoader == null)
+            {
+                if (AppHost.Window != null) await AppHost.Window.RefreshWeather();
+            }
             else await LoadSelectedAsync();
             Render();
         }
@@ -452,6 +464,8 @@ namespace Isle.Views
         private int _sel;
         private bool _adding;
         private string _addStatus, _loadError;
+        /// <summary>Текст в поле «добавить город» — сохраняется между перестройками панели.</summary>
+        private string _addQuery;
 
         private static List<SavedCity> Saved() => AppSettings.Current.SyncCities();
         private SavedCity SelectedCity() { var l = Saved(); return l[Math.Clamp(_sel, 0, l.Count - 1)]; }
@@ -472,9 +486,11 @@ namespace Isle.Views
             {
                 var w = TestLoader != null ? await TestLoader(city) : await WeatherService.LoadAsync(city.Latitude, city.Longitude, city.Name);
                 _cities[CityKey(city)] = (w, DateTime.UtcNow);
-                _loadError = null;
+                if (sel == _sel) _loadError = null;
             }
-            catch (Exception ex) { _loadError = ex.Message; }
+            // ошибку показываем только для того города, который сейчас выбран: иначе ошибка одного города
+            // появлялась на экране другого, пока он ещё грузится
+            catch (Exception ex) { if (sel == _sel) _loadError = ex.Message; }
             if (sel == _sel) Render(true);
         }
 
@@ -533,10 +549,12 @@ namespace Isle.Views
             }
             if (_adding)
             {
-                var box = new TextBox { Width = 150, Height = 26, Padding = new Thickness(9, 3, 9, 3), FontSize = 11, Margin = new Thickness(0, 0, 6, 4), VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Город и Enter" };
+                // текст запоминаем: при «Город не найден» или ошибке сети поле перестраивается, и опечатку приходилось писать заново
+                var box = new TextBox { Width = 150, Height = 26, Padding = new Thickness(9, 3, 9, 3), FontSize = 11, Margin = new Thickness(0, 0, 6, 4), VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Город и Enter · Esc — отмена", Text = _addQuery ?? "" };
+                box.TextChanged += (_, __) => _addQuery = box.Text;
                 box.KeyDown += async (_, e) =>
                 {
-                    if (e.Key == Key.Escape) { _adding = false; _addStatus = null; BuildChips(); }
+                    if (e.Key == Key.Escape) { _adding = false; _addStatus = null; _addQuery = null; BuildChips(); }
                     else if (e.Key == Key.Enter) { e.Handled = true; await AddCityAsync(box.Text.Trim()); }
                 };
                 Chips.Children.Add(box);
@@ -555,11 +573,11 @@ namespace Isle.Views
         private async Task AddCityAsync(string query)
         {
             if (query.Length == 0) return;
-            _addStatus = "Ищу…"; BuildChips();
+            _addStatus = "Ищу…"; _addQuery = query; BuildChips();
             try
             {
                 var r = await WeatherService.GeocodeAsync(query);
-                if (r == null) { _addStatus = "Город не найден"; BuildChips(); return; }
+                if (r == null) { _addStatus = "Город не найден — попробуй написать по-другому"; BuildChips(); return; }
                 var list = Saved();
                 int existing = list.FindIndex(c => string.Equals(c.Name, r.Value.name, StringComparison.CurrentCultureIgnoreCase));
                 if (existing < 0)
@@ -569,7 +587,7 @@ namespace Isle.Views
                     AppSettings.Current.Save();
                     existing = list.Count - 1;
                 }
-                _adding = false; _addStatus = null;
+                _adding = false; _addStatus = null; _addQuery = null;
                 SelectCity(existing);
             }
             catch (Exception ex) { _addStatus = "Нет связи: " + (ex.Message.Length > 30 ? ex.Message.Substring(0, 30) + "…" : ex.Message); BuildChips(); }

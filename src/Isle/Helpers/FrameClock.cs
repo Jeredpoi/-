@@ -105,7 +105,8 @@ namespace Isle.Helpers
                 {
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     handler(dt);
-                    FailingSince.Remove(handler);
+                    // на каждом кадре лезть в словарь незачем, пока никто не падает
+                    if (FailingSince.Count > 0) FailingSince.Remove(handler);
                     // подробный журнал: какая часть анимации «съела» кадр (не чаще раза в 10 с на обработчик)
                     double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     if (ms > 40 && Services.Journal.Verbose && (!SlowLogged.TryGetValue(handler, out var at) || now - at > 10))

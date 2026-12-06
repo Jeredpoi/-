@@ -32,7 +32,8 @@ namespace Isle.Services
             });
             try
             {
-                _player?.Stop();
+                // прежний плеер освобождаем, иначе при каждом новом сигнале он копился в памяти
+                _player?.Dispose();
                 _player = new SoundPlayer(new MemoryStream(BeepWav()));
                 _player.PlayLooping();
             }

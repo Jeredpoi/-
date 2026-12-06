@@ -86,10 +86,16 @@ namespace Isle.Services
                 StandardOutputEncoding = System.Text.Encoding.GetEncoding(System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage)
             };
             using var p = Process.Start(psi);
-            var text = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(8000);
+            // вывод читаем параллельно: раньше ReadToEnd стоял перед WaitForExit(8000), и зависший netsh
+            // держал поток навсегда — таймаут не срабатывал, а список Wi-Fi крутился вечно
+            var output = p.StandardOutput.ReadToEndAsync();
+            if (!p.WaitForExit(8000))
+            {
+                try { p.Kill(true); } catch { }
+                p.WaitForExit(2000);
+            }
             exitCode = p.HasExited ? p.ExitCode : -1;
-            return text;
+            return output.Wait(2000) ? output.Result : "";
         }
 
         /// <summary>Сеть Wi-Fi рядом: имя, сигнал, защита (как её показывает netsh).</summary>

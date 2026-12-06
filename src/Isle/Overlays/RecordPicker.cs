@@ -120,6 +120,8 @@ namespace Isle.Overlays
             MouseLeftButtonDown += OnDown;
             MouseMove += OnMove;
             MouseLeftButtonUp += OnUp;
+            // правая кнопка — отмена, как на снимке (не сбивает уже выделенную область: отменяет всё целиком)
+            MouseRightButtonDown += (_, __) => Finish(false);
             KeyDown += (_, e) =>
             {
                 if (e.Key == Key.Escape) Finish(false);

@@ -107,8 +107,12 @@ namespace Isle.Helpers
                     bmp.CacheOption = BitmapCacheOption.OnLoad; // читаем целиком и отпускаем файл
                     bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
                     bmp.DecodePixelWidth = 80;
-                    bmp.UriSource = new Uri(fi.FullName);
-                    bmp.EndInit();
+                    // поток, а не Uri: в именах «#» и «%» Uri читает как фрагмент и экранирование, и картинка не открывалась
+                    using (var fs = File.OpenRead(fi.FullName))
+                    {
+                        bmp.StreamSource = fs;
+                        bmp.EndInit();
+                    }
                     bmp.Freeze();
                     return bmp;
                 }

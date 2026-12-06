@@ -78,7 +78,9 @@ namespace Isle.Helpers
             int pos = 0;
             for (int w = 0; w < line.Words.Count && pos < text.Length; w++)
             {
-                var word = line.Words[w].Text.Trim();
+                // пустое или битое слово не должно ронять подсветку (как в SpotifyLyrics)
+                if (line.Words[w] == null) continue;
+                var word = (line.Words[w].Text ?? "").Trim();
                 if (word.Length == 0) continue;
                 int at = text.IndexOf(word, pos, StringComparison.Ordinal);
                 if (at < 0) at = pos; // текст слова чуть отличается от строки — идём по порядку
@@ -142,6 +144,8 @@ namespace Isle.Helpers
             var key = (a.Color, b.Color);
             if (!Steps.TryGetValue(key, out var arr))
             {
+                // обложки меняются днями — не копим наборы кистей для всех когда-либо виденных цветов
+                if (Steps.Count >= 48) Steps.Clear();
                 arr = new Brush[32];
                 for (int i = 0; i < arr.Length; i++)
                 {

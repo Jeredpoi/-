@@ -45,7 +45,17 @@ namespace Isle.Views
             ErrorText.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         }
 
-        private void OnClientIdLostFocus(object sender, RoutedEventArgs e)
+        private void OnClientIdLostFocus(object sender, RoutedEventArgs e) => SaveClientId();
+
+        /// <summary>Enter в поле Client ID — сохранить сразу, без ухода фокуса.</summary>
+        private void OnClientIdKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+        {
+            if (e.Key != System.Windows.Input.Key.Enter) return;
+            e.Handled = true;
+            SaveClientId();
+        }
+
+        private void SaveClientId()
         {
             var id = (ClientIdBox.Text ?? "").Trim();
             var s = AppSettings.Current;
@@ -78,7 +88,17 @@ namespace Isle.Views
 
         private void OnCopyRedirect(object sender, RoutedEventArgs e)
         {
-            try { Clipboard.SetText(SpotifyAuth.RedirectUri); } catch { }
+            try { Clipboard.SetText(SpotifyAuth.RedirectUri); FlashCopied(sender); } catch { }
+        }
+
+        /// <summary>На кнопке «Скопировать» на полсекунды проступает «Скопировано», потом возвращается текст.</summary>
+        private async void FlashCopied(object sender)
+        {
+            if (sender is not Button b) return;
+            var was = b.Content;
+            b.Content = "Скопировано";
+            await System.Threading.Tasks.Task.Delay(1400);
+            if (ReferenceEquals(b.Content, "Скопировано")) b.Content = was;
         }
 
         private void OnCredit(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
@@ -97,7 +117,7 @@ namespace Isle.Views
 
         private void OnCopyDashboard(object sender, RoutedEventArgs e)
         {
-            try { Clipboard.SetText("https://developer.spotify.com/dashboard"); } catch { }
+            try { Clipboard.SetText("https://developer.spotify.com/dashboard"); FlashCopied(sender); } catch { }
         }
     }
 }

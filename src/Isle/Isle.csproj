@@ -26,6 +26,8 @@
   <ItemGroup>
     <Resource Include="app.ico" />
     <Resource Include="Assets\sunset-palms.jpg" />
+    <!-- список изменений версии — показывается в «Настройки → Обновления» -->
+    <EmbeddedResource Include="..\..\docs\releases\*.md" LogicalName="notes.%(Filename).md" />
   </ItemGroup>
 
   <ItemGroup>

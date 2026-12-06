@@ -1,6 +1,7 @@
 using System;
 using NAudio.Dsp;
 using NAudio.Wave;
+using System.Threading;
 
 namespace Isle.Services
 {
@@ -25,6 +26,23 @@ namespace Isle.Services
         private readonly float[] _fresh = new float[BandCount];
         private readonly double[] _db = new double[BandCount];
         private double _peakDb = -60;
+        // окно Ханна и границы полос в бинах считаем один раз (раньше — синус на каждый сэмпл и pow на каждую полосу, 45 раз в секунду)
+        private static readonly double[] HannTable = MakeHann();
+        private readonly int[] _bandLo = new int[BandCount], _bandHi = new int[BandCount];
+        private int _bandsForRate;
+        // когда последний раз что-то читало спектр (полоски, темп). Без читателей БПФ не считаем.
+        private long _demandTick;
+        private const long DemandWindowMs = 1000;
+
+        private static double[] MakeHann()
+        {
+            var w = new double[FftSize];
+            for (int i = 0; i < FftSize; i++) w[i] = FastFourierTransform.HannWindow(i, FftSize);
+            return w;
+        }
+
+        /// <summary>Отмечаем, что кто-то читает спектр: тогда БПФ считаем, иначе — пропускаем.</summary>
+        private void Touch() => Volatile.Write(ref _demandTick, Environment.TickCount64);
 
         // ---- темп: ищем удары по басам и считаем интервалы между ними
         private double _bassAvg, _clock;
@@ -34,11 +52,11 @@ namespace Isle.Services
         private double _bpm, _energy;
 
         /// <summary>Темп музыки в ударах в минуту (0 — пока не понял).</summary>
-        public double Bpm { get { lock (_lock) return _bpm; } }
+        public double Bpm { get { Touch(); lock (_lock) return _bpm; } }
         /// <summary>Насколько «плотная» музыка сейчас, 0..1 (доля громких полос).</summary>
-        public double Energy { get { lock (_lock) return _energy; } }
+        public double Energy { get { Touch(); lock (_lock) return _energy; } }
         /// <summary>Сколько секунд назад был последний удар баса (для танца в такт).</summary>
-        public double SinceBeat { get { lock (_lock) return _lastBeat < 0 ? 99 : _clock - _lastBeat; } }
+        public double SinceBeat { get { Touch(); lock (_lock) return _lastBeat < 0 ? 99 : _clock - _lastBeat; } }
 
         private void DetectBeat(bool silent)
         {
@@ -132,6 +150,7 @@ namespace Isle.Services
         /// <summary>Копия текущих полос (безопасно читать из UI).</summary>
         public float[] Snapshot()
         {
+            Touch();
             var copy = new float[BandCount];
             lock (_lock) Array.Copy(_bands, copy, BandCount);
             return copy;
@@ -177,6 +196,7 @@ namespace Isle.Services
             bool isFloat = f.Encoding == WaveFormatEncoding.IeeeFloat || (f.Encoding == WaveFormatEncoding.Extensible && f.BitsPerSample == 32);
             int frame = bps * ch;
             int frames = e.BytesRecorded / frame;
+            bool audible = false;
             for (int i = 0; i < frames; i++)
             {
                 float sum = 0;
@@ -188,7 +208,9 @@ namespace Isle.Services
                          : bps == 3 ? (e.Buffer[o] | e.Buffer[o + 1] << 8 | (sbyte)e.Buffer[o + 2] << 16) / 8388608f
                          : bps == 4 ? BitConverter.ToInt32(e.Buffer, o) / 2147483648f : 0;
                 }
-                _ring[_ringPos] = sum / ch;
+                float mono = sum / ch;
+                if (mono > 1e-7f || mono < -1e-7f) audible = true;
+                _ring[_ringPos] = mono;
                 _ringPos = (_ringPos + 1) % FftSize;
                 if (++_samplesSinceFft >= FftSize / 2) // ~45 раз в секунду: чаще экран всё равно не обновляется
                 {
@@ -196,14 +218,18 @@ namespace Isle.Services
                     Analyze();
                 }
             }
+            // «слышно» считаем по сырому звуку: БПФ может быть пропущен, когда спектр никто не читает
+            if (audible) _lastSound = DateTime.Now;
         }
 
         private void Analyze()
         {
+            // никто не рисует и не читает темп — БПФ не считаем (полоски и темп подождут, пока их снова спросят)
+            if (Environment.TickCount64 - Volatile.Read(ref _demandTick) > DemandWindowMs) return;
             for (int i = 0; i < FftSize; i++)
             {
                 float v = _ring[(_ringPos + i) % FftSize];
-                _fft[i].X = (float)(v * FastFourierTransform.HannWindow(i, FftSize));
+                _fft[i].X = (float)(v * HannTable[i]);
                 _fft[i].Y = 0;
             }
             FastFourierTransform.FFT(true, FftM, _fft);
@@ -211,13 +237,22 @@ namespace Isle.Services
             // логарифмические полосы 40 Гц … 16 кГц
             double fMin = 40, fMax = Math.Min(16000, _sampleRate / 2.0);
             double binHz = _sampleRate / (double)FftSize;
+            if (_bandsForRate != _sampleRate)
+            {
+                for (int b = 0; b < BandCount; b++)
+                {
+                    double lo = fMin * Math.Pow(fMax / fMin, b / (double)BandCount);
+                    double hi = fMin * Math.Pow(fMax / fMin, (b + 1) / (double)BandCount);
+                    int i0 = Math.Max(1, (int)(lo / binHz)), i1 = Math.Max(i0 + 1, (int)(hi / binHz));
+                    _bandLo[b] = i0; _bandHi[b] = i1;
+                }
+                _bandsForRate = _sampleRate;
+            }
             var fresh = _fresh;
             double loudest = -200;
             for (int b = 0; b < BandCount; b++)
             {
-                double lo = fMin * Math.Pow(fMax / fMin, b / (double)BandCount);
-                double hi = fMin * Math.Pow(fMax / fMin, (b + 1) / (double)BandCount);
-                int i0 = Math.Max(1, (int)(lo / binHz)), i1 = Math.Max(i0 + 1, (int)(hi / binHz));
+                int i0 = _bandLo[b], i1 = _bandHi[b];
                 double acc = 0;
                 for (int i = i0; i < i1 && i < FftSize / 2; i++)
                     acc = Math.Max(acc, Math.Sqrt(_fft[i].X * _fft[i].X + _fft[i].Y * _fft[i].Y));

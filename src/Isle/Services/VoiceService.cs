@@ -55,7 +55,10 @@ namespace Isle.Services
             }
             catch (Exception ex)
             {
+                // микрофон занят или пропал: не держим недозапущенное устройство и пустой буфер
+                try { _capture?.Dispose(); } catch { }
                 _capture = null;
+                _pcm = null;
                 ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Микрофон недоступен", Subtitle = ex.Message, Icon = Icons.Mic, Important = true, Duration = TimeSpan.FromSeconds(4) });
             }
         }

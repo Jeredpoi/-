@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Threading.Tasks;
 using Isle.Helpers;
 using Isle.Services;
 using ShapePath = System.Windows.Shapes.Path;
@@ -591,25 +592,44 @@ namespace Isle.Overlays
                 outBmp = new CroppedBitmap(full, ir);
             }
             outBmp.Freeze();
-            ScreenTools.CopyImage(outBmp);
-            if (!string.IsNullOrEmpty(_path))
+            // буфер может быть занят другой программой — тогда картинка допишется, как освободится (см. ScreenTools.CopyImage)
+            bool copied = ScreenTools.CopyImage(outBmp);
+            string path = _path;
+            if (string.IsNullOrEmpty(path))
+                ShowDoneToast(copied, outBmp, false, path);
+            else
             {
-                try
+                // PNG на большом снимке кодируется долго — пишем в фоне, окно не замирает; уведомление — когда файл готов
+                _ = Task.Run(() =>
                 {
-                    var enc = new PngBitmapEncoder();
-                    enc.Frames.Add(BitmapFrame.Create(outBmp));
-                    using var fs = File.Create(_path);
-                    enc.Save(fs);
-                }
-                catch { }
+                    try
+                    {
+                        var enc = new PngBitmapEncoder();
+                        enc.Frames.Add(BitmapFrame.Create(outBmp));
+                        using var fs = File.Create(path);
+                        enc.Save(fs);
+                        return true;
+                    }
+                    catch (Exception ex) { Journal.Warn("capture", "пометки не записались поверх файла: " + ex.Message); return false; }
+                }).ContinueWith(t => Dispatcher.BeginInvoke(new Action(() => ShowDoneToast(copied, outBmp, t.Result, path))), TaskScheduler.Default);
             }
+            Close();
+        }
+
+        /// <summary>Уведомление о готовом снимке с пометками (saved — записался ли файл поверх).</summary>
+        private void ShowDoneToast(bool copied, BitmapSource outBmp, bool saved, string path)
+        {
+            // уведомление говорит правду: «сохранён» — только если файл действительно записался
+            string subtitle = path == null ? "В буфере обмена"
+                : saved ? "И сохранён поверх: " + System.IO.Path.GetFileName(path)
+                : "В буфере обмена · поверх файла записать не вышло";
             ToastBus.Show(new Toast
             {
-                Kind = ToastKind.Success, Title = "Снимок с пометками скопирован",
-                Subtitle = _path != null ? "И сохранён поверх: " + System.IO.Path.GetFileName(_path) : "В буфере обмена",
+                Kind = copied ? ToastKind.Success : ToastKind.Info,
+                Title = copied ? "Снимок с пометками скопирован" : "Буфер обмена занят",
+                Subtitle = copied ? subtitle : "Скопирую, как освободится · " + subtitle,
                 Image = outBmp, Icon = Icons.Crop, Important = true, Duration = TimeSpan.FromSeconds(3)
             });
-            Close();
         }
     }
 }

@@ -102,13 +102,20 @@ namespace Isle.Services
             return ReadCurrent(FindSteamRoot(), DateTime.Now);
         }
 
-        internal static SteamDownload ReadCurrent(string root, DateTime now)
+        // Разбор лога Steam (600 КБ хвоста) занимает время, а лог меняется раз в несколько секунд:
+        // пока файл не изменился (длина и время записи те же), берём результат прошлого разбора.
+        private static readonly object LogCacheGate = new();
+        private static string _logCacheKey;
+        private static Dictionary<int, AppState> _logCacheStates;
+        private static List<RateSample> _logCacheRates;
+
+        private static (Dictionary<int, AppState> States, List<RateSample> Rates) ParseLogCached(string log)
         {
-            try
+            var file = new FileInfo(log);
+            var key = file.FullName + "|" + file.Length + "|" + file.LastWriteTimeUtc.Ticks;
+            lock (LogCacheGate)
             {
-                if (root == null) return null;
-                var log = Path.Combine(root, "logs", "content_log.txt");
-                if (!File.Exists(log)) return null;
+                if (key == _logCacheKey) return (_logCacheStates, _logCacheRates);
                 var text = ReadTail(log, 600_000);
                 var states = new Dictionary<int, AppState>();
                 var rates = new List<RateSample>();
@@ -189,6 +196,19 @@ namespace Isle.Services
                     }
                     states[id] = state;
                 }
+                _logCacheKey = key; _logCacheStates = states; _logCacheRates = rates;
+                return (states, rates);
+            }
+        }
+
+        internal static SteamDownload ReadCurrent(string root, DateTime now)
+        {
+            try
+            {
+                if (root == null) return null;
+                var log = Path.Combine(root, "logs", "content_log.txt");
+                if (!File.Exists(log)) return null;
+                var (states, rates) = ParseLogCached(log);
 
                 foreach (var state in states.Values)
                 {
@@ -198,7 +218,9 @@ namespace Isle.Services
                         if (ObservedActive.Remove(state.Id))
                         {
                             var paused = ReadManifestProgress(root, state.Id);
-                            long done = paused?.Staged ?? 0, total = paused?.StageTotal ?? 0;
+                            // пока качаются данные, процент — это загрузка; установка (распаковка) стартует позже и до того нулевая
+                            long done = paused?.Downloaded ?? 0, total = paused?.DownloadTotal ?? 0;
+                            if (total <= 0 || done >= total) { done = paused?.Staged ?? 0; total = paused?.StageTotal ?? 0; }
                             Paused.Enqueue(new SteamDownload
                             {
                                 Name = !string.IsNullOrWhiteSpace(paused?.Name) ? paused.Name : FindAppName(root, state.Id) ?? "Steam · App " + state.Id,
@@ -404,9 +426,12 @@ namespace Isle.Services
             return reader.ReadToEnd();
         }
 
+        // лог Steam читается каждые полсекунды и содержит тысячи строк — регулярку компилируем один раз
+        private static readonly Regex LogStamp = new(@"\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]", RegexOptions.Compiled);
+
         private static DateTime ParseTime(string line)
         {
-            var match = Regex.Match(line, @"\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]");
+            var match = LogStamp.Match(line);
             return match.Success && DateTime.TryParseExact(match.Groups[1].Value, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
                 ? DateTime.SpecifyKind(time, DateTimeKind.Local) : DateTime.MinValue;
         }
@@ -511,9 +536,13 @@ namespace Isle.Services
         private static double GetSystemReceiveRate(DateTime now)
         {
             double bestRate = 0;
-            try
+            NetworkInterface[] networks;
+            try { networks = NetworkInterface.GetAllNetworkInterfaces(); }
+            catch { return 0; }
+            foreach (var network in networks)
             {
-                foreach (var network in NetworkInterface.GetAllNetworkInterfaces())
+                // один сломанный адаптер (виртуальный VPN, выключающийся на лету) не должен обнулять скорость у всех остальных
+                try
                 {
                     if (network.OperationalStatus != OperationalStatus.Up || network.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
                     long bytes = network.GetIPStatistics().BytesReceived;
@@ -525,15 +554,19 @@ namespace Isle.Services
                     }
                     NetworkSamples[network.Id] = (bytes, now);
                 }
+                catch { }
             }
-            catch { return 0; }
             return bestRate;
         }
+
+        /// <summary>Игры без картинок в кэше: не перебирать папки каждые полсекунды, а заглянуть снова через 10 с.</summary>
+        private static readonly ConcurrentDictionary<string, DateTime> IconMiss = new(StringComparer.OrdinalIgnoreCase);
 
         private static ImageSource FindAppIcon(string root, int appId)
         {
             string cacheKey = root + "|" + appId;
             if (IconCache.TryGetValue(cacheKey, out var cached)) return cached;
+            if (IconMiss.TryGetValue(cacheKey, out var missedAt) && DateTime.Now - missedAt < TimeSpan.FromSeconds(10)) return null;
             foreach (var path in ArtCandidates(root, appId))
             {
                 try
@@ -542,10 +575,12 @@ namespace Isle.Services
                     var image = new BitmapImage();
                     image.BeginInit(); image.UriSource = new Uri(path); image.CacheOption = BitmapCacheOption.OnLoad;
                     image.DecodePixelHeight = 192; image.EndInit(); image.Freeze(); // 192 — запас под масштаб экрана 150–200 %
+                    IconMiss.TryRemove(cacheKey, out _);
                     return IconCache[cacheKey] = image;
                 }
                 catch { }
             }
+            IconMiss[cacheKey] = DateTime.Now;
             return null;
         }
 

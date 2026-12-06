@@ -193,7 +193,16 @@ namespace Isle
                 {
                     var s2 = System.Diagnostics.Stopwatch.StartNew();
                     try { ScreenTools.SavePng(bmp, target); Journal.Info("capture", "PNG сохранён за " + s2.ElapsedMilliseconds + " мс: " + System.IO.Path.GetFileName(target)); }
-                    catch (Exception ex) { Journal.Error("capture", "PNG не сохранился: " + ex.Message); }
+                    catch (Exception ex)
+                    {
+                        Journal.Error("capture", "PNG не сохранился: " + ex.Message);
+                        // уведомление «сохранён» уже показано — поправляем: в буфере картинка есть, а файла нет
+                        Application.Current?.Dispatcher.BeginInvoke(new Action(() => ToastBus.Show(new Toast
+                        {
+                            Kind = ToastKind.Error, Title = "Снимок в файл не сохранился", Subtitle = "Картинка в буфере обмена, но в папку «Изображения\\Isle» файл не записался",
+                            Icon = Icons.Crop, Important = true, Duration = TimeSpan.FromSeconds(5)
+                        })));
+                    }
                 });
             }
             Journal.Info("capture", "снимок " + bmp.PixelWidth + "×" + bmp.PixelHeight + " в буфере за " + copyMs + " мс");
@@ -212,14 +221,33 @@ namespace Isle
         public static async Task OcrShot()
         {
             if (await Capture(CaptureMode.Ocr) is not BitmapSource bmp) return;
+            // без языка распознавания «не найдено» вводило бы в заблуждение — говорим прямо, в чём дело
+            if (!ScreenTools.OcrAvailable())
+            {
+                ToastBus.Show(new Toast
+                {
+                    Kind = ToastKind.Error, Title = "Нет языка для распознавания", Subtitle = "Добавь язык в Параметры Windows → Язык, чтобы текст можно было копировать",
+                    Icon = Icons.Scan, Important = true, Duration = TimeSpan.FromSeconds(5)
+                });
+                return;
+            }
             string text = null;
             try { text = await ScreenTools.OcrAsync(bmp); }
-            catch (Exception ex) { App.Log("ocr: " + ex); }
+            catch (Exception ex)
+            {
+                App.Log("ocr: " + ex);
+                ToastBus.Show(new Toast
+                {
+                    Kind = ToastKind.Error, Title = "Не удалось распознать текст", Subtitle = "Попробуй выделить область поменьше",
+                    Icon = Icons.Scan, Important = true, Duration = TimeSpan.FromSeconds(4)
+                });
+                return;
+            }
             if (string.IsNullOrWhiteSpace(text))
             {
                 ToastBus.Show(new Toast
                 {
-                    Kind = ToastKind.Error, Title = "Текст не найден", Subtitle = "Проверь, что в Windows установлен язык с распознаванием текста",
+                    Kind = ToastKind.Error, Title = "Текст не найден", Subtitle = "Выдели текст целиком, с небольшим полем вокруг",
                     Icon = Icons.Scan, Important = true, Duration = TimeSpan.FromSeconds(4)
                 });
                 return;
@@ -382,6 +410,7 @@ namespace Isle
                 Journal.Info("record", "сохранено " + (size >> 20) + " МБ");
                 var t = ObsService.SavedToast(file);
                 t.Subtitle = Path.GetFileName(file) + " · " + (size > 1 << 20 ? (size / 1048576.0).ToString("0.0") + " МБ" : (size >> 10) + " КБ");
+                if (RegionRecorder.LastAudioLost) { t.Warning = true; t.Subtitle += " · без звука: не удалось свести"; }
                 t.ReplaceKey = "rec-saved";
                 ToastBus.Show(t);
             }

@@ -71,10 +71,12 @@ namespace Isle.Services
         };
 
         /// <summary>Как рисовать значок слева: letter — буква, icon — линейная иконка, thumb — миниатюра, swatch — квадрат цвета.</summary>
+        // без обращения к диску: значок читается на каждой видимой строке при прокрутке, а файлы на сетевом диске могут тормозить UI.
+        // Если файла уже нет, миниатюра просто останется пустой (см. Thumb)
         [JsonIgnore] public string Visual => Kind switch
         {
             ClipKind.Image => "thumb",
-            ClipKind.Files when Category == ClipCategory.Image && Files.Any(File.Exists) => "thumb",
+            ClipKind.Files when Category == ClipCategory.Image && Files is { Count: > 0 } => "thumb",
             ClipKind.Color when Swatch != null => "swatch",
             ClipKind.Text or ClipKind.Email or ClipKind.Phone => "letter",
             _ => "icon",
@@ -117,13 +119,14 @@ namespace Isle.Services
             get
             {
                 if (_thumb != null || _thumbLoading) return _thumb;
-                string path = ThumbSourcePath();
-                if (path == null) return null;
+                // здесь ни одного обращения к диску: проверку файла и декодирование делаем в фоне
+                if (!HasThumbCandidate) return null;
                 _thumbLoading = true;
                 var dispatcher = System.Windows.Application.Current?.Dispatcher;
                 System.Threading.Tasks.Task.Run(() =>
                 {
-                    var t = LoadThumb(path);
+                    var path = ThumbSourcePath();
+                    var t = path == null ? null : LoadThumb(path);
                     // не открылась (HEIC без кодека, битый файл) — больше не пытаемся: иначе привязка перечитывала
                     // свойство и загрузка шла по кругу, нагружая процессор
                     if (t == null) return;
@@ -140,6 +143,9 @@ namespace Isle.Services
             var path = ThumbSourcePath();
             return path == null ? null : _thumb = LoadThumb(path);
         }
+
+        /// <summary>Может ли у записи быть миниатюра (без проверки файла на диске).</summary>
+        private bool HasThumbCandidate => IsImage || (Kind == ClipKind.Files && Category == ClipCategory.Image && Files is { Count: > 0 });
 
         private string ThumbSourcePath()
         {
@@ -198,7 +204,8 @@ namespace Isle.Services
                     var names = string.Join(", ", Files.Take(3).Select(Path.GetFileName));
                     return Files.Count > 3 ? names + " и ещё " + (Files.Count - 3) : names;
                 }
-                return Text.Length > 140 ? Text.Substring(0, 140).Replace("\r", " ").Replace("\n", " ") + "…" : Text.Replace("\r", " ").Replace("\n", " ");
+                // не режем пару суррогатов (эмодзи) посередине — иначе в конце превью появляется «�»
+                return Text.Length > 140 ? Text.Substring(0, char.IsHighSurrogate(Text[139]) ? 139 : 140).Replace("\r", " ").Replace("\n", " ") + "…" : Text.Replace("\r", " ").Replace("\n", " ");
             }
         }
 
@@ -793,7 +800,7 @@ namespace Isle.Services
             catch (Exception ex) { Journal.Debug("clipboard", "текст не записан: " + ex.Message); return false; }
         }
 
-        private static bool SetItem(ClipItem item)
+        private static async Task<bool> SetItem(ClipItem item)
         {
             if (item.IsFiles)
             {
@@ -815,24 +822,43 @@ namespace Isle.Services
                 return false;
             }
             if (!item.IsImage) return SetText(item.Text);
+            // файл картинки могли удалить (очистка, ручная правка папки): раньше вставка молча ничего не делала
+            if (!File.Exists(item.ImagePath))
+            {
+                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Картинки больше нет", Subtitle = "Файл удалили или перенесли", Icon = Icons.Info, Important = true });
+                return false;
+            }
             try
             {
-                var b = new BitmapImage();
-                b.BeginInit();
-                b.CacheOption = BitmapCacheOption.OnLoad;
-                b.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
-                b.UriSource = new Uri(item.ImagePath);
-                b.EndInit();
+                // полное разрешение (4K-PNG) декодируем в фоне: на UI-потоке остров замирал на время вставки.
+                // Замороженная картинка спокойно уходит в буфер с UI-потока
+                string path = item.ImagePath;
+                var b = await Task.Run(() =>
+                {
+                    var bi = new BitmapImage();
+                    bi.BeginInit();
+                    bi.CacheOption = BitmapCacheOption.OnLoad;
+                    bi.CreateOptions = BitmapCreateOptions.IgnoreImageCache; // кеш WPF по пути не должен отдавать прежнюю картинку
+                    bi.UriSource = new Uri(path);
+                    bi.EndInit();
+                    bi.Freeze();
+                    return bi;
+                });
                 ScreenTools.CopyImage(b);
                 return true;
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                Journal.Debug("clipboard", "картинка не скопирована: " + ex.Message);
+                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Не получилось скопировать картинку", Subtitle = "Попробуй ещё раз", Icon = Icons.Info, Important = true });
+                return false;
+            }
         }
 
         /// <summary>Скопировать и вставить в окно, которое было активным до открытия острова.</summary>
         public async void Paste(ClipItem item, IntPtr target, bool pasteToo)
         {
-            if (!SetItem(item)) return;
+            if (!await SetItem(item)) return;
             if (!pasteToo || target == IntPtr.Zero) return;
             // обычный SetForegroundWindow Windows часто блокирует — тогда вставка улетала в никуда
             Win32.ForceForeground(target);

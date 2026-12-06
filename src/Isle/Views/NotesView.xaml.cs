@@ -43,7 +43,9 @@ namespace Isle.Views
 
             RemList.ItemsSource = AppHost.Reminders.Items;
             AppHost.Reminders.Items.CollectionChanged += (_, __) => UpdateRemHint();
-            AppHost.Timer.Changed += UpdateTimer;
+            // таймер тикает раз в 250 мс, пока идёт отсчёт; вкладка скрыта — не перерисовываем кольцо и текст зря,
+            // OnShown обновит всё при показе
+            AppHost.Timer.Changed += () => { if (IsVisible) UpdateTimer(); };
             UpdateRemHint();
             UpdateTimer();
             Open(_data.Notes[0]);
@@ -124,6 +126,12 @@ namespace Isle.Views
 
         private void OnAddNote(object s, RoutedEventArgs e)
         {
+            // уже открыта пустая заметка — не плодим новые пустые вкладки, а ставим курсор в неё
+            if (_current != null && string.IsNullOrWhiteSpace(_current.Text))
+            {
+                Editor.Focus();
+                return;
+            }
             SaveNow();
             var n = new Note();
             _data.Notes.Add(n);
@@ -163,7 +171,12 @@ namespace Isle.Views
         {
             var p = Editor.CaretPosition.Paragraph;
             var text = p == null ? "" : new TextRange(p.ContentStart, p.ContentEnd).Text.Trim().TrimStart('☐', '☑').Trim();
-            if (text.Length == 0) return;
+            if (text.Length == 0)
+            {
+                // раньше кнопка молча ничего не делала — теперь говорим, почему
+                RemError.Text = "В этой строке пусто. Поставь курсор на строку с текстом и нажми «Напомнить»";
+                return;
+            }
             RemInput.Text = text;
             AddReminder();
         }
@@ -252,6 +265,8 @@ namespace Isle.Views
         private void OnCustomKey(object s, KeyEventArgs e)
         {
             if (e.Key != Key.Enter) return;
+            // Enter в пустом поле ничего не задаёт: не показываем «Не понял время» на пустоту
+            if (Custom.Text.Trim().Length == 0) return;
             StartCustom();
             e.Handled = true;
         }

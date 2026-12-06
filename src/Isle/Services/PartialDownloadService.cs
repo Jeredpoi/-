@@ -114,6 +114,8 @@ namespace Isle.Services
                 {
                     var t = Tracks[gone];
                     Tracks.Remove(gone);
+                    // файл ещё лежит на диске, но долго не менялся — загрузка не закончилась, просто затихла
+                    if (File.Exists(gone)) continue;
                     var final = FinalFile(gone, t.Folder, now, t.Bytes);
                     if (final != null) Finished.Enqueue(new FinishedDownload(Path.GetFileName(final), t.Browser, t.Folder));
                 }

@@ -43,6 +43,8 @@ namespace Isle.Views
                 try
                 {
                     var src = Input.SelectionLength > 0 ? Input.SelectedText : Input.Text;
+                    // пустое поле: раньше инструмент молча ничего не делал
+                    if (src.Length == 0) { Error.Text = "Сначала вставь или напиши текст слева"; return; }
                     var res = fn(src);
                     if (res == src) return;
                     if (Input.SelectionLength > 0) Input.SelectedText = res;
