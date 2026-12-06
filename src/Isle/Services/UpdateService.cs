@@ -55,6 +55,9 @@ namespace Isle.Services
             }
         }
 
+        /// <summary>Версия для людей: «0.3», а не «0.3.0»; сборки после выпуска — «0.3.215».</summary>
+        public static string Pretty(Version v) => v == null ? "" : v.Build > 0 ? v.ToString(3) : v.ToString(2);
+
         private static HttpClient CreateClient(bool useProxy)
         {
             var c = useProxy
@@ -195,7 +198,7 @@ namespace Isle.Services
             if (a == null) return;
             ToastBus.Show(new Toast
             {
-                Kind = ToastKind.Success, Title = "Новая версия Isle " + a.Version.ToString(3),
+                Kind = ToastKind.Success, Title = "Новая версия Isle " + Pretty(a.Version),
                 Subtitle = "Нажми — скачаю и установлю" + (a.Size > 0 ? " · " + Mb(a.Size) : ""),
                 Icon = Icons.Download, Important = true, Duration = TimeSpan.FromSeconds(12), ReplaceKey = "update",
                 OnClick = () => _ = InstallFromToastAsync(),
@@ -211,7 +214,7 @@ namespace Isle.Services
         {
             var a = Available;
             if (a == null || Installing) return;
-            string title = "Обновление до " + a.Version.ToString(3);
+            string title = "Обновление до " + Pretty(a.Version);
             double last = -1;
             void Show(double p, string sub) => ToastBus.Show(new Toast
             {

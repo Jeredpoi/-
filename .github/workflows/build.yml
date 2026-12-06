@@ -15,13 +15,27 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Version
         shell: pwsh
+        env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
-          # тег v1.2.3 → 1.2.3; иначе 0.2.<номер сборки> — растёт с каждой сборкой, по нему приложение видит обновления
-          $v = if ("${{ github.ref }}" -like "refs/tags/v*") { "${{ github.ref_name }}".TrimStart("v") } else { "0.2.${{ github.run_number }}" }
+          # тег v1.2 → 1.2. Иначе версия из файла VERSION: первая сборка main с новой версией выходит ровно «0.3»,
+          # следующие — 0.3.<номер сборки> (растут, по ним приложение видит обновления).
+          $base = (Get-Content VERSION -Raw).Trim()
+          if ("${{ github.ref }}" -like "refs/tags/v*") { $v = "${{ github.ref_name }}".TrimStart("v") }
+          else {
+            git fetch --tags --quiet 2>$null
+            $taken = git tag --list "v$base"
+            $v = if ("${{ github.ref }}" -eq "refs/heads/main" -and -not $taken) { $base } else { "$base.${{ github.run_number }}" }
+          }
           "ISLE_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
+          # заметки к выпуску: docs/releases/<версия>.md, если есть, иначе сообщение коммита
+          $notes = "docs/releases/$v.md"
+          if (Test-Path $notes) { Copy-Item $notes release-notes.md } else { "$env:COMMIT_MSG" | Out-File release-notes.md -Encoding utf8 }
           Write-Host "Версия $v"
 
       - uses: actions/setup-dotnet@v4
@@ -60,6 +74,6 @@ jobs:
         with:
           tag_name: v${{ env.ISLE_VERSION }}
           name: Isle ${{ env.ISLE_VERSION }}
-          body: ${{ github.event.head_commit.message }}
+          body_path: release-notes.md
           files: out/Isle-Setup.exe
           make_latest: true

@@ -13,7 +13,7 @@
     <AssemblyName>Isle</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.1.0</Version>
+    <Version>0.3</Version>
     <Product>Isle</Product>
     <Authors>Jeredpoi</Authors>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
