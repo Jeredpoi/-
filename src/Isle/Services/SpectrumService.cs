@@ -148,12 +148,13 @@ namespace Isle.Services
         }
 
         /// <summary>Копия текущих полос (безопасно читать из UI).</summary>
-        public float[] Snapshot()
+        public float[] Snapshot() => Snapshot(new float[BandCount]);
+
+        internal float[] Snapshot(float[] buffer)
         {
             Touch();
-            var copy = new float[BandCount];
-            lock (_lock) Array.Copy(_bands, copy, BandCount);
-            return copy;
+            lock (_lock) Array.Copy(_bands, buffer, BandCount);
+            return buffer;
         }
 
         private DateTime _failedAt;

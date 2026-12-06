@@ -218,13 +218,11 @@ namespace Isle.Services
                         if (ObservedActive.Remove(state.Id))
                         {
                             var paused = ReadManifestProgress(root, state.Id);
-                            // пока качаются данные, процент — это загрузка; установка (распаковка) стартует позже и до того нулевая
-                            long done = paused?.Downloaded ?? 0, total = paused?.DownloadTotal ?? 0;
-                            if (total <= 0 || done >= total) { done = paused?.Staged ?? 0; total = paused?.StageTotal ?? 0; }
+                            var counters = ReadProgressCounters(state, paused);
                             Paused.Enqueue(new SteamDownload
                             {
                                 Name = !string.IsNullOrWhiteSpace(paused?.Name) ? paused.Name : FindAppName(root, state.Id) ?? "Steam · App " + state.Id,
-                                Progress = total > 0 ? Math.Clamp((double)done / total, 0, 1) : 0,
+                                Progress = DisplayProgress(counters.Done, counters.Total, counters.UseStage, state, paused),
                                 Icon = FindAppIcon(root, state.Id),
                                 FolderPath = paused == null ? null : GetInstallFolder(paused),
                                 IsPaused = true
@@ -271,35 +269,19 @@ namespace Isle.Services
                     rateBytes = samples[^1].BytesPerSecond; // последняя известная скорость из лога — как оценка
                     estimatedSpeed = rateBytes > 0;
                 }
-                // Steam качает и распаковывает одновременно: «Загрузка данных 3,3 / 97,3 ГБ» и «Установка файлов 3%».
-                // Пока данные ещё качаются, показываем именно загрузку (как главная строка в Steam);
-                // установку (BytesStaged / BytesToStage) — только когда скачивать уже нечего.
-                long dlDone = manifest?.Downloaded ?? current.Done, dlTotal = manifest?.DownloadTotal ?? current.Total;
-                if (dlTotal <= 0 && current.Total > 0) { dlDone = current.Done; dlTotal = current.Total; }
-                bool downloadLeft = dlTotal > 0 && dlDone < dlTotal;
-                // Обновление установленной игры: почти всё берётся с диска, и главный процент в Steam — установка файлов.
-                // Новая установка: главное — «Загрузка данных», установка показывается, только когда скачивать уже нечего.
-                var useStage = current.Installed
-                    ? current.Staging || (!current.Downloading && manifest?.Staged > 0)
-                    : !downloadLeft && manifest?.StageTotal > 0 && manifest.Staged < manifest.StageTotal;
-                long progressDone = useStage ? manifest?.Staged ?? 0 : dlDone;
-                long progressTotal = useStage ? manifest?.StageTotal ?? 0 : dlTotal;
-                if (useStage && !downloadLeft) { rateBytes = 0; estimatedSpeed = false; } // данные скачаны, идёт только установка — сеть не при чём
+                var (progressDone, progressTotal, useStage, downloadRemaining) = ReadProgressCounters(current, manifest);
+                if (useStage && downloadRemaining == 0) { rateBytes = 0; estimatedSpeed = false; } // данные скачаны, идёт только установка — сеть не при чём
                 // Steam пишет байты в appmanifest редко (раз в десятки секунд), поэтому проценты «прыгали».
                 // Между записями досчитываем по реальной скорости записи данных (не по сети — та чуть выше из-за заголовков).
                 double fillRate = manifestRate > 0 ? manifestRate : rateBytes;
                 if (!useStage) progressDone = Smooth(current.Id, progressDone, progressTotal, fillRate, now);
-                var progress = progressTotal > 0 ? Math.Clamp((double)progressDone / progressTotal, 0, 1) : 0;
-                // Новая установка: Steam пишет скачанные байты в appmanifest редко, а «Установка файлов» растёт заметно —
-                // процент берём больший из двух (сжатые данные скачиваются раньше, чем распаковываются)
-                if (!useStage && !current.Installed && manifest?.StageTotal > 0)
-                    progress = Math.Max(progress, Math.Clamp((double)manifest.Staged / manifest.StageTotal, 0, 1));
+                var progress = DisplayProgress(progressDone, progressTotal, useStage, current, manifest);
                 var remainingBytes = Math.Max(0, progressTotal - progressDone);
                 // Остаток времени Steam считает по тому, как быстро реально растут скачанные данные
                 // (у него это ближе к «использованию диска», чем к скорости сети) — делаем так же.
                 double etaRate = manifestRate > 0 ? manifestRate : rateBytes;
                 // при обновлении время зависит от того, сколько ещё качать (установка с диска идёт параллельно)
-                long etaBytes = useStage ? (downloadLeft ? dlTotal - dlDone : 0) : remainingBytes;
+                long etaBytes = useStage ? downloadRemaining : remainingBytes;
                 var remaining = etaRate > 0 && etaBytes > 0
                     ? TimeSpan.FromSeconds(SmoothEta(current.Id, etaBytes / etaRate, now))
                     : (TimeSpan?)null;
@@ -319,6 +301,30 @@ namespace Isle.Services
                 };
             }
             catch { return null; }
+        }
+
+        private static (long Done, long Total, bool UseStage, long DownloadRemaining)
+            ReadProgressCounters(AppState state, ManifestProgress manifest)
+        {
+            long dlDone = manifest?.Downloaded ?? state.Done, dlTotal = manifest?.DownloadTotal ?? state.Total;
+            if (dlTotal <= 0 && state.Total > 0) { dlDone = state.Done; dlTotal = state.Total; }
+            bool downloadLeft = dlTotal > 0 && dlDone < dlTotal;
+            // Обновление установленной игры: почти всё берётся с диска, и главный процент в Steam — установка файлов.
+            // Новая установка: главное — «Загрузка данных», установка показывается, только когда скачивать уже нечего.
+            var useStage = state.Installed
+                ? state.Staging || (!state.Downloading && manifest?.Staged > 0)
+                : !downloadLeft && manifest?.StageTotal > 0 && manifest.Staged < manifest.StageTotal;
+            long progressDone = useStage ? manifest?.Staged ?? 0 : dlDone;
+            long progressTotal = useStage ? manifest?.StageTotal ?? 0 : dlTotal;
+            return (progressDone, progressTotal, useStage, downloadLeft ? dlTotal - dlDone : 0);
+        }
+
+        private static double DisplayProgress(long done, long total, bool useStage, AppState state, ManifestProgress manifest)
+        {
+            double progress = total > 0 ? Math.Clamp((double)done / total, 0, 1) : 0;
+            if (!useStage && !state.Installed && manifest?.StageTotal > 0)
+                progress = Math.Max(progress, Math.Clamp((double)manifest.Staged / manifest.StageTotal, 0, 1));
+            return progress;
         }
 
         private static readonly Dictionary<int, (long Real, double Est, DateTime At)> Estimates = new();

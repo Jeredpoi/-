@@ -1,4 +1,4 @@
-﻿<Window x:Class="Isle.Views.SettingsWindow"
+<Window x:Class="Isle.Views.SettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:h="clr-namespace:Isle.Helpers"
@@ -1440,8 +1440,15 @@
                             </Grid>
                             <TextBlock x:Name="UpdNotes" Style="{StaticResource Result}" Margin="56,0,16,12" MaxWidth="560" Visibility="Collapsed" FontFamily="Consolas, Segoe UI"/>
                             <!-- что нового в установленной версии: всегда виден под проверкой обновлений -->
-                            <Border x:Name="WhatsNewSep" Style="{StaticResource SepIcon}" Visibility="Collapsed"/>
-                            <StackPanel x:Name="WhatsNew" Margin="56,10,16,14" MaxWidth="600" HorizontalAlignment="Left" Visibility="Collapsed"/>
+                            <Border Style="{StaticResource SepIcon}"/>
+                            <StackPanel Margin="56,10,16,14">
+                                <TextBlock x:Name="WhatsNewTitle" Style="{StaticResource RowTitle}" Margin="0,0,0,6"/>
+                                <TextBlock x:Name="WhatsNewText" Style="{StaticResource Result}" MaxWidth="600" TextTrimming="None"/>
+                                <Button x:Name="WhatsNewMore" Style="{StaticResource SFlat}" Content="Все изменения" Margin="0,8,0,0"
+                                        HorizontalAlignment="Left" Visibility="Collapsed" Click="OnWhatsNewMore"/>
+                                <TextBlock x:Name="WhatsNewDetails" Style="{StaticResource Result}" MaxWidth="600" TextTrimming="None"
+                                           Margin="0,8,0,0" Visibility="Collapsed"/>
+                            </StackPanel>
                             <Border Style="{StaticResource SepIcon}"/>
                             <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="AutoUpdate" Click="OnToggle"/>

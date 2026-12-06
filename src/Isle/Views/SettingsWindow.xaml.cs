@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -108,7 +108,6 @@ namespace Isle.Views
         {
             Dispatcher.InvokeAsync(() =>
             {
-                RenderWhatsNew();
                 var cur = UpdateService.Pretty(UpdateService.Current);
                 var a = UpdateService.Available;
                 UpdateDot.Visibility = a != null ? Visibility.Visible : Visibility.Collapsed;
@@ -130,42 +129,43 @@ namespace Isle.Views
             });
         }
 
-        /// <summary>Список изменений установленной версии (docs/releases/&lt;мажор.минор&gt;.md, вшит в сборку). Строится один раз.</summary>
         private void RenderWhatsNew()
         {
-            if (WhatsNew.Children.Count > 0) return;
-            var v = UpdateService.Current;
-            string text = null;
-            try
+            if (WhatsNewText.Text.Length != 0) return;
+            var version = UpdateService.Current;
+            var exact = UpdateService.Pretty(version);
+            var series = version.ToString(2);
+            var assembly = typeof(SettingsWindow).Assembly;
+            var notesVersion = exact;
+            var stream = assembly.GetManifestResourceStream("notes." + exact + ".md");
+            if (stream == null && exact != series)
             {
-                using var st = typeof(SettingsWindow).Assembly.GetManifestResourceStream("notes." + v.Major + "." + v.Minor + ".md");
-                if (st != null) { using var r = new System.IO.StreamReader(st); text = r.ReadToEnd(); }
+                notesVersion = series;
+                stream = assembly.GetManifestResourceStream("notes." + series + ".md");
             }
-            catch { }
-            if (string.IsNullOrWhiteSpace(text)) return;
+            WhatsNewTitle.Text = "Что нового в Isle " + notesVersion;
+            using (stream)
+            {
+                if (stream != null)
+                {
+                    using var reader = new System.IO.StreamReader(stream);
+                    var lines = reader.ReadToEnd().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                        .Select(line => line.StartsWith("- ") ? "•  " + line.Substring(2) : line.TrimStart('#', ' '))
+                        .ToArray();
+                    WhatsNewDetails.Text = string.Join("\n", lines.Skip(5));
+                    WhatsNewText.Text = string.Join("\n", lines.Take(5));
+                    WhatsNewMore.Visibility = lines.Length > 5 ? Visibility.Visible : Visibility.Collapsed;
+                }
+            }
+            if (string.IsNullOrWhiteSpace(WhatsNewText.Text))
+                WhatsNewText.Text = "Описание этой версии пока не опубликовано.";
+        }
 
-            var head = new TextBlock { Text = "Что нового в " + v.Major + "." + v.Minor, FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) };
-            head.Style = (Style)FindResource("RowTitle");
-            WhatsNew.Children.Add(head);
-            foreach (var raw in text.Replace("\r", "").Split('\n'))
-            {
-                var line = raw.Trim();
-                if (line.Length == 0) continue;
-                TextBlock tb;
-                if (line.StartsWith("#"))
-                {
-                    tb = new TextBlock { Text = line.TrimStart('#', ' '), FontWeight = FontWeights.SemiBold, FontSize = 12.5, Margin = new Thickness(0, 10, 0, 3) };
-                    tb.Style = (Style)FindResource("RowTitle");
-                }
-                else
-                {
-                    bool bullet = line.StartsWith("- ");
-                    tb = new TextBlock { Text = bullet ? "•  " + line.Substring(2) : line, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(bullet ? 4 : 0, 1, 0, 1) };
-                    tb.Style = (Style)FindResource("RowNote");
-                }
-                WhatsNew.Children.Add(tb);
-            }
-            WhatsNew.Visibility = WhatsNewSep.Visibility = Visibility.Visible;
+        private void OnWhatsNewMore(object sender, RoutedEventArgs e)
+        {
+            bool expand = WhatsNewDetails.Visibility == Visibility.Collapsed;
+            WhatsNewDetails.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+            WhatsNewMore.Content = expand ? "Свернуть" : "Все изменения";
         }
 
         private async void OnUpdateCheck(object s, RoutedEventArgs e)
@@ -252,6 +252,7 @@ namespace Isle.Views
         {
             if (SecGeneral == null || SecUpdates == null) return;
             foreach (var (nav, sec) in Sections()) sec.Visibility = nav.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            if (NavUpdates.IsChecked == true) RenderWhatsNew();
             Scroll?.ScrollToTop();
         }
 
@@ -270,7 +271,7 @@ namespace Isle.Views
             (NavAi, "ии ai сервис ключ api модель groq gemini openrouter polza openai claude ollama"),
             (NavVoice, "диктовка голос текст whisper распознавание язык знаки препинания вставлять"),
             (NavKeys, "клавиши сочетания горячие hotkey"),
-            (NavUpdates, "о программе обновления версия данные папка журнал отладка знакомство приветствие закрыть выйти"),
+            (NavUpdates, "о программе обновления версия что нового список изменений changelog данные папка журнал отладка знакомство приветствие закрыть выйти"),
         };
 
         private void OnNavSearch(object s, TextChangedEventArgs e)
@@ -341,7 +342,7 @@ namespace Isle.Views
             VersionText.Text = "Версия " + v.Major + "." + v.Minor + "." + v.Build;
             DataDirText.Text = Storage.Dir;
 
-            Autostart.IsChecked = SystemControls.Autostart;
+            ReadAutostart();
             Fullscreen.IsChecked = S.HideInFullscreen;
             Oled.IsChecked = S.OledMode;
             Captures.IsChecked = S.ShowInCaptures;
@@ -562,6 +563,16 @@ namespace Isle.Views
             AppHost.Window.ApplyMusicSettings();
         }
 
+        private void ReadAutostart()
+        {
+            try { Autostart.IsChecked = SystemControls.Autostart; }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                Autostart.IsEnabled = false;
+                Autostart.ToolTip = "Windows ограничивает доступ к настройке автозапуска.";
+            }
+        }
+
         private void OnAutostart(object s, RoutedEventArgs e)
         {
             try
@@ -576,7 +587,7 @@ namespace Isle.Views
             }
             catch (Exception ex)
             {
-                Autostart.IsChecked = SystemControls.Autostart;
+                ReadAutostart();
                 ToastBus.Show(new Toast { Title = "Не удалось изменить автозапуск", Subtitle = ex.Message, Icon = Icons.Info, Important = true });
             }
         }

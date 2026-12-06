@@ -69,8 +69,11 @@ namespace Isle.Helpers
         {
             IsHitTestVisible = false;
             Height = 46;
-            FrameClock.Tick += _ => { if (!FrameClock.Hidden) Step(); };
+            Loaded += (_, _) => FrameClock.Tick += OnFrame;
+            Unloaded += (_, _) => FrameClock.Tick -= OnFrame;
         }
+
+        private void OnFrame(double dt) { if (!FrameClock.Hidden) Step(); }
 
         public void DropBead()
         {
@@ -87,12 +90,13 @@ namespace Isle.Helpers
 
             // спектр
             var spec = Active ? Spectrum?.Invoke() : null;
+            float rise = (float)FrameClock.Lerp(0.4), fall = (float)FrameClock.Lerp(0.16);
             for (int i = 0; i < _spec.Length; i++)
             {
                 float target = spec != null ? spec[i] : 0;
                 // всплеск — быстро, спад — мягче: спектр приходит реже кадров монитора (на 144–240 Гц),
                 // и при одинаково резком спуске край опускался ступеньками
-                _spec[i] += (target - _spec[i]) * (float)FrameClock.Lerp(target > _spec[i] ? 0.4 : 0.16);
+                _spec[i] += (target - _spec[i]) * (target > _spec[i] ? rise : fall);
             }
 
             // курсор рядом → край тянется к нему

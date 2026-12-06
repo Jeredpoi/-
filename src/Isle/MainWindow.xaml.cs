@@ -129,7 +129,7 @@ namespace Isle
             AppHost.Lyrics = new LyricsState(AppHost.Media);
             _ = AppHost.Lyrics.LoadAsync(AppHost.Media.Current); // трек мог играть ещё до запуска — его смену мы не увидим
             AppHost.Lyrics.Changed += () => { if (State == IslandState.Collapsed) ShowCollapsedContent(true); };
-            Edge.Spectrum = () => AppHost.Spectrum.Running ? AppHost.Spectrum.Snapshot() : null;
+            Edge.Spectrum = ReadSpectrum;
             // гирлянда висит на нижнем крае и гнётся вместе с ним, когда край тянется под музыку
             Fx.EdgeDepth = x => Edge.DepthAt(x);
             Fx.EdgeMoving = () => Edge.Moving && Edge.IsVisible;
@@ -345,7 +345,7 @@ namespace Isle
                 _topmost.Start();
                 KeepOnTop();
                 Helpers.FrameClock.MaxFps = AppSettings.Current.MaxFps;
-                Helpers.FrameClock.Tick += dt => { _frameDt = dt; Animate(); }; // общий кадр с Клоди и краем — в такт монитору
+                Helpers.FrameClock.Tick += Animate;
 
                 ApplyAppearance();
                 // отдаём кадр: остров рисуется первым, остальные службы запускаются следом
@@ -819,6 +819,7 @@ namespace Isle
 
         protected override void OnClosed(EventArgs e)
         {
+            Helpers.FrameClock.Tick -= Animate;
             foreach (var id in _registeredHotkeys) Win32.UnregisterHotKey(_hwnd, id);
             if (_kbHook != IntPtr.Zero) { Win32.UnhookWindowsHookEx(_kbHook); _kbHook = IntPtr.Zero; }
             if (_displaySettingsHandler != null) { Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= _displaySettingsHandler; _displaySettingsHandler = null; }
@@ -3770,6 +3771,9 @@ namespace Isle
         }
 
         private double _specIdle;
+        // Оба визуализатора синхронно читают полосы в потоке интерфейса.
+        private readonly float[] _frameBands = new float[SpectrumService.BandCount];
+        private float[] ReadSpectrum() => AppHost.Spectrum.Running ? AppHost.Spectrum.Snapshot(_frameBands) : null;
         private double _frameDt = 1 / 30.0;
         private const double BarMax = 18;
         private Border[] _bars;
@@ -3830,6 +3834,7 @@ namespace Isle
         private System.Windows.Media.Imaging.BitmapSource _accCover;
         private LinearGradientBrush _accBrush;
         private Brush _outlineBase;
+        private readonly SolidColorBrush _accentOutline = new();
 
         private void StepCoverAccent(double dt)
         {
@@ -3848,6 +3853,7 @@ namespace Isle
             bool noCoverLong = _accNoCover >= AccentNoCoverSec; // 4 с без обложки — возвращаем обычный цвет
             bool want = AppSettings.Current.CoverTint && _accHas && !noCoverLong && State == IslandState.Collapsed && MediaRow.Visibility == Visibility.Visible;
             if (!want && _accStrength <= 0) { if (noCoverLong) _accHas = false; return; }
+            if (want && _accStrength == 1 && _accT == 1 && _accCur == _accTo) return;
             _accStrength = Math.Clamp(_accStrength + (want ? 1 : -1) * dt / AccentFadeSec, 0, 1);
             if (_accT < 1) { _accT = Math.Min(1, _accT + dt / AccentFadeSec); double k = _accT * _accT * (3 - 2 * _accT); _accCur = Lerp(_accFrom, _accTo, k); }
             else _accCur = _accTo;
@@ -3878,15 +3884,17 @@ namespace Isle
             }
             // обводка острова тянется к тому же оттенку, что и край (иначе на стыке была бы ступенька цвета)
             double m = AccentMix * s;
-            IslandOutline.Stroke = new SolidColorBrush(Color.FromRgb((byte)(0x23 + (_accCur.R - 0x23) * m), (byte)(0x23 + (_accCur.G - 0x23) * m), (byte)(0x2A + (_accCur.B - 0x2A) * m)));
+            _accentOutline.Color = Color.FromRgb((byte)(0x23 + (_accCur.R - 0x23) * m), (byte)(0x23 + (_accCur.G - 0x23) * m), (byte)(0x2A + (_accCur.B - 0x2A) * m));
+            if (IslandOutline.Stroke != _accentOutline) IslandOutline.Stroke = _accentOutline;
         }
 
         private const int TintStops = 8;
 
         private static Color Lerp(Color a, Color b, double k) => Color.FromRgb((byte)(a.R + (b.R - a.R) * k), (byte)(a.G + (b.G - a.G) * k), (byte)(a.B + (b.B - a.B) * k));
 
-        private void Animate()
+        private void Animate(double dt)
         {
+            _frameDt = dt;
             StepIslandSpring(_frameDt);
             FitLogTick();
             StepCoverAccent(_frameDt);
@@ -3958,8 +3966,9 @@ namespace Isle
             if (MediaRow.Visibility == Visibility.Visible && CollapsedView.Visibility == Visibility.Visible)
             {
                 var bars = _bars ??= InitBars();
-                var spec = AppHost.Spectrum.Running ? AppHost.Spectrum.Snapshot() : null;
-                float peak = AppHost.Audio?.Peak ?? 0;
+                var spec = ReadSpectrum();
+                float peak = spec == null ? (AppHost.Audio?.Peak ?? 0) : 0;
+                double rise = Helpers.FrameClock.Lerp(0.75), fall = Helpers.FrameClock.Lerp(0.28);
                 for (int i = 0; i < bars.Length; i++)
                 {
                     double level;
@@ -3979,7 +3988,7 @@ namespace Isle
                     // и раньше, сравнивая с уже нарисованным, полоски почти не двигались
                     var st = _barScale[i];
                     double cur = _barCur[i];
-                    double k = Helpers.FrameClock.Lerp(target > cur ? 0.75 : 0.28);
+                    double k = target > cur ? rise : fall;
                     double next = cur + (target - cur) * k;
                     _barCur[i] = next;
                     if (Math.Abs(next - st.ScaleY * BarMax) > 0.05) st.ScaleY = next / BarMax;

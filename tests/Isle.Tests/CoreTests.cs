@@ -520,6 +520,26 @@ namespace Isle.Tests
                     Assert.True(w.IsVisible, "окно острова не видно после Show()");
                     var sw = new Views.SettingsWindow();
                     foreach (var sec in new[] { "general", "look", "music", "ai", "voice", "record", "weather", "modules", "keys", "updates" }) sw.ShowSection(sec);
+                    var version = UpdateService.Current;
+                    var assembly = typeof(Views.SettingsWindow).Assembly;
+                    using var notes = assembly.GetManifestResourceStream("notes." + UpdateService.Pretty(version) + ".md")
+                        ?? assembly.GetManifestResourceStream("notes." + version.ToString(2) + ".md");
+                    Assert.NotNull(notes);
+                    using var reader = new StreamReader(notes);
+                    var lines = reader.ReadToEnd().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                    var preview = (System.Windows.Controls.TextBlock)sw.FindName("WhatsNewText");
+                    Assert.Contains(lines.First().TrimStart('#', ' ', '-'), preview.Text);
+                    if (lines.Length > 5)
+                    {
+                        var more = (System.Windows.Controls.Button)sw.FindName("WhatsNewMore");
+                        var details = (System.Windows.Controls.TextBlock)sw.FindName("WhatsNewDetails");
+                        Assert.Equal(System.Windows.Visibility.Visible, more.Visibility);
+                        more.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                        Assert.Equal(System.Windows.Visibility.Visible, details.Visibility);
+                        Assert.Contains(lines.Last().TrimStart('#', ' ', '-'), details.Text);
+                        more.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                        Assert.Equal(System.Windows.Visibility.Collapsed, details.Visibility);
+                    }
                     sw.Close();
                     w.Close();
                 }
@@ -621,6 +641,22 @@ namespace Isle.Tests
 {
     public class TimerParseTests
     {
+        [Fact]
+        public void InvalidStartDoesNotRestartPausedCountdown()
+        {
+            var timer = new TimerService();
+            timer.StartNew(TimeSpan.FromMinutes(2));
+            timer.Pause();
+            var remaining = timer.Left;
+            timer.StartNew(TimeSpan.Zero);
+            Assert.True(timer.Paused);
+            Assert.Equal(remaining, timer.Left);
+            timer.Start();
+            Assert.InRange(timer.Left, TimeSpan.Zero, remaining);
+            timer.Reset();
+            Assert.Equal(timer.Total, timer.Left);
+        }
+
         [Theory]
         [InlineData("5", 300)]
         [InlineData("30с", 30)]
