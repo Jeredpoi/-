@@ -844,7 +844,8 @@ namespace Isle.Helpers
             if (host == null) return;
             try
             {
-                _overlay ??= new FallingSnowOverlay();
+                if (_overlay != null && _overlay.Full != _full) CloseOverlay();   // сменился режим — нужен другой путь отрисовки
+                _overlay ??= new FallingSnowOverlay(_full);
                 _pilesAcc += dt; _flakeAcc += dt; _clumpAcc += dt;
                 double tol = dt * .5;   // допуск в полкадра: на 144 Гц шаг 1/60 иначе округлялся бы до 48 Гц
 

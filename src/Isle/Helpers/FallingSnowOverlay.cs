@@ -23,14 +23,18 @@ namespace Isle.Helpers
         private readonly FlakeLayer _flakes;
         private readonly ClumpLayer _clumps;
 
-        public FallingSnowOverlay()
+        /// <param name="full">Режим «на весь экран». Полоска под островом всегда идёт обычным прозрачным (layered) путём:
+        /// она маленькая, а GPU-путь у WPF со временем может дать мутный серый фон (как было у самого острова).</param>
+        public FallingSnowOverlay(bool full)
         {
+            Full = full;
             _piles = new PileLayer(_shift);
             _flakes = new FlakeLayer(_shift);
             _clumps = new ClumpLayer(_shift);
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
-            _gpu = GpuWindow.Probe(out string why);
+            string why = "полоска под островом";
+            _gpu = full && GpuWindow.Probe(out why);
             AllowsTransparency = !_gpu;   // GPU-путь: без layered-окна, прозрачность даёт DWM
             Background = Brushes.Transparent;
             Journal.Debug("snow", _gpu ? "оверлей: GPU" : "оверлей: layered (фолбэк, " + why + ")");
@@ -53,6 +57,8 @@ namespace Isle.Helpers
         }
 
         private readonly bool _gpu;
+        /// <summary>Для какого режима создано окно (путь отрисовки выбирается при создании и потом не меняется).</summary>
+        public bool Full { get; }
         private Grid _root;
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string cls, string title);
