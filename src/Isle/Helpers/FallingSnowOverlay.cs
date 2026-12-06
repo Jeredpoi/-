@@ -48,11 +48,8 @@ namespace Isle.Helpers
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
                 HwndSource.FromHwnd(hwnd)?.AddHook(Hook);
-                SetClickThrough(hwnd);
-                if (_gpu) GpuWindow.Apply(hwnd, "snow");
-                SetClickThrough(hwnd);
+                EnsureStyle(hwnd);
             };
-            ContentRendered += (_, __) => SetClickThrough(new WindowInteropHelper(this).Handle);
         }
 
         private readonly bool _gpu;
@@ -109,32 +106,37 @@ namespace Isle.Helpers
         }
 
         private const int WsExLayered = 0x80000, WsExTransparent = 0x20, WsExToolWindow = 0x80, WsExNoActivate = 0x08000000;
-        private const int ClickThroughBits = WsExLayered | WsExTransparent | WsExToolWindow | WsExNoActivate;
 
         /// <summary>
-        /// Окно «сквозь мышь»: клики проходят насквозь, только если стоят ОБА бита — WS_EX_LAYERED и WS_EX_TRANSPARENT.
-        /// На GPU-пути окно не layered от рождения, поэтому layered ставим и здесь. Пишем стиль, только если бит слетел (не каждый кадр).
+        /// Окно «сквозь мышь»: клики проходят насквозь, только если у окна есть ОБА бита — WS_EX_LAYERED и WS_EX_TRANSPARENT.
+        /// WPF у окна без AllowsTransparency может сам снять layered — тогда клики перестают проходить. Если бит слетел,
+        /// заново ставим стиль и всю GPU-настройку (layered + альфа 255 + DWM-рамка + прозрачный фон), иначе слой станет мутным.
+        /// Проверка дешёвая: стиль пишется, только когда что-то слетело.
         /// </summary>
-        private static void SetClickThrough(IntPtr hwnd)
+        private void EnsureStyle(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return;
             const int GwlExStyle = -20;
+            int need = WsExTransparent | WsExToolWindow | WsExNoActivate | (_gpu ? WsExLayered : 0);
             int ex = Win32.GetWindowLong(hwnd, GwlExStyle);
-            if ((ex & ClickThroughBits) != ClickThroughBits) Win32.SetWindowLong(hwnd, GwlExStyle, ex | ClickThroughBits);
+            bool ok = (ex & need) == need && (ex & WsExLayered) != 0;
+            if (ok && _styled) return;
+            Win32.SetWindowLong(hwnd, GwlExStyle, ex | need);
+            if (_gpu) GpuWindow.Apply(hwnd, "snow");
+            _styled = true;
         }
+        private bool _styled;
 
-        /// <summary>Страховка на уровне сообщений: окно не принимает мышь и не активируется, а стиль «сквозь мышь» нельзя снять.</summary>
-        private static IntPtr Hook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        /// <summary>Страховка на уровне сообщений: окно не принимает мышь и не активируется; если WPF поменял стиль — чиним после.</summary>
+        private IntPtr Hook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            const int WmNcHitTest = 0x0084, WmMouseActivate = 0x0021, WmStyleChanging = 0x007C;
+            const int WmNcHitTest = 0x0084, WmMouseActivate = 0x0021, WmStyleChanged = 0x007D;
             switch (msg)
             {
                 case WmNcHitTest: handled = true; return new IntPtr(-1);          // HTTRANSPARENT
                 case WmMouseActivate: handled = true; return new IntPtr(3);       // MA_NOACTIVATE
-                case WmStyleChanging when wParam == new IntPtr(-20) && lParam != IntPtr.Zero:
-                    // STYLESTRUCT { old, new }: не даём никому (в том числе WPF) снять биты «сквозь мышь»
-                    int nw = Marshal.ReadInt32(lParam, 4);
-                    if ((nw & ClickThroughBits) != ClickThroughBits) Marshal.WriteInt32(lParam, 4, nw | ClickThroughBits);
+                case WmStyleChanged when wParam == new IntPtr(-20):
+                    Dispatcher.BeginInvoke(new Action(() => EnsureStyle(hwnd)));  // не внутри самого сообщения
                     break;
             }
             return IntPtr.Zero;
@@ -178,7 +180,7 @@ namespace Isle.Helpers
             _clumps.Set(clumps, count, puffs, puffCount);
             bool wasShown = IsVisible;
             if (!wasShown) { Show(); FadeIn(); }
-            SetClickThrough(new WindowInteropHelper(this).Handle);
+            EnsureStyle(new WindowInteropHelper(this).Handle);
             Invalidate(redrawPiles || moved || !wasShown, redrawFlakes || moved || !wasShown, redrawClumps || moved || !wasShown);
         }
 
@@ -206,7 +208,7 @@ namespace Isle.Helpers
             _clumps.Set(clumps, count, puffs, puffCount);
             bool wasShown = IsVisible;
             if (!wasShown) { Show(); FadeIn(); }
-            SetClickThrough(new WindowInteropHelper(this).Handle);
+            EnsureStyle(new WindowInteropHelper(this).Handle);
             KeepAboveDesktop(new WindowInteropHelper(this).Handle, zForce || !wasShown);
             bool all = moved || !wasShown;
             Invalidate(redrawPiles || all, redrawFlakes || all, redrawClumps || all);
