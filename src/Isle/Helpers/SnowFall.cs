@@ -46,10 +46,13 @@ namespace Isle.Helpers
         public double Intensity { get; set; }
         /// <summary>Снег из-под острова (иначе — только сверху экрана, если включён «на весь экран»).</summary>
         public bool IslandSnow { get; set; } = true;
-        /// <summary>Сугробы на окнах — экспериментальная функция, отдельно от обычного снегопада.</summary>
+        /// <summary>
+        /// Сугробы на окнах — экспериментальная функция, отдельно от обычного снегопада. Работают только в режиме
+        /// «снег на весь экран»: снег из-под острова на окна не копится (иначе под чёлкой растёт серая полоса).
+        /// </summary>
         public bool WindowPilesEnabled
         {
-            get => _windowPilesEnabled;
+            get => _windowPilesEnabled && _full;
             set
             {
                 if (_windowPilesEnabled == value) return;
