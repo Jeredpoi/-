@@ -512,11 +512,24 @@ namespace Isle.Services
         /// Открыть приложение, приславшее уведомление. С телефона — «Связь с телефоном».
         /// Обычное exe уже запущено — выводим его окно на передний план; иначе запускаем через «Пуск»
         /// (shell:AppsFolder\AUMID — так же открываются и Store-приложения).
-        /// Открыть конкретный чат нельзя: аргументы запуска уведомления сторонним приложениям не отдаются.
+        /// Аргументы запуска уведомления сторонним приложениям не отдаются, поэтому конкретный чат Telegram Desktop
+        /// открываем поиском по имени из заголовка уведомления (см. TelegramChat).
         /// </summary>
-        public static bool Activate(string appId)
+        public static bool Activate(string appId, string title = null)
         {
             if (string.IsNullOrWhiteSpace(appId)) return false;
+            if (TelegramChat.IsTelegramDesktop(appId) && !NotificationService.IsPhoneLink("", appId))
+            {
+                var chat = TelegramChat.ChatName(title);
+                var ok = ActivateApp(appId);
+                if (ok && chat != null) TelegramChat.OpenChatAsync(chat);
+                return ok;
+            }
+            return ActivateApp(appId);
+        }
+
+        private static bool ActivateApp(string appId)
+        {
             if (NotificationService.IsPhoneLink("", appId))
             {
                 Journal.Info("notify", "клик по уведомлению с телефона → «Связь с телефоном»");

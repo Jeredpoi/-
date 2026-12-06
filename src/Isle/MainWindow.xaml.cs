@@ -979,7 +979,7 @@ namespace Isle
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + nt.OpenFolderPath + "\"") { UseShellExecute = true });
                         Journal.Debug("notify", "клик: открыта папка загрузок");
                     }
-                    else if (nt.LaunchAppId != null) NotificationApps.Activate(nt.LaunchAppId);
+                    else if (nt.LaunchAppId != null) NotificationApps.Activate(nt.LaunchAppId, nt.Title);
                 }
                 catch (Exception ex) { App.Log("клик по уведомлению: " + ex.Message); }
                 e.Handled = true;
@@ -989,7 +989,7 @@ namespace Isle
             if (State == IslandState.Toast && !AlarmService.Ringing && _currentToast?.LaunchAppId is string appId
                 && FindParent<Button>(e.OriginalSource as DependencyObject) == null)
             {
-                NotificationApps.Activate(appId); // окно уже запущенного приложения, иначе запуск; с телефона — «Связь с телефоном»
+                NotificationApps.Activate(appId, _currentToast.Title); // окно уже запущенного приложения, иначе запуск; с телефона — «Связь с телефоном»
                 _toastTimer.Stop();
                 NextToast();
                 e.Handled = true;
