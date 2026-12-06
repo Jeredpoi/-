@@ -47,21 +47,46 @@ namespace Isle.Helpers
             SourceInitialized += (_, __) =>
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
+                HwndSource.FromHwnd(hwnd)?.AddHook(Hook);
                 SetClickThrough(hwnd);
                 if (_gpu) GpuWindow.Apply(hwnd, "snow");
+                SetClickThrough(hwnd);
             };
             ContentRendered += (_, __) => SetClickThrough(new WindowInteropHelper(this).Handle);
         }
 
         private readonly bool _gpu;
 
+        private const int WsExLayered = 0x80000, WsExTransparent = 0x20, WsExToolWindow = 0x80, WsExNoActivate = 0x08000000;
+        private const int ClickThroughBits = WsExLayered | WsExTransparent | WsExToolWindow | WsExNoActivate;
+
+        /// <summary>
+        /// Окно «сквозь мышь»: клики проходят насквозь, только если стоят ОБА бита — WS_EX_LAYERED и WS_EX_TRANSPARENT.
+        /// На GPU-пути окно не layered от рождения, поэтому layered ставим и здесь. Пишем стиль, только если бит слетел (не каждый кадр).
+        /// </summary>
         private static void SetClickThrough(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return;
             const int GwlExStyle = -20;
-            const int WsExTransparent = 0x20, WsExToolWindow = 0x80, WsExNoActivate = 0x08000000;
             int ex = Win32.GetWindowLong(hwnd, GwlExStyle);
-            Win32.SetWindowLong(hwnd, GwlExStyle, ex | WsExTransparent | WsExToolWindow | WsExNoActivate);
+            if ((ex & ClickThroughBits) != ClickThroughBits) Win32.SetWindowLong(hwnd, GwlExStyle, ex | ClickThroughBits);
+        }
+
+        /// <summary>Страховка на уровне сообщений: окно не принимает мышь и не активируется, а стиль «сквозь мышь» нельзя снять.</summary>
+        private static IntPtr Hook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            const int WmNcHitTest = 0x0084, WmMouseActivate = 0x0021, WmStyleChanging = 0x007C;
+            switch (msg)
+            {
+                case WmNcHitTest: handled = true; return new IntPtr(-1);          // HTTRANSPARENT
+                case WmMouseActivate: handled = true; return new IntPtr(3);       // MA_NOACTIVATE
+                case WmStyleChanging when wParam == new IntPtr(-20) && lParam != IntPtr.Zero:
+                    // STYLESTRUCT { old, new }: не даём никому (в том числе WPF) снять биты «сквозь мышь»
+                    int nw = Marshal.ReadInt32(lParam, 4);
+                    if ((nw & ClickThroughBits) != ClickThroughBits) Marshal.WriteInt32(lParam, 4, nw | ClickThroughBits);
+                    break;
+            }
+            return IntPtr.Zero;
         }
 
         private void SetBounds(double left, double top, double width, double height)
