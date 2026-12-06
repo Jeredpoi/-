@@ -47,16 +47,31 @@ namespace Isle.Helpers
             SourceInitialized += (_, __) =>
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
-                const int GwlExStyle = -20;
-                const int WsExLayered = 0x80000, WsExTransparent = 0x20, WsExToolWindow = 0x80, WsExNoActivate = 0x08000000;
-                int ex = Win32.GetWindowLong(hwnd, GwlExStyle) | WsExTransparent | WsExToolWindow | WsExNoActivate;
-                if (_gpu) ex |= WsExLayered;
-                Win32.SetWindowLong(hwnd, GwlExStyle, ex);
+                SetClickThrough(hwnd);
                 if (_gpu) GpuWindow.Apply(hwnd, "snow");
             };
+            ContentRendered += (_, __) => SetClickThrough(new WindowInteropHelper(this).Handle);
         }
 
         private readonly bool _gpu;
+
+        private static void SetClickThrough(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            const int GwlExStyle = -20;
+            const int WsExTransparent = 0x20, WsExToolWindow = 0x80, WsExNoActivate = 0x08000000;
+            int ex = Win32.GetWindowLong(hwnd, GwlExStyle);
+            Win32.SetWindowLong(hwnd, GwlExStyle, ex | WsExTransparent | WsExToolWindow | WsExNoActivate);
+        }
+
+        private void SetBounds(double left, double top, double width, double height)
+        {
+            // До первого показа Top, Width и Height могут быть NaN.
+            if (Left != left) Left = left;
+            if (Top != top) Top = top;
+            if (Width != width) Width = width;
+            if (Height != height) Height = height;
+        }
 
         /// <summary>Встать поверх окна острова (те же координаты) до низа экрана и перерисовать нужные слои.</summary>
         public void Present(Window source, SnowClump[] clumps, int count, SnowPuff[] puffs, int puffCount,
@@ -79,16 +94,14 @@ namespace Isle.Helpers
             double bottom = Math.Clamp(Math.Ceiling((hi + 40) / 96) * 96, top + 1, h);
             bool moved = Math.Abs(_shift.Y + top) > 0.5 || _shift.X != 0;
             _shift.X = 0;
-            if (Left != source.Left) Left = source.Left;
-            if (Math.Abs(Top - (source.Top + top)) > 0.5) Top = source.Top + top;
-            if (Math.Abs(Width - w) > 0.5) Width = w;
-            if (Math.Abs(Height - (bottom - top)) > 0.5) Height = bottom - top;
+            SetBounds(source.Left, source.Top + top, w, bottom - top);
             _shift.Y = -top;
             _piles.Set(null, floorCap, double.IsNaN(floorTop) ? 0 : floorTop, 0);
             _flakes.Draw = plowDraw;
             _clumps.Set(clumps, count, puffs, puffCount);
             bool wasShown = IsVisible;
             if (!wasShown) Show();
+            SetClickThrough(new WindowInteropHelper(this).Handle);
             Invalidate(redrawPiles || moved || !wasShown, redrawFlakes || moved || !wasShown, redrawClumps || moved || !wasShown);
         }
 
@@ -102,10 +115,7 @@ namespace Isle.Helpers
                                 bool redrawPiles, bool redrawFlakes, bool redrawClumps)
         {
             double w = SystemParameters.PrimaryScreenWidth, h = SystemParameters.PrimaryScreenHeight;
-            if (Left != 0) Left = 0;
-            if (Top != 0) Top = 0;
-            if (Math.Abs(Width - w) > 0.5) Width = w;
-            if (Math.Abs(Height - h) > 0.5) Height = h;
+            SetBounds(0, 0, w, h);
             // координаты снега — от окна острова; слою нужен сдвиг на его положение на экране
             bool moved = false;
             if (Math.Abs(_shift.X - host.Left) > 0.5 || Math.Abs(_shift.Y - host.Top) > 0.5)
@@ -117,6 +127,7 @@ namespace Isle.Helpers
             _clumps.Set(clumps, count, puffs, puffCount);
             bool wasShown = IsVisible;
             if (!wasShown) Show();
+            SetClickThrough(new WindowInteropHelper(this).Handle);
             bool all = moved || !wasShown;
             Invalidate(redrawPiles || all, redrawFlakes || all, redrawClumps || all);
         }
