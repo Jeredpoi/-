@@ -58,6 +58,48 @@ namespace Isle.Helpers
         private readonly bool _gpu;
         private Grid _root;
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        private long _zAt;
+
+        /// <summary>Окно рабочего стола со значками (Progman или WorkerW, в котором лежит SHELLDLL_DefView).</summary>
+        private static IntPtr DesktopHost()
+        {
+            var progman = FindWindow("Progman", null);
+            if (progman != IntPtr.Zero && FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) return progman;
+            for (IntPtr w = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "WorkerW", null); w != IntPtr.Zero; w = FindWindowEx(IntPtr.Zero, w, "WorkerW", null))
+                if (FindWindowEx(w, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) return w;
+            return progman;
+        }
+
+        /// <summary>
+        /// Снег «на весь экран» — как за стеклом: слой лежит сразу над рабочим столом и под всеми окнами программ.
+        /// Окна его закрывают, а снег под ними продолжает идти — свернул окно, и он уже на середине экрана.
+        /// Порядок окон проверяем не чаще двух раз в секунду и двигаем, только если слой «всплыл».
+        /// </summary>
+        private void KeepAboveDesktop(IntPtr hwnd, bool force)
+        {
+            long now = Environment.TickCount64;
+            if (!force && now - _zAt < 500) return;
+            _zAt = now;
+            try
+            {
+                var desk = DesktopHost();
+                if (desk == IntPtr.Zero || hwnd == IntPtr.Zero) return;
+                const uint GwHwndPrev = 3;
+                const uint Flags = 0x0001 | 0x0002 | 0x0010 | 0x0200; // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+                var above = GetWindow(desk, GwHwndPrev);
+                if (above == hwnd) return;                           // уже прямо над рабочим столом
+                // встаём под окно, которое сейчас прямо над рабочим столом; если над ним только «поверх всех» — просто в начало обычных окон
+                bool aboveTopmost = above != IntPtr.Zero && (Win32.GetWindowLong(above, -20) & 0x8) != 0;
+                SetWindowPos(hwnd, above == IntPtr.Zero || aboveTopmost ? new IntPtr(-2) /* HWND_NOTOPMOST */ : above, 0, 0, 0, 0, Flags);
+            }
+            catch { }
+        }
+
         /// <summary>Слой снова показан (вернулись на рабочий стол) — снег мягко проявляется, а не возникает рывком.</summary>
         private void FadeIn()
         {
@@ -129,6 +171,7 @@ namespace Isle.Helpers
             bool moved = Math.Abs(_shift.Y + top) > 0.5 || _shift.X != 0;
             _shift.X = 0;
             SetBounds(source.Left, source.Top + top, w, bottom - top);
+            if (!Topmost) Topmost = true;   // комья из-под острова летят поверх всего
             _shift.Y = -top;
             _piles.Set(null, floorCap, double.IsNaN(floorTop) ? 0 : floorTop, 0);
             _flakes.Draw = plowDraw;
@@ -150,6 +193,8 @@ namespace Isle.Helpers
         {
             double w = SystemParameters.PrimaryScreenWidth, h = SystemParameters.PrimaryScreenHeight;
             SetBounds(0, 0, w, h);
+            bool zForce = Topmost;
+            if (Topmost) Topmost = false;   // на весь экран — под окнами программ, а не поверх них
             // координаты снега — от окна острова; слою нужен сдвиг на его положение на экране
             bool moved = false;
             if (Math.Abs(_shift.X - host.Left) > 0.5 || Math.Abs(_shift.Y - host.Top) > 0.5)
@@ -162,6 +207,7 @@ namespace Isle.Helpers
             bool wasShown = IsVisible;
             if (!wasShown) { Show(); FadeIn(); }
             SetClickThrough(new WindowInteropHelper(this).Handle);
+            KeepAboveDesktop(new WindowInteropHelper(this).Handle, zForce || !wasShown);
             bool all = moved || !wasShown;
             Invalidate(redrawPiles || all, redrawFlakes || all, redrawClumps || all);
         }
