@@ -78,8 +78,12 @@ namespace Isle
 
             if (_benchDir == null && SwitchToInstalledCopy()) { Shutdown(); return; }
 
-            try { SystemControls.RepairAutostartPath(); }
-            catch (Exception ex) { Log("autostart repair: " + ex.Message); }
+            // правка автозапуска запускает schtasks.exe — не задерживаем появление острова
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                try { SystemControls.RepairAutostartPath(); }
+                catch (Exception ex) { Log("autostart repair: " + ex.Message); }
+            });
 
             DispatcherUnhandledException += OnError;
             // падение — вернуть баннеры уведомлений Windows, иначе без Isle они остались бы выключенными

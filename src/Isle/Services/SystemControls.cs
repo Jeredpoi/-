@@ -445,39 +445,130 @@ namespace Isle.Services
         }
 
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string TaskName = "Isle";
 
+        /// <summary>Команда и аргументы запуска текущего Isle.</summary>
+        private static (string Exe, string Args) LaunchCommand()
+        {
+            var exe = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName;
+            if (string.IsNullOrWhiteSpace(exe)) throw new InvalidOperationException("Не удалось определить путь к Isle.exe");
+            // При запуске через dotnet run / dotnet Isle.dll нужно передать DLL как аргумент,
+            // иначе Windows запустит только хост dotnet и окно Isle не появится.
+            var entry = Assembly.GetEntryAssembly()?.Location;
+            if (string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(entry))
+                return (exe, "\"" + entry + "\"");
+            return (exe, "");
+        }
+
+        /// <summary>Запускает schtasks.exe без окна; возвращает код выхода (-1 — не удалось запустить/не дождались) и вывод.</summary>
+        private static int Schtasks(string args, out string output)
+        {
+            output = "";
+            try
+            {
+                var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), args)
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                    StandardOutputEncoding = System.Text.Encoding.UTF8
+                };
+                using var p = Process.Start(psi);
+                if (p == null) return -1;
+                var outTask = p.StandardOutput.ReadToEndAsync();
+                p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } return -1; }
+                output = outTask.Wait(2000) ? outTask.Result : "";
+                return p.ExitCode;
+            }
+            catch (Exception ex) { Journal.Debug("autostart", "schtasks: " + ex.GetType().Name); return -1; }
+        }
+
+        private static bool TaskExists() => Schtasks("/Query /TN \"" + TaskName + "\"", out _) == 0;
+
+        private static string Xml(string v) => System.Security.SecurityElement.Escape(v);
+
+        /// <summary>Задача планировщика: запуск при входе текущего пользователя без задержки, без прав администратора.</summary>
+        private static bool CreateTask()
+        {
+            string xmlPath = null;
+            try
+            {
+                var (exe, args) = LaunchCommand();
+                var user = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+                var xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n" +
+                    "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
+                    "<RegistrationInfo><Description>Isle</Description></RegistrationInfo>" +
+                    "<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + Xml(user) + "</UserId></LogonTrigger></Triggers>" +
+                    "<Principals><Principal id=\"Author\"><UserId>" + Xml(user) + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>" +
+                    "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" +
+                    "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>" +
+                    "<AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>false</StartWhenAvailable>" +
+                    "<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden>" +
+                    "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>" +
+                    "<Actions Context=\"Author\"><Exec><Command>" + Xml(exe) + "</Command>" +
+                    (args.Length > 0 ? "<Arguments>" + Xml(args) + "</Arguments>" : "") +
+                    "<WorkingDirectory>" + Xml(Path.GetDirectoryName(exe) ?? "") + "</WorkingDirectory></Exec></Actions></Task>";
+                xmlPath = Path.Combine(Path.GetTempPath(), "isle-task-" + Guid.NewGuid().ToString("N") + ".xml");
+                File.WriteAllText(xmlPath, xml, System.Text.Encoding.Unicode);
+                int code = Schtasks("/Create /TN \"" + TaskName + "\" /XML \"" + xmlPath + "\" /F", out _);
+                Journal.Debug("autostart", "создание задачи, код " + code);
+                return code == 0;
+            }
+            catch (Exception ex) { Journal.Debug("autostart", "создание задачи: " + ex.GetType().Name); return false; }
+            finally { try { if (xmlPath != null) File.Delete(xmlPath); } catch { } }
+        }
+
+        private static void DeleteTask()
+        {
+            if (TaskExists()) Schtasks("/Delete /TN \"" + TaskName + "\" /F", out _);
+        }
+
+        private static bool RunEntryExists()
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(RunKey);
+            return k?.GetValue("Isle") != null;
+        }
+
+        private static void WriteRunEntry()
+        {
+            var (exe, args) = LaunchCommand();
+            using var k = Registry.CurrentUser.CreateSubKey(RunKey);
+            k.SetValue("Isle", "\"" + exe + "\"" + (args.Length > 0 ? " " + args : ""), RegistryValueKind.String);
+        }
+
+        private static void DeleteRunEntry()
+        {
+            using var k = Registry.CurrentUser.CreateSubKey(RunKey);
+            k.DeleteValue("Isle", false);
+        }
+
+        /// <summary>Автозапуск включён, если есть задача планировщика (запускается раньше) или запись в Run (запасной вариант).</summary>
         public static bool Autostart
         {
-            get
-            {
-                using var k = Registry.CurrentUser.OpenSubKey(RunKey);
-                return k?.GetValue("Isle") != null;
-            }
+            get => RunEntryExists() || TaskExists();
             set
             {
-                using var k = Registry.CurrentUser.CreateSubKey(RunKey);
                 if (value)
                 {
-                    var exe = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName;
-                    if (string.IsNullOrWhiteSpace(exe)) throw new InvalidOperationException("Не удалось определить путь к Isle.exe");
-                    // При запуске через dotnet run / dotnet Isle.dll в Run нужно записать DLL как аргумент,
-                    // иначе Windows запустит только хост dotnet и окно Isle не появится.
-                    var entry = Assembly.GetEntryAssembly()?.Location;
-                    var command = string.Equals(Path.GetFileNameWithoutExtension(exe), "dotnet", StringComparison.OrdinalIgnoreCase)
-                        && !string.IsNullOrWhiteSpace(entry)
-                        ? "\"" + exe + "\" \"" + entry + "\""
-                        : "\"" + exe + "\"";
-                    k.SetValue("Isle", command, RegistryValueKind.String);
+                    // задача стартует сразу после входа, запись Run ждёт, пока Explorer доберётся до автозагрузки
+                    if (CreateTask()) { try { DeleteRunEntry(); } catch { } }
+                    else WriteRunEntry();
                 }
-                else k.DeleteValue("Isle", false);
+                else
+                {
+                    DeleteTask();
+                    DeleteRunEntry();
+                }
             }
         }
 
-        /// <summary>Repairs an existing Run entry after the executable was moved or updated.</summary>
+        /// <summary>Чинит автозапуск после переноса/обновления exe и переводит старую запись Run на задачу планировщика. Вызывать не из UI-потока.</summary>
         public static void RepairAutostartPath()
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-            if (key?.GetValue("Isle") != null) Autostart = true;
+            if (RunEntryExists()) { Autostart = true; return; }
+            // задача есть, но указывает на другой путь — пересоздаём
+            if (Schtasks("/Query /TN \"" + TaskName + "\" /XML", out var xml) != 0) return;
+            var (exe, _) = LaunchCommand();
+            if (!xml.Contains(Xml(exe), StringComparison.OrdinalIgnoreCase)) Autostart = true;
         }
     }
 }
