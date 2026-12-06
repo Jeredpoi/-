@@ -830,43 +830,8 @@ namespace Isle.Helpers
         // шаги перерисовки слоёв оверлея: снежинки плывут медленно (≤ 40 точек/с) — 40 Гц им за глаза; комья, пудра и бульдозер быстрее — 60 Гц
         private const double FlakeStep = 1 / 40.0, FastStep = 1 / 60.0;
 
-        private long _deskAt;
-        private bool _deskFront = true;
-
-        /// <summary>
-        /// Снег «на весь экран» — только на рабочем столе: впереди рабочий стол (Progman/WorkerW). Над программами слой прячем.
-        /// Клик по панели задач или по самому острову состояние не меняет. Проверка не чаще 4 раз в секунду.
-        /// </summary>
-        private bool DesktopInFront()
-        {
-            long now = Environment.TickCount64;
-            if (now - _deskAt < 250) return _deskFront;
-            _deskAt = now;
-            try
-            {
-                var fg = Isle.Native.Win32.GetForegroundWindow();
-                if (fg == IntPtr.Zero) return _deskFront;
-                Isle.Native.Win32.GetWindowThreadProcessId(fg, out uint pid);
-                if (pid == (uint)Environment.ProcessId) return _deskFront;
-                var sb = new System.Text.StringBuilder(32);
-                Isle.Native.Win32.GetClassName(fg, sb, sb.Capacity);
-                string cls = sb.ToString();
-                if (cls is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland") return _deskFront;
-                _deskFront = cls is "Progman" or "WorkerW";
-            }
-            catch { }
-            return _deskFront;
-        }
-
         private void UpdateOverlay(double dt)
         {
-            if (_full && !DesktopInFront())
-            {
-                // открыта программа — слой снега убираем с экрана (не закрываем: вернётся мгновенно на рабочем столе)
-                if (_overlay?.IsVisible == true) _overlay.Hide();
-                _fullRedraw = true;
-                return;
-            }
             var floorCap = _floor?.Cap;
             bool full = _full && (_n > 0 || HasSnow || _plowing);
             if (_nc == 0 && _np == 0 && floorCap == null && !full && !_plowing)
