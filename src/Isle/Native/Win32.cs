@@ -432,6 +432,21 @@ namespace Isle.Native
             SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
 
+        public const uint KEYEVENTF_UNICODE = 0x0004;
+
+        /// <summary>Напечатать текст как Unicode-символы (без буфера обмена и без оглядки на раскладку).</summary>
+        public static void TypeUnicode(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            var inputs = new INPUT[text.Length * 2];
+            for (int i = 0; i < text.Length; i++)
+            {
+                inputs[i * 2] = new INPUT { type = INPUT_KEYBOARD, U = new InputUnion { ki = new KEYBDINPUT { wScan = text[i], dwFlags = KEYEVENTF_UNICODE } } };
+                inputs[i * 2 + 1] = new INPUT { type = INPUT_KEYBOARD, U = new InputUnion { ki = new KEYBDINPUT { wScan = text[i], dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } } };
+            }
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
         [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
 
         public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
