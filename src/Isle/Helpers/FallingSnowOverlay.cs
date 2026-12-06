@@ -116,28 +116,32 @@ namespace Isle.Helpers
         private void EnsureStyle(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return;
+            // не чаще раза в секунду и не больше 5 починок за жизнь окна: если WPF упорно снимает стиль, не воюем с ним
+            // (иначе они перебивают друг друга и поток интерфейса зависает)
+            long now = Environment.TickCount64;
+            if (_styled && now - _styleAt < 1000) return;
+            _styleAt = now;
             const int GwlExStyle = -20;
             int need = WsExTransparent | WsExToolWindow | WsExNoActivate | (_gpu ? WsExLayered : 0);
             int ex = Win32.GetWindowLong(hwnd, GwlExStyle);
-            bool ok = (ex & need) == need && (ex & WsExLayered) != 0;
-            if (ok && _styled) return;
+            if (_styled && ((ex & need) == need || _repairs >= 5)) return;
+            if (_styled) { _repairs++; Journal.Debug("snow", "оверлей: стиль окна сброшен, чиню (" + _repairs + ")"); }
             Win32.SetWindowLong(hwnd, GwlExStyle, ex | need);
             if (_gpu) GpuWindow.Apply(hwnd, "snow");
             _styled = true;
         }
+        private long _styleAt;
+        private int _repairs;
         private bool _styled;
 
         /// <summary>Страховка на уровне сообщений: окно не принимает мышь и не активируется; если WPF поменял стиль — чиним после.</summary>
         private IntPtr Hook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            const int WmNcHitTest = 0x0084, WmMouseActivate = 0x0021, WmStyleChanged = 0x007D;
+            const int WmNcHitTest = 0x0084, WmMouseActivate = 0x0021;
             switch (msg)
             {
                 case WmNcHitTest: handled = true; return new IntPtr(-1);          // HTTRANSPARENT
                 case WmMouseActivate: handled = true; return new IntPtr(3);       // MA_NOACTIVATE
-                case WmStyleChanged when wParam == new IntPtr(-20):
-                    Dispatcher.BeginInvoke(new Action(() => EnsureStyle(hwnd)));  // не внутри самого сообщения
-                    break;
             }
             return IntPtr.Zero;
         }
