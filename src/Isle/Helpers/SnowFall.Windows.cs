@@ -54,11 +54,11 @@ namespace Isle.Helpers
             public bool Settling;                 // снег ещё оседает (осыпается к естественному откосу)
             public double[] Thr;                  // у каждой ячейки свой порог перепада высот до осыпания
             public double Max = MaxDepth;         // потолок высоты сугроба
-            public double Slope = 2;              // средний допустимый перепад между соседями (угол естественного откоса)
+            public double Slope = 1.4;              // средний допустимый перепад между соседями (угол естественного откоса)
             public double[] Room;                 // своя «вместимость» у каждой ячейки — сугроб бугристый, а не ровная полоса
         }
 
-        private const double CellW = 12, MaxDepth = 26, FloorMax = 36, MeltPerSec = 0.02, DustPerSec = 0.45;
+        private const double CellW = 12, MaxDepth = 26, FloorMax = 36, MeltPerSec = 0.02, DustPerSec = 0.45, PileGain = 1.75; // PileGain — штатное ускорение роста сугроба от упавшей снежинки (× настройка PileSpeed)
         private const int FloorId = -1;
         private const int MaxClumps = 1000, MaxPuffs = 250;   // пылинок не больше 250 на весь экран — рисуются каждая отдельно
 
@@ -623,7 +623,7 @@ namespace Isle.Helpers
             if (_floor == null)
             {
                 // у низа экрана снег копится в настоящие наносы: высокий потолок, крутой откос, бугристая «вместимость»
-                _floor = new WindowLedge { Hwnd = IntPtr.Zero, Max = FloorMax, Slope = 2.2 };
+                _floor = new WindowLedge { Hwnd = IntPtr.Zero, Max = FloorMax, Slope = 1.6 };
                 Place(_floor, new Rect(_spanL, _floorTop, _spanR - _spanL, 1));
             }
             int cell = Math.Clamp((int)((x - _floor.Left) / Math.Max(1, _floor.Width) * _floor.Depths.Length), 0, _floor.Depths.Length - 1);
@@ -636,7 +636,7 @@ namespace Isle.Helpers
         private bool TryLandOnFloor(ref Flake flake, double oldY)
         {
             if (PlowOnFloor || double.IsNaN(_floorTop) || oldY > _floorTop + 1 || flake.Y < _floorTop - 1 || flake.X < _spanL || flake.X > _spanR) return false;
-            FeedFloor(flake.X, (0.8 + flake.R * 0.12) * Lerp(.7, 1.3, Rnd()));
+            FeedFloor(flake.X, (0.8 + flake.R * 0.12) * PileGain * _pileSpeed * Lerp(.7, 1.3, Rnd()));
             return true;
         }
 
@@ -649,7 +649,7 @@ namespace Isle.Helpers
                 if (flake.X < l.Left || flake.X > l.Left + l.Width || oldY > l.Top + 2 || flake.Y < l.Top - 2) continue;
                 int cell = Math.Clamp((int)((flake.X - l.Left) / l.Width * l.Depths.Length), 0, l.Depths.Length - 1);
                 if (!l.Visible[cell]) continue; // эта часть края закрыта другим окном — снежинка летит дальше
-                l.Depths[cell] = Math.Min(RoomAt(l, cell), l.Depths[cell] + (1.1 + flake.R * 0.15) * Lerp(.7, 1.3, Rnd()));
+                l.Depths[cell] = Math.Min(RoomAt(l, cell), l.Depths[cell] + (1.1 + flake.R * 0.15) * PileGain * _pileSpeed * Lerp(.7, 1.3, Rnd()));
                 l.Dirty = true;
                 return true;
             }
@@ -961,14 +961,18 @@ namespace Isle.Helpers
             if (_capA == null || _capA.Length < n) { _capA = new double[n + 64]; _capB = new double[n + 64]; }
             var prof = _capA; var soft = _capB;
             Array.Copy(depths, prof, n);
-            for (int pass = 0; pass < 2; pass++)
+            for (int pass = 0; pass < 3; pass++)
             {
                 for (int j = 0; j < n; j++)
-                    soft[j] = prof[Math.Max(0, j - 1)] * 0.22 + prof[j] * 0.56 + prof[Math.Min(n - 1, j + 1)] * 0.22;
+                    soft[j] = prof[Math.Max(0, j - 1)] * 0.25 + prof[j] * 0.5 + prof[Math.Min(n - 1, j + 1)] * 0.25;
                 (prof, soft) = (soft, prof);
             }
             double cell = width / n;
             double edge = taperEnds ? Math.Min(14, width * 0.3) : 0;   // у Win11 радиус угла ~8 px — к краю снег сходит на нет заранее
+
+            // границы текущего открытого участка и длина скругления на его концах (у чужого окна снег сходит на нет, а не обрубается)
+            double runA = 0, runB = width, taperA = edge, taperB = edge;
+            const double GapTaper = 12;
 
             double H(double x)
             {
@@ -977,9 +981,11 @@ namespace Isle.Helpers
                 double f = t - i;
                 double a = prof[Math.Clamp(i, 0, n - 1)], b = prof[Math.Clamp(i + 1, 0, n - 1)];
                 double h = a + (b - a) * (f * f * (3 - 2 * f));   // плавный переход между ячейками
-                if (edge > 0)
+                if (taperA > 0 || taperB > 0)
                 {
-                    double u = Math.Clamp(Math.Min(x, width - x) / edge, 0, 1);
+                    double ua = taperA > 0 ? Math.Clamp((x - runA) / taperA, 0, 1) : 1;
+                    double ub = taperB > 0 ? Math.Clamp((runB - x) / taperB, 0, 1) : 1;
+                    double u = Math.Min(ua, ub);
                     h *= u * u * (3 - 2 * u);
                 }
                 return h;
@@ -994,6 +1000,10 @@ namespace Isle.Helpers
                 double sampleStep = width > 1500 ? 2 * cell : width > 600 ? cell : 2.5;
                 void Run(double a, double b)
                 {
+                    runA = a; runB = b;
+                    // конец участка у края окна — как и раньше (edge); у чужого окна — мягкий спад GapTaper (у намёта на панели концов нет)
+                    taperA = a <= 0.5 ? edge : (taperEnds ? GapTaper : 0);
+                    taperB = b >= width - 0.5 ? edge : (taperEnds ? GapTaper : 0);
                     // участок [a, b] режем на куски, где снег реально есть (высота > порога) — без плоских полосок
                     double step = sampleStep;
                     bool open = false;
