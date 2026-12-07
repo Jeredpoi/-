@@ -213,6 +213,8 @@ namespace Isle.Services
                 var m = UrlRx.Match(body + " " + title);
                 if (m.Success) link = m.Value.TrimEnd('.', ',', ')', ';', '!', '?');
             }
+            // путь к файлу/папке из текста (или папка записей OBS) — клик и кнопка-папка ведут туда
+            var (file, folder) = placeholder == null ? NotificationPaths.Find(title, body, app, appId) : (null, null);
             string source = app.Equals(title, StringComparison.OrdinalIgnoreCase) ? "" : app;
             if (count > 1) source = count + " " + NewWord(count) + (source.Length > 0 ? " · " + source : "");
             return new Toast
@@ -228,6 +230,8 @@ namespace Isle.Services
                 OpenUrl = messenger ? null : link,
                 CopyCode = code,
                 OpenFolderPath = code == null && link == null && IsDownload(title, body) ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + "\\Downloads" : null,
+                FilePath = file,
+                FolderPath = folder,
                 LaunchAppId = appId, // клик — открыть приложение (с телефона — «Связь с телефоном»)
                 Duration = TimeSpan.FromSeconds(count > 1 ? 6 : 5),
                 // одна плашка на отправителя: повтор обновляет её (или заменяет ждущую в очереди)
