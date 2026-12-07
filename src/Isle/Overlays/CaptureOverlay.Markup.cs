@@ -329,15 +329,16 @@ namespace Isle.Overlays
         private Rect _liveArea;   // область, пока тянут точку (страница пометок ещё на старом месте)
 
         /// <summary>
-        /// Пока тянут точку, страница пометок стоит на старом месте: мозаика и рисунки за новой рамкой лежали бы поверх затемнения,
-        /// а обрезка окном, которое рисует процессор, отстаёт от рамки на слое (тянулся «хвост»). Поэтому на время перетаскивания
-        /// пометки прячем целиком; null — показать (страница уже на новом месте и обрезана по рамке).
+        /// Пока тянут точку, страница пометок стоит на старом месте: мозаика и рисунки за новой рамкой лежали бы поверх затемнения.
+        /// Обрезаем их по новой рамке (в координатах страницы); null — снять обрезку (страница уже на месте).
+        /// Обрезку рисует окно (процессор), поэтому при быстром движении она чуть отстаёт от рамки на слое — зато пометки не пропадают.
         /// </summary>
         private void ClipMarks(Rect? live)
         {
-            var v = live is null ? Visibility.Visible : Visibility.Hidden;
-            if (_patches.Visibility != v) _patches.Visibility = v;
-            if (_ink.Visibility != v) _ink.Visibility = v;
+            Geometry clip = live is Rect a ? new RectangleGeometry(new Rect(a.X - _area.X, a.Y - _area.Y, a.Width, a.Height)) : null;
+            clip?.Freeze();
+            _patches.Clip = clip;
+            _ink.Clip = clip;
         }
 
         private void PlaceHandles() => PlaceHandles(_area);
