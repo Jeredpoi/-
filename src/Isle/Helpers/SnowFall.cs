@@ -283,12 +283,15 @@ namespace Isle.Helpers
                 if (_full)
                 {
                     double topMax = _fullN;
-                    _accTop += topMax * 0.95 / Math.Max(12, (_spanB - _spanT) / 24) * ((2.5 + 6 * Math.Sqrt(I)) / 4.8) * _rampIn * free * dt;
+                    // рождаются и за краями экрана (невидимо): ветер заносит их внутрь, и окна у самого края получают снег наравне со всеми
+                    const double SpawnMargin = 160;
+                    double spanW = Math.Max(1, _spanR - _spanL), wide = (spanW + 2 * SpawnMargin) / spanW;
+                    _accTop += topMax * 0.95 / Math.Max(12, (_spanB - _spanT) / 24) * ((2.5 + 6 * Math.Sqrt(I)) / 4.8) * _rampIn * free * dt * wide;
                     int guard = 0;
                     while (_accTop >= _nextTop && guard++ < 40)
                     {
                         _accTop -= _nextTop;
-                        Spawn(new Rect(_spanL, _spanT - 1, _spanR - _spanL, 1), 0, burst: false, top: true);
+                        Spawn(new Rect(_spanL - SpawnMargin, _spanT - 1, spanW + 2 * SpawnMargin, 1), 0, burst: false, top: true);
                         _nextTop = -Math.Log(1 - _rnd.NextDouble());
                     }
                 }

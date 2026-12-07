@@ -72,6 +72,7 @@ namespace Isle.Helpers
         private FallingSnowOverlay _overlay;
         private double _scanIn, _meltAcc, _screenBottom = 2000;
         private IntPtr _tray; private double _trayIn, _trayPoll;
+        private double _floorTarget = double.NaN, _trayMoving;   // куда едет кромка панели задач; > 0 — панель сейчас двигается
         private double _capIn, _pilesAcc, _flakeAcc, _clumpAcc;   // троттлинг: пересборка силуэтов и перерисовка слоёв
         private double _blowHot;   // > 0 — курсор только что сдувал снег: сугробы без троттлинга
         private bool _pilesPending, _flakeWas, _clumpWas;
@@ -163,7 +164,7 @@ namespace Isle.Helpers
 
             _floorIn -= dt;
             if (_floorIn <= 0) { _floorIn = 0.5; RefreshFloor(); }
-            else if (_floor != null) FollowTaskbar(dt);
+            else FollowTaskbar(dt);   // и без намёта: снежинки садятся на кромку там, где панель сейчас
 
             // 2) каждый кадр — окна со снегом: снег едет с окном, слетает при рывке
             if (_ledges.Count > 0) changed |= Track(dt);
@@ -274,6 +275,7 @@ namespace Isle.Helpers
         /// <summary>Положение намёта на кромке панели задач (если остров на основном мониторе) и низ экрана.</summary>
         private void RefreshFloor()
         {
+            double prev = _floorTop;
             _floorTop = double.NaN;
             var host = Window.GetWindow(this);
             if (host == null) return;
@@ -281,9 +283,12 @@ namespace Isle.Helpers
             if (!WindowPilesEnabled || _spanR - _spanL < 20) return;
             var wa = SystemParameters.WorkArea;
             if (host.Left < 0 || host.Left >= SystemParameters.PrimaryScreenWidth || host.Top >= wa.Bottom) return;
-            _floorTop = wa.Bottom - host.Top;
+            // намёт стоит там, где он сейчас (плавно догоняет кромку панели), а не прыгает к краю рабочей области
+            _floorTarget = wa.Bottom - host.Top;
+            _floorTop = double.IsNaN(prev) ? _floorTarget : prev;
             _trayIn = 0;
             FollowTaskbar(0);
+            if (double.IsNaN(prev)) _floorTop = _floorTarget;
             if (_floor != null) Place(_floor, new Rect(_spanL, _floorTop, _spanR - _spanL, 1));
         }
 
@@ -294,18 +299,35 @@ namespace Isle.Helpers
         private void FollowTaskbar(double dt)
         {
             if (double.IsNaN(_floorTop)) return;
-            // положение панели опрашиваем ~10 раз в секунду, а не каждый кадр (dt == 0 — принудительно)
-            if (dt > 0) { _trayPoll -= dt; if (_trayPoll > 0) return; _trayPoll = 0.1; }
-            _trayIn -= dt > 0 ? 0.1 : 0;
-            if (_tray == IntPtr.Zero || _trayIn <= 0) { _tray = FindWindow("Shell_TrayWnd", null); _trayIn = 2; }
-            if (_tray == IntPtr.Zero || !GetWindowRect(_tray, out var n)) return;
-            if (n.Right - n.Left < n.Bottom - n.Top) return; // панель сбоку — намёт остаётся на краю рабочей области
-            double top;
-            try { top = PointFromScreen(new Point(n.Left, n.Top)).Y; } catch { return; }
-            top = Math.Min(top, _screenBottom - 1);
-            if (top < 0 || Math.Abs(top - _floorTop) < 0.3) return;
-            _floorTop = top;
-            if (_floor != null) { Place(_floor, new Rect(_spanL, _floorTop, _spanR - _spanL, 1)); _floorRedraw = true; }
+            if (double.IsNaN(_floorTarget)) _floorTarget = _floorTop;
+            // положение панели: в покое ~10 раз в секунду, пока она выезжает или прячется — каждый кадр (dt == 0 — принудительно)
+            bool poll = dt <= 0 || _trayMoving > 0;
+            if (!poll) { _trayPoll -= dt; poll = _trayPoll <= 0; }
+            if (poll)
+            {
+                _trayPoll = 0.1;
+                _trayIn -= dt > 0 ? Math.Max(dt, 0.1) : 0;
+                if (_tray == IntPtr.Zero || _trayIn <= 0) { _tray = FindWindow("Shell_TrayWnd", null); _trayIn = 2; }
+                if (_tray != IntPtr.Zero && GetWindowRect(_tray, out var n) && n.Right - n.Left >= n.Bottom - n.Top) // панель сбоку — намёт на краю рабочей области
+                {
+                    double top = double.NaN;
+                    try { top = PointFromScreen(new Point(n.Left, n.Top)).Y; } catch { }
+                    if (!double.IsNaN(top))
+                    {
+                        top = Math.Min(top, _screenBottom - 1);
+                        if (top >= 0 && Math.Abs(top - _floorTarget) >= 0.3) { _floorTarget = top; _trayMoving = 0.4; }
+                    }
+                }
+            }
+            if (dt > 0 && _trayMoving > 0) _trayMoving -= dt;
+            // намёт едет за кромкой плавно (быстрое сглаживание), а не телепортируется скачками опроса
+            if (dt > 0 && Math.Abs(_floorTop - _floorTarget) > 0.05)
+            {
+                _floorTop += (_floorTarget - _floorTop) * (1 - Math.Exp(-dt * 24));
+                if (Math.Abs(_floorTop - _floorTarget) <= 0.05) _floorTop = _floorTarget;
+                _trayMoving = Math.Max(_trayMoving, 0.05);
+                if (_floor != null) { Place(_floor, new Rect(_spanL, _floorTop, _spanR - _spanL, 1)); _floorRedraw = true; }
+            }
         }
 
         // ---------- окна ----------
@@ -854,7 +876,7 @@ namespace Isle.Helpers
                 double tol = dt * .5;   // допуск в полкадра: на 144 Гц шаг 1/60 иначе округлялся бы до 48 Гц
 
                 // слой сугробов — только когда что-то изменилось (силуэт, положение окна, перекрытие), не чаще 60 Гц
-                bool rP = (_pilesPending || _floorRedraw) && (_blowHot > 0 || _pilesAcc + tol >= FastStep);
+                bool rP = (_pilesPending || _floorRedraw) && (_blowHot > 0 || _trayMoving > 0 || _pilesAcc + tol >= FastStep);
                 if (rP) { _pilesAcc = 0; _pilesPending = false; _floorRedraw = false; _statRedrawP++; }
 
                 // слой снежинок и бульдозера — пока они есть; после последней снежинки — ещё один раз, чтобы стереть
@@ -975,7 +997,7 @@ namespace Isle.Helpers
             double edge = taperEnds ? Math.Min(14, width * 0.3) : 0;   // у Win11 радиус угла ~8 px — к краю снег сходит на нет заранее
 
             // границы текущего открытого участка и длина скругления на его концах (у чужого окна снег сходит на нет, а не обрубается)
-            double runA = 0, runB = width, taperA = edge, taperB = edge;
+            double runA = 0, runB = width, taperA = edge, taperB = edge, insA = 0, insB = 0;
             const double GapTaper = 12;
 
             double H(double x)
@@ -987,8 +1009,8 @@ namespace Isle.Helpers
                 double h = a + (b - a) * (f * f * (3 - 2 * f));   // плавный переход между ячейками
                 if (taperA > 0 || taperB > 0)
                 {
-                    double ua = taperA > 0 ? Math.Clamp((x - runA) / taperA, 0, 1) : 1;
-                    double ub = taperB > 0 ? Math.Clamp((runB - x) / taperB, 0, 1) : 1;
+                    double ua = taperA > 0 ? Math.Clamp((x - runA - insA) / taperA, 0, 1) : 1;
+                    double ub = taperB > 0 ? Math.Clamp((runB - insB - x) / taperB, 0, 1) : 1;
                     double u = Math.Min(ua, ub);
                     h *= u * u * (3 - 2 * u);
                 }
@@ -1008,6 +1030,9 @@ namespace Isle.Helpers
                     // конец участка у края окна — как и раньше (edge); у чужого окна — мягкий спад GapTaper (у намёта на панели концов нет)
                     taperA = a <= 0.5 ? edge : (taperEnds ? GapTaper : 0);
                     taperB = b >= width - 0.5 ? edge : (taperEnds ? GapTaper : 0);
+                    // у края окна снег сходит на нет чуть раньше: не залезает на скруглённый угол (Win11 — ~8 px)
+                    insA = a <= 0.5 && taperEnds ? 3 : 0;
+                    insB = b >= width - 0.5 && taperEnds ? 3 : 0;
                     // участок [a, b] режем на куски, где снег реально есть (высота > порога) — без плоских полосок
                     double step = sampleStep;
                     bool open = false;
