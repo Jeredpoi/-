@@ -1450,7 +1450,9 @@ namespace Isle
             _spCW = SpringDamping(k, m, pw, w - _spW);
             _spCH = SpringDamping(k, m, ph, h - _spH);
             _spActive = true;
+            _spFrames = 0;
         }
+        private int _spFrames;   // кадров с начала текущей анимации размера
 
         /// <summary>Шаг пружин размера (полунеявный Эйлер с подшагами ≤ 1/240 с). Вызывается из общего кадра.</summary>
         private bool _spLandArm;   // идёт сворачивание в чёлку — ждём момента посадки
@@ -1459,6 +1461,9 @@ namespace Isle
             if (!_spActive) return;
             Isle.Helpers.FrameClock.MarkActive();          // пока остров меняет размер — остальные слои рисуют каждый кадр
             dt = Math.Min(dt, 0.05);          // после подвисания не «выстреливать» пружиной
+            // первые кадры анимации после простоя бывают долгими (окно растёт, видеокарта «просыпается»):
+            // не даём пружине перепрыгнуть кусок пути — начало чуть растягивается во времени, зато без рывка
+            if (_spFrames++ < 4) dt = Math.Min(dt, 1 / 60.0);
             int n = Math.Max(1, (int)Math.Ceiling(dt * 240));
             double h = dt / n;
             for (int i = 0; i < n; i++)
