@@ -491,6 +491,8 @@ namespace Isle.Services
             int got = Math.Min(leftover.Length, total);
             Array.Copy(leftover, buf, got);
             while (got < total) { int n = await s.ReadAsync(buf.AsMemory(got, total - got)); if (n <= 0) break; got += n; }
+            // соединение оборвалось на середине — обрезанный текст не выдаём за полученный (как и с файлами)
+            if (got < total) { Journal.Warn("phone", "передача текста оборвалась"); return; }
             var text = Encoding.UTF8.GetString(buf, 0, got);
             await Send(s, 200, "application/json", "{\"ok\":true}"u8.ToArray());
             if (string.IsNullOrWhiteSpace(text)) return;

@@ -29,7 +29,7 @@ namespace Isle.Services
 
         public static async Task EditFocusedAsync(string request)
         {
-            Show("«" + request + "»", "Беру текст из поля…", 30);
+            Show("«" + request + "»", "Беру текст из поля…", 30, privateTitle: true);
             await WaitModifiersUp(); // Ctrl+Alt ещё могут быть зажаты после команды — иначе Ctrl+C превратится в Ctrl+Alt+C
 
             string saved = null;
@@ -58,7 +58,7 @@ namespace Isle.Services
                 return;
             }
 
-            Show("«" + request + "»", "Переписываю " + text.Length + " симв.…", 40);
+            Show("«" + request + "»", "Переписываю " + text.Length + " симв.…", 40, privateTitle: true);
             string result;
             try { result = await AiService.RewriteAsync(request, text); }
             catch (Exception ex)
@@ -115,10 +115,11 @@ namespace Isle.Services
             }
         }
 
-        private static void Show(string title, string sub, double seconds, bool failed = false) =>
+        private static void Show(string title, string sub, double seconds, bool failed = false, bool privateTitle = false) =>
             ToastBus.Show(new Toast
             {
-                Kind = failed ? ToastKind.Error : ToastKind.Success, Title = title, Subtitle = sub,
+                // privateTitle — в заголовке команда пользователя: в журнал её не пишем
+                Kind = failed ? ToastKind.Error : ToastKind.Success, Title = title, Subtitle = sub, PrivateTitle = privateTitle,
                 Icon = failed ? Icons.Info : Icons.Chat, ReplaceKey = "voice", Important = true, Duration = TimeSpan.FromSeconds(seconds)
             });
     }

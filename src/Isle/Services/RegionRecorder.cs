@@ -298,7 +298,9 @@ namespace Isle.Services
                 var srcPtr = access.GetInterface(ref iid);
                 using var src = new ID3D11Texture2D(srcPtr);
                 var tex = Copy(src);
-                Enqueue(tex, rel);
+                // не удалось поставить кадр в очередь — текстуру освобождаем сразу, иначе видеопамять утекает
+                try { Enqueue(tex, rel); }
+                catch { tex.Dispose(); throw; }
             }
             catch (Exception ex) { Journal.Debug("record", "кадр: " + ex.Message); }
         }

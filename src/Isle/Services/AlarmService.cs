@@ -28,7 +28,9 @@ namespace Isle.Services
                 // с кнопками подсказка «нажми» не нужна — и так видно, что жать
                 Subtitle = repeat.HasValue ? subtitle ?? "" : (string.IsNullOrEmpty(subtitle) ? "" : subtitle + " · ") + "нажми, чтобы выключить",
                 Icon = Icons.Bell, Accent = System.Windows.Media.Color.FromRgb(0xF8, 0x71, 0x71),
-                Duration = TimeSpan.FromSeconds(60), Important = true, ReplaceKey = "alarm", RepeatTimer = repeat
+                Duration = TimeSpan.FromSeconds(60), Important = true, ReplaceKey = "alarm", RepeatTimer = repeat,
+                // в подписи — текст напоминания, который ввёл пользователь: в журнал его не пишем
+                Private = true
             });
             try
             {
