@@ -233,6 +233,8 @@ namespace Isle.Services
         public bool SnowEnabled { get; set; } = true;
         /// <summary>Сколько снега, %: 100..300 с шагом 25 (читает код снегопада).</summary>
         public int SnowAmount { get; set; } = 100;
+        /// <summary>Скорость накопления сугробов, %: 50..300 (100 — штатная).</summary>
+        public int PileSpeed { get; set; } = 100;
         /// <summary>Снег падает до низа экрана, а не только под островом (читает код снегопада).</summary>
         public bool SnowFullScreen { get; set; } = false;
         /// <summary>Гирлянда: «off» — нет, «blink» — мигает, «wave» — волна яркости вдоль провода, «music» — лампочки живут под музыку.</summary>

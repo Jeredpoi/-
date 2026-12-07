@@ -2083,7 +2083,10 @@ namespace Isle
             _lastWeatherSnow = weatherSnow;
             var st = AppSettings.Current;
             Snow.Amount = st.SnowAmount;
-            Snow.IslandSnow = st.SnowEnabled;
+            Snow.PileSpeed = st.PileSpeed;
+            // снег «на весь экран» не зависит от чёлки: OLED-прятание и свёрнутое состояние его не останавливают
+            bool fullSnow = st.SnowFullScreen;
+            Snow.IslandSnow = st.SnowEnabled && !_oledHidden;
             Snow.FullScreen = st.SnowFullScreen;
             Snow.WindowPilesEnabled = st.WindowSnowPiles;
             var mode = st.WinterSnow ?? "auto";
@@ -2100,8 +2103,9 @@ namespace Isle
                 : season ? "снег идёт " + where + " — сезон (" + AppSettings.SeasonText() + ")" : weatherSnow ? "снег идёт " + where + " — за окном снег" : "снега нет — не сезон и за окном не снег";
             Snow.Intensity = weatherSnow ? AppHost.Weather?.Precip ?? 0 : 0; // сильный снег за окном — гуще и с порывами
             bool hidden = _oledHidden || Scaler.Visibility != Visibility.Visible;
-            bool active = on && !hidden;
-            if (hidden) Snow.Clear();
+            bool hiddenForSnow = Scaler.Visibility != Visibility.Visible || (_oledHidden && !fullSnow);
+            bool active = on && !hiddenForSnow;
+            if (hiddenForSnow) Snow.Clear();
             string state = (active ? "идёт" : "нет") + " | остров=" + st.SnowEnabled + " весь экран=" + st.SnowFullScreen + " сугробы=" + st.WindowSnowPiles
                 + " количество=" + st.SnowAmount + "% режим=" + mode + (season ? " сезон" : "") + (weatherSnow ? " снег за окном" : "") + (hidden ? " остров спрятан" : "");
             if (state != _snowState) { _snowState = state; Journal.Debug("snow", "снег: " + state); }

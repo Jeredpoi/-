@@ -722,6 +722,17 @@
                             </DockPanel>
                             <Border Style="{StaticResource Sep}"/>
                             <DockPanel Style="{StaticResource Row}">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Slider x:Name="PileSpeedSlider" Width="200" Minimum="50" Maximum="300" IsSnapToTickEnabled="True" TickFrequency="25" VerticalAlignment="Center" ValueChanged="OnPileSpeed"/>
+                                    <TextBlock x:Name="PileSpeedText" Width="48" TextAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource SNote}"/>
+                                </StackPanel>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Скорость роста сугробов"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Как быстро снег копится на окнах и панели задач"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource Sep}"/>
+                            <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="SnowFullScreen" Click="OnSnowFullScreen"/>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Снег по всему экрану"/>

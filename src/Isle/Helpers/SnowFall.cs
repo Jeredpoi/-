@@ -61,6 +61,10 @@ namespace Isle.Helpers
             }
         }
 
+        /// <summary>Скорость роста сугробов, % (50–300).</summary>
+        public int PileSpeed { get => (int)(_pileSpeed * 100); set => _pileSpeed = Math.Clamp(value, 50, 300) / 100.0; }
+        private double _pileSpeed = 1;
+
         /// <summary>Количество снега, % (100–300): множитель частоты снежинок, их потолка и крупы на окнах.</summary>
         public int Amount
         {
@@ -252,7 +256,7 @@ namespace Isle.Helpers
         {
             if (Environment.TickCount64 < _holdUntil) return;
             // кадры остановлены (остров спрятан) — снежинки не замирают в воздухе, а исчезают
-            if (FrameClock.Hidden) { Clear(); return; }
+            if (FrameClock.Hidden && !_full) { Clear(); return; } // на весь экран снег идёт и при спрятанной чёлке
             double w = ActualWidth, h = ActualHeight;
             if (w <= 0 || h <= 0) return;
             UpdateSpan(w, h);

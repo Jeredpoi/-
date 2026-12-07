@@ -229,13 +229,13 @@ namespace Isle.Helpers
             if (front >= 0)
             {
                 int first = Math.Clamp((int)Math.Floor(_plowFrom / step), 0, n);
-                int last = Math.Min(n - 1, (int)Math.Floor(front / step));
+                int last = Math.Min(n - 1, (int)Math.Floor(front / step) + 1); // +1 ячейка: под отвалом и интерполяция силуэта между центрами ячеек не оставляют островков; диапазон абсолютный (от старта до кромки), большой шаг за кадр ячейки не перепрыгивает
                 for (int i = first; i <= last; i++)
                 {
-                    double h = d[i], dust = PlowDust(i);
-                    if (h <= dust) continue;
-                    d[i] = dust; any = true;
-                    if (i * step > _plowClearX) { removed += h - dust; _plowCells++; }
+                    double h = d[i];
+                    if (h <= 0) continue;
+                    d[i] = 0; any = true; // до нуля, без «пыли»: после отвала остаётся чистый край
+                    if (i * step > _plowClearX) { removed += h; _plowCells++; }
                 }
                 if (front > _plowClearX) _plowClearX = front;
             }
@@ -255,13 +255,14 @@ namespace Isle.Helpers
             int first = Math.Clamp((int)Math.Floor(_plowFrom / step), 0, n);
             for (int i = first; i < n; i++)
             {
-                double h = d[i], dust = PlowDust(i);
-                if (h <= dust) continue;
-                d[i] = dust;
-                if (i * step > _plowClearX) { _plowRemoved += h - dust; _plowCells++; }
+                double h = d[i];
+                if (h <= 0) continue;
+                d[i] = 0;
+                if (i * step > _plowClearX) { _plowRemoved += h; _plowCells++; }
             }
             _plowClearX = double.MaxValue;
             fl.Dirty = true; fl.Settling = false; _capIn = 0;
+            _floorRedraw = true; _pilesPending = true; // итог проезда — сразу в перерисовку слоёв
             double rest = 0, mx = 0;
             foreach (double h in d) { rest += h; if (h > mx) mx = h; }
             double sec = (System.Diagnostics.Stopwatch.GetTimestamp() - _plowT0) / (double)System.Diagnostics.Stopwatch.Frequency;
@@ -281,8 +282,6 @@ namespace Isle.Helpers
             Journal.Debug("snow", $"бульдозер: заезд — {kind ?? PlowKind(l)}, ширина {l.Width:0} т., ячеек {l.Depths.Length}, сумма высот {sum:0.#}, макс {mx:0.0}");
         }
 
-        /// <summary>Лёгкая пыль, до которой сгребается ячейка (у каждой чуть своя — не ровная полоса).</summary>
-        private static double PlowDust(int i) => .42 + .18 * (i % 7) / 6.0;
 
         private static bool InSpans(WindowLedge l, double x)
         {

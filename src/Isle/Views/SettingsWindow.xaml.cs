@@ -365,6 +365,8 @@ namespace Isle.Views
             SnowFullScreen.IsChecked = S.SnowFullScreen;
             SnowAmountSlider.Value = Math.Clamp(Math.Round(S.SnowAmount / 25.0) * 25, 100, 300);
             SnowAmountText.Text = (int)SnowAmountSlider.Value + "%";
+            PileSpeedSlider.Value = Math.Clamp(Math.Round(S.PileSpeed / 25.0) * 25, 50, 300);
+            PileSpeedText.Text = (int)PileSpeedSlider.Value + "%";
             FillSnowDates();
             EdgeDance.IsChecked = S.EdgeDance;
             GarlandWhy.Text = "Сейчас: " + (AppHost.Window?.Fx.GarlandReason ?? "—");
@@ -852,6 +854,16 @@ namespace Isle.Views
             SnowAmountText.Text = (int)e.NewValue + "%";
             if (_loading) return;
             S.SnowAmount = (int)e.NewValue;
+            S.SaveSoon();
+            AppHost.Window?.RefreshSnow();
+        }
+
+        private void OnPileSpeed(object s, RoutedPropertyChangedEventArgs<double> e)
+        {
+            if (PileSpeedText == null) return;
+            PileSpeedText.Text = (int)e.NewValue + "%";
+            if (_loading) return;
+            S.PileSpeed = (int)e.NewValue;
             S.SaveSoon();
             AppHost.Window?.RefreshSnow();
         }
