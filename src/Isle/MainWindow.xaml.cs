@@ -993,6 +993,16 @@ namespace Isle
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + nt.OpenFolderPath + "\"") { UseShellExecute = true });
                         Journal.Debug("notify", "клик: открыта папка загрузок");
                     }
+                    else if (!string.IsNullOrEmpty(nt.FilePath) && File.Exists(nt.FilePath))
+                    {
+                        ShowInExplorer(nt.FilePath);   // «запись сохранена» и т. п. — файл выделен в проводнике
+                        Journal.Debug("notify", "клик: показан файл из уведомления");
+                    }
+                    else if (!string.IsNullOrEmpty(nt.FolderPath) && Directory.Exists(nt.FolderPath))
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + nt.FolderPath + "\"") { UseShellExecute = true });
+                        Journal.Debug("notify", "клик: открыта папка из уведомления");
+                    }
                     else if (nt.LaunchAppId != null) NotificationApps.Activate(nt.LaunchAppId, nt.Title, nt.LaunchArgs);
                 }
                 catch (Exception ex) { App.Log("клик по уведомлению: " + ex.Message); }
