@@ -202,7 +202,7 @@ namespace Isle.Helpers
                 }
                 // волна при сворачивании — почти по всей ширине (спад только у самых углов), а не горбом посередине
                 double wt = Smooth(s0 * 3);
-                _depth[i] = (music + spike) * taper + Math.Max(0, _wob[i]) * wt + Blob(x); // болтанка — только вниз: вверх край не уходит под обводку острова
+                _depth[i] = (music + spike) * taper + Math.Max(0, _env * 0.85 + _wob[i]) * wt + Blob(x); // болтанка — только вниз: вверх край не уходит под обводку острова
                 if (_depth[i] > 0.05) any = true;
             }
             if (any || _wasAny) InvalidateVisual();
@@ -217,7 +217,8 @@ namespace Isle.Helpers
         private readonly double[] _wob = new double[Samples], _wobV = new double[Samples];
         private double _kick, _hPrev = double.NaN, _hvPrev;
         private bool _wobActive;
-        private const double WobK = 380, WobC = 6, WobCouple = 140;
+        private const double WobK = 700, WobC = 8, WobCouple = 260;   // жёстче и с быстрой волной по краю — отклик без «запаздывания»
+        private double _env;   // огибающая колебаний: край качается вокруг небольшого провисания, а не обрезается в ноль
         // форма толчка по всей ширине края: сумма 2–3 синусоид со случайной частотой и фазой —
         // качается весь край, соседние участки в разных фазах, и каждый раз рисунок другой
         private readonly double[] _modeF = new double[3], _modeP = new double[3], _modeA = new double[3];
@@ -244,9 +245,18 @@ namespace Isle.Helpers
             _hPrev = h;
             // импульс пропорционален изменению скорости (рывку), а не самой скорости: плавный ход край не трогает.
             // 0,1 — подгонка масштаба под наши единицы (скорость точек в px/с)
-            double imp = Math.Clamp(-(v - _hvPrev) * 0.72, -220, 220) * 0.1;   // сильнее, чем раньше: волна заметная
+            double imp = Math.Clamp(-(v - _hvPrev) * 0.72, -220, 220) * 0.1;
             _hvPrev = v;
+            // остров выше чёлки — край спрятан за ним: толчки сейчас не нужны (иначе волна успевает затухнуть, пока её не видно)
+            if (h > 60) return;
             if (Math.Abs(imp) > 0.05) _kick += imp;
+        }
+
+        /// <summary>Остров «сел» в чёлку со скоростью v (px/с): всплеск волны ровно в момент посадки.</summary>
+        public void Splash(double v)
+        {
+            double k = Math.Clamp(Math.Abs(v) * 0.08, 0, 260);
+            if (k > 4) _kick += k;
         }
 
         /// <summary>Шаг волн от рывка высоты; true — край ещё качается.</summary>
@@ -275,8 +285,11 @@ namespace Isle.Helpers
                     double a = -WobK * _wob[i] - WobC * _wobV[i] + WobCouple * (l + r - 2 * _wob[i]);
                     _wobV[i] += a * h; _wob[i] += _wobV[i] * h;
                 }
-            for (int i = 0; i < Samples; i++) energy = Math.Max(energy, Math.Abs(_wob[i]) + Math.Abs(_wobV[i]) * 0.02);
-            if (energy < 0.03) { Array.Clear(_wob); Array.Clear(_wobV); _wobActive = false; }
+            double amp = 0;
+            for (int i = 0; i < Samples; i++) { energy = Math.Max(energy, Math.Abs(_wob[i]) + Math.Abs(_wobV[i]) * 0.02); amp = Math.Max(amp, Math.Abs(_wob[i])); }
+            // огибающая: быстро догоняет размах, медленно отпускает — край ходит плавно вокруг провисания
+            _env += (amp - _env) * (amp > _env ? 1 - Math.Exp(-dt * 40) : 1 - Math.Exp(-dt * 6));
+            if (energy < 0.03 && _env < 0.05) { Array.Clear(_wob); Array.Clear(_wobV); _wobActive = false; _env = 0; }
             return _wobActive;
         }
 

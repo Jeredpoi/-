@@ -1433,6 +1433,7 @@ namespace Isle
         }
 
         /// <summary>Шаг пружин размера (полунеявный Эйлер с подшагами ≤ 1/240 с). Вызывается из общего кадра.</summary>
+        private bool _spLandArm;   // идёт сворачивание в чёлку — ждём момента посадки
         private void StepIslandSpring(double dt)
         {
             if (!_spActive) return;
@@ -1450,6 +1451,10 @@ namespace Isle
             double w = SnapPx(Math.Max(1, _spW)), hh = SnapPx(Math.Max(1, _spH));
             if (Island.Width != w) Island.Width = w;
             if (Island.Height != hh) Island.Height = hh;
+            // посадка в чёлку: высота пересекла цель сверху вниз на скорости — всплеск жидкого края ровно в этот момент
+            bool above = _spH > _spTH + 0.5;
+            if (_spLandArm && !above) { Edge.Splash(_spVH); _spLandArm = false; }
+            else if (above && _spTH < 70 && _spVH < -200) _spLandArm = true;
             Edge.NotifyHeight(hh, dt); // резкая смена высоты «встряхивает» жидкий край
             if (done)
             {
