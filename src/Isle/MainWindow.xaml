@@ -228,7 +228,7 @@
                         <h:LoadStrip x:Name="LoadRow" Visibility="Collapsed"/>
 
                         <!-- всплывашка -->
-                        <Grid x:Name="ToastRow" Visibility="Collapsed" VerticalAlignment="Center">
+                        <Grid x:Name="ToastRow" Visibility="Collapsed" VerticalAlignment="Center" Background="Transparent">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
@@ -236,7 +236,7 @@
                             </Grid.ColumnDefinitions>
                             <Border x:Name="ToastIconBox" Width="36" Height="36" CornerRadius="12" Background="#0E0E10" VerticalAlignment="Center">
                                 <Grid>
-                                    <Image x:Name="ToastImage" Stretch="Uniform"/>
+                                    <Image x:Name="ToastImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" SnapsToDevicePixels="True"/>
                                     <!-- пипетка: квадратик выбранного цвета с окантовкой -->
                                     <Border x:Name="ToastSwatch" CornerRadius="14" BorderBrush="#1C1C20" BorderThickness="2.5" Visibility="Collapsed">
                                         <Border x:Name="ToastSwatchFill" Margin="5.5" CornerRadius="9"/>

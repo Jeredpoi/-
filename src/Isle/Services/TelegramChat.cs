@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Isle.Native;
 
@@ -7,9 +8,11 @@ namespace Isle.Services
 {
     /// <summary>
     /// Клик по уведомлению Telegram Desktop → открыть чат отправителя.
-    /// Windows не отдаёт ни аргумент запуска тоста, ни id чата, есть только заголовок (имя чата). tg://-ссылки без
-    /// username/телефона не работают, поэтому: окно Telegram на передний план → Esc → Ctrl+F (поиск) → имя → Enter
-    /// (Telegram открывает первый найденный чат). Любая неудача — остаётся просто открытый Telegram.
+    /// Надёжный путь: UserNotificationListener не отдаёт launch тоста, но он лежит в базе уведомлений Windows
+    /// (NotificationDb). Берём его и вызываем COM-активатор Telegram (INotificationActivationCallback) с теми же
+    /// аргументами, что отдала бы система при клике на тост — Telegram сам открывает нужный чат/сообщение.
+    /// Запасной путь (нет записи в базе, Telegram перезапущен): окно Telegram на передний план → Esc → Ctrl+F → имя чата
+    /// → Enter (первый найденный чат). tg://-ссылки по id для личных чатов не работают (в tdesktop нет openmessage/user).
     /// В журнал имя чата не пишем — только технические данные.
     /// </summary>
     internal static class TelegramChat
@@ -27,6 +30,45 @@ namespace Isle.Services
             if (at >= 0) title = title.Substring(at + 3).Trim();
             if (title.Length == 0 || title.Equals("Telegram", StringComparison.OrdinalIgnoreCase)) return null;
             return title.Length > 64 ? title.Substring(0, 64) : title;
+        }
+
+        // CLSID активатора тостов Telegram Desktop (константа в исходниках tdesktop: ToastActivator)
+        private static readonly Guid ToastActivatorClsid = new("F11932D3-6110-4BBC-9B02-B2EC07A1BD19");
+
+        [ComImport, Guid("53E31837-6600-4A81-9395-75CFFE746F94"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface INotificationActivationCallback
+        {
+            [PreserveSig]
+            int Activate([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId, [MarshalAs(UnmanagedType.LPWStr)] string invokedArgs,
+                         IntPtr data, uint count);
+        }
+
+        /// <summary>
+        /// Активировать тост Telegram его же аргументом запуска (pid=…&amp;peer=…&amp;msg=…). Работает, только если жив тот же
+        /// процесс Telegram, что показал тост (pid в аргументе). false — не вышло, нужен запасной путь.
+        /// </summary>
+        public static bool TryActivate(string appId, string launch)
+        {
+            if (string.IsNullOrEmpty(launch) || string.IsNullOrEmpty(appId)) return false;
+            object com = null;
+            try
+            {
+                int pid = 0;
+                foreach (var part in launch.Split('&'))
+                    if (part.StartsWith("pid=", StringComparison.Ordinal)) int.TryParse(part.Substring(4), out pid);
+                if (pid <= 0) return false;
+                try { using var p = Process.GetProcessById(pid); if (!p.ProcessName.Equals("Telegram", StringComparison.OrdinalIgnoreCase)) return false; }
+                catch { return false; } // тот Telegram уже закрыт — активатор открыл бы только окно
+                var type = Type.GetTypeFromCLSID(ToastActivatorClsid);
+                if (type == null) return false;
+                com = Activator.CreateInstance(type);
+                if (com is not INotificationActivationCallback cb) return false;
+                int hr = cb.Activate(appId, launch, IntPtr.Zero, 0);
+                Journal.Debug("notify", "Telegram: COM-активация hr=0x" + hr.ToString("X8"));
+                return hr >= 0;
+            }
+            catch (Exception ex) { Journal.Debug("notify", "Telegram: COM-активация не удалась: " + ex.GetType().Name); return false; }
+            finally { if (com != null && Marshal.IsComObject(com)) Marshal.ReleaseComObject(com); }
         }
 
         private static bool TelegramInForeground()

@@ -992,7 +992,7 @@ namespace Isle
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + nt.OpenFolderPath + "\"") { UseShellExecute = true });
                         Journal.Debug("notify", "клик: открыта папка загрузок");
                     }
-                    else if (nt.LaunchAppId != null) NotificationApps.Activate(nt.LaunchAppId, nt.Title);
+                    else if (nt.LaunchAppId != null) NotificationApps.Activate(nt.LaunchAppId, nt.Title, nt.LaunchArgs);
                 }
                 catch (Exception ex) { App.Log("клик по уведомлению: " + ex.Message); }
                 e.Handled = true;
@@ -1002,7 +1002,7 @@ namespace Isle
             if (State == IslandState.Toast && !AlarmService.Ringing && _currentToast?.LaunchAppId is string appId
                 && FindParent<Button>(e.OriginalSource as DependencyObject) == null)
             {
-                NotificationApps.Activate(appId, _currentToast.Title); // окно уже запущенного приложения, иначе запуск; с телефона — «Связь с телефоном»
+                NotificationApps.Activate(appId, _currentToast.Title, _currentToast.LaunchArgs); // окно уже запущенного приложения, иначе запуск; с телефона — «Связь с телефоном»
                 _toastTimer.Stop();
                 NextToast();
                 e.Handled = true;
@@ -2626,6 +2626,14 @@ namespace Isle
             double imageSize = tile;
             // обложка игры — круглая миниатюра (заполняет круг, без полос), остальные картинки — скруглённый квадрат
             ToastImage.Stretch = t.RoundImage ? Stretch.UniformToFill : Stretch.Uniform;
+            // мелкую растровую иконку не растягиваем (мыло): рисуем в родном размере по центру плитки
+            ToastImage.Width = ToastImage.Height = double.NaN;
+            if (notification && !t.RoundImage && t.Image is System.Windows.Media.Imaging.BitmapSource nativeBmp && nativeBmp.PixelWidth > 0)
+            {
+                double physPerDip = VisualTreeHelper.GetDpi(this).DpiScaleX * ScaleT.ScaleX;
+                double nw = nativeBmp.PixelWidth / physPerDip, nh = nativeBmp.PixelHeight / physPerDip;
+                if (nw < imageSize - 4 && nh < imageSize - 4) { ToastImage.Width = nw; ToastImage.Height = nh; }
+            }
             ToastImage.Clip = t.Image == null ? null : t.RoundImage
                 ? new EllipseGeometry(new Point(imageSize / 2, imageSize / 2), imageSize / 2, imageSize / 2)
                 : new RectangleGeometry(new Rect(1, 1, imageSize - 2, imageSize - 2), ToastIconBox.CornerRadius.TopLeft - 1, ToastIconBox.CornerRadius.TopLeft - 1);
