@@ -564,6 +564,15 @@ namespace Isle.Services
         /// <summary>Чинит автозапуск после переноса/обновления exe и переводит старую запись Run на задачу планировщика. Вызывать не из UI-потока.</summary>
         public static void RepairAutostartPath()
         {
+            // запущена не установленная копия (сборка из исходников, скачанный exe), а установленная есть —
+            // автозапуск остаётся на установленной, иначе он молча переедет на временную копию
+            var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Isle", "Isle.exe");
+            var (me, _) = LaunchCommand();
+            if (File.Exists(installed) && !string.Equals(Path.GetFullPath(installed), Path.GetFullPath(me), StringComparison.OrdinalIgnoreCase))
+            {
+                Journal.Debug("autostart", "запущена не установленная копия — автозапуск не трогаю");
+                return;
+            }
             if (RunEntryExists()) { Autostart = true; return; }
             // задача есть, но указывает на другой путь — пересоздаём
             if (Schtasks("/Query /TN \"" + TaskName + "\" /XML", out var xml) != 0) return;

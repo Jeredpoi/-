@@ -73,6 +73,7 @@ namespace Isle.Helpers
         private double _scanIn, _meltAcc, _screenBottom = 2000;
         private IntPtr _tray; private double _trayIn, _trayPoll;
         private double _capIn, _pilesAcc, _flakeAcc, _clumpAcc;   // троттлинг: пересборка силуэтов и перерисовка слоёв
+        private double _blowHot;   // > 0 — курсор только что сдувал снег: сугробы без троттлинга
         private bool _pilesPending, _flakeWas, _clumpWas;
         private double _msBlow, _msCap; private int _statPuffPeak;   // время в Blow и пересборке силуэтов за 10 с, пик числа пылинок
         private int _statCaps, _statScans, _statRedrawP, _statRedrawF, _statRedrawC;   // счётчики для строки производительности
@@ -185,7 +186,9 @@ namespace Isle.Helpers
 
             // 4) курсор сдувает снег
             long tb = System.Diagnostics.Stopwatch.GetTimestamp();
-            Blow(dt);   // сдутый снег попадёт в силуэт ближайшей пересборкой (≤20 Гц) — слой сугробов дёргаем только тогда
+            // сдувание видно сразу: пока курсор метёт снег, силуэт пересобирается и слой сугробов рисуется каждый кадр (в частоту монитора)
+            if (Blow(dt)) { _capIn = 0; _blowHot = 0.25; }
+            else if (_blowHot > 0) _blowHot -= dt;
             _msBlow += (System.Diagnostics.Stopwatch.GetTimestamp() - tb) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
             // 5) комья летят и оседают
@@ -851,7 +854,7 @@ namespace Isle.Helpers
                 double tol = dt * .5;   // допуск в полкадра: на 144 Гц шаг 1/60 иначе округлялся бы до 48 Гц
 
                 // слой сугробов — только когда что-то изменилось (силуэт, положение окна, перекрытие), не чаще 60 Гц
-                bool rP = (_pilesPending || _floorRedraw) && _pilesAcc + tol >= FastStep;
+                bool rP = (_pilesPending || _floorRedraw) && (_blowHot > 0 || _pilesAcc + tol >= FastStep);
                 if (rP) { _pilesAcc = 0; _pilesPending = false; _floorRedraw = false; _statRedrawP++; }
 
                 // слой снежинок и бульдозера — пока они есть; после последней снежинки — ещё один раз, чтобы стереть
@@ -860,9 +863,9 @@ namespace Isle.Helpers
                 bool rF = (flakesNow || _flakeWas) && _flakeAcc + tol >= fStep;
                 if (rF) { _flakeAcc = 0; _flakeWas = flakesNow; _fullRedraw = false; _statRedrawF++; }
 
-                // слой комьев и пыли — пока они летят (и один раз после)
+                // слой комьев и пыли — пока они летят (и один раз после); летят быстро — каждый кадр, в частоту монитора
                 bool clumpsNow = _nc > 0 || _np > 0;
-                bool rC = (clumpsNow || _clumpWas) && _clumpAcc + tol >= FastStep;
+                bool rC = clumpsNow || _clumpWas;
                 if (rC) { _clumpAcc = 0; _clumpWas = clumpsNow; _statRedrawC++; }
 
                 if (_full)
