@@ -17,12 +17,12 @@ using Isle.Services;
 namespace Isle.Views
 {
     /// <summary>
-    /// Командная строка по Alt+Пробел: приложения из меню «Пуск», действия острова, калькулятор, поиск в интернете.
+    /// Командная строка по Alt+Пробел: приложения из меню «Пуск», файлы и папки со всех дисков (FileIndex), действия острова, калькулятор, поиск в интернете.
     /// Текст запроса нигде не пишется в журнал (приватность) — в журнал попадают только ошибки.
     /// </summary>
     public sealed class CommandBarWindow : Window
     {
-        private sealed record Item(string Title, string Subtitle, string IconData, string Path, Action Run, int Score, bool Delay);
+        private sealed record Item(string Title, string Subtitle, string IconData, string Path, Action Run, int Score, bool Delay, Action Reveal = null);
 
         private const int MaxRows = 7;
         private static CommandBarWindow _open;
@@ -69,7 +69,7 @@ namespace Isle.Views
         }
 
         /// <summary>Подгружаем список приложений заранее, чтобы первое открытие было мгновенным.</summary>
-        public static void Warmup() => EnsureApps();
+        public static void Warmup() { EnsureApps(); FileIndex.Start(); }
 
         // ---------- действия острова (те же вызовы, что у плиток на «Главной» и вкладок) ----------
         private sealed record Act(string Title, string Subtitle, string Icon, string Keys, Action Run, bool Delay);
@@ -119,6 +119,42 @@ namespace Isle.Views
         private readonly List<Act> _acts = Actions();
         private int _sel;
         private Item _web; // строка «Искать в интернете» — Ctrl+Enter открывает её сразу
+        // файлы и папки: ищем в фоне, результат подставляем, только если запрос в поле не поменялся
+        private List<FileIndex.Hit> _files;
+        private string _filesQ;
+        private System.Threading.CancellationTokenSource _filesCts;
+        private const int MaxFiles = 5;
+
+        private void KickFileSearch(string q)
+        {
+            _filesCts?.Cancel();
+            if (q.Length < 2 || !FileIndex.Ready) { _files = null; _filesQ = null; return; }
+            var cts = _filesCts = new System.Threading.CancellationTokenSource();
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(60, cts.Token);   // пока печатают — не ищем на каждую букву
+                return FileIndex.Search(q, MaxFiles, cts.Token);
+            }, cts.Token).ContinueWith(t =>
+            {
+                if (t.Status != TaskStatus.RanToCompletion || cts.IsCancellationRequested) return;
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_closing || (_box.Text ?? "").Trim() != q) return;
+                    _files = t.Result; _filesQ = q;
+                    Rebuild();
+                }));
+            }, TaskScheduler.Default);
+        }
+
+        private static void OpenPath(string path, bool reveal)
+        {
+            try
+            {
+                if (reveal) Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = true });
+                else Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            }
+            catch (Exception ex) { Journal.Error("cmdbar", "открытие файла: " + ex.GetType().Name); }
+        }
         private bool _seenActive, _closing;
 
         public static void Toggle()
@@ -150,7 +186,7 @@ namespace Isle.Views
             // подсказка в пустом поле (Tag у TextBox сам не рисуется)
             var hint = new TextBlock
             {
-                Text = "Программа, действие, 2+2*3 или запрос…", FontSize = 16, IsHitTestVisible = false,
+                Text = "Программа, файл, папка, действие, 2+2*3 или запрос…", FontSize = 16, IsHitTestVisible = false,
                 Margin = new Thickness(16, 12, 14, 12), VerticalAlignment = VerticalAlignment.Center,
                 Foreground = Res("Muted", new SolidColorBrush(Color.FromArgb(0x80, 255, 255, 255)))
             };
@@ -178,7 +214,7 @@ namespace Isle.Views
             };
             Activated += (_, __) => { _seenActive = true; _box.Focus(); };
             Deactivated += (_, __) => { if (_seenActive) CloseBar(); };
-            Closed += (_, __) => { if (_open == this) _open = null; };
+            Closed += (_, __) => { _filesCts?.Cancel(); if (_open == this) _open = null; };
             PreviewKeyDown += OnKey;
             EnsureApps();
         }
@@ -213,6 +249,9 @@ namespace Isle.Views
                 case Key.Enter:
                     // Ctrl+Enter — сразу в интернет по тексту запроса, даже если выше есть программа с таким именем
                     if ((Keyboard.Modifiers & ModifierKeys.Control) != 0 && _web != null) Run(_web);
+                    // Shift+Enter у файла или папки — показать в проводнике
+                    else if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0 && _sel >= 0 && _sel < _items.Count && _items[_sel].Reveal != null)
+                        Run(_items[_sel] with { Run = _items[_sel].Reveal });
                     else if (_sel >= 0 && _sel < _items.Count) Run(_items[_sel]);
                     e.Handled = true;
                     break;
@@ -246,6 +285,9 @@ namespace Isle.Views
             _items.Clear();
             bool any = q.Length > 0;
             int room = MaxRows - (any ? 1 : 0); // последняя строка — «Искать в интернете»
+            if (any && _filesQ != q) KickFileSearch(q);
+            var files = any && _filesQ == q ? _files : null;
+            if (files != null && files.Count > 0) room += 2;   // с файлами строк чуть больше
 
             if (any && HomeView.TryCalc(q, out var calc))
             {
@@ -276,11 +318,23 @@ namespace Isle.Views
                         catch (Exception ex) { Journal.Error("cmdbar", "запуск приложения: " + ex.Message); }
                     }, s + 1, false)); // при равной оценке приложение выше действия
                 }
+            // программы и действия — сверху, но оставляем место под файлы и папки
+            int fileRows = files == null ? 0 : Math.Min(files.Count, MaxFiles);
+            int appRoom = Math.Max(room - fileRows, Math.Min(3, room));
             foreach (var it in found.OrderByDescending(i => i.Score).ThenBy(i => i.Title.Length))
             {
-                if (_items.Count >= room) break;
+                if (_items.Count >= appRoom) break;
                 _items.Add(it);
             }
+            if (files != null)
+                foreach (var f in files)
+                {
+                    if (_items.Count >= room) break;
+                    var path = f.Path;
+                    string where = Path.GetDirectoryName(path) ?? "";
+                    _items.Add(new Item(f.Name, (f.IsDir ? "Папка · " : "") + where + " · Shift+Enter — в проводнике", null, path,
+                        () => OpenPath(path, false), 0, false, () => OpenPath(path, true)));
+                }
 
             _web = null;
             if (any)
