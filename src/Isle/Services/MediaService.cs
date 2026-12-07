@@ -202,7 +202,8 @@ namespace Isle.Services
                 Changed?.Invoke();
                 if (changedTrack)
                 {
-                    Journal.Info("media", "трек: " + Journal.Short(info.Artist + " — " + info.Title, 120) + ", плеер " + info.SourceApp + (info.IsPlaying ? ", играет" : ", пауза"));
+                    // название трека в журнал не пишем (пользовательские данные) — только плеер и состояние
+                    Journal.Info("media", "трек сменился, плеер " + info.SourceApp + (info.IsPlaying ? ", играет" : ", пауза"));
                     TrackChanged?.Invoke(info);
                 }
             });

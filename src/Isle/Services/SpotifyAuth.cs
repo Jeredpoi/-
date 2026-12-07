@@ -335,9 +335,9 @@ namespace Isle.Services
                 if (status == 200 && id != null && LooseMatch(name, title)) return id;
                 if (status == 200) lastName = name;
             }
-            // названия песен в журнал писать можно — по ним видно, почему не совпало
-            Journal.Info("spotify", "сейчас играет: трек Spotify не совпал с плеером Windows: Spotify «" + Journal.Short(lastName ?? "(ничего)", 100)
-                                    + "», Windows «" + Journal.Short(title ?? "", 100) + "»");
+            // названия песен в журнал не пишем (правило проекта) — только длины, чтобы было видно, что сравнивалось
+            Journal.Info("spotify", "сейчас играет: трек Spotify не совпал с плеером Windows: Spotify " + (lastName == null ? "(ничего)" : lastName.Length + " симв.")
+                                    + ", Windows " + (title?.Length ?? 0) + " симв.");
             return null;
         }
 

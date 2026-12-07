@@ -67,7 +67,8 @@ namespace Isle.Views
             NoteTabs.Items.Clear();
             foreach (var n in _data.Notes)
             {
-                var title = string.IsNullOrWhiteSpace(n.Text) ? "Заметка" : n.Text.Split('\n')[0].Trim();
+                // название — первая непустая строка: заметка, начатая с пустой строки, давала вкладку без подписи
+                var title = string.IsNullOrWhiteSpace(n.Text) ? "Заметка" : n.Text.Split('\n').Select(l => l.Trim()).First(l => l.Length > 0);
                 if (title.Length > 16) title = title.Substring(0, 16) + "…";
                 var t = new ToggleButton { Content = title, Style = (Style)FindResource("Chip"), Margin = new Thickness(0, 0, 6, 0), IsChecked = n == _current };
                 var note = n;

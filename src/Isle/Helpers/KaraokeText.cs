@@ -86,7 +86,8 @@ namespace Isle.Helpers
                 if (at < 0) at = pos; // текст слова чуть отличается от строки — идём по порядку
                 int len = Math.Min(word.Length, text.Length - at);
                 double ws = line.Words[w].At.TotalSeconds;
-                double we = w + 1 < line.Words.Count ? line.Words[w + 1].At.TotalSeconds : lineEnd;
+                // следующее слово тоже может быть пустым (null) — тогда слово тянется до конца строки
+                double we = w + 1 < line.Words.Count && line.Words[w + 1] != null ? line.Words[w + 1].At.TotalSeconds : lineEnd;
                 // сервис знает точный конец слова/слога (Spicy Lyrics) — берём его, но не позже начала следующего
                 if (line.Words[w].End is TimeSpan wEnd && wEnd.TotalSeconds > ws) we = Math.Min(we, wEnd.TotalSeconds);
                 // протяжная нота может тянуться, но не дольше разумного: иначе слово «зависает» на секунды
@@ -113,7 +114,8 @@ namespace Isle.Helpers
             var text = line.Text;
             double start = line.At.TotalSeconds;
             double gap = next.HasValue ? (next.Value - line.At).TotalSeconds : 4;
-            double span = line.End.HasValue ? (line.End.Value - line.At).TotalSeconds
+            // конец раньше начала (битая разметка) — не верим ему, иначе время букв шло бы назад
+            double span = line.End.HasValue && line.End.Value > line.At ? (line.End.Value - line.At).TotalSeconds
                 : Math.Max(0.8, Math.Min(gap * 0.85, Math.Max(1.5, text.Length * 0.22)));
             // время делим по буквам без пробелов: пробел не поётся
             int letters = 0;

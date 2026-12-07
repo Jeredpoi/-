@@ -83,7 +83,7 @@ namespace Isle.Services
                         && b.TryGetProperty("hasWordSync", out var w) && w.ValueKind == JsonValueKind.True)
                         result = ParseLyricsFile(lf.GetString());
                     if (result == null || result.Count == 0) result = Parse(b.GetProperty("syncedLyrics").GetString());
-                    Journal.Info("lyrics", "«" + title + "»: " + (result?.Count ?? 0) + " строк, по словам: " + (result != null && result.Exists(l => l.Words != null) ? "да" : "нет"));
+                    Journal.Info("lyrics", "lrclib: " + (result?.Count ?? 0) + " строк, по словам: " + (result != null && result.Exists(l => l.Words != null) ? "да" : "нет"));
                 }
             }
             catch (Exception ex)
@@ -94,7 +94,8 @@ namespace Isle.Services
                 return null;
             }
             LastFailed = false;
-            if (result == null) Journal.Info("lyrics", "«" + title + "»: текста в lrclib нет");
+            // название трека в журнал не пишем
+            if (result == null) Journal.Info("lyrics", "текста в lrclib нет");
             if (Cache.Count >= 300) Cache.Clear(); // программа работает днями — не копим тексты всех песен подряд
             Cache[key] = result;
             return result;
