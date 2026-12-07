@@ -15,6 +15,7 @@ namespace Isle.Helpers
     {
         private bool _plowing, _plowReq, _plowExit;
         private double _plowTravel, _plowMound, _plowWait = 60, _plowExitY, _plowExitVy;
+        private bool _plowTipped; private double _plowTipY, _plowTipVy;   // отвал прошёл правый край окна: машинка клюёт носом вниз и тает
         private int _plowIdx;
         // сгребание: _plowFrom — локальный x, с которого этот проезд начал убирать снег (0 — с начала края; на съезде — с места падения);
         // _plowClearX — до какого x (включительно, левый край ячейки) уже сгребли; _plowSnowT — «впереди был снег» (горка не тает)
@@ -199,12 +200,26 @@ namespace Isle.Helpers
             double res = Math.Min(1, (fl.Depths[ahead] + _plowMound * .25) / Math.Max(4, fl.Max * 0.8));
             // в глубоком снегу — медленнее; сквозь закрытые чужим окном участки пролетает быстро (там всё равно не видно)
             double speed = 190 - 100 * res;
-            if (!InSpans(fl, blade)) speed *= 4;
+            if (_plowTipped) speed = 190;                  // за краем окна — ровно, чтобы было видно, как он сваливается
+            else if (!InSpans(fl, blade)) speed *= 4;
             _plowTravel += speed * dt;
             blade = lo - 6 + _plowTravel;
 
             // всё, что позади отвала (и под его кромкой), сгребаем — с видимых и скрытых частей края одинаково; остаётся лёгкая пыль
             PlowPass(fl, blade, dt);
+
+            // отвал дошёл до правого края окна: горка сразу ссыпается вниз комьями (а не «из пустоты», когда машинки уже не видно);
+            // после последнего окна машинка тут же съезжает на низ экрана, иначе клюёт носом за край, падает и тает
+            if (!IsFloorLeg(fl) && blade + 6 >= hi)
+            {
+                if (!_plowTipped)
+                {
+                    _plowTipped = true; _plowTipY = 0; _plowTipVy = 0;
+                    DropMound(fl);
+                    if (WillExitAfter(fl)) { PlowFinish(fl, null); NextTrack(); return; }
+                }
+                _plowTipVy += 900 * dt; _plowTipY += _plowTipVy * dt;
+            }
 
             if (_plowTravel >= end)
             {
@@ -295,11 +310,8 @@ namespace Isle.Helpers
             var prev = _plowTrack;
             bool wasExit = _plowExit;
             // горка не пропадает на краю окна — скатывается вниз комьями (на съезде за экран уезжает вместе с бульдозером)
-            if (prev != null && !wasExit && !IsFloorLeg(prev) && _plowMound > 2)
-            {
-                double right = prev.Left + Math.Min(prev.Width, Math.Max(0, _spanR - prev.Left));
-                SpawnClumps(right, prev.Top - 4, 6, Math.Min(5, _plowMound * .2), 80, -25, prev.Hwnd, 1.2, 2.6);
-            }
+            if (prev != null && !wasExit && !IsFloorLeg(prev)) DropMound(prev);
+            _plowTipped = false; _plowTipY = 0; _plowTipVy = 0;
             _plowTravel = 0; _plowFrom = 0; _plowClearX = -1; _plowSnowT = 0; _plowMound = 0;
             _plowIdx++;
             // пока чистил окна, низ экрана снова присыпало — проходим его целиком, а не только правее места съезда с окна
@@ -314,6 +326,28 @@ namespace Isle.Helpers
             if (wasExit) { EndPlow(); return; }
             _plowTrack = _plowRoute[_plowIdx];
             PlowLogStart(_plowTrack, null);
+        }
+
+        /// <summary>Горка перед отвалом на краю окна ссыпается вниз комьями.</summary>
+        private void DropMound(WindowLedge win)
+        {
+            if (_plowMound > .55)
+            {
+                double right = win.Left + Math.Min(win.Width, Math.Max(0, _spanR - win.Left));
+                SpawnClumps(right, win.Top - 4, 6, Math.Clamp(_plowMound * .2, .4, 5), 80, -25, win.Hwnd, 1.2, 2.6);
+            }
+            _plowMound = 0;
+        }
+
+        /// <summary>Это окно — последнее в маршруте, и после него бульдозер съедет на низ экрана (а не начнёт низ заново слева).</summary>
+        private bool WillExitAfter(WindowLedge win)
+        {
+            if (_plowIdx + 1 < _plowRoute.Count) return false;
+            if (_floor != null && NeedsPlow(_floor)) return false;   // низ снова засыпало — его пройдут целиком
+            var floor = _floor ?? _runway;
+            if (double.IsNaN(_floorTop) || floor == null) return false;
+            double winRight = win.Left + Math.Min(win.Width, Math.Max(0, _spanR - win.Left));
+            return winRight <= _spanR - 150;
         }
 
         /// <summary>После последнего окна: съезжает с его правого края, падает на низ экрана и уезжает вправо.</summary>
@@ -376,9 +410,18 @@ namespace Isle.Helpers
             double lo = Math.Max(0, _spanL - fl.Left);
             double blade = lo - 6 + _plowTravel, y = _plowExit ? _plowExitY : 0;
             // на окне машинку видно только над открытыми участками его края (въезжает и съезжает «из-за угла», прячется за окнами выше)
-            bool clip = !IsFloorLeg(fl) && !_plowExit;
+            bool clip = !IsFloorLeg(fl) && !_plowExit && !_plowTipped;
             dc.PushTransform(fl.At);
             if (clip) dc.PushClip(ClipFor(fl));
+            bool tip = _plowTipped && !_plowExit;
+            if (tip)
+            {
+                // за краем окна: нос вниз, падает и тает
+                double hi = Math.Min(fl.Width, _spanR - fl.Left), over = Math.Max(0, blade + 6 - hi);
+                dc.PushOpacity(Math.Clamp(1 - over / 80, 0, 1));
+                dc.PushTransform(new RotateTransform(Math.Min(40, over * .6), hi, 0));
+                y += _plowTipY;
+            }
             _plowPos.X = blade; _plowPos.Y = y;
             dc.PushTransform(_plowPos);
             dc.PushTransform(PlowScale);
@@ -432,6 +475,7 @@ namespace Isle.Helpers
                 }
             }
             dc.Pop(); dc.Pop();                       // масштаб, позиция
+            if (tip) { dc.Pop(); dc.Pop(); }          // наклон, прозрачность
             if (clip) dc.Pop();                       // клип
             dc.Pop();                                 // край
         }

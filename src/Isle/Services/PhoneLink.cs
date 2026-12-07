@@ -224,7 +224,43 @@ namespace Isle.Services
         /// Адреса компьютера в локальных сетях: Wi-Fi, кабель, точка доступа телефона, USB-модем.
         /// VPN-туннели и виртуальные адаптеры не подходят — телефон до них не достучится.
         /// </summary>
+        // адреса для QR: перебор сетевых адаптеров (с VPN — до сотен мс) не делаем в потоке интерфейса при каждом показе вкладки.
+        // Отдаём готовый список, а обновляем его в фоне: при смене сети и если он старше 15 с (тогда, если поменялся, — Changed)
+        private static List<(string ip, string name)> _addrCache;
+        private static long _addrAt;
+        private static int _addrBusy;
+        private static bool _addrHooked;
+
         public static List<(string ip, string name)> Addresses()
+        {
+            if (!_addrHooked)
+            {
+                _addrHooked = true;
+                try { NetworkChange.NetworkAddressChanged += (_, __) => RefreshAddressesAsync(); } catch { }
+            }
+            var cached = _addrCache;
+            if (cached == null) { cached = _addrCache = ScanAddresses(); _addrAt = Environment.TickCount64; return cached; }
+            if (Environment.TickCount64 - _addrAt > 15000) RefreshAddressesAsync();
+            return cached;
+        }
+
+        private static void RefreshAddressesAsync()
+        {
+            if (Interlocked.Exchange(ref _addrBusy, 1) == 1) return;
+            Task.Run(() =>
+            {
+                try
+                {
+                    var fresh = ScanAddresses();
+                    var old = _addrCache;
+                    _addrCache = fresh; _addrAt = Environment.TickCount64;
+                    if (old == null || !old.SequenceEqual(fresh)) Application.Current?.Dispatcher.InvokeAsync(() => Changed?.Invoke());
+                }
+                finally { Volatile.Write(ref _addrBusy, 0); }
+            });
+        }
+
+        private static List<(string ip, string name)> ScanAddresses()
         {
             var list = new List<(string ip, string name, int rank)>();
             string[] skip = { "vpn", "tap", "tun", "wintun", "wireguard", "xray", "v2ray", "sing", "clash", "hiddify", "happ", "outline", "zerotier", "tailscale", "default switch", "virtualbox", "vmware", "loopback", "bluetooth", "teredo", "vethernet", "wsl" };

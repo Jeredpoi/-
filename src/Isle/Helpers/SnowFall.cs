@@ -224,7 +224,8 @@ namespace Isle.Helpers
 
         private long _holdUntil;
         /// <summary>Пауза снега на время тяжёлой анимации (раскрытие острова): снежинки замирают, кадр не тратится.</summary>
-        public void Hold(int ms) => _holdUntil = Environment.TickCount64 + ms;
+        // на весь экран снег рисуется отдельным GPU-окном за доли миллисекунды — не замираем, иначе при открытии/закрытии острова он «спотыкается»
+        public void Hold(int ms) { if (!_full) _holdUntil = Environment.TickCount64 + ms; }
 
         // ---------- строка производительности в журнал (раз в ~10 с) ----------
         private long _perfT0;

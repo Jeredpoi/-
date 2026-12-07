@@ -105,29 +105,19 @@ namespace Isle.Services
                     int count = updated ? CurrentCount(group) : CountRepeat(group);
                     var toast = BuildToast(name, appId, title, body, icon, phone, count);
                     toast.At = created;
-                    // Telegram: launch тоста (peer/msg) берём из базы уведомлений Windows, пока запись не удалена
-                    if (!phone && TelegramChat.IsTelegramDesktop(appId))
-                    {
-                        uint nid = n.Id; var createdAt = n.CreationTime;
-                        toast.LaunchArgs = await Task.Run(async () =>
-                        {
-                            var l = NotificationDb.ReadLaunch(nid, appId, createdAt);
-                            if (l == null) { await Task.Delay(400); l = NotificationDb.ReadLaunch(nid, appId, createdAt); } // запись в базе может опаздывать
-                            return l;
-                        });
-                        Journal.Debug("notify", toast.LaunchArgs != null ? "Telegram: launch найден в базе" : "Telegram: launch в базе не найден");
-                    }
+                    // Telegram: launch тоста (peer/msg) берём из базы уведомлений Windows. Запись туда может опаздывать
+                    // (особенно когда сообщения идут пачкой), а удалённое у Windows уведомление пропадает из базы —
+                    // поэтому плашку показываем сразу, launch ищем в фоне с повторами и только потом убираем уведомление у Windows
+                    bool telegram = !phone && TelegramChat.IsTelegramDesktop(appId);
                     ToastBus.Show(toast);
                     if (BannersSuppressed && appId != null) SuppressBanner(appId); // следующие от этого приложения — без всплывашки Windows
                     // «только в острове»: убираем уведомление у Windows — плашка справа снизу исчезает (без дубля).
                     // В «Не беспокоить» остров уведомление не покажет — тогда оставляем его Windows, чтобы не потерялось.
                     // Остров может его не показать (панель открыта, чёлка спрятана над полноэкранным) — тогда тоже оставляем
                     // в центре уведомлений Windows: раньше такое уведомление терялось совсем
-                    if (AppSettings.Current.NotificationsOnlyInIsland && !AppSettings.Current.DoNotDisturb && AppHost.Window?.CanShowNotifications == true)
-                    {
-                        try { _listener.RemoveNotification(n.Id); Journal.Debug("notify", "убрано у Windows (только в острове)"); }
-                        catch (Exception ex) { Journal.Debug("notify", "не удалось убрать у Windows: " + ex.Message); }
-                    }
+                    bool remove = AppSettings.Current.NotificationsOnlyInIsland && !AppSettings.Current.DoNotDisturb && AppHost.Window?.CanShowNotifications == true;
+                    if (telegram) _ = FindTelegramLaunchAsync(toast, n.Id, appId, n.CreationTime, remove);
+                    else if (remove) RemoveFromWindows(n.Id);
                 }
                 if (_seen.Count > 2000)
                 {
@@ -160,6 +150,29 @@ namespace Isle.Services
             if (_groups.Count > 200)
                 foreach (var old in _groups.Where(x => now - x.Value.last > GroupWindow).Select(x => x.Key).ToList()) _groups.Remove(old);
             return count;
+        }
+
+        private void RemoveFromWindows(uint id)
+        {
+            try { _listener.RemoveNotification(id); Journal.Debug("notify", "убрано у Windows (только в острове)"); }
+            catch (Exception ex) { Journal.Debug("notify", "не удалось убрать у Windows: " + ex.Message); }
+        }
+
+        /// <summary>launch тоста Telegram из базы уведомлений: повторы до ~3 с; уведомление у Windows убираем только после поиска.</summary>
+        private async Task FindTelegramLaunchAsync(Toast toast, uint id, string appId, DateTimeOffset created, bool remove)
+        {
+            string l = null;
+            int tries = 0;
+            foreach (int wait in new[] { 0, 250, 500, 1000, 1500 })
+            {
+                if (wait > 0) await Task.Delay(wait);
+                tries++;
+                l = await Task.Run(() => NotificationDb.ReadLaunch(id, appId, created));
+                if (l != null) break;
+            }
+            toast.LaunchArgs = l;
+            Journal.Debug("notify", l != null ? "Telegram: launch найден в базе (попытка " + tries + ")" : "Telegram: launch в базе не найден за ~3 с");
+            if (remove) RemoveFromWindows(id);
         }
 
         private int CurrentCount(string group) => _groups.TryGetValue(group, out var g) && DateTime.Now - g.last < GroupWindow ? g.count : 1;
