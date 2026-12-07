@@ -65,7 +65,8 @@ namespace Isle.Helpers
                 };
             }
             if (mode == "browser") ZoomWatch.Start(); else ZoomWatch.Stop();
-            bool want = mode == "always" || (mode == "browser" && BrowserInFront());
+            // OLED-режим прячет чёлку — зарезервированная под неё чёрная полоса над вкладками тогда только мешает
+            bool want = !AppSettings.Current.OledMode && (mode == "always" || (mode == "browser" && BrowserInFront()));
             if (want != _registered && mode != "off")
             {
                 var fg = Win32.GetForegroundWindow();
