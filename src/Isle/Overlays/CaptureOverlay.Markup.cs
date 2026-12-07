@@ -276,7 +276,9 @@ namespace Isle.Overlays
                 {
                     e.Handled = true;
                     CommitMarkText();
-                    _dragHandle = idx; _dragFrom = e.GetPosition(_canvas); _dragArea = _area;
+                    _dragHandle = idx; _dragFrom = e.GetPosition(_canvas); _dragArea = _area; _liveArea = _area;
+                    // на графическом слое: пока тянем, рамку рисует слой, а страница пометок не трогается
+                    if (_comp) { _outline.Visibility = Visibility.Hidden; CompSel(_area); }
                     h.CaptureMouse();
                 };
                 h.MouseMove += (_, e) =>
@@ -293,7 +295,12 @@ namespace Isle.Overlays
                     const double min = 16;
                     if (r - l < min) { if (fx == 0) l = r - min; else r = l + min; }
                     if (b - t < min) { if (fy == 0) t = b - min; else b = t + min; }
-                    SetArea(new Rect(l, t, r - l, b - t));
+                    var na = new Rect(l, t, r - l, b - t);
+                    // Слой пометок рисует процессор, окно прозрачное на весь 4K-экран: пересобирать страницу, снимок и панель
+                    // на каждое движение — это и был сильный лаг точек. Пока тянем — двигаем только графический слой
+                    // (затемнение, рамку) и сами точки; всё остальное — один раз, когда отпустили.
+                    if (_comp) { _liveArea = na; UpdateDim(na); CompSel(na); PlaceHandles(na); }
+                    else SetArea(na);
                 };
                 h.MouseLeftButtonUp += (_, e) =>
                 {
@@ -301,7 +308,15 @@ namespace Isle.Overlays
                     _dragHandle = -1;
                     h.ReleaseMouseCapture();
                     e.Handled = true;
+                    if (_comp) { CompSel(null); _outline.Visibility = Visibility.Visible; SetArea(_liveArea); }
                     Journal.Info("capture", "область изменена: " + _area.X.ToString("0") + "," + _area.Y.ToString("0") + " " + _area.Width.ToString("0") + "×" + _area.Height.ToString("0"));
+                };
+                // захват потерян посреди перетаскивания (Alt+Tab) — применяем то, что успели натянуть
+                h.LostMouseCapture += (_, __) =>
+                {
+                    if (_dragHandle != idx) return;
+                    _dragHandle = -1;
+                    if (_comp) { CompSel(null); _outline.Visibility = Visibility.Visible; SetArea(_liveArea); }
                 };
                 _handles.Add(h);
                 _canvas.Children.Add(h);
@@ -309,13 +324,17 @@ namespace Isle.Overlays
             PlaceHandles();
         }
 
-        private void PlaceHandles()
+        private Rect _liveArea;   // область, пока тянут точку (страница пометок ещё на старом месте)
+
+        private void PlaceHandles() => PlaceHandles(_area);
+
+        private void PlaceHandles(Rect a)
         {
             for (int i = 0; i < _handles.Count; i++)
             {
                 var (fx, fy) = HandleAt[i];
-                Canvas.SetLeft(_handles[i], _area.X + _area.Width * fx - 5.5);
-                Canvas.SetTop(_handles[i], _area.Y + _area.Height * fy - 5.5);
+                Canvas.SetLeft(_handles[i], a.X + a.Width * fx - 5.5);
+                Canvas.SetTop(_handles[i], a.Y + a.Height * fy - 5.5);
             }
         }
 
