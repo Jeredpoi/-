@@ -67,6 +67,31 @@ namespace Isle.Helpers
             Add("png jpg jpeg gif webp svg bmp", "#26A69A", "IMG");
             Add("ttf otf woff woff2", "#5C6BC0", "Aa");
             Add("torrent", "#2E7D32", "TOR");
+            // ещё частые типы загрузок
+            Add("xml", "#FF6D00", "XML");
+            Add("yaml yml toml ini cfg conf", "#6D4C41", "CFG");
+            Add("sql db sqlite", "#00838F", "DB");
+            Add("rtf odt", "#2B579A", "W");
+            Add("ods", "#217346", "X");
+            Add("odp key", "#D24726", "P");
+            Add("epub mobi fb2 djvu", "#8E24AA", "BOOK");
+            Add("psd", "#31A8FF", "PSD");
+            Add("ai", "#FF9A00", "AI");
+            Add("fig sketch xd", "#A259FF", "UI");
+            Add("blend fbx obj stl glb gltf", "#EA7600", "3D");
+            Add("heic avif tif tiff", "#26A69A", "IMG");
+            Add("raw cr2 cr3 nef arw dng", "#00897B", "RAW");
+            Add("dmg pkg", "#90A4AE", "DMG");
+            Add("deb rpm appimage", "#E95420", "PKG");
+            Add("jar", "#E76F00", "JAR");
+            Add("dll sys bin", "#546E7A", "BIN");
+            Add("reg vbs lua", "#4EAA25", ">_");
+            Add("ipynb", "#F37626", "NB");
+            Add("srt ass vtt", "#78909C", "SUB");
+            Add("crx xpi vsix nupkg whl", "#455A64", "EXT");
+            Add("flv 3gp mpg mpeg m4v", "#7E57C2", "", Kind.Play);
+            Add("wma aiff aif mid midi", "#EC407A", "", Kind.Note);
+            Add("zst lz lzma cab", "#F9A825", "", Kind.Zip);
             return d;
         }
 
@@ -133,6 +158,8 @@ namespace Isle.Helpers
             else if (!Specs.TryGetValue(ext, out spec))
                 spec = new Spec("#546E7A", ext.Length > 4 ? ext[..4].ToUpperInvariant() : ext.ToUpperInvariant());
 
+            // на плашке — настоящее расширение (DOCX, MP4, RAR…), чтобы тип файла был виден сразу; длинные — условной подписью
+            string label = ext.Length is > 0 and <= 4 ? ext.ToUpperInvariant() : spec.Label;
             var color = (Color)ColorConverter.ConvertFromString(spec.Color);
             bool darkInk = Luma(color) > 0.62;
             var ink = new SolidColorBrush(darkInk ? Color.FromRgb(0x1A, 0x1A, 0x1A) : Colors.White);
@@ -152,8 +179,14 @@ namespace Isle.Helpers
             switch (spec.Kind)
             {
                 case Kind.Text:
-                    AddLabel(g, spec.Label, ink, 20, 25.5, 24, 15);
+                    AddLabel(g, label, ink, 20, 25.5, 27, 15);
                     break;
+            }
+            // у архивов, музыки и видео — уменьшенный значок сверху и расширение под ним
+            var icon = new DrawingGroup { Transform = new ScaleTransform(0.6, 0.6, 20, 5) };
+            var outer = g; g = icon;
+            switch (spec.Kind)
+            {
                 case Kind.Zip:
                     // «молния»: вертикальная дорожка из шашечек от верха листа и язычок
                     var dark = new SolidColorBrush(Color.FromArgb(200, 0x1A, 0x1A, 0x1A)); dark.Freeze();
@@ -175,12 +208,20 @@ namespace Isle.Helpers
                     pen.Freeze();
                     g.Children.Add(new GeometryDrawing(ink, pen, Geometry.Parse("M16,16 L27.5,24 L16,32 Z")));
                     break;
-                default:
+                case Kind.Generic:
                     // общий значок файла: три строчки «текста»
                     for (int i = 0; i < 3; i++)
                         g.Children.Add(new GeometryDrawing(ink, null, new RectangleGeometry(new Rect(12, 18 + i * 5, i == 2 ? 10 : 16, 2), 1, 1)));
                     break;
             }
+            g = outer;
+            if (spec.Kind is Kind.Zip or Kind.Note or Kind.Play)
+            {
+                icon.Freeze();
+                g.Children.Add(icon);
+                AddLabel(g, label, ink, 20, 30, 27, 11);
+            }
+            else if (spec.Kind == Kind.Generic) { icon.Transform = null; icon.Freeze(); g.Children.Add(icon); }
             // фиксируем границы 40×40
             g.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, 40, 40))));
             g.Freeze();
