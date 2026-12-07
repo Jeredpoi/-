@@ -52,6 +52,7 @@ namespace Isle.Helpers
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
                 HwndSource.FromHwnd(hwnd)?.AddHook(Hook);
+                if (_gpu) Subclass(hwnd);
                 EnsureStyle(hwnd);
             };
         }
@@ -151,6 +152,49 @@ namespace Isle.Helpers
             }
             return IntPtr.Zero;
         }
+
+        private delegate IntPtr WndProcFn(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWndProc(IntPtr hwnd, int index, WndProcFn proc);
+        [DllImport("user32.dll", EntryPoint = "CallWindowProcW")] private static extern IntPtr CallWindowProc(IntPtr prev, IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+        private WndProcFn _proc;      // держим ссылку, чтобы делегат не собрал сборщик мусора
+        private IntPtr _prevProc;
+
+        /// <summary>Своя оконная процедура поверх WPF: она видит WM_STYLECHANGING уже после обработчика WPF и последней правит стиль.</summary>
+        private void Subclass(IntPtr hwnd)
+        {
+            if (_proc != null || hwnd == IntPtr.Zero) return;
+            _proc = OuterProc;
+            _prevProc = SetWndProc(hwnd, -4 /* GWLP_WNDPROC */, _proc);
+            if (_prevProc == IntPtr.Zero) { _proc = null; Journal.Debug("snow", "оверлей: не удалось подменить оконную процедуру"); }
+        }
+
+        private IntPtr OuterProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam)
+        {
+            const int WmStyleChanging = 0x007C, GwlExStyle = -20;
+            var r = CallWindowProc(_prevProc, hwnd, msg, wParam, lParam);
+            if (msg == WmStyleChanging && _styled && wParam.ToInt32() == GwlExStyle) KeepExStyle(lParam);
+            return r;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct StyleStruct { public int Old, New; }
+
+        /// <summary>
+        /// WPF у окна без AllowsTransparency сам снимает WS_EX_LAYERED. Без него слой на весь экран становится серым
+        /// и перестаёт пропускать клики (WindowFromPoint видит его над рабочим столом). Не воюем повторной записью стиля
+        /// (так зависал остров), а прямо в WM_STYLECHANGING возвращаем нужные биты в новый стиль — смены просто не происходит.
+        /// </summary>
+        private void KeepExStyle(IntPtr lParam)
+        {
+            var ss = Marshal.PtrToStructure<StyleStruct>(lParam);
+            // WPF вычищает layered ещё до нас (в своём обработчике этого же сообщения), поэтому биты ставим всегда, а не «если были»
+            int keep = WsExTransparent | WsExToolWindow | WsExNoActivate | (_gpu ? WsExLayered : 0);
+            if ((ss.New & keep) == keep) return;
+            ss.New |= keep;
+            Marshal.StructureToPtr(ss, lParam, false);
+            if (_keeps++ < 3) Journal.Debug("snow", "оверлей: попытка снять стиль окна отклонена");
+        }
+        private int _keeps;
 
         private void SetBounds(double left, double top, double width, double height)
         {

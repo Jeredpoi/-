@@ -209,7 +209,8 @@ namespace Isle.Helpers
                 if (_floor != null && _floor.Dirty) { _floor.Dirty = false; _floor.Cap = BuildSnowCap(_floor.Width, _floor.Depths, null, false); _floorRedraw = true; _statCaps++; }
                 _msCap += (System.Diagnostics.Stopwatch.GetTimestamp() - tc) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             }
-            if (_floor != null && !HasDepth(_floor.Depths)) { _floor = null; _floorRedraw = true; }
+            // пока бульдозер едет по низу экрана, край не убираем — иначе проезд обрывается, не доехав до конца
+            if (_floor != null && !HasDepth(_floor.Depths) && !(_plowing && ReferenceEquals(_plowTrack, _floor))) { _floor = null; _floorRedraw = true; }
             for (int i = _ledges.Count - 1; i >= 0; i--)
                 if (!snowing && !HasDepth(_ledges[i].Depths)) _ledges.RemoveAt(i);
             if (changed) _pilesPending = true;   // сугробы поменялись — слой сугробов надо перерисовать

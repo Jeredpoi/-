@@ -19,6 +19,11 @@ namespace Isle.Helpers
         [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
         [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins m);
         [DllImport("dwmapi.dll")] private static extern int DwmIsCompositionEnabled(out bool enabled);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BlurBehind { public int Flags; public bool Enable; public IntPtr Region; public bool TransitionOnMaximized; }
+        [DllImport("dwmapi.dll")] private static extern int DwmEnableBlurBehindWindow(IntPtr hwnd, ref BlurBehind b);
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
+        [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr o);
 
         public const int WsExLayered = 0x80000, WsExTransparent = 0x20;
 
@@ -40,7 +45,7 @@ namespace Isle.Helpers
             finally { try { probe?.Dispose(); } catch { } }
         }
 
-        /// <summary>Настроить уже созданное окно (из SourceInitialized): layered + альфа 255 + DWM-рамка на всё окно + прозрачный фон.</summary>
+        /// <summary>Настроить уже созданное окно (из SourceInitialized): layered + альфа 255 + «размытие позади» с пустой областью + прозрачный фон.</summary>
         public static bool Apply(IntPtr hwnd, string tag)
         {
             try
@@ -48,8 +53,18 @@ namespace Isle.Helpers
                 int ex = Win32.GetWindowLong(hwnd, Win32.GWL_EXSTYLE);
                 Win32.SetWindowLong(hwnd, Win32.GWL_EXSTYLE, ex | WsExLayered);
                 SetLayeredWindowAttributes(hwnd, 0, 255, 0x2 /* LWA_ALPHA */);
-                var m = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-                if (DwmExtendFrameIntoClientArea(hwnd, ref m) != 0) throw new InvalidOperationException("DwmExtendFrame");
+                // Альфу окна DWM учитывает через «размытие позади» с пустой областью (размытия нет, подложки нет).
+                // Растянутая на всё окно рамка давала серо-красную подложку цвета заголовка (Windows 11) — она только запасной путь.
+                var rgn = CreateRectRgn(0, 0, -1, -1);
+                var bb = new BlurBehind { Flags = 0x1 | 0x2 /* ENABLE | BLURREGION */, Enable = true, Region = rgn };
+                int hr = DwmEnableBlurBehindWindow(hwnd, ref bb);
+                if (rgn != IntPtr.Zero) DeleteObject(rgn);
+                if (hr != 0)
+                {
+                    Journal.Debug(tag, "blur-behind hr=0x" + hr.ToString("X") + ", запасной путь — DWM-рамка");
+                    var m = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+                    if (DwmExtendFrameIntoClientArea(hwnd, ref m) != 0) throw new InvalidOperationException("DwmExtendFrame");
+                }
                 var src = HwndSource.FromHwnd(hwnd);
                 if (src?.CompositionTarget != null) src.CompositionTarget.BackgroundColor = Colors.Transparent;
                 return true;

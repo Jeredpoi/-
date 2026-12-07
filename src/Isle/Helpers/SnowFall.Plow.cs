@@ -302,6 +302,9 @@ namespace Isle.Helpers
             }
             _plowTravel = 0; _plowFrom = 0; _plowClearX = -1; _plowSnowT = 0; _plowMound = 0;
             _plowIdx++;
+            // пока чистил окна, низ экрана снова присыпало — проходим его целиком, а не только правее места съезда с окна
+            if (!wasExit && _plowIdx >= _plowRoute.Count && prev != null && !IsFloorLeg(prev) && _floor != null && NeedsPlow(_floor))
+                _plowRoute.Add(_floor);
             if (!wasExit && _plowIdx >= _plowRoute.Count)
             {
                 if (prev != null && !IsFloorLeg(prev) && TryStartExit(prev)) return;
