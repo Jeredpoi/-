@@ -397,6 +397,16 @@ namespace Isle
                 // привязанный телефон: страничка-закладка должна открываться сразу, без захода во вкладку
                 try { if (Services.PhoneLink.Paired) { Views.PhoneView.Hook(); Services.PhoneLink.StartIfPaired(); } } catch (Exception ex) { Journal.Warn("phone", "старт: " + ex.Message); }
                 try { if (AppSettings.Current.CommandBarHotkey) Views.CommandBarWindow.Warmup(); } catch { }
+                // прогрев (через 4 с, когда старт отыграл): устройство для скриншотов и первое увеличение окна острова —
+                // иначе первый скриншот открывался на ~0,5 с дольше, а первое раскрытие тратило ~70 мс на рост окна
+                var warm = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(4) };
+                warm.Tick += (_, __) =>
+                {
+                    warm.Stop();
+                    try { Helpers.Comp.Prewarm(Dispatcher); } catch { }
+                    try { if (State == IslandState.Collapsed && !_spActive) { FitWindowFull(); ScheduleFitShrink(); } } catch { }
+                };
+                warm.Start();
                 App.Trace("все модули запущены");
                 Journal.Mark("все модули запущены");
                 // режим выреза: полоса сверху высотой со свёрнутую чёлку (в пикселях экрана)
