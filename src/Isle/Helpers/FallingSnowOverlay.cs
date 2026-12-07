@@ -155,6 +155,7 @@ namespace Isle.Helpers
 
         private delegate IntPtr WndProcFn(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWndProc(IntPtr hwnd, int index, WndProcFn proc);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWndProcPtr(IntPtr hwnd, int index, IntPtr proc);
         [DllImport("user32.dll", EntryPoint = "CallWindowProcW")] private static extern IntPtr CallWindowProc(IntPtr prev, IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
         private WndProcFn _proc;      // держим ссылку, чтобы делегат не собрал сборщик мусора
         private IntPtr _prevProc;
@@ -170,8 +171,11 @@ namespace Isle.Helpers
 
         private IntPtr OuterProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam)
         {
-            const int WmStyleChanging = 0x007C, GwlExStyle = -20;
-            var r = CallWindowProc(_prevProc, hwnd, msg, wParam, lParam);
+            const int WmStyleChanging = 0x007C, GwlExStyle = -20, WmNcDestroy = 0x0082;
+            var prev = _prevProc;
+            // окно уничтожается — возвращаем процедуру WPF, чтобы после закрытия окна никто не звал наш делегат
+            if (msg == WmNcDestroy) { SetWndProcPtr(hwnd, -4, prev); _prevProc = IntPtr.Zero; }
+            var r = CallWindowProc(prev, hwnd, msg, wParam, lParam);
             if (msg == WmStyleChanging && _styled && wParam.ToInt32() == GwlExStyle) KeepExStyle(lParam);
             return r;
         }
