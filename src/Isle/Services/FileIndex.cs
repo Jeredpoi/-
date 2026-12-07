@@ -54,19 +54,20 @@ namespace Isle.Services
             if (Interlocked.Exchange(ref _started, 1) == 1) return;
             var t = new Thread(() =>
             {
-                Background(true);
                 try
                 {
                     var sw = System.Diagnostics.Stopwatch.StartNew();
                     var cached = LoadCache();
                     if (cached != null) { _snap = cached; Journal.Info("files", "индекс из кэша: " + cached.Count + " записей за " + sw.ElapsedMilliseconds + " мс"); }
-                    Thread.Sleep(cached != null ? 60_000 : 20_000);   // не мешаем старту Windows и Isle
-                    Rescan("первый обход");
+                    // кэша нет — поиск пока пустой: обходим почти сразу и в полную силу; есть — обновляем позже и тихо
+                    Thread.Sleep(cached != null ? 60_000 : 5_000);
+                    Rescan("первый обход", background: cached != null);
+                    Background(true);
                     StartWatchers();
                     while (true)
                     {
                         Thread.Sleep(TimeSpan.FromMinutes(10));
-                        if (DateTime.Now - _builtAt > TimeSpan.FromHours(6) || Added.Count + Removed.Count > 50_000) Rescan("плановый пересбор");
+                        if (DateTime.Now - _builtAt > TimeSpan.FromHours(6) || Added.Count + Removed.Count > 50_000) Rescan("плановый пересбор", background: true);
                     }
                 }
                 catch (Exception ex) { Journal.Warn("files", "индекс: " + ex.GetType().Name); }
@@ -79,13 +80,13 @@ namespace Isle.Services
         /// <summary>Фоновый режим потока: низкий приоритет процессора и ввода-вывода (диск отдаётся другим программам).</summary>
         private static void Background(bool on) { try { SetThreadPriority(GetCurrentThread(), on ? 0x00010000 : 0x00020000); } catch { } }
 
-        private static void Rescan(string why)
+        private static void Rescan(string why, bool background)
         {
             if (Interlocked.Exchange(ref _scanning, 1) == 1) return;
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                var snap = Build();
+                var snap = Build(background);
                 _snap = snap; _builtAt = DateTime.Now;
                 Added.Clear(); Removed.Clear();
                 SaveCache(snap);
@@ -100,33 +101,63 @@ namespace Isle.Services
         private static IEnumerable<string> Roots() =>
             DriveInfo.GetDrives().Where(d => { try { return d.DriveType == DriveType.Fixed && d.IsReady; } catch { return false; } }).Select(d => d.RootDirectory.FullName);
 
-        private static Snap Build()
+        /// <summary>
+        /// Обход дисков в несколько потоков: каждая папка читается целиком, её содержимое добавляется в общие массивы
+        /// одним куском под замком (индексы родителей остаются верными), подпапки уходят в общую очередь.
+        /// background — фоновый приоритет процессора и диска (плановые пересборки), иначе — в полную силу.
+        /// </summary>
+        private static Snap Build(bool background)
         {
             var names = new List<string>(1 << 20); var parent = new List<int>(1 << 20); var dir = new List<bool>(1 << 20);
             var pool = new Dictionary<string, string>(StringComparer.Ordinal);
-            string Intern(string s) { if (pool.TryGetValue(s, out var x)) return x; pool[s] = s; return s; }
-            var opts = new EnumerationOptions { IgnoreInaccessible = true, RecurseSubdirectories = false, ReturnSpecialDirectories = false, AttributesToSkip = FileAttributes.System | FileAttributes.ReparsePoint };
-            var stack = new Stack<(int idx, string path)>();
+            var sync = new object();
+            var queue = new ConcurrentStack<(int idx, string path)>();
+            int pending = 0;
             foreach (var root in Roots())
             {
                 names.Add(root); parent.Add(-1); dir.Add(true);
-                stack.Push((names.Count - 1, root));
+                queue.Push((names.Count - 1, root)); pending++;
             }
-            while (stack.Count > 0)
+            var opts = new EnumerationOptions { IgnoreInaccessible = true, RecurseSubdirectories = false, ReturnSpecialDirectories = false, AttributesToSkip = FileAttributes.System | FileAttributes.ReparsePoint };
+            void Worker()
             {
-                var (pi, path) = stack.Pop();
-                if (string.Equals(path, WinDir, StringComparison.OrdinalIgnoreCase) || string.Equals(path, TempDir, StringComparison.OrdinalIgnoreCase)) continue;
-                try
+                if (background) Background(true);
+                var buf = new List<(string Name, bool Dir)>(256);
+                var subs = new List<(int, string)>(64);
+                while (Volatile.Read(ref pending) > 0)
                 {
-                    var en = new FileSystemEnumerable<(string Name, bool Dir)>(path, (ref FileSystemEntry e) => (e.FileName.ToString(), e.IsDirectory), opts);
-                    foreach (var (name, isDir) in en)
+                    if (!queue.TryPop(out var item)) { Thread.Sleep(1); continue; }
+                    var (pi, path) = item;
+                    buf.Clear(); subs.Clear();
+                    if (!string.Equals(path, WinDir, StringComparison.OrdinalIgnoreCase) && !string.Equals(path, TempDir, StringComparison.OrdinalIgnoreCase))
                     {
-                        names.Add(Intern(name)); parent.Add(pi); dir.Add(isDir);
-                        if (isDir && !SkipInside.Contains(name)) stack.Push((names.Count - 1, Path.Combine(path, name)));
+                        try
+                        {
+                            foreach (var e in new FileSystemEnumerable<(string, bool)>(path, (ref FileSystemEntry x) => (x.FileName.ToString(), x.IsDirectory), opts)) buf.Add(e);
+                        }
+                        catch { }
                     }
+                    if (buf.Count > 0)
+                        lock (sync)
+                        {
+                            int first = names.Count;
+                            for (int k = 0; k < buf.Count; k++)
+                            {
+                                var (name, isDir) = buf[k];
+                                if (!pool.TryGetValue(name, out var interned)) { pool[name] = name; interned = name; }
+                                names.Add(interned); parent.Add(pi); dir.Add(isDir);
+                                if (isDir && !SkipInside.Contains(name)) subs.Add((first + k, Path.Combine(path, name)));
+                            }
+                        }
+                    if (subs.Count > 0) { Interlocked.Add(ref pending, subs.Count); queue.PushRange(subs.ToArray()); }
+                    Interlocked.Decrement(ref pending);
                 }
-                catch { }
+                if (background) Background(false);
             }
+            int workers = Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
+            var threads = Enumerable.Range(0, workers).Select(_ => new Thread(Worker) { IsBackground = true, Priority = background ? ThreadPriority.Lowest : ThreadPriority.BelowNormal, Name = "Isle file index worker" }).ToList();
+            threads.ForEach(t => t.Start());
+            threads.ForEach(t => t.Join());
             return new Snap { Names = names.ToArray(), Parent = parent.ToArray(), Dir = dir.ToArray(), Count = names.Count };
         }
 
@@ -180,10 +211,7 @@ namespace Isle.Services
             {
                 var path = FullPath(s, idx);
                 if (Removed.ContainsKey(path)) continue;
-                int sc = score;
-                if (path.Contains(@"\AppData\", StringComparison.OrdinalIgnoreCase) || path.Contains(@"\ProgramData\", StringComparison.OrdinalIgnoreCase)
-                    || path.Contains(@"\Program Files", StringComparison.OrdinalIgnoreCase)) sc -= 150;
-                res.Add(new Hit(path, s.Names[idx], s.Dir[idx], sc));
+                res.Add(new Hit(path, s.Names[idx], s.Dir[idx], score - Penalty(path)));
             }
             foreach (var kv in Added)
             {
@@ -191,8 +219,32 @@ namespace Isle.Services
                 int sc = ScoreName(name, q);
                 if (sc > 0 && !Removed.ContainsKey(kv.Key)) res.Add(new Hit(kv.Key, name, kv.Value, sc + (kv.Value ? 60 : 0)));
             }
-            return res.OrderByDescending(h => h.Score).ThenBy(h => h.Path.Length)
-                      .GroupBy(h => h.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).Take(max).ToList();
+            // одинаковых имён (папка «dev» в десятке мест) — не больше двух, иначе выдача выглядит как повтор одного и того же
+            var seenNames = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var outList = new List<Hit>(max);
+            foreach (var h in res.OrderByDescending(h => h.Score).ThenBy(h => h.Path.Length)
+                                 .GroupBy(h => h.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First()))
+            {
+                seenNames.TryGetValue(h.Name, out int k);
+                if (k >= 2) continue;
+                seenNames[h.Name] = k + 1;
+                outList.Add(h);
+                if (outList.Count >= max) break;
+            }
+            return outList;
+        }
+
+        // служебные места — сильно ниже пользовательских папок (игровые ресурсы, пакеты Python, плагины программ)
+        private static readonly string[] Junk =
+        {
+            @"\AppData\", @"\ProgramData\", @"\Program Files", @"\steamapps\", @"\site-packages\", @"\.venv\", @"\venv\",
+            @"\node_modules\", @"\.nuget\", @"\Windows\", @"\$", @"\SteamLibrary\", @"\Epic Games\", @"\.cache\",
+        };
+
+        private static int Penalty(string path)
+        {
+            foreach (var j in Junk) if (path.Contains(j, StringComparison.OrdinalIgnoreCase)) return 400;
+            return 0;
         }
 
         // ---------- слежение за изменениями ----------

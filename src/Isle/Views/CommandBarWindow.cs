@@ -332,7 +332,11 @@ namespace Isle.Views
                     if (_items.Count >= room) break;
                     var path = f.Path;
                     string where = Path.GetDirectoryName(path) ?? "";
-                    _items.Add(new Item(f.Name, (f.IsDir ? "Папка · " : "") + where + " · Shift+Enter — в проводнике", null, path,
+                    // одинаковые имена в выдаче различаем по папке, где лежат: «dev — C:\», «dev — Documents»
+                    bool twin = files.Count(x => string.Equals(x.Name, f.Name, StringComparison.OrdinalIgnoreCase)) > 1;
+                    string parentName = Path.GetFileName(where.TrimEnd('\\'));
+                    string title = twin ? f.Name + " — " + (string.IsNullOrEmpty(parentName) ? where : parentName) : f.Name;
+                    _items.Add(new Item(title, (f.IsDir ? "Папка · " : "") + where + " · Shift+Enter — в проводнике", null, path,
                         () => OpenPath(path, false), 0, false, () => OpenPath(path, true)));
                 }
 
