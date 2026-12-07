@@ -69,23 +69,39 @@ namespace Isle.Services
             _polling = true;
             try
             {
-                var list = await _listener.GetNotificationsAsync(Notif.NotificationKinds.Toast);
-                var activeIds = new HashSet<uint>(list.Select(x => x.Id));
-                foreach (var stale in _seen.Keys.Where(id => !activeIds.Contains(id)).ToList()) _seen.Remove(stale);
-                foreach (var n in list.OrderBy(x => x.CreationTime))
+                // Чтение уведомлений — межпроцессные вызовы WinRT (тексты, приложение, время) по всему центру уведомлений:
+                // в потоке интерфейса это занимало 150–200 мс на каждый опрос и давало фризы. Читаем всё в фоне,
+                // а здесь только сравниваем с уже показанными и строим плашки для новых.
+                var raws = await Task.Run(async () =>
                 {
-                    var fingerprint = Fingerprint(n);
-                    bool updated = _seen.TryGetValue(n.Id, out var previous);
+                    var list = await _listener.GetNotificationsAsync(Notif.NotificationKinds.Toast);
+                    var r = new List<RawNote>(list.Count);
+                    foreach (var n in list)
+                    {
+                        var rn = new RawNote { N = n, Id = n.Id, Created = DateTime.Now, App = "" };
+                        try { rn.Texts = ReadTexts(n); rn.Fingerprint = string.Join("\n", rn.Texts); }
+                        catch { rn.Texts = new List<string>(); rn.Fingerprint = n.Id.ToString(); }
+                        try { rn.App = n.AppInfo?.DisplayInfo?.DisplayName ?? ""; } catch { }
+                        try { rn.AppId = n.AppInfo?.AppUserModelId; } catch { }
+                        try { rn.Created = n.CreationTime.LocalDateTime; } catch { }
+                        r.Add(rn);
+                    }
+                    return r;
+                });
+                var activeIds = new HashSet<uint>(raws.Select(x => x.Id));
+                foreach (var stale in _seen.Keys.Where(id => !activeIds.Contains(id)).ToList()) _seen.Remove(stale);
+                foreach (var rn in raws.OrderBy(x => x.Created))
+                {
+                    var n = rn.N;
+                    var fingerprint = rn.Fingerprint;
+                    bool updated = _seen.TryGetValue(rn.Id, out var previous);
                     if (updated && previous == fingerprint) continue;
-                    _seen[n.Id] = fingerprint;
-                    string app = "";
-                    try { app = n.AppInfo?.DisplayInfo?.DisplayName ?? ""; } catch { }
-                    var texts = ReadTexts(n);
-                    string appId = null;
-                    try { appId = n.AppInfo?.AppUserModelId; } catch { }
+                    _seen[rn.Id] = fingerprint;
+                    string app = rn.App;
+                    var texts = rn.Texts;
+                    string appId = rn.AppId;
                     // когда пришло — для подписи «5 мин назад»
-                    DateTime created = DateTime.Now;
-                    try { created = n.CreationTime.LocalDateTime; } catch { }
+                    DateTime created = rn.Created;
                     // у части приложений DisplayName пустой — берём имя из AUMID
                     if (string.IsNullOrWhiteSpace(app)) app = NotificationApps.NameFromAumid(appId);
                     var title = texts.Count > 0 ? texts[0] : app;
@@ -426,6 +442,16 @@ namespace Isle.Services
                 return binding?.GetTextElements()?.Select(t => t.Text).Where(t => !string.IsNullOrWhiteSpace(t)).ToList() ?? new List<string>();
             }
             catch { return new List<string>(); }
+        }
+
+        /// <summary>Уведомление, прочитанное в фоне: всё, что нужно для сравнения и плашки, без вызовов WinRT в потоке интерфейса.</summary>
+        private sealed class RawNote
+        {
+            public Notif.UserNotification N;
+            public uint Id;
+            public List<string> Texts;
+            public string Fingerprint, App, AppId;
+            public DateTime Created;
         }
 
         private static string Fingerprint(Notif.UserNotification n)
