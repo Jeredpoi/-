@@ -332,6 +332,12 @@ namespace Isle.Overlays
 
         private void PlaceHandles(Rect a)
         {
+            // на графическом слое точки рисует слой (в одном кадре с рамкой); WPF-точки — невидимые «ручки» для мыши
+            if (_comp)
+            {
+                CompGrips(a, HandleAt);
+                foreach (var h in _handles) { h.Background = Brushes.Transparent; h.BorderBrush = null; }
+            }
             for (int i = 0; i < _handles.Count; i++)
             {
                 var (fx, fy) = HandleAt[i];
@@ -772,6 +778,7 @@ namespace Isle.Overlays
             Journal.Info("capture", "сохранение: слоёв пометок " + _ink.Children.Count + ", плиток мозаики " + _patches.Children.Count);
             _outline.Visibility = Visibility.Hidden;
             foreach (var hd in _handles) hd.Visibility = Visibility.Collapsed;
+            CompGrips(null, HandleAt);
             // невидимые на экране WPF-копии снимка и мозаики — нужны для склейки картинки
             _baseImage.Visibility = Visibility.Visible;
             _patches.Visibility = Visibility.Visible;
