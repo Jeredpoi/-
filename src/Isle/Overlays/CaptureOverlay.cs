@@ -228,9 +228,12 @@ namespace Isle.Overlays
             if (_comp) CompSel(r);
             else { Canvas.SetLeft(_sel, r.X); Canvas.SetTop(_sel, r.Y); _sel.Width = r.Width; _sel.Height = r.Height; }
             UpdateDim(r);
-            var px = PixelRect(r);
-            _hintText.Text = px.Width + " × " + px.Height;
+            // подсказка с размером — в окне на весь 4K-экран, которое рисует процессор: не чаще ~15 раз в секунду,
+            // иначе на каждое движение мыши перерисовывалось и выталкивалось окно (выделение лагало)
+            long now = Environment.TickCount64;
+            if (now - _hintAt >= 66) { _hintAt = now; var px = PixelRect(r); _hintText.Text = px.Width + " × " + px.Height; }
         }
+        private long _hintAt;
 
         /// <summary>
         /// Область в точках → пиксели снимка, по краям, а не «начало + ширина». Курсор не может встать за последний

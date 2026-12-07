@@ -94,12 +94,14 @@ namespace Isle.Helpers
             return target;
         }
 
-        /// <summary>Устройство для картинок: Direct3D 11 → Direct2D → графическое устройство слоя.</summary>
-        public static CompositionGraphicsDevice Device
+        private static readonly object _d2dLock = new();
+
+        /// <summary>Direct3D 11 и Direct2D — самая долгая часть (~0,4 с); можно делать в фоновом потоке.</summary>
+        private static void CreateD2D()
         {
-            get
+            lock (_d2dLock)
             {
-                if (_device != null) return _device;
+                if (_d2d != null) return;
                 var levels = new[] { FeatureLevel.Level_11_1, FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0 };
                 var hr = D3D11.D3D11CreateDevice(IntPtr.Zero, DriverType.Hardware, DeviceCreationFlags.BgraSupport, levels, out _d3d);
                 if (hr.Failure)
@@ -110,6 +112,32 @@ namespace Isle.Helpers
                 using (var dxgi = _d3d.QueryInterface<IDXGIDevice>())
                 using (var factory = D2D1.D2D1CreateFactory<ID2D1Factory1>())
                     _d2d = factory.CreateDevice(dxgi);
+            }
+        }
+
+        /// <summary>
+        /// Прогрев после запуска: тяжёлую часть устройства — в фоне, привязку к слою — когда поток интерфейса свободен.
+        /// Иначе первый скриншот после запуска открывался на ~0,5 с дольше.
+        /// </summary>
+        public static void Prewarm(System.Windows.Threading.Dispatcher ui)
+        {
+            if (_device != null) return;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try { CreateD2D(); }
+                catch (Exception ex) { Journal.Debug("comp", "прогрев устройства: " + ex.GetType().Name); return; }
+                ui.BeginInvoke(new Action(() => { try { _ = Device; } catch (Exception ex) { Journal.Debug("comp", "прогрев слоя: " + ex.GetType().Name); } }),
+                    System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            });
+        }
+
+        /// <summary>Устройство для картинок: Direct3D 11 → Direct2D → графическое устройство слоя.</summary>
+        public static CompositionGraphicsDevice Device
+        {
+            get
+            {
+                if (_device != null) return _device;
+                CreateD2D();
                 Interop<ICompositorInterop>(Compositor).CreateGraphicsDevice(_d2d.NativePointer, out var raw);
                 _device = CompositionGraphicsDevice.FromAbi(raw);
                 Marshal.Release(raw);
@@ -149,6 +177,8 @@ namespace Isle.Helpers
             finally { handle.Free(); }
         }
 
+        private static bool _dpiLogged;
+
         public static void Draw(CompositionDrawingSurface surface, IntPtr px, int w, int h, int stride)
         {
             var interop = Interop<ICompositionDrawingSurfaceInterop>(surface);
@@ -157,12 +187,24 @@ namespace Isle.Helpers
             try
             {
                 using var ctx = new ID2D1DeviceContext(ctxPtr);
+                // Поверхности композиции лежат в общей текстуре-атласе. Контекст Direct2D может прийти с DPI экрана (125 % → 120):
+                // тогда картинка рисуется в 1,25 раза крупнее и залезает на соседние поверхности — в мозаике появлялись чужие цвета.
+                // Рисуем строго в пикселях (96 DPI) и только внутри своего прямоугольника.
+                ctx.GetDpi(out float dpiX, out float dpiY);
+                if (dpiX != 96 || dpiY != 96)
+                {
+                    if (!_dpiLogged) { _dpiLogged = true; Services.Journal.Debug("comp", "DPI контекста поверхности " + dpiX + "×" + dpiY + " — рисуем в 96"); }
+                    ctx.SetDpi(96, 96);
+                }
                 var props = new BitmapProperties(new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied));
+                ctx.PushAxisAlignedClip(new Vortice.RawRectF(offset.X, offset.Y, offset.X + w, offset.Y + h), AntialiasMode.Aliased);
+                try
                 {
                     using var bitmap = ctx.CreateBitmap(new Vortice.Mathematics.SizeI(w, h), px, (uint)stride, props);
                     ctx.PrimitiveBlend = PrimitiveBlend.Copy; // заменить пиксели, а не смешать с тем, что было
                     ctx.DrawBitmap(bitmap, new Vortice.Mathematics.Rect(offset.X, offset.Y, w, h), 1f, BitmapInterpolationMode.NearestNeighbor, null);
                 }
+                finally { ctx.PopAxisAlignedClip(); }
             }
             finally { interop.EndDraw(); }
         }

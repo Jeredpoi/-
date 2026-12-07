@@ -109,6 +109,9 @@ namespace Isle.Overlays
         private readonly SpriteVisual[] _cFrameUnder = new SpriteVisual[4]; // чёрная линия рамки мозаики
         private readonly SpriteVisual[] _cFrameDash = new SpriteVisual[4];  // белый пунктир поверх
         private float _selW = 2, _lineW = 1;
+        // точки для растягивания области — тоже на слое: двигаются в одном кадре с рамкой и затемнением, а не отстают
+        private readonly SpriteVisual[] _cGripUnder = new SpriteVisual[8], _cGrip = new SpriteVisual[8];
+        private float _gripPx = 11;
 
         private void BuildCompShapes(Compositor c)
         {
@@ -127,6 +130,16 @@ namespace Isle.Overlays
             var hBrush = DashBrush(c, len, 1, dash, true);
             var vBrush = DashBrush(c, 1, len, dash, false);
             for (int i = 0; i < 4; i++) _cFrameDash[i] = Sprite(i < 2 ? hBrush : vBrush);
+            _gripPx = (float)Math.Round(11 * k);
+            var edge = c.CreateColorBrush(Windows.UI.Color.FromArgb(200, 0, 0, 0));
+            float gb = Math.Max(1, (float)Math.Round(_gripPx / 11));
+            for (int i = 0; i < 8; i++)
+            {
+                _cGripUnder[i] = Sprite(edge); _cGrip[i] = Sprite(white);
+                // скруглённые углы — клипом по скруглённому прямоугольнику (без картинок-поверхностей)
+                _cGripUnder[i].Clip = RoundClip(c, _gripPx + 2 * gb, (_gripPx + 2 * gb) * 0.32f);
+                _cGrip[i].Clip = RoundClip(c, _gripPx, _gripPx * 0.3f);
+            }
             SpriteVisual Sprite(CompositionBrush brush)
             {
                 var v = c.CreateSpriteVisual();
@@ -135,6 +148,14 @@ namespace Isle.Overlays
                 _cRoot.Children.InsertAtTop(v);
                 return v;
             }
+        }
+
+        private static CompositionClip RoundClip(Compositor c, float size, float radius)
+        {
+            var g = c.CreateRoundedRectangleGeometry();
+            g.Size = new Vector2(size, size);
+            g.CornerRadius = new Vector2(radius, radius);
+            return c.CreateGeometricClip(g);
         }
 
         private static CompositionSurfaceBrush DashBrush(Compositor c, int w, int h, int dash, bool horizontal)
@@ -171,6 +192,21 @@ namespace Isle.Overlays
         }
 
         /// <summary>Рамка выделения (в точках слоя); null — спрятать.</summary>
+        /// <summary>Точки растягивания на слое (центры в точках экрана); null — спрятать.</summary>
+        private void CompGrips(Rect? a, (double fx, double fy)[] at)
+        {
+            if (!_comp || _cGrip[0] == null) return;
+            for (int i = 0; i < 8; i++)
+            {
+                if (a is not Rect r || r.IsEmpty) { _cGrip[i].IsVisible = _cGripUnder[i].IsVisible = false; continue; }
+                float cx = (float)Math.Round((r.X + r.Width * at[i].fx) * Kx), cy = (float)Math.Round((r.Y + r.Height * at[i].fy) * Ky);
+                float s = _gripPx, b = Math.Max(1, (float)Math.Round(s / 11));
+                _cGripUnder[i].Offset = new Vector3(cx - s / 2 - b, cy - s / 2 - b, 0); _cGripUnder[i].Size = new Vector2(s + 2 * b, s + 2 * b);
+                _cGrip[i].Offset = new Vector3(cx - s / 2, cy - s / 2, 0); _cGrip[i].Size = new Vector2(s, s);
+                _cGrip[i].IsVisible = _cGripUnder[i].IsVisible = true;
+            }
+        }
+
         private void CompSel(Rect? r)
         {
             if (!_comp || _cSel[0] == null) return;

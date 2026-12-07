@@ -599,6 +599,7 @@ namespace Isle.Views
             S.OledMode = Oled.IsChecked == true;
             S.Save();
             AppHost.Window.ApplyOledMode();
+            Isle.Helpers.NotchBar.Update(); // в OLED-режиме полоса выреза не нужна — убрать/вернуть сразу
         }
 
         private void OnCaptures(object s, RoutedEventArgs e)
