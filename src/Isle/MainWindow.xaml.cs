@@ -34,6 +34,15 @@ namespace Isle
         private readonly DispatcherTimer _leaveClose = new() { Interval = TimeSpan.FromMilliseconds(550) };
         private readonly DispatcherTimer _oledHide = new();
         private readonly DispatcherTimer _weatherTimer = new() { Interval = TimeSpan.FromMinutes(20) };
+        // Повтор после неудачной загрузки (нарастающая пауза) и «склейка» всплеска сетевых событий в один запрос
+        private readonly DispatcherTimer _weatherRetry = new();
+        private readonly DispatcherTimer _weatherNetDebounce = new() { Interval = TimeSpan.FromSeconds(4) };
+        private readonly System.Threading.SemaphoreSlim _weatherGate = new(1, 1);
+        private static readonly int[] WeatherRetrySeconds = { 15, 30, 60, 120, 300 };
+        private int _weatherFailures;
+        private System.Net.NetworkInformation.NetworkAddressChangedEventHandler _weatherAddrHandler;
+        private System.Net.NetworkInformation.NetworkAvailabilityChangedEventHandler _weatherAvailHandler;
+        private Microsoft.Win32.PowerModeChangedEventHandler _weatherPowerHandler;
         private readonly DispatcherTimer _steamTimer = new() { Interval = TimeSpan.FromSeconds(8) };
         private readonly DispatcherTimer _downloadKick = new() { Interval = TimeSpan.FromMilliseconds(300) };
         private bool _downloadPollInProgress;
@@ -227,6 +236,9 @@ namespace Isle
             };
             _oledHide.Tick += (_, __) => { _oledHide.Stop(); TryOledHide(); };
             _weatherTimer.Tick += async (_, __) => await RefreshWeather();
+            _weatherRetry.Tick += async (_, __) => { _weatherRetry.Stop(); await AutoRefreshWeather(); };
+            _weatherNetDebounce.Tick += async (_, __) => { _weatherNetDebounce.Stop(); await AutoRefreshWeather(); };
+            StartWeatherNetworkWatch();
             _steamTimer.Tick += (_, __) => RefreshSteamDownload();
             // Загрузки по событиям: Steam/браузер записал файл — проверяем через 0,3 с (несколько записей подряд склеиваются).
             // Таймер остаётся подстраховкой: раз в секунду, пока что-то качается (скорость, остаток), и раз в 8 с в простое.
@@ -823,6 +835,7 @@ namespace Isle
             foreach (var id in _registeredHotkeys) Win32.UnregisterHotKey(_hwnd, id);
             if (_kbHook != IntPtr.Zero) { Win32.UnhookWindowsHookEx(_kbHook); _kbHook = IntPtr.Zero; }
             if (_displaySettingsHandler != null) { Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= _displaySettingsHandler; _displaySettingsHandler = null; }
+            StopWeatherNetworkWatch();
             AppHost.Audio?.Dispose();
             AppHost.Spectrum?.Dispose();
             base.OnClosed(e);
@@ -4008,13 +4021,62 @@ namespace Isle
         /// <summary>Последняя ошибка загрузки погоды (null — всё хорошо) — вкладка «Погода» показывает её вместо вечного «Загружаю…».</summary>
         public string WeatherError { get; private set; }
 
+        /// <summary>Автоповтор/сетевое событие: только если погода сейчас в ошибке и загрузка не идёт (не дублируем запросы).</summary>
+        private async Task AutoRefreshWeather()
+        {
+            if (WeatherError == null || _weatherGate.CurrentCount == 0) return;
+            await RefreshWeather();
+        }
+
+        /// <summary>Вернулась сеть или ПК проснулся — если погода в ошибке, повторяем через несколько секунд (событий обычно пачка).</summary>
+        private void KickWeatherAfterNetwork()
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (WeatherError == null) return;
+                _weatherNetDebounce.Stop();
+                _weatherNetDebounce.Start();
+            }));
+        }
+
+        private void StartWeatherNetworkWatch()
+        {
+            _weatherAddrHandler = (_, __) => KickWeatherAfterNetwork();
+            _weatherAvailHandler = (_, e) => { if (e.IsAvailable) KickWeatherAfterNetwork(); };
+            _weatherPowerHandler = (_, e) => { if (e.Mode == Microsoft.Win32.PowerModes.Resume) KickWeatherAfterNetwork(); };
+            System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += _weatherAddrHandler;
+            System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += _weatherAvailHandler;
+            Microsoft.Win32.SystemEvents.PowerModeChanged += _weatherPowerHandler;
+        }
+
+        private void StopWeatherNetworkWatch()
+        {
+            if (_weatherAddrHandler != null) System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= _weatherAddrHandler;
+            if (_weatherAvailHandler != null) System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= _weatherAvailHandler;
+            if (_weatherPowerHandler != null) Microsoft.Win32.SystemEvents.PowerModeChanged -= _weatherPowerHandler;
+            _weatherAddrHandler = null; _weatherAvailHandler = null; _weatherPowerHandler = null;
+            _weatherRetry.Stop(); _weatherNetDebounce.Stop();
+        }
+
         public async Task RefreshWeather()
+        {
+            await _weatherGate.WaitAsync(); // одна загрузка за раз; продолжение — в потоке интерфейса
+            try
+            {
+                await RefreshWeatherCore();
+            }
+            finally { _weatherGate.Release(); }
+        }
+
+        private async Task RefreshWeatherCore()
         {
             try
             {
                 var s = AppSettings.Current;
                 var weather = await WeatherService.LoadAsync(s.Latitude, s.Longitude, s.City);
                 WeatherError = null;
+                _weatherFailures = 0;
+                _weatherRetry.Stop(); // успех — возвращаемся к обычному интервалу
                 AppHost.SetWeather(weather);
                 // Предупреждаем заранее: о грозе, граде и гололёде — за 2 часа, об остальном (дождь, снег, туман, ветер, мороз, жара) — за час.
                 if (weather.NextAlert is { } alert && alert.At > weather.ForecastNow)
@@ -4034,7 +4096,16 @@ namespace Isle
                     }
                 }
             }
-            catch (Exception ex) { WeatherError = ex.Message; App.Log("weather: " + ex.Message); }
+            catch (Exception ex)
+            {
+                WeatherError = ex.Message; App.Log("weather: " + ex.Message);
+                // Повтор с нарастающей паузой: 15 с, 30 с, 1, 2, потом каждые 5 минут
+                _weatherFailures++;
+                _weatherRetry.Stop();
+                _weatherRetry.Interval = TimeSpan.FromSeconds(WeatherRetrySeconds[Math.Min(_weatherFailures, WeatherRetrySeconds.Length) - 1]);
+                _weatherRetry.Start();
+                AppHost.NotifyWeatherChanged();
+            }
         }
 
         private void UpdateWeatherMini()
