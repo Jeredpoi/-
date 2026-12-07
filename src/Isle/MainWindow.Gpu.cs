@@ -29,7 +29,9 @@ namespace Isle
         private void InitGpuCompose()
         {
             string why;
-            if (true) { _gpuCompose = false; why = "отключено: DWM-композиция в WPF даёт белое мерцание и серый фон окна"; }
+            // эксперимент: серый фон и мёртвая зона кликов были от того, что WPF снимал layered, а DWM-рамка красилась цветом заголовка
+            // (оба лечит StyleGuard + «размытие позади»); пока включается только переменной окружения ISLE_GPU_ISLAND=1
+            if (Environment.GetEnvironmentVariable("ISLE_GPU_ISLAND") != "1") { _gpuCompose = false; why = "выключено (включается ISLE_GPU_ISLAND=1)"; }
             else _gpuCompose = GpuWindow.Probe(out why);
             AllowsTransparency = !_gpuCompose;
             Journal.Debug("render", _gpuCompose ? "остров: GPU" : "остров: layered (" + why + ")");
@@ -37,10 +39,15 @@ namespace Isle
         }
 
         /// <summary>После создания окна: DWM-настройка и опрос курсора для клик-прозрачности.</summary>
+        private StyleGuard _gpuGuard;
+
         private void SetupGpuCompose()
         {
             if (!_gpuCompose) return;
-            if (!GpuWindow.Apply(_hwnd, "render"))
+            _gpuGuard = StyleGuard.Attach(_hwnd, GpuWindow.WsExLayered, "render");
+            bool ok = GpuWindow.Apply(_hwnd, "render");
+            if (_gpuGuard != null) _gpuGuard.Armed = ok;
+            if (!ok)
             {
                 // настройка не прошла — окно уже без layered-режима, дальше как есть (клики ловит всё окно); просто не включаем опрос
                 _gpuCompose = false;

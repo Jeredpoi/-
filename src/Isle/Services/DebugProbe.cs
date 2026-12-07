@@ -104,6 +104,29 @@ namespace Isle.Services
             catch (Exception ex) { Journal.Debug("debug", "не удалось следить за операциями интерфейса: " + ex.Message); }
         }
 
+        private static readonly System.Reflection.FieldInfo _argsField = typeof(DispatcherOperation).GetField("_args", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+        /// <summary>Имя async-метода из Action продолжения (MoveNext у AsyncStateMachineBox): «<RefreshWeather>d__12» → «MainWindow.RefreshWeather».</summary>
+        private static string AsyncName(object arg)
+        {
+            try
+            {
+                if (arg is not Delegate a || a.Target == null) return null;
+                var box = a.Target.GetType();
+                foreach (var g in box.IsGenericType ? box.GetGenericArguments() : Type.EmptyTypes)
+                {
+                    if (!g.Name.StartsWith("<")) continue;
+                    int end = g.Name.IndexOf('>');
+                    var owner = g.DeclaringType;
+                    while (owner != null && owner.Name.StartsWith("<")) owner = owner.DeclaringType;
+                    return (owner?.Name ?? "?") + "." + (end > 1 ? g.Name.Substring(1, end - 1) : g.Name);
+                }
+                var mt = a.Method.DeclaringType;
+                return mt != null && mt.Name.StartsWith("<") ? mt.Name : null;
+            }
+            catch { return null; }
+        }
+
         private static string Describe(DispatcherOperation op)
         {
             try
@@ -114,7 +137,9 @@ namespace Isle.Services
                     var type = m.DeclaringType;
                     // лямбда: тип вида <>c__DisplayClass — показываем того, кто её объявил
                     while (type != null && type.Name.StartsWith("<")) type = type.DeclaringType;
-                    return (type?.Name ?? "?") + "." + m.Name.Replace("<", "").Replace(">", "") + " [" + op.Priority + "]";
+                    // продолжение после await: настоящий виновник — async-метод, его машина состояний лежит в аргументе операции
+                    string inner = AsyncName(_argsField?.GetValue(op));
+                    return (type?.Name ?? "?") + "." + m.Name.Replace("<", "").Replace(">", "") + (inner != null ? " → " + inner : "") + " [" + op.Priority + "]";
                 }
             }
             catch { }
