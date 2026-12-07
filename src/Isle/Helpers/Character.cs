@@ -8,7 +8,7 @@ using Isle.Native;
 namespace Isle.Helpers
 {
     /// <summary>Drowsy — ночью, пока ты ещё за компьютером: глаза слипаются, зевает и потягивается.</summary>
-    public enum Mood { Idle, Music, Thinking, Done, Attention, Sleep, Working, Drowsy }
+    public enum Mood { Idle, Music, Thinking, Done, Attention, Sleep, Working, Drowsy, Listening }
 
     /// <summary>Одежда по погоде: шапка и шарф в холод, очки и зонтик от солнца в жару, зонт в дождь.</summary>
     public enum Outfit
@@ -59,6 +59,9 @@ namespace Isle.Helpers
 
         /// <summary>Громкость музыки 0..1 — пляшет в такт.</summary>
         public float Beat { get; set; }
+        /// <summary>Громкость голоса при диктовке 0..1 — в настроении «Слушаю» кивает тем глубже, чем громче говоришь.</summary>
+        public double Voice { get; set; }
+        private double _voiceSm, _nod;
         public Outfit Outfit { get; set; }
         /// <summary>Идёт снег — вокруг падают снежинки.</summary>
         public bool Snowing { get; set; }
@@ -201,6 +204,9 @@ namespace Isle.Helpers
         {
             if (FrameClock.Hidden) return;
             _time += dt;
+            // голос сглаживаем: кивок идёт плавно, а фаза кивка ускоряется, пока ты говоришь
+            _voiceSm += (Voice - _voiceSm) * (1 - Math.Exp(-dt * (Voice > _voiceSm ? 14 : 4)));
+            _nod += dt * (2.2 + 4.5 * _voiceSm);
             // «танцевальное» время идёт в темпе музыки: быстрый трек — быстрые движения, медленный — плавные
             double speed = Bpm > 0 ? Math.Clamp(Bpm / 128.0, 0.6, 1.45) : 1;
             _dtime += dt * speed;
@@ -1410,6 +1416,15 @@ namespace Isle.Helpers
                 case Mood.Thinking:
                     dy = Math.Sin(_time * 1.5) * 0.3 * px;
                     break;
+                case Mood.Listening:
+                    // слушает: кивает — голова клонится вперёд и возвращается; громче голос — кивок глубже и чаще
+                    {
+                        double n = Math.Max(0, Math.Sin(_nod * 2 * Math.PI * 0.5));
+                        double depth = 0.25 + 1.1 * _voiceSm;
+                        dy = n * n * depth * px;
+                        tilt = n * (2 + 7 * _voiceSm);
+                    }
+                    break;
                 case Mood.Attention:
                     dx = Math.Sin(_time * 40) * 0.7 * px;
                     break;
@@ -1829,7 +1844,18 @@ namespace Isle.Helpers
 
             // ---- значки настроения
             var light = MoodLight;
-            if (mood == Mood.Thinking)
+            if (mood == Mood.Listening)
+            {
+                // у «уха» пульсируют дуги звука — сильнее, когда голос громче
+                for (int i = 0; i < 2; i++)
+                {
+                    double a = Math.Clamp(0.25 + _voiceSm * 1.2 - i * 0.25 + 0.2 * Math.Sin(_time * 6 - i), 0, 1);
+                    var b = new SolidColorBrush(Color.FromArgb((byte)(255 * a), 0xFF, 0xE9, 0xD6));
+                    double x0 = ox + (W + 0.4 + i * 1.3) * px, h = (2 + i * 1.4) * px, y0 = oy + (3.2 - i * 0.7) * px;
+                    dc.DrawRectangle(b, null, new Rect(x0, y0, px * 0.6, h));
+                }
+            }
+            else if (mood == Mood.Thinking)
             {
                 for (int i = 0; i < 3; i++)
                 {

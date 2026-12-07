@@ -87,10 +87,37 @@ namespace Isle.Helpers
 
         private static readonly System.Collections.Generic.Dictionary<Action<double>, double> SlowLogged = new();
 
+        // сколько времени за кадр съедает каждый обработчик (раз в 10 с — в журнал); остальное время кадра — раскладка и отрисовка WPF
+        private static readonly System.Collections.Generic.Dictionary<System.Reflection.MethodInfo, long> _cost = new();
+        private static long _costT0, _costFrames, _costBusy;
+
+        private static void DumpCost(long now)
+        {
+            double secs = (now - _costT0) / (double)System.Diagnostics.Stopwatch.Frequency;
+            if (_costT0 != 0 && _costFrames > 0)
+            {
+                var parts = new System.Collections.Generic.List<string>();
+                double total = 0;
+                foreach (var kv in _cost)
+                {
+                    double ms = kv.Value * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _costFrames;
+                    total += ms;
+                    var tp = kv.Key.DeclaringType; while (tp != null && tp.Name.StartsWith("<")) tp = tp.DeclaringType;
+                    if (ms >= 0.05) parts.Add((tp?.Name ?? "?") + "." + kv.Key.Name.Replace("<", "").Replace(">", "") + " " + ms.ToString("0.00"));
+                }
+                double frameMs = secs * 1000 / _costFrames;
+                double uiMs = _costBusy * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _costFrames;
+                Services.Journal.Debug("frame", $"кадров {_costFrames / secs:0}/с, кадр {frameMs:0.0} мс, обработчики {total:0.00} мс, весь проход Rendering {uiMs:0.00} мс: " + string.Join("; ", parts));
+            }
+            _cost.Clear(); _costFrames = 0; _costBusy = 0; _costT0 = now;
+        }
+
         private static void OnRendering(object sender, EventArgs e)
         {
             if (e is not RenderingEventArgs r || !_pacer.TryStep(r.RenderingTime.TotalSeconds, MaxFps, out double elapsed)) return;
             double now = Watch.Elapsed.TotalSeconds;
+            long ts = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (Services.Journal.Verbose) { _costFrames++; if (ts - _costT0 > 10 * System.Diagnostics.Stopwatch.Frequency) DumpCost(ts); }
             _statFrames++; if (elapsed > _statWorst) _statWorst = elapsed;
             double dt = Math.Clamp(elapsed, 0.001, 0.1);
             K = dt / BaseStep;
@@ -103,6 +130,7 @@ namespace Isle.Helpers
                     handler(dt);
                     // на каждом кадре лезть в словарь незачем, пока никто не падает
                     if (FailingSince.Count > 0) FailingSince.Remove(handler);
+                    if (Services.Journal.Verbose) { long t1 = System.Diagnostics.Stopwatch.GetTimestamp(); _cost.TryGetValue(handler.Method, out var c); _cost[handler.Method] = c + (t1 - t0); }
                     // подробный журнал: какая часть анимации «съела» кадр (не чаще раза в 10 с на обработчик)
                     double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     if (ms > 40 && Services.Journal.Verbose && (!SlowLogged.TryGetValue(handler, out var at) || now - at > 10))
@@ -125,6 +153,7 @@ namespace Isle.Helpers
                     }
                 }
             }
+            _costBusy += System.Diagnostics.Stopwatch.GetTimestamp() - ts;
         }
     }
 

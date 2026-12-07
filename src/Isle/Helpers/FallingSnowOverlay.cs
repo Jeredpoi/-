@@ -52,7 +52,9 @@ namespace Isle.Helpers
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
                 HwndSource.FromHwnd(hwnd)?.AddHook(Hook);
+                if (_gpu) _guard = StyleGuard.Attach(hwnd, WsExTransparent | WsExToolWindow | WsExNoActivate | WsExLayered, "snow");
                 EnsureStyle(hwnd);
+                if (_guard != null && _styled) _guard.Armed = true;   // стиль мог выставиться раньше (до подключения стража)
             };
         }
 
@@ -135,6 +137,7 @@ namespace Isle.Helpers
             Win32.SetWindowLong(hwnd, GwlExStyle, ex | need);
             if (_gpu) GpuWindow.Apply(hwnd, "snow");
             _styled = true;
+            if (_guard != null) _guard.Armed = true;
         }
         private long _styleAt;
         private int _repairs;
@@ -151,6 +154,8 @@ namespace Isle.Helpers
             }
             return IntPtr.Zero;
         }
+
+        private StyleGuard _guard;
 
         private void SetBounds(double left, double top, double width, double height)
         {

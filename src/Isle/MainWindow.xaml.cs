@@ -134,6 +134,7 @@ namespace Isle
             {
                 if (_currentToast?.ReplaceKey != "voice" || !AppHost.Voice.Recording) return;
                 VoiceWave.Push(lvl); // столбики волны: чем громче — тем выше
+                ToastBuddy.Voice = VoiceWave.Current;
             });
             AppHost.Lyrics = new LyricsState(AppHost.Media);
             _ = AppHost.Lyrics.LoadAsync(AppHost.Media.Current); // трек мог играть ещё до запуска — его смену мы не увидим
@@ -1115,14 +1116,14 @@ namespace Isle
             var st = new ScaleTransform(0.95, 0.95);
             ExpandedView.RenderTransformOrigin = new Point(0.5, 0);
             ExpandedView.RenderTransform = st;
-            var dur = TimeSpan.FromMilliseconds(340);
-            var begin = TimeSpan.FromMilliseconds(90);
+            var dur = TimeSpan.FromMilliseconds(250);
+            var begin = TimeSpan.FromMilliseconds(50);
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1, dur) { BeginTime = begin, EasingFunction = ease });
             st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1, dur) { BeginTime = begin, EasingFunction = ease });
             // размытия больше нет: на всю панель оно давало рывки даже на видеокарте (окно с прозрачностью перерисовывается целиком)
             ExpandedView.Effect = null;
-            Snow.Hold(560); // снег замирает на время раскрытия — весь кадр отдаём анимации
+            Snow.Hold(420); // снег под островом замирает на время раскрытия — весь кадр отдаём анимации (на весь экран снег не замирает)
             ExpandedView.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, dur) { BeginTime = begin, EasingFunction = ease });
             (TabHost.Content as Views.IIslandView)?.OnShown();
         }
@@ -1168,8 +1169,8 @@ namespace Isle
             // панель на время угасания — готовая картинка в видеопамяти: прозрачность и масштаб картинки почти бесплатны,
             // а не перерисовка всех вкладок каждый кадр (из-за этого сворачивание шло ~57 к/с против ~85 у раскрытия)
             if (fromPanel && !_softRender) ExpandedView.CacheMode = new BitmapCache(1) { SnapsToDevicePixels = true };
-            if (fromPanel) Snow.Hold(380); // снег замирает, пока панель гаснет и сжимается — кадр отдаём анимации
-            var fdur = TimeSpan.FromMilliseconds(200);
+            if (fromPanel) Snow.Hold(280); // снег замирает, пока панель гаснет и сжимается — кадр отдаём анимации
+            var fdur = TimeSpan.FromMilliseconds(150);
             var fease = new CubicEase { EasingMode = EasingMode.EaseInOut };
             st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.94, fdur) { EasingFunction = fease });
             st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.94, fdur) { EasingFunction = fease });
@@ -1183,7 +1184,7 @@ namespace Isle
             };
             ExpandedView.BeginAnimation(OpacityProperty, fade);
             // свёрнутая чёлка проступает только ближе к концу сжатия
-            var show = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { BeginTime = TimeSpan.FromMilliseconds(260), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            var show = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { BeginTime = TimeSpan.FromMilliseconds(180), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
             show.Completed += (_, __) =>
             {
                 if (version != _collapseVersion || State == IslandState.Expanded) return;
@@ -1411,13 +1412,14 @@ namespace Isle
             }
             // раскрытие — мягкая пружина с заметным перелётом, сворачивание — жёстче и с меньшим, мелкие смены пилюли — почти без перелёта
             double k = 460, m = 0.85, pw = 4, ph = 2;
-            if (spring) { k = 420; m = 0.9; pw = 16; ph = 7; }
+            // раскрытие и сворачивание ускорены ~в 1,35 раза (жёсткость ×1,8), перелёт в точках тот же
+            if (spring) { k = 760; m = 0.9; pw = 16; ph = 7; }
             if (_shrinkFromPanel)
             {
                 // панель сворачивается в чёлку; радиус углов ведёт ShrinkRadius, пока высота идёт к чёлке
                 _shrinkFromPanel = false;
                 _shrinking = true;
-                k = 520; m = 0.8; pw = 8; ph = 4;
+                k = 950; m = 0.8; pw = 8; ph = 4;
             }
             // Мягкая тень (размытие r=28) пересчитывается каждый кадр, пока размер острова меняется, — на время большой анимации
             // (раскрытие/сворачивание панели) снимаем размытие, после неё возвращаем. Мелкие смены пилюли дёшевы — тень оставляем.
@@ -1432,6 +1434,7 @@ namespace Isle
         }
 
         /// <summary>Шаг пружин размера (полунеявный Эйлер с подшагами ≤ 1/240 с). Вызывается из общего кадра.</summary>
+        private bool _spLandArm;   // идёт сворачивание в чёлку — ждём момента посадки
         private void StepIslandSpring(double dt)
         {
             if (!_spActive) return;
@@ -1449,6 +1452,10 @@ namespace Isle
             double w = SnapPx(Math.Max(1, _spW)), hh = SnapPx(Math.Max(1, _spH));
             if (Island.Width != w) Island.Width = w;
             if (Island.Height != hh) Island.Height = hh;
+            // посадка в чёлку: высота пересекла цель сверху вниз на скорости — всплеск жидкого края ровно в этот момент
+            bool above = _spH > _spTH + 0.5;
+            if (_spLandArm && !above) { Edge.Splash(_spVH); _spLandArm = false; }
+            else if (above && _spTH < 70 && _spVH < -200) _spLandArm = true;
             Edge.NotifyHeight(hh, dt); // резкая смена высоты «встряхивает» жидкий край
             if (done)
             {
@@ -2622,6 +2629,10 @@ namespace Isle
             bool voiceWave = t.ReplaceKey == "voice" && AppHost.Voice?.Recording == true;
             if (voiceWave && VoiceWave.Visibility != Visibility.Visible) VoiceWave.Clear();
             VoiceWave.Visibility = voiceWave ? Visibility.Visible : Visibility.Collapsed;
+            // вместо значка микрофона — Клоди, который слушает (если персонаж включён)
+            bool buddyListens = voiceWave && AppSettings.Current.Character == "pixel";
+            ToastBuddy.Visibility = buddyListens ? Visibility.Visible : Visibility.Collapsed;
+            if (buddyListens) ToastIcon.Visibility = Visibility.Collapsed; else ToastBuddy.Voice = 0;
             if (voiceWave) { ToastBar.Visibility = Visibility.Collapsed; h += 34; w = Math.Max(w, 320); } // волна повыше — есть куда расти
             double imageSize = tile;
             // обложка игры — круглая миниатюра (заполняет круг, без полос), остальные картинки — скруглённый квадрат
@@ -3917,24 +3928,46 @@ namespace Isle
 
         private static Color Lerp(Color a, Color b, double k) => Color.FromRgb((byte)(a.R + (b.R - a.R) * k), (byte)(a.G + (b.G - a.G) * k), (byte)(a.B + (b.B - a.B) * k));
 
+        // диагностика долгих кадров: какая часть Animate съела время (в журнал — только если кадр > 40 мс)
+        private long _amT, _amT0; private string _amSlow;
+        private void AnimMark(string part)
+        {
+            long n = System.Diagnostics.Stopwatch.GetTimestamp();
+            double ms = (n - _amT) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (ms > 8) _amSlow += part + " " + Math.Round(ms) + " мс; ";
+            _amT = n;
+        }
+
         private void Animate(double dt)
         {
+            _amT = _amT0 = System.Diagnostics.Stopwatch.GetTimestamp(); _amSlow = null;
+            try { AnimateCore(dt); }
+            finally
+            {
+                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - _amT0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                if (ms > 40 && Journal.Verbose) Journal.Debug("frame", "долгий кадр острова " + Math.Round(ms) + " мс: " + (_amSlow ?? "без явного виновника"));
+            }
+        }
+
+        private void AnimateCore(double dt)
+        {
             _frameDt = dt;
-            StepIslandSpring(_frameDt);
+            StepIslandSpring(_frameDt); AnimMark("пружина");
             FitLogTick();
-            StepCoverAccent(_frameDt);
-            ShrinkRadius(_spInit ? _spH : -1);
-            CheckOutsideClick();
-            CheckTopPush();
+            StepCoverAccent(_frameDt); AnimMark("цвет обложки");
+            ShrinkRadius(_spInit ? _spH : -1); AnimMark("углы");
+            CheckOutsideClick(); AnimMark("клик мимо");
+            CheckTopPush(); AnimMark("толчок сверху");
 
             // спектр включаем только пока играет музыка и чёлка свёрнута
             var md = AppHost.Media?.Current;
             bool wantSpectrum = md != null && md.HasSession && md.IsPlaying && State != IslandState.Expanded && !_oledHidden && Scaler.Visibility == Visibility.Visible;
             if (wantSpectrum) { _specIdle = 0; if (!AppHost.Spectrum.Running) AppHost.Spectrum.Start(); else AppHost.Spectrum.Watchdog(); }
             else if (AppHost.Spectrum.Running && (_specIdle += _frameDt) > 2) AppHost.Spectrum.Stop();
+            AnimMark("спектр");
             Edge.Active = State != IslandState.Expanded && !_oledHidden;
             Helpers.FrameClock.Hidden = _oledHidden; // спрятанный остров не рисуем — экономим процессор
-            var idle = IdleTime();
+            var idle = IdleTime(); AnimMark("простой");
             Edge.Away = idle > TimeSpan.FromMinutes(2);
             Edge.Raining = AppHost.Weather != null && (AppHost.Weather.Code >= 51 && AppHost.Weather.Code <= 67 || AppHost.Weather.Code >= 80);
 
@@ -3945,8 +3978,9 @@ namespace Isle
             bool weatherSnow = wc is >= 71 and <= 77 or 85 or 86;
             long nowMs = Environment.TickCount64;
             if (weatherSnow != _lastWeatherSnow || nowMs - _snowCheckAt >= 250) { _snowCheckAt = nowMs; UpdateSnow(weatherSnow); }
+            AnimMark("снег");
             if (Scaler.Visibility != Visibility.Visible || _oledHidden) return;
-            UpdateMiniLive();
+            UpdateMiniLive(); AnimMark("мини-плеер");
             AnimateDownloadRing(_frameDt);
             if (RecChip.Visibility == Visibility.Visible)
             {

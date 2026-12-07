@@ -200,7 +200,9 @@ namespace Isle.Helpers
                     double jitter = 0.6 + 0.4 * Math.Sin(now * 19 + i * 1.7) * Math.Sin(now * 7.3 + i * 0.9);
                     spike = (i % 2 == 1 ? 10 * jitter : 1.2) * reach;
                 }
-                _depth[i] = (music + spike + Math.Max(0, _wob[i])) * taper + Blob(x); // болтанка — только вниз: вверх край не уходит под обводку острова
+                // волна при сворачивании — почти по всей ширине (спад только у самых углов), а не горбом посередине
+                double wt = Smooth(s0 * 3);
+                _depth[i] = (music + spike) * taper + Math.Max(0, _env * 0.85 + _wob[i]) * wt + Blob(x); // болтанка — только вниз: вверх край не уходит под обводку острова
                 if (_depth[i] > 0.05) any = true;
             }
             if (any || _wasAny) InvalidateVisual();
@@ -215,7 +217,24 @@ namespace Isle.Helpers
         private readonly double[] _wob = new double[Samples], _wobV = new double[Samples];
         private double _kick, _hPrev = double.NaN, _hvPrev;
         private bool _wobActive;
-        private const double WobK = 380, WobC = 7.5, WobCouple = 140;
+        private const double WobK = 700, WobC = 8, WobCouple = 260;   // жёстче и с быстрой волной по краю — отклик без «запаздывания»
+        private double _env;   // огибающая колебаний: край качается вокруг небольшого провисания, а не обрезается в ноль
+        // форма толчка по всей ширине края: сумма 2–3 синусоид со случайной частотой и фазой —
+        // качается весь край, соседние участки в разных фазах, и каждый раз рисунок другой
+        private readonly double[] _modeF = new double[3], _modeP = new double[3], _modeA = new double[3];
+        private int _modeN;
+        private static readonly Random Rnd = new();
+
+        private void PickModes()
+        {
+            _modeN = 2 + Rnd.Next(2);
+            for (int k = 0; k < _modeN; k++)
+            {
+                _modeF[k] = k == 0 ? 0.8 + Rnd.NextDouble() * 0.9 : 1.8 + Rnd.NextDouble() * 2.4;   // волн на ширину края
+                _modeP[k] = Rnd.NextDouble();
+                _modeA[k] = k == 0 ? 0.7 : 0.3 + Rnd.NextDouble() * 0.3;
+            }
+        }
 
         /// <summary>Остров сейчас имеет высоту h (px); вызывается каждый кадр. Рывок скорости высоты превращается в импульс точек края.</summary>
         public void NotifyHeight(double h, double dt)
@@ -226,9 +245,18 @@ namespace Isle.Helpers
             _hPrev = h;
             // импульс пропорционален изменению скорости (рывку), а не самой скорости: плавный ход край не трогает.
             // 0,1 — подгонка масштаба под наши единицы (скорость точек в px/с)
-            double imp = Math.Clamp(-(v - _hvPrev) * 0.45, -140, 140) * 0.1;
+            double imp = Math.Clamp(-(v - _hvPrev) * 0.72, -220, 220) * 0.1;
             _hvPrev = v;
+            // остров выше чёлки — край спрятан за ним: толчки сейчас не нужны (иначе волна успевает затухнуть, пока её не видно)
+            if (h > 60) return;
             if (Math.Abs(imp) > 0.05) _kick += imp;
+        }
+
+        /// <summary>Остров «сел» в чёлку со скоростью v (px/с): всплеск волны ровно в момент посадки.</summary>
+        public void Splash(double v)
+        {
+            double k = Math.Clamp(Math.Abs(v) * 0.08, 0, 260);
+            if (k > 4) _kick += k;
         }
 
         /// <summary>Шаг волн от рывка высоты; true — край ещё качается.</summary>
@@ -236,7 +264,13 @@ namespace Isle.Helpers
         {
             if (_kick != 0)
             {
-                for (int i = 0; i < Samples; i++) _wobV[i] += _kick * (1 + 0.35 * Math.Sin(i * 0.9)); // чуть неровно — волна, а не плита
+                if (!_wobActive || _modeN == 0) PickModes();
+                for (int i = 0; i < Samples; i++)
+                {
+                    double t = i / (double)(Samples - 1), w = 0.45;   // общий фон + волны по всей ширине
+                    for (int k = 0; k < _modeN; k++) w += _modeA[k] * Math.Sin(2 * Math.PI * (_modeF[k] * t + _modeP[k]));
+                    _wobV[i] += _kick * w;
+                }
                 _kick = 0;
                 _wobActive = true;
             }
@@ -251,8 +285,11 @@ namespace Isle.Helpers
                     double a = -WobK * _wob[i] - WobC * _wobV[i] + WobCouple * (l + r - 2 * _wob[i]);
                     _wobV[i] += a * h; _wob[i] += _wobV[i] * h;
                 }
-            for (int i = 0; i < Samples; i++) energy = Math.Max(energy, Math.Abs(_wob[i]) + Math.Abs(_wobV[i]) * 0.02);
-            if (energy < 0.03) { Array.Clear(_wob); Array.Clear(_wobV); _wobActive = false; }
+            double amp = 0;
+            for (int i = 0; i < Samples; i++) { energy = Math.Max(energy, Math.Abs(_wob[i]) + Math.Abs(_wobV[i]) * 0.02); amp = Math.Max(amp, Math.Abs(_wob[i])); }
+            // огибающая: быстро догоняет размах, медленно отпускает — край ходит плавно вокруг провисания
+            _env += (amp - _env) * (amp > _env ? 1 - Math.Exp(-dt * 40) : 1 - Math.Exp(-dt * 6));
+            if (energy < 0.03 && _env < 0.05) { Array.Clear(_wob); Array.Clear(_wobV); _wobActive = false; _env = 0; }
             return _wobActive;
         }
 
