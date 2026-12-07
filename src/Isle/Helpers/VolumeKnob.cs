@@ -115,6 +115,7 @@ namespace Isle.Helpers
             if (w <= 0 || h <= 0) return;
             var c = new Point(w / 2, h / 2);
             double r = Math.Min(w, h) / 2 - 2.5;
+            if (r <= 0) return; // меньше 5 px: new Size(r, r) в Arc с отрицательным радиусом бросает исключение
             dc.DrawEllipse(Brushes.Transparent, null, c, r + 2, r + 2); // ловим колесико по всему кругу
             var track = new Pen(Track, 2.5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
             var fill = new Pen(Fill, 2.5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
