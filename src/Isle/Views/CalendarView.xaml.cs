@@ -608,6 +608,8 @@ namespace Isle.Views
 
         private async void OnFeedAdd(object s, RoutedEventArgs e)
         {
+            // Enter в поле, пока прошлое подключение ещё идёт (кнопка выключена), — иначе тот же календарь добавился бы дважды
+            if (!FeedAddBtn.IsEnabled) return;
             var url = FeedUrl.Text.Trim();
             if (url.Length < 8) { Status("Вставь ссылку iCal — где её взять, написано ниже", true); return; }
             FeedAddBtn.IsEnabled = false;

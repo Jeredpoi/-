@@ -274,8 +274,9 @@ namespace Isle.Views
             }
             finally
             {
-                rot.BeginAnimation(RotateTransform.AngleProperty, null);
                 _wifiScanning = false;
+                // значок обновления общий со списком Bluetooth: если там уже идёт поиск, его вращение не гасим
+                if (!_btScanning) rot.BeginAnimation(RotateTransform.AngleProperty, null);
             }
         }
 
@@ -508,8 +509,9 @@ namespace Isle.Views
             }
             finally
             {
-                rot.BeginAnimation(RotateTransform.AngleProperty, null);
                 _btScanning = false;
+                // значок обновления общий со списком Wi-Fi: если там уже идёт поиск, его вращение не гасим
+                if (!_wifiScanning) rot.BeginAnimation(RotateTransform.AngleProperty, null);
             }
         }
 

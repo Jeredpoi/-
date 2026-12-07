@@ -251,6 +251,8 @@ namespace Isle.Views
             slide.Completed += (_, __) =>
             {
                 _pairAnim = false;
+                // пока карточка уезжала, нажали «Показать QR» (или привязку сбросили) — карточку возвращаем, а не прячем
+                if (!PhoneLink.Paired || _qrForced) { ShowPaired(false); return; }
                 PairCard.Visibility = Visibility.Collapsed;
                 QrCol.Width = new GridLength(0);
                 // правая часть плавно занимает освободившееся место
