@@ -877,6 +877,28 @@ namespace Isle.Tests
             Assert.Equal(3, cw);
             Assert.Equal(2, ch);
         }
+
+        [Fact]
+        public void ThinStrokeOnWhiteAveragesToGreyNotBlackOrWhite()
+        {
+            // белый квадрат 20×20 с чёрной линией толщиной 2 пикселя (как штрих буквы): среднее — светло-серое (~230),
+            // а не белое или чёрное, как было при выборке 4×4 точек
+            int w = 20, h = 20;
+            var px = new byte[w * h * 4];
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    int i = (y * w + x) * 4;
+                    byte v = x is 9 or 10 ? (byte)0 : (byte)255;
+                    px[i] = px[i + 1] = px[i + 2] = v; px[i + 3] = 255;
+                }
+            var cells = Mosaic.Cells(px, w, h, 0, 0, 20, 20, 20, out int cw, out int ch);
+            Assert.Equal(1, cw);
+            Assert.Equal(1, ch);
+            Assert.InRange(cells[0], 220, 240);
+            Assert.Equal(cells[0], cells[1]);
+            Assert.Equal(cells[0], cells[2]);
+        }
     }
 
     public class DeviceBatteryThresholdTests

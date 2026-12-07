@@ -21,30 +21,36 @@ namespace Isle.Helpers
         }
 
         /// <summary>
-        /// Квадраты для куска r (в пикселях BGRA-буфера w×h): по одному пикселю на квадрат — средний цвет из сетки
-        /// до 4×4 точек внутри квадрата. Получается крошечная картинка cw×ch, её растягивают «без сглаживания».
-        /// Работает за время, пропорциональное числу квадратов, а не площади, — даже огромная рамка не лагает.
+        /// Квадраты для куска r (в пикселях BGRA-буфера w×h): по одному пикселю на квадрат — средний цвет всех его пикселей
+        /// (у очень крупных квадратов — каждый 2-й/3-й, до 16×16 точек). Раньше брались лишь 4×4 точки: на тексте и интерфейсе
+        /// они попадали то в белый фон, то в штрих буквы — квадраты выходили резко белыми и чёрными вместо честного среднего.
+        /// Получается крошечная картинка cw×ch, её растягивают «без сглаживания».
         /// </summary>
         public static byte[] Cells(byte[] px, int w, int h, int rx, int ry, int rw, int rh, int block, out int cw, out int ch)
         {
             cw = Math.Max(1, (rw + block - 1) / block);
             ch = Math.Max(1, (rh + block - 1) / block);
             var dst = new byte[cw * ch * 4];
-            int s = Math.Min(block, 4);
+            int step = Math.Max(1, (block + 15) / 16);
             for (int cy = 0; cy < ch; cy++)
                 for (int cx = 0; cx < cw; cx++)
                 {
                     int x0 = rx + cx * block, y0 = ry + cy * block;
-                    int bw = Math.Max(1, Math.Min(block, rx + rw - x0)), bh = Math.Max(1, Math.Min(block, ry + rh - y0));
+                    int xe = Math.Min(Math.Min(x0 + block, rx + rw), w), ye = Math.Min(Math.Min(y0 + block, ry + rh), h);
+                    x0 = Math.Clamp(x0, 0, w - 1); y0 = Math.Clamp(y0, 0, h - 1);
+                    if (xe <= x0) xe = x0 + 1;
+                    if (ye <= y0) ye = y0 + 1;
                     long sb = 0, sg = 0, sr = 0; int n = 0;
-                    for (int j = 0; j < s; j++)
-                        for (int i = 0; i < s; i++)
+                    for (int y = y0 + (step >> 1); y < ye; y += step)
+                    {
+                        int row = y * w;
+                        for (int x = x0 + (step >> 1); x < xe; x += step)
                         {
-                            int x = Math.Clamp(x0 + (2 * i + 1) * bw / (2 * s), 0, w - 1);
-                            int y = Math.Clamp(y0 + (2 * j + 1) * bh / (2 * s), 0, h - 1);
-                            int k = (y * w + x) * 4;
+                            int k = (row + x) * 4;
                             sb += px[k]; sg += px[k + 1]; sr += px[k + 2]; n++;
                         }
+                    }
+                    if (n == 0) { int k = (y0 * w + x0) * 4; sb = px[k]; sg = px[k + 1]; sr = px[k + 2]; n = 1; }
                     int d = (cy * cw + cx) * 4;
                     dst[d] = (byte)(sb / n); dst[d + 1] = (byte)(sg / n); dst[d + 2] = (byte)(sr / n); dst[d + 3] = 255;
                 }
