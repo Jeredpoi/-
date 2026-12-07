@@ -200,7 +200,9 @@ namespace Isle.Helpers
                     double jitter = 0.6 + 0.4 * Math.Sin(now * 19 + i * 1.7) * Math.Sin(now * 7.3 + i * 0.9);
                     spike = (i % 2 == 1 ? 10 * jitter : 1.2) * reach;
                 }
-                _depth[i] = (music + spike + Math.Max(0, _wob[i])) * taper + Blob(x); // болтанка — только вниз: вверх край не уходит под обводку острова
+                // волна при сворачивании — почти по всей ширине (спад только у самых углов), а не горбом посередине
+                double wt = Smooth(s0 * 3);
+                _depth[i] = (music + spike) * taper + Math.Max(0, _wob[i]) * wt + Blob(x); // болтанка — только вниз: вверх край не уходит под обводку острова
                 if (_depth[i] > 0.05) any = true;
             }
             if (any || _wasAny) InvalidateVisual();
@@ -216,19 +218,20 @@ namespace Isle.Helpers
         private double _kick, _hPrev = double.NaN, _hvPrev;
         private bool _wobActive;
         private const double WobK = 380, WobC = 6, WobCouple = 140;
-        // «точки удара» волны: каждый новый рывок бьёт по краю в 2–3 случайных местах с разной силой — край колышется по-разному
-        private readonly double[] _hotX = new double[3], _hotW = new double[3], _hotA = new double[3];
-        private int _hotN;
+        // форма толчка по всей ширине края: сумма 2–3 синусоид со случайной частотой и фазой —
+        // качается весь край, соседние участки в разных фазах, и каждый раз рисунок другой
+        private readonly double[] _modeF = new double[3], _modeP = new double[3], _modeA = new double[3];
+        private int _modeN;
         private static readonly Random Rnd = new();
 
-        private void PickHotSpots()
+        private void PickModes()
         {
-            _hotN = 2 + Rnd.Next(2);
-            for (int k = 0; k < _hotN; k++)
+            _modeN = 2 + Rnd.Next(2);
+            for (int k = 0; k < _modeN; k++)
             {
-                _hotX[k] = 0.12 + Rnd.NextDouble() * 0.76;          // доля ширины
-                _hotW[k] = 0.06 + Rnd.NextDouble() * 0.1;           // ширина пятна
-                _hotA[k] = (k == 0 ? 1.0 : 0.45 + Rnd.NextDouble() * 0.6) * (Rnd.Next(4) == 0 ? -0.5 : 1);   // изредка — встречный толчок
+                _modeF[k] = k == 0 ? 0.8 + Rnd.NextDouble() * 0.9 : 1.8 + Rnd.NextDouble() * 2.4;   // волн на ширину края
+                _modeP[k] = Rnd.NextDouble();
+                _modeA[k] = k == 0 ? 0.7 : 0.3 + Rnd.NextDouble() * 0.3;
             }
         }
 
@@ -251,11 +254,11 @@ namespace Isle.Helpers
         {
             if (_kick != 0)
             {
-                if (!_wobActive || _hotN == 0) PickHotSpots();
+                if (!_wobActive || _modeN == 0) PickModes();
                 for (int i = 0; i < Samples; i++)
                 {
-                    double t = i / (double)(Samples - 1), w = 0.35;   // общий фон + пятна в случайных местах
-                    for (int k = 0; k < _hotN; k++) w += _hotA[k] * Math.Exp(-Math.Pow((t - _hotX[k]) / _hotW[k], 2)) * 1.4;
+                    double t = i / (double)(Samples - 1), w = 0.45;   // общий фон + волны по всей ширине
+                    for (int k = 0; k < _modeN; k++) w += _modeA[k] * Math.Sin(2 * Math.PI * (_modeF[k] * t + _modeP[k]));
                     _wobV[i] += _kick * w;
                 }
                 _kick = 0;
