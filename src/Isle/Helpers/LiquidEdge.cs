@@ -215,7 +215,22 @@ namespace Isle.Helpers
         private readonly double[] _wob = new double[Samples], _wobV = new double[Samples];
         private double _kick, _hPrev = double.NaN, _hvPrev;
         private bool _wobActive;
-        private const double WobK = 380, WobC = 7.5, WobCouple = 140;
+        private const double WobK = 380, WobC = 6, WobCouple = 140;
+        // «точки удара» волны: каждый новый рывок бьёт по краю в 2–3 случайных местах с разной силой — край колышется по-разному
+        private readonly double[] _hotX = new double[3], _hotW = new double[3], _hotA = new double[3];
+        private int _hotN;
+        private static readonly Random Rnd = new();
+
+        private void PickHotSpots()
+        {
+            _hotN = 2 + Rnd.Next(2);
+            for (int k = 0; k < _hotN; k++)
+            {
+                _hotX[k] = 0.12 + Rnd.NextDouble() * 0.76;          // доля ширины
+                _hotW[k] = 0.06 + Rnd.NextDouble() * 0.1;           // ширина пятна
+                _hotA[k] = (k == 0 ? 1.0 : 0.45 + Rnd.NextDouble() * 0.6) * (Rnd.Next(4) == 0 ? -0.5 : 1);   // изредка — встречный толчок
+            }
+        }
 
         /// <summary>Остров сейчас имеет высоту h (px); вызывается каждый кадр. Рывок скорости высоты превращается в импульс точек края.</summary>
         public void NotifyHeight(double h, double dt)
@@ -226,7 +241,7 @@ namespace Isle.Helpers
             _hPrev = h;
             // импульс пропорционален изменению скорости (рывку), а не самой скорости: плавный ход край не трогает.
             // 0,1 — подгонка масштаба под наши единицы (скорость точек в px/с)
-            double imp = Math.Clamp(-(v - _hvPrev) * 0.45, -140, 140) * 0.1;
+            double imp = Math.Clamp(-(v - _hvPrev) * 0.72, -220, 220) * 0.1;   // сильнее, чем раньше: волна заметная
             _hvPrev = v;
             if (Math.Abs(imp) > 0.05) _kick += imp;
         }
@@ -236,7 +251,13 @@ namespace Isle.Helpers
         {
             if (_kick != 0)
             {
-                for (int i = 0; i < Samples; i++) _wobV[i] += _kick * (1 + 0.35 * Math.Sin(i * 0.9)); // чуть неровно — волна, а не плита
+                if (!_wobActive || _hotN == 0) PickHotSpots();
+                for (int i = 0; i < Samples; i++)
+                {
+                    double t = i / (double)(Samples - 1), w = 0.35;   // общий фон + пятна в случайных местах
+                    for (int k = 0; k < _hotN; k++) w += _hotA[k] * Math.Exp(-Math.Pow((t - _hotX[k]) / _hotW[k], 2)) * 1.4;
+                    _wobV[i] += _kick * w;
+                }
                 _kick = 0;
                 _wobActive = true;
             }
