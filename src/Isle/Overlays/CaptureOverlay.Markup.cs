@@ -121,7 +121,9 @@ namespace Isle.Overlays
             {
                 // снимок и мозаику на экране показывает графический слой; WPF-копии невидимы (из них склеится картинка)
                 _baseImage.Visibility = Visibility.Hidden;
-                _patches.Visibility = Visibility.Hidden;
+                // мозаику рисует само окно пометок, а не графический слой: её плитки — крошечные поверхности 8×8,
+                // Windows кладёт их в общий атлас текстур, и на части ПК там оказывался чужой мусор (чужие цвета в квадратах).
+                // Перерисовываются только изменившиеся плитки (~200 px), так что окно, рисуемое процессором, не лагает.
                 CompClipPatches(area);
             }
             _page.MouseLeftButtonDown += MarkDown;
@@ -439,7 +441,7 @@ namespace Isle.Overlays
                     _meter.Start();
                     _livePatch = new Helpers.MosaicTiles();
                     _patches.Children.Add(_livePatch);
-                    CompMirror(_livePatch, _cropX, _cropY);
+                    // (зеркало мозаики на графическом слое отключено — см. EnterMarkup)
                     _tilesRebuilt = 0;
                     _livePx = Int32Rect.Empty;
                     // рамка выделения: тонкий чёрный контур и белый пунктир поверх — видна на любом фоне, ничего не затемняет
