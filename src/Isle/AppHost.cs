@@ -23,6 +23,9 @@ namespace Isle
         public static MainWindow Window;
         public static TrayIcon Tray;
 
+        /// <summary>Перерисовать подписчиков без смены данных (например, после ошибки загрузки).</summary>
+        public static void NotifyWeatherChanged() => WeatherChanged?.Invoke();
+
         public static void SetWeather(WeatherNow w)
         {
             Weather = w;
