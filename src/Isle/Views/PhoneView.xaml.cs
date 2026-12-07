@@ -32,7 +32,8 @@ namespace Isle.Views
         public PhoneView()
         {
             InitializeComponent();
-            PhoneLink.Changed += () => Dispatcher.InvokeAsync(Refresh);
+            // вкладку не видно — не перестраиваем (это 100–250 мс в потоке интерфейса); перестроим при показе
+            PhoneLink.Changed += () => Dispatcher.InvokeAsync(() => { if (IsVisible) Refresh(); else _stale = true; });
             _status.Tick += (_, __) => UpdateStatus();
             _windowsPhoneTimer.Tick += async (_, __) => await RefreshWindowsPhoneStatus();
             IsVisibleChanged += (_, __) =>
@@ -62,7 +63,8 @@ namespace Isle.Views
             BuildNotices();
         }
 
-        public void OnShown() { PhoneLink.Start(); Refresh(); }
+        private bool _stale;
+        public void OnShown() { PhoneLink.Start(); _stale = false; Refresh(); }
 
         /// <summary>Пришедшее с телефона — в буфер и плашку, даже если вкладку ещё не открывали (сервер стартует с Isle).</summary>
         public static void Hook()
