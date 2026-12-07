@@ -149,6 +149,8 @@ namespace Isle.Helpers
             finally { handle.Free(); }
         }
 
+        private static bool _dpiLogged;
+
         public static void Draw(CompositionDrawingSurface surface, IntPtr px, int w, int h, int stride)
         {
             var interop = Interop<ICompositionDrawingSurfaceInterop>(surface);
@@ -157,12 +159,24 @@ namespace Isle.Helpers
             try
             {
                 using var ctx = new ID2D1DeviceContext(ctxPtr);
+                // Поверхности композиции лежат в общей текстуре-атласе. Контекст Direct2D может прийти с DPI экрана (125 % → 120):
+                // тогда картинка рисуется в 1,25 раза крупнее и залезает на соседние поверхности — в мозаике появлялись чужие цвета.
+                // Рисуем строго в пикселях (96 DPI) и только внутри своего прямоугольника.
+                ctx.GetDpi(out float dpiX, out float dpiY);
+                if (dpiX != 96 || dpiY != 96)
+                {
+                    if (!_dpiLogged) { _dpiLogged = true; Services.Journal.Debug("comp", "DPI контекста поверхности " + dpiX + "×" + dpiY + " — рисуем в 96"); }
+                    ctx.SetDpi(96, 96);
+                }
                 var props = new BitmapProperties(new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied));
+                ctx.PushAxisAlignedClip(new Vortice.RawRectF(offset.X, offset.Y, offset.X + w, offset.Y + h), AntialiasMode.Aliased);
+                try
                 {
                     using var bitmap = ctx.CreateBitmap(new Vortice.Mathematics.SizeI(w, h), px, (uint)stride, props);
                     ctx.PrimitiveBlend = PrimitiveBlend.Copy; // заменить пиксели, а не смешать с тем, что было
                     ctx.DrawBitmap(bitmap, new Vortice.Mathematics.Rect(offset.X, offset.Y, w, h), 1f, BitmapInterpolationMode.NearestNeighbor, null);
                 }
+                finally { ctx.PopAxisAlignedClip(); }
             }
             finally { interop.EndDraw(); }
         }
