@@ -56,6 +56,7 @@ namespace Isle.Views
         {
             InitializeComponent();
             InitializeGlow();
+            InitNewYear();
             AppHost.Media.Changed += Refresh;
             AppHost.Lyrics.Changed += OnLyricsChanged;
             // щелчок по строке текста — перемотка тем же путём, что и ползунок (через Spotify Web API, где он рулит)

@@ -256,6 +256,16 @@
                             <TextBlock Text="Ctrl+Alt+D" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="10" Foreground="{DynamicResource Muted}"/>
                         </StackPanel>
                     </Button>
+                    <!-- отсчёт до Нового года (с 1 декабря) -->
+                    <Border x:Name="NewYearPill" DockPanel.Dock="Right" Height="38" Margin="10,0,0,0" Padding="12,0" CornerRadius="10"
+                            Background="{DynamicResource Plate}" Visibility="Collapsed" ToolTip="До Нового года">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <h:Icon Kind="Snow" Width="15" Height="15" Foreground="#9FD3FF"/>
+                            <TextBlock x:Name="NewYearDays" Margin="8,0,0,0" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="NewYearTime" Margin="8,0,0,0" FontSize="12" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"
+                                       Typography.NumeralAlignment="Tabular"/>
+                        </StackPanel>
+                    </Border>
                     <Button x:Name="LauncherAddBtn" DockPanel.Dock="Left" Style="{StaticResource Flat}" Width="38" Height="38" Padding="0" Margin="0,0,10,0" Click="OnLauncherAdd" ToolTip="Добавить ярлык с рабочего стола">
                         <h:Icon Kind="Plus" Width="14" Height="14" Foreground="{DynamicResource Muted}"/>
                     </Button>
