@@ -134,6 +134,7 @@ namespace Isle
             {
                 if (_currentToast?.ReplaceKey != "voice" || !AppHost.Voice.Recording) return;
                 VoiceWave.Push(lvl); // столбики волны: чем громче — тем выше
+                ToastBuddy.Voice = VoiceWave.Current;
             });
             AppHost.Lyrics = new LyricsState(AppHost.Media);
             _ = AppHost.Lyrics.LoadAsync(AppHost.Media.Current); // трек мог играть ещё до запуска — его смену мы не увидим
@@ -2628,6 +2629,10 @@ namespace Isle
             bool voiceWave = t.ReplaceKey == "voice" && AppHost.Voice?.Recording == true;
             if (voiceWave && VoiceWave.Visibility != Visibility.Visible) VoiceWave.Clear();
             VoiceWave.Visibility = voiceWave ? Visibility.Visible : Visibility.Collapsed;
+            // вместо значка микрофона — Клоди, который слушает (если персонаж включён)
+            bool buddyListens = voiceWave && AppSettings.Current.Character == "pixel";
+            ToastBuddy.Visibility = buddyListens ? Visibility.Visible : Visibility.Collapsed;
+            if (buddyListens) ToastIcon.Visibility = Visibility.Collapsed; else ToastBuddy.Voice = 0;
             if (voiceWave) { ToastBar.Visibility = Visibility.Collapsed; h += 34; w = Math.Max(w, 320); } // волна повыше — есть куда расти
             double imageSize = tile;
             // обложка игры — круглая миниатюра (заполняет круг, без полос), остальные картинки — скруглённый квадрат
