@@ -226,7 +226,29 @@ namespace Isle.Services
         private static readonly Dictionary<string, ImageSource> IconCache = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Значок этого приложения уже определён (в кэше).</summary>
-        public static bool HasIcon(string appId) => appId != null && IconCache.ContainsKey(appId);
+        public static bool HasIcon(string appId) => appId != null && IconCache.ContainsKey(CacheKey(appId, TargetPx()));
+
+        private static string CacheKey(string id, int px) => id + "|" + px;
+
+        /// <summary>
+        /// Сколько физических пикселей нужно значку в плашке: размер плитки (40 DIP) × масштаб экрана × масштаб острова,
+        /// округлённый вверх до ступеньки (64/96/128/192/256) — чтобы кэш не плодил десятки размеров.
+        /// </summary>
+        public static int TargetPx()
+        {
+            double dpi = 1.0;
+            try { if (AppHost.Window != null) dpi = VisualTreeHelper.GetDpi(AppHost.Window).DpiScaleX; } catch { }
+            double need = 40 * dpi * Math.Clamp(AppSettings.Current.Scale, 0.7, 2.0);
+            foreach (var step in new[] { 64, 96, 128, 192 }) if (need <= step) return step;
+            return 256;
+        }
+
+        /// <summary>Ширина исходной картинки в файле без декодирования (0 — не узнать).</summary>
+        private static int NativeWidth(Uri uri)
+        {
+            try { return BitmapFrame.Create(uri, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None).PixelWidth; }
+            catch { return 0; }
+        }
 
         /// <summary>
         /// Значок для уведомления (кэш по AUMID). Вызывать в потоке интерфейса: значки оболочки берутся через COM (STA).
@@ -234,7 +256,8 @@ namespace Isle.Services
         /// </summary>
         public static ImageSource IconFor(string app, string appId, ImageSource packageLogo)
         {
-            string key = appId ?? app ?? "";
+            int px = TargetPx();
+            string key = CacheKey(appId ?? app ?? "", px);
             if (IconCache.TryGetValue(key, out var cached)) return cached ?? packageLogo;
             ImageSource result = null;
             try
@@ -243,10 +266,10 @@ namespace Isle.Services
                 if (pkg != null)
                 {
                     // 1) значок, который «Связь с телефоном» сохранила для этого приложения телефона
-                    result = RegisteredIcon(appId);
+                    result = RegisteredIcon(appId, px);
                     // 2) то же приложение на ПК (Telegram Desktop, WhatsApp…)
                     var known = LookupPhone(pkg);
-                    if (result == null && known?.Desktop != null) result = DesktopIcon(known.Desktop);
+                    if (result == null && known?.Desktop != null) result = DesktopIcon(known.Desktop, px);
                     // 3) монограмма на фирменном цвете
                     result ??= known != null ? Monogram(known.Letter, known.Color) : Monogram(FirstLetter(DisplayName(app, appId)), FallbackColor(pkg));
                 }
@@ -255,9 +278,11 @@ namespace Isle.Services
                     bool packaged = appId.Contains('!');
                     // у пакетов (Store) логотип из AppInfo самый точный; у обычных exe он бывает пустым — сначала «Пуск»
                     result = packaged ? packageLogo : null;
-                    result ??= RegisteredIcon(appId);
-                    result ??= ShellAppIcon(appId);
+                    result ??= RegisteredIcon(appId, px);
+                    result ??= ShellAppIcon(appId, px);
                     result ??= packageLogo;
+                    // собственный логотип уведомления крупнее найденного значка — берём его (растровые значки не растягиваем)
+                    if (packageLogo is BitmapSource pl && result is BitmapSource rs && pl.PixelWidth > rs.PixelWidth) result = pl;
                     // совсем без значка — монограмма на цвете узнанного приложения
                     if (result == null)
                     {
@@ -317,7 +342,7 @@ namespace Isle.Services
         }
 
         /// <summary>Значок из регистрации уведомлений: HKCU\Software\Classes\AppUserModelId\&lt;AUMID&gt;\IconUri.</summary>
-        private static ImageSource RegisteredIcon(string appId)
+        private static ImageSource RegisteredIcon(string appId, int px)
         {
             try
             {
@@ -327,13 +352,13 @@ namespace Isle.Services
                 if (path.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) path = new Uri(path).LocalPath;
                 if (!File.Exists(path)) return null;
                 if (path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-                    return Win32.ShellIcon(path);
-                return LoadImageFile(path);
+                    return ShellFileIcon(path, px) ?? Win32.ShellIcon(path);
+                return LoadImageFile(path, px);
             }
             catch { return null; }
         }
 
-        private static ImageSource LoadImageFile(string path)
+        private static ImageSource LoadImageFile(string path, int px)
         {
             try
             {
@@ -342,7 +367,8 @@ namespace Isle.Services
                 img.CacheOption = BitmapCacheOption.OnLoad; // файл не держим открытым
                 img.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
                 img.UriSource = new Uri(path);
-                img.DecodePixelWidth = 64;
+                // сжимаем только крупные картинки до нужного размера; мелкие не раздуваем (иначе — мыло)
+                if (NativeWidth(img.UriSource) > px) img.DecodePixelWidth = px;
                 img.EndInit();
                 img.Freeze();
                 return img;
@@ -378,15 +404,15 @@ namespace Isle.Services
         }
 
         /// <summary>Значок такого же приложения на ПК: по его AUMID из «Пуска», иначе по exe из известных мест.</summary>
-        private static ImageSource DesktopIcon(string word)
+        private static ImageSource DesktopIcon(string word, int px)
         {
             var aumid = FindDesktopAumid(word);
-            var icon = aumid != null ? ShellAppIcon(aumid) : null;
+            var icon = aumid != null ? ShellAppIcon(aumid, px) : null;
             if (icon != null) return icon;
             try
             {
                 var exe = AppLauncher.Find(word.ToLowerInvariant());
-                if (exe != null && !exe.Contains('|') && File.Exists(exe)) return Win32.ShellIcon(exe);
+                if (exe != null && !exe.Contains('|') && File.Exists(exe)) return ShellFileIcon(exe, px) ?? Win32.ShellIcon(exe);
             }
             catch { }
             return null;
@@ -451,17 +477,31 @@ namespace Isle.Services
         }
 
         /// <summary>Значок приложения из «Пуска» (shell:AppsFolder\AUMID) — работает и для Store-пакетов, и для обычных exe.</summary>
-        public static ImageSource ShellAppIcon(string aumid)
+        public static ImageSource ShellAppIcon(string aumid, int px = 64)
         {
             if (string.IsNullOrEmpty(aumid)) return null;
-            object o = null;
+            return ImageFromFactory(ShellApp(aumid, IID_ImageFactory), px);
+        }
+
+        /// <summary>Крупный значок файла (exe/dll) через IShellItemImageFactory — до 256 px вместо 32 px от ExtractIcon.</summary>
+        private static ImageSource ShellFileIcon(string path, int px)
+        {
+            try
+            {
+                var g = IID_ImageFactory;
+                return SHCreateItemFromParsingName(path, IntPtr.Zero, ref g, out var o) == 0 ? ImageFromFactory(o, px) : null;
+            }
+            catch { return null; }
+        }
+
+        private static ImageSource ImageFromFactory(object o, int px)
+        {
             IntPtr hbm = IntPtr.Zero;
             try
             {
-                o = ShellApp(aumid, IID_ImageFactory);
                 if (o is not IShellItemImageFactory f) return null;
-                // SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY — значок, а не миниатюра
-                if (f.GetImage(new SIZE { cx = 64, cy = 64 }, 0x1 | 0x4, out hbm) != 0 || hbm == IntPtr.Zero) return null;
+                // SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY — значок, а не миниатюра; без растяжения мелкого до запрошенного
+                if (f.GetImage(new SIZE { cx = px, cy = px }, 0x1 | 0x4, out hbm) != 0 || hbm == IntPtr.Zero) return null;
                 return FromHBitmap(hbm);
             }
             catch { return null; }
@@ -515,11 +555,13 @@ namespace Isle.Services
         /// Аргументы запуска уведомления сторонним приложениям не отдаются, поэтому конкретный чат Telegram Desktop
         /// открываем поиском по имени из заголовка уведомления (см. TelegramChat).
         /// </summary>
-        public static bool Activate(string appId, string title = null)
+        public static bool Activate(string appId, string title = null, string launchArgs = null)
         {
             if (string.IsNullOrWhiteSpace(appId)) return false;
             if (TelegramChat.IsTelegramDesktop(appId) && !NotificationService.IsPhoneLink("", appId))
             {
+                // точный путь: тот же launch, что получил бы Telegram при клике по тосту Windows
+                if (!string.IsNullOrEmpty(launchArgs) && TelegramChat.TryActivate(appId, launchArgs)) return true;
                 var chat = TelegramChat.ChatName(title);
                 var ok = ActivateApp(appId);
                 if (ok && chat != null) TelegramChat.OpenChatAsync(chat);

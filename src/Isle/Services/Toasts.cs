@@ -38,6 +38,8 @@ namespace Isle.Services
         public Action OnClick { get; set; }
         /// <summary>Уведомление другого приложения: его AppUserModelId — по клику открываем это приложение.</summary>
         public string LaunchAppId { get; set; }
+        /// <summary>Аргумент запуска тоста приложения (из базы уведомлений Windows; сейчас только Telegram). Личное — в журнал не пишем.</summary>
+        public string LaunchArgs { get; set; }
         /// <summary>Уведомление со ссылкой в тексте: клик открывает её.</summary>
         public string OpenUrl { get; set; }
         /// <summary>Уведомление с кодом подтверждения: клик копирует его в буфер.</summary>

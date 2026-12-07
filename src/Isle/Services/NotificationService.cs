@@ -105,6 +105,18 @@ namespace Isle.Services
                     int count = updated ? CurrentCount(group) : CountRepeat(group);
                     var toast = BuildToast(name, appId, title, body, icon, phone, count);
                     toast.At = created;
+                    // Telegram: launch тоста (peer/msg) берём из базы уведомлений Windows, пока запись не удалена
+                    if (!phone && TelegramChat.IsTelegramDesktop(appId))
+                    {
+                        uint nid = n.Id; var createdAt = n.CreationTime;
+                        toast.LaunchArgs = await Task.Run(async () =>
+                        {
+                            var l = NotificationDb.ReadLaunch(nid, appId, createdAt);
+                            if (l == null) { await Task.Delay(400); l = NotificationDb.ReadLaunch(nid, appId, createdAt); } // запись в базе может опаздывать
+                            return l;
+                        });
+                        Journal.Debug("notify", toast.LaunchArgs != null ? "Telegram: launch найден в базе" : "Telegram: launch в базе не найден");
+                    }
                     ToastBus.Show(toast);
                     if (BannersSuppressed && appId != null) SuppressBanner(appId); // следующие от этого приложения — без всплывашки Windows
                     // «только в острове»: убираем уведомление у Windows — плашка справа снизу исчезает (без дубля).
@@ -254,11 +266,13 @@ namespace Isle.Services
         {
             string key = app ?? "";
             try { key = n.AppInfo?.AppUserModelId ?? key; } catch { }
+            int px = NotificationApps.TargetPx();
+            key += "|" + px;
             if (Logos.TryGetValue(key, out var cached)) return cached;
             System.Windows.Media.ImageSource result = null;
             try
             {
-                var logo = n.AppInfo?.DisplayInfo?.GetLogo(new Windows.Foundation.Size(64, 64));
+                var logo = n.AppInfo?.DisplayInfo?.GetLogo(new Windows.Foundation.Size(256, 256));
                 if (logo != null)
                 {
                     using var stream = await logo.OpenReadAsync();
@@ -266,11 +280,15 @@ namespace Isle.Services
                     var ms = new System.IO.MemoryStream();
                     await net.CopyToAsync(ms);
                     ms.Position = 0;
+                    // родная ширина логотипа: крупный сжимаем до нужного размера, мелкий не раздуваем
+                    int nativeW = System.Windows.Media.Imaging.BitmapFrame.Create(ms, System.Windows.Media.Imaging.BitmapCreateOptions.DelayCreation,
+                        System.Windows.Media.Imaging.BitmapCacheOption.None).PixelWidth;
+                    ms.Position = 0;
                     var img = new System.Windows.Media.Imaging.BitmapImage();
                     img.BeginInit();
                     img.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
                     img.StreamSource = ms;
-                    img.DecodePixelWidth = 64;
+                    if (nativeW > px) img.DecodePixelWidth = px;
                     img.EndInit();
                     img.Freeze();
                     result = img;
