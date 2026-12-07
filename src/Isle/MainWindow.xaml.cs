@@ -1084,6 +1084,19 @@ namespace Isle
 
         public void Expand(string tab)
         {
+            // замер шагов раскрытия: в журнал — только если всё вместе дольше 40 мс (первое открытие после простоя)
+            _amT = _amT0 = System.Diagnostics.Stopwatch.GetTimestamp(); _amSlow = null;
+            try { ExpandCore(tab); }
+            finally
+            {
+                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - _amT0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                if (ms > 40 && Journal.Verbose) Journal.Debug("frame", "долгое раскрытие " + Math.Round(ms) + " мс: " + (_amSlow ?? "без явного виновника"));
+                _amT = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+        }
+
+        private void ExpandCore(string tab)
+        {
             Journal.Info("island", "развернуть" + (tab != null ? " на вкладке " + tab : "") + " (было " + State + ")");
             if (tab == "settings") { OpenSettings(); return; }
             if (_welcomeHidden) return; // идёт знакомство — чёлка появится в его конце
@@ -1091,12 +1104,14 @@ namespace Isle
             _leaveClose.Stop();
             _oledHide.Stop();
             if (_oledHidden) OledReveal(false);
+            AnimMark("OLED");
             SnowBurstSoon(true); // с нового широкого края «стряхивается» горсть снега
             var fg = Win32.GetForegroundWindow();
             if (fg != _hwnd && fg != IntPtr.Zero) PreviousForeground = fg;
 
             if (tab != null) SelectTab(tab);
             else if (TabHost.Content == null) SelectTab(_currentTab);
+            AnimMark("вкладка");
 
             if (State == IslandState.Expanded) return;
             _toastTimer.Stop();
@@ -1109,7 +1124,9 @@ namespace Isle
             DropHint.CornerRadius = IslandShadow.CornerRadius = Island.CornerRadius; // тень с тем же скруглением, иначе её угол торчит из-под острова
             _collapseVersion++;
             MoveTabIndicator(TabButton(_currentTab), false);
+            AnimMark("подготовка");
             FitWindowFull(); // окно растёт сразу, ДО пружины раскрытия
+            AnimMark("размер окна");
             AnimateSize(ExpandedSize.Width, ExpandedSize.Height, 620, spring: true);
             MeasureExpand();
             // содержимое проявляется из лёгкого размытия и чуть «подрастает»
@@ -1125,7 +1142,9 @@ namespace Isle
             ExpandedView.Effect = null;
             Snow.Hold(420); // снег под островом замирает на время раскрытия — весь кадр отдаём анимации (на весь экран снег не замирает)
             ExpandedView.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, dur) { BeginTime = begin, EasingFunction = ease });
+            AnimMark("анимации");
             (TabHost.Content as Views.IIslandView)?.OnShown();
+            AnimMark("показ вкладки");
         }
 
         public void Collapse()
@@ -1431,7 +1450,9 @@ namespace Isle
             _spCW = SpringDamping(k, m, pw, w - _spW);
             _spCH = SpringDamping(k, m, ph, h - _spH);
             _spActive = true;
+            _spFrames = 0;
         }
+        private int _spFrames;   // кадров с начала текущей анимации размера
 
         /// <summary>Шаг пружин размера (полунеявный Эйлер с подшагами ≤ 1/240 с). Вызывается из общего кадра.</summary>
         private bool _spLandArm;   // идёт сворачивание в чёлку — ждём момента посадки
@@ -1440,6 +1461,9 @@ namespace Isle
             if (!_spActive) return;
             Isle.Helpers.FrameClock.MarkActive();          // пока остров меняет размер — остальные слои рисуют каждый кадр
             dt = Math.Min(dt, 0.05);          // после подвисания не «выстреливать» пружиной
+            // первые кадры анимации после простоя бывают долгими (окно растёт, видеокарта «просыпается»):
+            // не даём пружине перепрыгнуть кусок пути — начало чуть растягивается во времени, зато без рывка
+            if (_spFrames++ < 4) dt = Math.Min(dt, 1 / 60.0);
             int n = Math.Max(1, (int)Math.Ceiling(dt * 240));
             double h = dt / n;
             for (int i = 0; i < n; i++)
