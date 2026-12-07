@@ -132,7 +132,14 @@ namespace Isle.Overlays
             for (int i = 0; i < 4; i++) _cFrameDash[i] = Sprite(i < 2 ? hBrush : vBrush);
             _gripPx = (float)Math.Round(11 * k);
             var edge = c.CreateColorBrush(Windows.UI.Color.FromArgb(200, 0, 0, 0));
-            for (int i = 0; i < 8; i++) { _cGripUnder[i] = Sprite(edge); _cGrip[i] = Sprite(white); }
+            float gb = Math.Max(1, (float)Math.Round(_gripPx / 11));
+            for (int i = 0; i < 8; i++)
+            {
+                _cGripUnder[i] = Sprite(edge); _cGrip[i] = Sprite(white);
+                // скруглённые углы — клипом по скруглённому прямоугольнику (без картинок-поверхностей)
+                _cGripUnder[i].Clip = RoundClip(c, _gripPx + 2 * gb, (_gripPx + 2 * gb) * 0.32f);
+                _cGrip[i].Clip = RoundClip(c, _gripPx, _gripPx * 0.3f);
+            }
             SpriteVisual Sprite(CompositionBrush brush)
             {
                 var v = c.CreateSpriteVisual();
@@ -141,6 +148,14 @@ namespace Isle.Overlays
                 _cRoot.Children.InsertAtTop(v);
                 return v;
             }
+        }
+
+        private static CompositionClip RoundClip(Compositor c, float size, float radius)
+        {
+            var g = c.CreateRoundedRectangleGeometry();
+            g.Size = new Vector2(size, size);
+            g.CornerRadius = new Vector2(radius, radius);
+            return c.CreateGeometricClip(g);
         }
 
         private static CompositionSurfaceBrush DashBrush(Compositor c, int w, int h, int dash, bool horizontal)

@@ -301,7 +301,7 @@ namespace Isle.Overlays
                     // Слой пометок рисует процессор, окно прозрачное на весь 4K-экран: пересобирать страницу, снимок и панель
                     // на каждое движение — это и был сильный лаг точек. Пока тянем — двигаем только графический слой
                     // (затемнение, рамку) и сами точки; всё остальное — один раз, когда отпустили.
-                    if (_comp) { _liveArea = na; UpdateDim(na); CompSel(na); PlaceHandles(na); }
+                    if (_comp) { _liveArea = na; UpdateDim(na); CompSel(na); PlaceHandles(na); ClipMarks(na); }
                     else SetArea(na);
                 };
                 h.MouseLeftButtonUp += (_, e) =>
@@ -310,7 +310,7 @@ namespace Isle.Overlays
                     _dragHandle = -1;
                     h.ReleaseMouseCapture();
                     e.Handled = true;
-                    if (_comp) { CompSel(null); _outline.Visibility = Visibility.Visible; SetArea(_liveArea); }
+                    if (_comp) { CompSel(null); _outline.Visibility = Visibility.Visible; ClipMarks(null); SetArea(_liveArea); }
                     Journal.Info("capture", "область изменена: " + _area.X.ToString("0") + "," + _area.Y.ToString("0") + " " + _area.Width.ToString("0") + "×" + _area.Height.ToString("0"));
                 };
                 // захват потерян посреди перетаскивания (Alt+Tab) — применяем то, что успели натянуть
@@ -318,7 +318,7 @@ namespace Isle.Overlays
                 {
                     if (_dragHandle != idx) return;
                     _dragHandle = -1;
-                    if (_comp) { CompSel(null); _outline.Visibility = Visibility.Visible; SetArea(_liveArea); }
+                    if (_comp) { CompSel(null); _outline.Visibility = Visibility.Visible; ClipMarks(null); SetArea(_liveArea); }
                 };
                 _handles.Add(h);
                 _canvas.Children.Add(h);
@@ -327,6 +327,18 @@ namespace Isle.Overlays
         }
 
         private Rect _liveArea;   // область, пока тянут точку (страница пометок ещё на старом месте)
+
+        /// <summary>
+        /// Пока тянут точку, страница пометок стоит на старом месте: мозаика и рисунки за новой рамкой были бы видны поверх
+        /// затемнения. Обрезаем их по новой рамке (в координатах страницы); null — снять обрезку (страница уже на месте).
+        /// </summary>
+        private void ClipMarks(Rect? live)
+        {
+            Geometry clip = live is Rect a ? new RectangleGeometry(new Rect(a.X - _area.X, a.Y - _area.Y, a.Width, a.Height)) : null;
+            clip?.Freeze();
+            _patches.Clip = clip;
+            _ink.Clip = clip;
+        }
 
         private void PlaceHandles() => PlaceHandles(_area);
 
