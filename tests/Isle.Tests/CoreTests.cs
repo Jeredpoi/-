@@ -1,5 +1,6 @@
 using System.Linq;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -278,6 +279,24 @@ namespace Isle.Tests
             Assert.Equal(TimeSpan.FromMilliseconds(27598), l[0].Words[1].At);
             Assert.Equal("Ooh, I'm", l[1].Text);
             Assert.Null(l[1].Words);
+        }
+
+        private static List<LyricLine> Song(double shift, bool words, params string[] texts) => texts.Select((t, i) => new LyricLine
+        {
+            At = TimeSpan.FromSeconds(10 + i * 4 + shift), Text = t,
+            Words = words ? new List<LyricWord> { new() { Text = t, At = TimeSpan.FromSeconds(10 + i * 4 + shift) } } : null,
+        }).ToList();
+
+        [Fact]
+        public void TakesWordTimesOnlyFromTheSameRecording()
+        {
+            var spicy = Song(0, false, "One, two", "Three", "Chorus", "Four");
+            Assert.False(LyricsService.HasWords(spicy));
+            Assert.True(LyricsService.HasWords(Song(0, true, "One")));
+            Assert.True(LyricsService.SameRecording(spicy, Song(0.2, true, "one two", "three!", "Chorus", "Four")));
+            Assert.False(LyricsService.SameRecording(spicy, Song(2, true, "One two", "Three", "Chorus", "Four"))); // другое вступление
+            Assert.False(LyricsService.SameRecording(spicy, Song(0, true, "Other", "Text", "Chorus", "Here")));   // другая песня
+            Assert.False(LyricsService.SameRecording(spicy, null));
         }
     }
 }
