@@ -20,7 +20,7 @@
                                 <ColumnDefinition Width="28"/>
                                 <ColumnDefinition Width="140"/>
                                 <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="30"/>
+                                <ColumnDefinition Width="38"/>
                                 <ColumnDefinition Width="32"/>
                             </Grid.ColumnDefinitions>
                             <Grid Width="22" Height="22" HorizontalAlignment="Left">

@@ -169,6 +169,7 @@ namespace Isle
                 await Task.Delay(1600); // полёт ~1.1 с
                 Phase("idle");
                 await Task.Delay(1900);
+                await EdgeMosaic(dir, W, H);
                 backdrop.Close(); // фон на весь экран прячет чёлку (полноэкранный режим) — плашки снимаем без него
                 await Task.Delay(1500);
                 Phase("toast-ok");
@@ -203,6 +204,47 @@ namespace Isle
                 File.WriteAllText(Path.Combine(dir, "done.txt"), DateTime.UtcNow.ToString("O"));
                 Application.Current.Shutdown();
             }
+        }
+
+        /// <summary>
+        /// Два случая, когда из-под мозаики был виден исходный текст: область до самого края экрана и Enter, нажатый,
+        /// пока ещё тянут точку области. То, что попало в буфер, кладём в mosaic-edge.png.
+        /// </summary>
+        private static async Task EdgeMosaic(string dir, int W, int H)
+        {
+            Phase("edge");
+            // тот же угол экрана без мозаики — сравнить с mosaic-edge.png
+            ScreenTools.SavePng(ScreenTools.Capture(new Int32Rect(W / 2 + 300, H / 2 + 200, W / 2 - 300, H / 2 - 200)), Path.Combine(dir, "edge-raw.png"));
+            _ = Tools.RegionShot();
+            var overlay = await WaitOverlay();
+            if (overlay == null) { Phase("error: слой у края не открылся"); return; }
+            await Task.Delay(700);
+            int x = W / 2, y = H / 2;
+            await Drag(x, y, W - 1, H - 1, 600);
+            await Task.Delay(700);
+            if (!await ClickTool(overlay, "Mosaic")) { Phase("error: нет кнопки мозаики"); return; }
+            await Task.Delay(400);
+            await Drag(x + 40, y + 40, W - 1, H - 1, 900);
+            await Task.Delay(500);
+            // тянем левый верхний угол внутрь и, не отпуская, сохраняем
+            SetCursorPos(x, y);
+            await Task.Delay(150);
+            mouse_event(LeftDown, 0, 0, 0, UIntPtr.Zero);
+            for (int i = 1; i <= 20; i++) { SetCursorPos(x + i * 15, y + i * 10); await Task.Delay(16); }
+            keybd_event(0x0D, 0, 0, UIntPtr.Zero);
+            keybd_event(0x0D, 0, KeyUp, UIntPtr.Zero);
+            await Task.Delay(300);
+            mouse_event(LeftUp, 0, 0, 0, UIntPtr.Zero);
+            await Task.Delay(3000);
+            if (Clipboard.GetImage() is { } shot)
+            {
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(shot));
+                using var fs = File.Create(Path.Combine(dir, "mosaic-edge.png"));
+                enc.Save(fs);
+            }
+            else Phase("error: в буфере нет снимка у края");
+            Phase("idle");
         }
 
         /// <summary>Микшер громкости программ с выдуманными сессиями (без аудиосистемы) — mixer.png: проверить вид панели.</summary>

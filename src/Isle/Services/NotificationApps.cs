@@ -291,6 +291,13 @@ namespace Isle.Services
                     }
                 }
                 else result = packageLogo;
+                result = Trim(result);
+                // программа отдала Windows крошечный значок (у G HUB — 16×16) — берём крупный у её ярлыка в «Пуске»
+                if (pkg == null && result is null or DrawingImage or BitmapSource { PixelWidth: < 48 })
+                {
+                    var big = Trim(StartMenuIcon(app, px));
+                    if (big is BitmapSource nb && (result is not BitmapSource small || nb.PixelWidth > small.PixelWidth)) result = nb;
+                }
             }
             catch (Exception ex) { Journal.Debug("notify", "значок приложения: " + ex.Message); }
             IconCache[key] = result;
@@ -346,8 +353,15 @@ namespace Isle.Services
         {
             try
             {
-                using var k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\AppUserModelId\" + appId);
-                if (k?.GetValue("IconUri") is not string uri || string.IsNullOrWhiteSpace(uri)) return null;
+                // регистрация бывает и своя у пользователя, и общая на компьютер (G HUB ставится для всех)
+                string uri = null;
+                foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine })
+                {
+                    using var k = root.OpenSubKey(@"Software\Classes\AppUserModelId\" + appId);
+                    uri = k?.GetValue("IconUri") as string;
+                    if (!string.IsNullOrWhiteSpace(uri)) break;
+                }
+                if (string.IsNullOrWhiteSpace(uri)) return null;
                 var path = Environment.ExpandEnvironmentVariables(uri.Trim().Trim('"'));
                 if (path.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) path = new Uri(path).LocalPath;
                 if (!File.Exists(path)) return null;
@@ -356,6 +370,59 @@ namespace Isle.Services
                 return LoadImageFile(path, px);
             }
             catch { return null; }
+        }
+
+        /// <summary>Значок ярлыка из «Пуска» с точно таким же названием, как у приложения. null — ярлыка нет.</summary>
+        private static ImageSource StartMenuIcon(string app, int px)
+        {
+            if (string.IsNullOrWhiteSpace(app) || app.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return null;
+            var opt = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MaxRecursionDepth = 4 };
+            foreach (var dir in new[] { Environment.SpecialFolder.CommonPrograms, Environment.SpecialFolder.Programs })
+            {
+                try
+                {
+                    var lnk = Directory.EnumerateFiles(Environment.GetFolderPath(dir), app + ".lnk", opt).FirstOrDefault();
+                    if (lnk != null && ShellFileIcon(lnk, px) is { } icon) return icon;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Срезает широкие прозрачные поля: мелкий значок Windows кладёт в середину большой пустой картинки, и в плашке он выглядел точкой.
+        /// Обычные поля (до ~15 %) не трогаем.
+        /// </summary>
+        internal static ImageSource Trim(ImageSource image)
+        {
+            if (image is not BitmapSource src || src.PixelWidth < 8 || src.PixelHeight < 8) return image;
+            try
+            {
+                BitmapSource b = src.Format == PixelFormats.Pbgra32 ? src : new FormatConvertedBitmap(src, PixelFormats.Pbgra32, null, 0);
+                int w = b.PixelWidth, h = b.PixelHeight, x0 = w, y0 = h, x1 = -1, y1 = -1;
+                var px = new byte[w * h * 4];
+                b.CopyPixels(px, w * 4, 0);
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                        if (px[(y * w + x) * 4 + 3] > 24)
+                        {
+                            if (x < x0) x0 = x;
+                            if (x > x1) x1 = x;
+                            if (y < y0) y0 = y;
+                            if (y > y1) y1 = y;
+                        }
+                if (x1 < 0) return image;
+                int content = Math.Max(x1 - x0 + 1, y1 - y0 + 1), full = Math.Max(w, h);
+                if (content >= full * 0.85) return image;
+                int side = Math.Min(Math.Min(w, h), (int)Math.Ceiling(content * 1.08));
+                int left = Math.Clamp((x0 + x1 + 1 - side) / 2, 0, w - side), top = Math.Clamp((y0 + y1 + 1 - side) / 2, 0, h - side);
+                var cut = new byte[side * side * 4];
+                for (int y = 0; y < side; y++) Buffer.BlockCopy(px, ((top + y) * w + left) * 4, cut, y * side * 4, side * 4);
+                var r = BitmapSource.Create(side, side, 96, 96, PixelFormats.Pbgra32, null, cut, side * 4);
+                r.Freeze();
+                return r;
+            }
+            catch { return image; }
         }
 
         private static ImageSource LoadImageFile(string path, int px)

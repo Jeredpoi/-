@@ -353,6 +353,42 @@
             <Setter Property="Margin" Value="0,1,6,0"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
+        <!-- значок игры или процесса: свой, а пока не загрузился (или его нет) — общий -->
+        <DataTemplate x:Key="GameIcon">
+            <Border Style="{StaticResource Tile}">
+                <Grid>
+                    <h:Icon x:Name="none" Kind="Monitor" Width="15" Height="15" Visibility="Collapsed"/>
+                    <Image Source="{Binding Icon}" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality"/>
+                </Grid>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Icon}" Value="{x:Null}">
+                    <Setter TargetName="none" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+        <!-- длинный список со своей прокруткой: строки (и значки) создаются, только когда видны -->
+        <Style x:Key="GameListBox" TargetType="ItemsControl">
+            <Setter Property="MaxHeight" Value="308"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+            <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
+            <Setter Property="ItemsPanel">
+                <Setter.Value>
+                    <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                      Focusable="False" Background="Transparent" PreviewMouseWheel="OnInnerWheel">
+                            <ItemsPresenter/>
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid x:Name="Root" Background="{DynamicResource SBg}">
@@ -441,6 +477,79 @@
                             </DockPanel>
                             <Border Style="{StaticResource SepIcon}"/>
                             <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="LoadInGames" Click="OnMusicToggle"/>
+                                <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Cpu" Width="15" Height="15"/></Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="Игровой режим"/>
+                                        <TextBlock Style="{StaticResource Info}" ToolTip="Вместо часов и погоды. Видна и в OLED-режиме; музыка, запись, таймер и загрузка важнее."/>
+                                    </StackPanel>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Нагрузка ПК появляется в чёлке сама при запуске игры"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <!-- список игр: свёрнут, раскрывается как «Spicy Lyrics» -->
+                            <Border Background="Transparent" Cursor="Hand" Padding="56,4,16,12" MouseLeftButtonUp="OnGamesToggle">
+                                <DockPanel>
+                                    <h:Icon DockPanel.Dock="Left" Data="M9 6l6 6-6 6" Width="14" Height="14" StrokeWidth="2"
+                                            Foreground="{DynamicResource SNote}" RenderTransformOrigin="0.5,0.5" Margin="0,0,8,0" VerticalAlignment="Center">
+                                        <h:Icon.RenderTransform><RotateTransform x:Name="GamesChevronRot"/></h:Icon.RenderTransform>
+                                    </h:Icon>
+                                    <TextBlock x:Name="GamesBadge" DockPanel.Dock="Right" Style="{StaticResource RowNote}" VerticalAlignment="Center"/>
+                                    <TextBlock Style="{StaticResource RowTitle}" FontSize="13" Text="Распознанные игры"/>
+                                </DockPanel>
+                            </Border>
+                            <StackPanel x:Name="GamesBody" Margin="56,0,16,14" Visibility="Collapsed">
+                                <TextBlock x:Name="GamesEmpty" Style="{StaticResource RowNote}" Margin="0,4,0,2"/>
+                                <ItemsControl x:Name="GamesList" Style="{StaticResource GameListBox}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel Height="44" Margin="0,0,12,0">
+                                                <CheckBox DockPanel.Dock="Right" IsChecked="{Binding Enabled}" Click="OnGameEnabled" ToolTip="Показывать нагрузку в этой игре"/>
+                                                <Button x:Name="Del" DockPanel.Dock="Right" Style="{StaticResource SBtnBase}" Width="28" MinWidth="28" Height="28" Padding="0"
+                                                        Foreground="{DynamicResource SNote}" ToolTip="Убрать из списка" Click="OnGameRemove">
+                                                    <h:Icon Kind="Trash" Width="14" Height="14"/>
+                                                </Button>
+                                                <ContentControl DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource GameIcon}" Focusable="False"/>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Style="{StaticResource RowTitle}" FontSize="13" Text="{Binding Name}"/>
+                                                    <TextBlock Style="{StaticResource RowNote}" FontSize="11.5" Margin="0,1,0,0" Text="{Binding Source}"/>
+                                                </StackPanel>
+                                            </DockPanel>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding Manual}" Value="False">
+                                                    <Setter TargetName="Del" Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <WrapPanel Margin="0,10,0,0">
+                                    <Button x:Name="GamesRescan" Style="{StaticResource SFlat}" Height="32" Padding="14,0" Margin="0,0,6,6" Content="Пересканировать" Click="OnGamesRescan"/>
+                                    <Button Style="{StaticResource SFlat}" Height="32" Padding="14,0" Margin="0,0,6,6" Content="Добавить .exe" Click="OnGameAddExe"/>
+                                    <Button Style="{StaticResource SFlat}" Height="32" Padding="14,0" Margin="0,0,0,6" Content="Добавить по процессу" Click="OnGameProcesses"/>
+                                </WrapPanel>
+                                <TextBlock x:Name="GamesStatus" Style="{StaticResource Result}" Margin="0,2,0,4" Visibility="Collapsed"/>
+                                <StackPanel x:Name="ProcPanel" Margin="0,6,0,0" Visibility="Collapsed">
+                                    <DockPanel Margin="0,0,0,8">
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource SFlat}" Height="32" Padding="14,0" Margin="8,0,0,0" Content="Добавить" Click="OnGameAddTyped"/>
+                                        <TextBox x:Name="ProcName" Tag="Имя процесса, например game.exe" MaxLength="200" KeyDown="OnProcNameKey"/>
+                                    </DockPanel>
+                                    <TextBlock x:Name="ProcEmpty" Style="{StaticResource RowNote}" Margin="0,0,0,4"/>
+                                    <ItemsControl x:Name="ProcList" Style="{StaticResource GameListBox}" MaxHeight="220">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <DockPanel Height="40" Margin="0,0,12,0">
+                                                    <Button DockPanel.Dock="Right" Style="{StaticResource SQuiet}" Height="28" MinWidth="0" Content="Добавить" Click="OnGameAddProcess"/>
+                                                    <ContentControl DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource GameIcon}" Focusable="False"/>
+                                                    <TextBlock Style="{StaticResource RowTitle}" FontSize="13" Text="{Binding Name}"/>
+                                                </DockPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </StackPanel>
+                            <Border Style="{StaticResource SepIcon}"/>
+                            <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="Oled" Click="OnOled"/>
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Moon" Width="15" Height="15"/></Border>
                                 <StackPanel VerticalAlignment="Center">
@@ -483,7 +592,7 @@
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Monitor" Width="15" Height="15"/></Border>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Ускорение видеокартой"/>
-                                    <TextBlock Style="{StaticResource RowNote}" Text="Если остров мигает или тормозит рядом с тяжёлыми играми — поставь «Авто»" TextWrapping="Wrap" MaxWidth="360"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="В играх остров сам рисуется процессором. Если тормозит рядом с другими тяжёлыми программами — поставь «Авто»" TextWrapping="Wrap" MaxWidth="360"/>
                                 </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource SepIcon}"/>
@@ -887,14 +996,6 @@
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Музыка в свёрнутой"/>
                                     <TextBlock Style="{StaticResource RowNote}" Text="Обложка и полоски, пока играет"/>
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Style="{StaticResource Sep}"/>
-                            <DockPanel Style="{StaticResource Row}">
-                                <CheckBox DockPanel.Dock="Right" x:Name="LoadInPill" Click="OnMusicToggle"/>
-                                <StackPanel VerticalAlignment="Center">
-                                    <TextBlock Style="{StaticResource RowTitle}" Text="Нагрузка ПК в пилюле"/>
-                                    <TextBlock Style="{StaticResource RowNote}" Text="ЦП, память, видеокарта и сеть — для игр. Музыка, запись и таймер важнее"/>
                                 </StackPanel>
                             </DockPanel>
                         </StackPanel>

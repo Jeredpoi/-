@@ -19,8 +19,8 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <InvariantGlobalization>false</InvariantGlobalization>
     <TieredPGO>true</TieredPGO>
-    <!-- сборщик мусора охотнее уплотняет большие массивы (снимки экрана) и возвращает память системе -->
-    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- большие сборки мусора — в фоне: иначе каждая останавливала анимации. Память после снимков возвращает MemoryTrim -->
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>

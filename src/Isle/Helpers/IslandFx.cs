@@ -39,6 +39,12 @@ namespace Isle.Helpers
         /// <summary>Танцующий край сейчас рисуется — жидкий край со спектром на это время молчит.</summary>
         public static bool DanceOn { get; private set; }
 
+        /// <summary>Остров рисует процессор (идёт игра): у раскрытой панели лампочки горят ровно, без мигания.</summary>
+        public static bool Calm { get; set; }
+        private const double Settle = 0.12;
+
+        private double _stillFor = 1; // секунд с последней смены размера
+
         private FrameworkElement _island;
         private bool _garland, _dance, _subscribed;
         private string _gMode = "blink";
@@ -103,6 +109,7 @@ namespace Isle.Helpers
             if (_island == null) return;
             double w = _island.ActualWidth, h = _island.ActualHeight;
             if (w <= 0 || h <= 0) return;
+            if (Calm) _stillFor = 0;
             if (Math.Abs(Width - w) > 0.01 || double.IsNaN(Width)) Width = w;
             if (Math.Abs(Height - (h + Pad)) > 0.01 || double.IsNaN(Height)) Height = h + Pad;
             InvalidateVisual();
@@ -145,6 +152,8 @@ namespace Isle.Helpers
             if (FrameClock.Hidden) return;
             _t += dt;
             bool redraw = false;
+            // процессорная отрисовка: гирлянда гаснет, пока остров меняет размер, и зажигается, как только он встал
+            if (_stillFor < Settle && (_stillFor += dt) >= Settle) redraw = true;
 
             bool music = _garland && _gMode == "music";
             if (_dance || music)
@@ -200,7 +209,8 @@ namespace Isle.Helpers
                 bool active = moving || _t < _moveUntil;
                 bool musicNow = music && (_playing || (ForceBeat && FakeBpm > 0));
                 double interval = active ? 16 : musicNow ? 33 : 50;
-                if (FrameClock.Due(ref _gAcc, dt, interval)) redraw = true;
+                // каждое мигание перерисовывает весь прямоугольник гирлянды — у раскрытой панели это вся панель; процессору дорого
+                if (!(Calm && ActualHeight > 120) && FrameClock.Due(ref _gAcc, dt, interval)) redraw = true;
                 _edgeWasMoving = moving;
             }
             if (redraw) InvalidateVisual();
@@ -216,7 +226,7 @@ namespace Isle.Helpers
             double r = Math.Min(isl.CornerRadius.BottomLeft, Math.Min(w, h) / 2);
 
             bool bend = EdgeDepth != null && (EdgeMoving?.Invoke() ?? false);
-            if (_garland) DrawGarland(dc, w, h, r, bend);
+            if (_garland && !(Calm && _stillFor < Settle)) DrawGarland(dc, w, h, r, bend);
         }
 
         // ---------------------------------------------------------------------- танцующий край

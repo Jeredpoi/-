@@ -20,7 +20,6 @@ namespace Isle.Views
         // на каждом шаге, и анимации дёргались. Теперь перерисовываем, когда размер устоялся, и только если что-то изменилось.
         private readonly System.Windows.Threading.DispatcherTimer _fxRedraw = new() { Interval = TimeSpan.FromMilliseconds(180) };
         private string _fxKey;
-        private bool _animateWhenShown;
 
         public WeatherView()
         {
@@ -29,10 +28,9 @@ namespace Isle.Views
             {
                 _fxRedraw.Stop();
                 var w = Shown();
-                if (!IsVisible || w == null) return;
-                DrawWeatherBackdrop(w);
-                if (_animateWhenShown) { _animateWhenShown = false; Animate(w); }
+                if (IsVisible && w != null) DrawWeatherBackdrop(w);
             };
+            _countTimer.Tick += (_, __) => StepNumbers();
             AppHost.WeatherChanged += Render;
             // бесконечные анимации снега/дождя крутятся, даже когда вкладка закрыта, и держат отрисовку окна —
             // убираем их, пока погоду не видно, и рисуем заново при показе
@@ -41,103 +39,192 @@ namespace Isle.Views
                 if (!IsVisible)
                 {
                     WeatherFx.Children.Clear(); _fxKey = null; _fxRedraw.Stop();
-                    foreach (var t in _counters.Values) t.Stop();
-                    _counters.Clear();
+                    FinishNumbers(); // закрыли посреди перехода — сразу итог, таймер не тикает вхолостую
                 }
-                else { _fxRedraw.Stop(); _fxRedraw.Start(); }
+                else
+                {
+                    _fxRedraw.Stop(); _fxRedraw.Start();
+                    // появление — только отсюда, до первого кадра: OnShown бывает и раньше показа, и позже
+                    if (_shownCity != null) { PopGlyph(); RiseBeforeFrame(); }
+                }
             };
             Render();
         }
 
         public void OnShown()
         {
-            if (!IsVisible || Shown() == null)
-            {
-                _animateWhenShown = true; // MainWindow может вызвать до фактического показа/загрузки погоды
-                if (IsVisible) Render();
-            }
-            else Render(animate: true);
+            Render();
+            // вернулись к другому городу через час-другой — его погода в кэше уже старая, обновляем (основной обновляет MainWindow)
+            if (_sel > 0 && !HasFresh(SelectedCity())) _ = LoadSelectedAsync();
         }
 
-        private void Render() => Render(false);
-
-        private void Render(bool animate)
+        private void Render()
         {
-            // погода обновилась посреди «набегания» цифр — старые счётчики не должны перезаписать свежие значения
-            foreach (var t in _counters.Values) t.Stop();
-            _counters.Clear();
             if (!_adding) BuildChips();
             var w = Shown();
             if (w == null)
             {
                 City.Text = SelectedCity().Name;
-                Desc.Text = _sel > 0 && _loadError != null ? "Не удалось загрузить погоду — нажми ↻ (" + _loadError + ")"
-                    : _sel > 0 ? "Загружаю погоду…"
-                    : AppHost.Window?.WeatherError is { } err
-                    ? "Не удалось загрузить погоду — нажми ↻ обновить (" + (err.Length > 60 ? err.Substring(0, 60) + "…" : err) + ")"
-                    : "Загружаю погоду…";
+                string err = _sel > 0 ? _loadError : AppHost.Window?.WeatherError;
+                Desc.Text = err == null ? "Загружаю погоду…"
+                    : "Не удалось загрузить погоду — нажми ↻ обновить (" + (err.Length > 60 ? err.Substring(0, 60) + "…" : err) + ")";
+                // пока грузится другой город, прежние числа остаются приглушёнными — от них и пойдёт переход; не загрузился — чужие числа убираем
+                bool foreign = _shownCity != null && _shownCity != CityKey(SelectedCity());
+                if (_shownCity == null || (foreign && err != null)) ClearValues();
+                SetStale(_shownCity != null && foreign);
+                FitSunRow();
                 return;
             }
+            bool first = _shownCity == null; // до этого были прочерки
+            _shownCity = CityKey(SelectedCity());
+            SetStale(false);
+            var c = CultureInfo.CurrentCulture;
             City.Text = w.City;
             GlyphAnim.Kind = Helpers.WeatherGlyph.KindFor(w.Code, w.IsDay, w.Temp, w.Wind); // живой значок: солнце, облака, дождь, гроза…
-            Temp.Text = WeatherService.Deg(w.Temp) + "°";
+            SetNumber(Temp, w.Temp, v => WeatherService.Deg(v) + "°");
             Desc.Text = w.Description;
             Snow.Text = w.NextAlert == null && !string.IsNullOrEmpty(w.RainSummary) ? w.RainSummary : w.AlertForecast; // ближайшее явление: гроза, дождь, снег, туман, ветер, мороз, жара
-            Feels.Text = "По ощущениям ≈ " + WeatherService.Deg(w.Feels) + "°";
+            SetNumber(Feels, w.Feels, v => "По ощущениям ≈ " + WeatherService.Deg(v) + "°");
             Feels.ToolTip = "Примерная температура с учётом ветра и влажности";
             PressureText.Text = w.Pressure > 0 ? Math.Round(w.Pressure).ToString("0", CultureInfo.CurrentCulture) + " гПа" : "—";
             CloudText.Text = w.CloudCover < 0 ? "—" : Math.Clamp((int)Math.Round(w.CloudCover), 0, 100) + "%";
             GustText.Text = w.WindGust < 0 ? "—" : w.WindGust.ToString("0.#", CultureInfo.CurrentCulture) + " м/с";
             TodayRange.Text = "Сегодня: " + WeatherService.Deg(w.TodayMin) + "° … " + WeatherService.Deg(w.TodayMax) + "°";
-            Wind.Text = w.Wind.ToString("0.#", CultureInfo.CurrentCulture) + " м/с " + w.WindFrom;
-            Hum.Text = w.Humidity + "%";
-            Prec.Text = w.Precip.ToString("0.#", CultureInfo.CurrentCulture) + " мм";
-            bool hasSun = w.Sunrise != default || w.Sunset != default;
+            SetNumber(Wind, w.Wind, v => v.ToString("0.#", c) + " м/с");
+            WindLabel.Text = "Ветер " + w.WindFrom; // направление — в подписи: рядом с числом не помещалось и обрезалось
+            SetNumber(Hum, w.Humidity, v => Math.Round(v) + "%");
+            SetNumber(Prec, w.Precip, v => v.ToString("0.#", c) + " мм");
+            _hasSun = w.Sunrise != default || w.Sunset != default;
             SunriseText.Text = w.Sunrise == default ? "—" : w.Sunrise.ToString("HH:mm");
             SunsetText.Text = w.Sunset == default ? "—" : w.Sunset.ToString("HH:mm");
-            SunRow.Visibility = hasSun ? Visibility.Visible : Visibility.Collapsed;
+            FitSunRow();
             SunRow.ToolTip = w.UvIndex >= 0 ? "УФ-индекс: " + w.UvText : null;
-            Hours.ItemsSource = w.Hours;
-            var days = new System.Collections.Generic.List<DayRow>();
-            for (int i = 0; i < w.Days.Count; i++)
+            if (!ReferenceEquals(w, _listsFor)) // та же погода — строки уже стоят, заново их не создаём
             {
-                var day = w.Days[i];
-                days.Add(new DayRow
+                _listsFor = w;
+                Hours.ItemsSource = w.Hours;
+                var days = new System.Collections.Generic.List<DayRow>();
+                for (int i = 0; i < w.Days.Count; i++)
                 {
-                    Name = day.Name,
-                    DateText = w.ForecastNow.Date.AddDays(i).ToString("dd.MM", CultureInfo.GetCultureInfo("ru-RU")),
-                    Kind = day.Kind, MinText = day.MinText, MaxText = day.MaxText,
-                    PrecipText = day.PrecipText, PrecipProbabilityText = day.PrecipProbability > 0 ? "· " + day.PrecipProbability + "%" : "",
-                    BarLeft = day.BarLeft, BarWidth = day.BarWidth
-                });
+                    var day = w.Days[i];
+                    days.Add(new DayRow
+                    {
+                        Name = day.Name,
+                        DateText = w.ForecastNow.Date.AddDays(i).ToString("dd.MM", CultureInfo.GetCultureInfo("ru-RU")),
+                        Kind = day.Kind, MinText = day.MinText, MaxText = day.MaxText,
+                        PrecipText = day.PrecipText, PrecipProbabilityText = day.PrecipProbability > 0 ? "· " + day.PrecipProbability + "%" : "",
+                        BarLeft = day.BarLeft, BarWidth = day.BarWidth
+                    });
+                }
+                Days.ItemsSource = days;
             }
-            Days.ItemsSource = days;
-            if (IsVisible)
+            PaintHero(w);
+            if (!IsVisible) return;
+            if (!_fxRedraw.IsEnabled) DrawWeatherBackdrop(w); // только что открыли или размер меняется — нарисует таймер, один раз
+            if (first) RiseBeforeFrame();
+        }
+
+        /// <summary>Чей город сейчас в числах (null — прочерки). По нему видно, что на экране остались данные другого города.</summary>
+        private string _shownCity;
+        private WeatherNow _listsFor;
+        private bool _hasSun, _stale;
+
+        /// <summary>Погоды нет совсем: прочерки вместо пустых плашек и чужих чисел.</summary>
+        private void ClearValues()
+        {
+            _numbers.Clear();
+            _countTimer.Stop();
+            foreach (var t in new[] { Temp, Wind, Hum, Prec, PressureText, CloudText, GustText }) t.Text = "—";
+            Snow.Text = Feels.Text = TodayRange.Text = "";
+            WindLabel.Text = "Ветер";
+            GlyphAnim.Kind = "cloud";
+            Hours.ItemsSource = null;
+            Days.ItemsSource = null;
+            _listsFor = null;
+            _shownCity = null;
+            _hasSun = false;
+        }
+
+        /// <summary>Приглушить числа прежнего города, пока грузится новый. С задержкой: при быстрой загрузке ничего не мигнёт.</summary>
+        private void SetStale(bool stale)
+        {
+            if (_stale == stale) return;
+            _stale = stale;
+            foreach (var el in new UIElement[] { GlyphAnim, Temp, Snow, Feels, TodayRange, SunRow, NowTiles, WindTiles, Hours, Days })
+                el.BeginAnimation(OpacityProperty, new DoubleAnimation(stale ? 0.35 : 1, TimeSpan.FromMilliseconds(220)) { BeginTime = TimeSpan.FromMilliseconds(stale ? 200 : 0) });
+        }
+
+        // ===================== плавная смена чисел =====================
+
+        private const double CountMs = 450;
+
+        private sealed class Number
+        {
+            public double From, To, Now;
+            public bool Running;
+            public long Began;
+            public Func<double, string> Format;
+        }
+
+        private readonly Dictionary<TextBlock, Number> _numbers = new();
+        private readonly System.Windows.Threading.DispatcherTimer _countTimer = new(System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
+
+        /// <summary>
+        /// С какого числа идти к target: с последнего показанного. Если показывать нечего (данных не было, вкладка скрыта,
+        /// на экране то же самое) — возвращает target, и число просто стоит.
+        /// </summary>
+        internal static double CountFrom(double? shown, double target, bool visible, Func<double, string> format) =>
+            visible && shown is double s && format(s) != format(target) ? s : target;
+
+        /// <summary>Промежуточное число через ms миллисекунд после начала (замедляется к концу).</summary>
+        internal static double CountAt(double from, double to, double ms)
+        {
+            double k = Math.Clamp(ms / CountMs, 0, 1);
+            return k >= 1 ? to : from + (to - from) * (1 - Math.Pow(1 - k, 3));
+        }
+
+        /// <summary>Показать число: плавно от того, что сейчас на экране, или сразу, если идти неоткуда.</summary>
+        private void SetNumber(TextBlock tb, double target, Func<double, string> format)
+        {
+            if (!_numbers.TryGetValue(tb, out var n)) n = null;
+            if (n is { Running: true } && n.To == target && IsVisible) { n.Format = format; return; } // уже едет туда же
+            double from = CountFrom(n?.Now, target, IsVisible, format);
+            _numbers[tb] = n = new Number
             {
-                DrawWeatherBackdrop(w);
-                if (animate || _animateWhenShown) { _animateWhenShown = false; Animate(w); }
+                From = from, To = target, Now = from, Running = from != target,
+                Began = System.Diagnostics.Stopwatch.GetTimestamp(), Format = format
+            };
+            tb.Text = format(from);
+            if (n.Running) _countTimer.Start();
+        }
+
+        private void StepNumbers()
+        {
+            bool any = false;
+            foreach (var (tb, n) in _numbers)
+            {
+                if (!n.Running) continue;
+                double ms = System.Diagnostics.Stopwatch.GetElapsedTime(n.Began).TotalMilliseconds;
+                n.Now = CountAt(n.From, n.To, ms);
+                n.Running = ms < CountMs;
+                tb.Text = n.Format(n.Now);
+                any |= n.Running;
             }
-            else if (animate) _animateWhenShown = true;
+            if (!any) _countTimer.Stop();
+        }
+
+        private void FinishNumbers()
+        {
+            _countTimer.Stop();
+            foreach (var (tb, n) in _numbers)
+                if (n.Running) { n.Running = false; n.Now = n.To; tb.Text = n.Format(n.To); }
         }
 
         // ===================== оживление при открытии вкладки =====================
 
-        private readonly System.Collections.Generic.Dictionary<TextBlock, System.Windows.Threading.DispatcherTimer> _counters = new();
-
-        /// <summary>
-        /// Открыли «Погоду»: градусы, ветер, влажность и осадки отсчитываются от нуля до настоящих значений,
-        /// значок «выпрыгивает», часы и дни поднимаются по очереди, полоски температур дней вырастают слева направо.
-        /// </summary>
-        private void Animate(WeatherNow w)
+        /// <summary>Открыли «Погоду» — значок «выпрыгивает».</summary>
+        private void PopGlyph()
         {
-            var c = CultureInfo.CurrentCulture;
-            CountUp(Temp, w.Temp, 0, v => WeatherService.Deg(v) + "°", 1200);
-            CountUp(Wind, w.Wind, 0, v => v.ToString("0.#", c) + " м/с " + w.WindFrom, 1050);
-            CountUp(Hum, w.Humidity, 0, v => Math.Round(v) + "%", 1050);
-            CountUp(Prec, w.Precip, 0, v => v.ToString("0.#", c) + " мм", 1050);
-            CountUp(Feels, w.Feels, 0, v => "По ощущениям ≈ " + WeatherService.Deg(v) + "°", 1050);
-
-            var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
             if (GlyphAnim.RenderTransform is not ScaleTransform gs)
             {
                 GlyphAnim.RenderTransform = gs = new ScaleTransform(1, 1);
@@ -147,23 +234,42 @@ namespace Isle.Views
             pop.KeyFrames.Add(new EasingDoubleKeyFrame(0.55, KeyTime.FromTimeSpan(TimeSpan.Zero)));
             pop.KeyFrames.Add(new EasingDoubleKeyFrame(1.1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(500)), new QuinticEase { EasingMode = EasingMode.EaseOut }));
             pop.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(820)), new SineEase { EasingMode = EasingMode.EaseInOut }));
+            // и основа — маленькая: иначе в самом первом кадре значок мелькнул бы в полный размер
+            gs.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            gs.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            gs.ScaleX = gs.ScaleY = 0.55;
             gs.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
             gs.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
+        }
 
-            // строки появляются, когда WPF создаст их элементы
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                Rise(Hours, 10, 60, ease); // медленнее — чтобы успеть заметить, как «встают» часы
-                Rise(Days, 12, 90, ease);
-                // полоски «от мин. до макс.» у дней вырастают слева направо
-                for (int i = 0; i < Days.Items.Count; i++)
-                    if (Days.ItemContainerGenerator.ContainerFromIndex(i) is DependencyObject row && FindBar(row) is Border bar)
-                    {
-                        if (bar.RenderTransform is not ScaleTransform bs) { bar.RenderTransform = bs = new ScaleTransform(1, 1); bar.RenderTransformOrigin = new Point(0, 0.5); }
-                        bs.BeginAnimation(ScaleTransform.ScaleXProperty,
-                            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(950)) { BeginTime = TimeSpan.FromMilliseconds(180 + i * 90), EasingFunction = ease });
-                    }
-            }), System.Windows.Threading.DispatcherPriority.Loaded);
+        /// <summary>
+        /// Часы и дни поднимаются по очереди. Запускаем сразу после раскладки: строки уже созданы, но кадр ещё не нарисован,
+        /// поэтому они не успевают показаться, пропасть и появиться снова.
+        /// </summary>
+        private void RiseBeforeFrame()
+        {
+            LayoutUpdated -= OnLayoutForRise;
+            LayoutUpdated += OnLayoutForRise;
+            InvalidateArrange(); // раскладка нужна, даже если размеры не изменились
+        }
+
+        private void OnLayoutForRise(object sender, EventArgs e)
+        {
+            LayoutUpdated -= OnLayoutForRise;
+            if (!IsVisible) return;
+            var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
+            Rise(Hours, 10, 60, ease); // медленнее — чтобы успеть заметить, как «встают» часы
+            Rise(Days, 12, 90, ease);
+            // полоски «от мин. до макс.» у дней вырастают слева направо
+            for (int i = 0; i < Days.Items.Count; i++)
+                if (Days.ItemContainerGenerator.ContainerFromIndex(i) is DependencyObject row && FindBar(row) is Border bar)
+                {
+                    if (bar.RenderTransform is not ScaleTransform bs) { bar.RenderTransform = bs = new ScaleTransform(1, 1); bar.RenderTransformOrigin = new Point(0, 0.5); }
+                    bs.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                    bs.ScaleX = 0; // до своей очереди полоски нет, иначе она мелькала целиком и вырастала заново
+                    bs.BeginAnimation(ScaleTransform.ScaleXProperty,
+                        new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(950)) { BeginTime = TimeSpan.FromMilliseconds(180 + i * 90), EasingFunction = ease });
+                }
         }
 
         private sealed class DayRow
@@ -179,25 +285,6 @@ namespace Isle.Views
             public double BarWidth { get; set; }
         }
 
-        /// <summary>Число «набегает» от start до target за ms миллисекунд (с замедлением к концу).</summary>
-        private void CountUp(TextBlock tb, double target, double start, Func<double, string> format, int ms)
-        {
-            if (_counters.TryGetValue(tb, out var old)) old.Stop();
-            var began = DateTime.Now;
-            var timer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
-            _counters[tb] = timer;
-            tb.Text = format(start);
-            timer.Tick += (_, __) =>
-            {
-                // вкладку закрыли посреди счёта: сразу ставим итог и гасим таймер, не гоняем 16-мс тики вхолостую
-                double k = IsVisible ? Math.Min(1, (DateTime.Now - began).TotalMilliseconds / ms) : 1;
-                double eased = 1 - Math.Pow(1 - k, 3);
-                tb.Text = format(k >= 1 ? target : start + (target - start) * eased);
-                if (k >= 1) { timer.Stop(); _counters.Remove(tb); }
-            };
-            timer.Start();
-        }
-
         /// <summary>Элементы списка поднимаются на offset пикселей и проявляются по очереди (шаг stepMs).</summary>
         private static void Rise(ItemsControl list, double offset, int stepMs, IEasingFunction ease)
         {
@@ -206,6 +293,9 @@ namespace Isle.Views
                 if (list.ItemContainerGenerator.ContainerFromIndex(i) is not UIElement el) continue;
                 var begin = TimeSpan.FromMilliseconds(60 + i * stepMs);
                 if (el.RenderTransform is not TranslateTransform tt) el.RenderTransform = tt = new TranslateTransform();
+                // прошлая анимация держит «видно» до начала новой — снимаем её, иначе строка мелькнёт и пропадёт
+                tt.BeginAnimation(TranslateTransform.YProperty, null);
+                el.BeginAnimation(OpacityProperty, null);
                 tt.Y = offset; el.Opacity = 0; // до своей очереди — внизу и прозрачный
                 tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(offset, 0, TimeSpan.FromMilliseconds(760)) { BeginTime = begin, EasingFunction = ease });
                 el.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(560)) { BeginTime = begin });
@@ -241,11 +331,8 @@ namespace Isle.Views
             if (key == _fxKey && WeatherFx.Children.Count > 0) return;
             _fxKey = key;
 
+            bool empty = WeatherFx.Children.Count == 0;
             WeatherFx.Children.Clear();
-            var (top, bottom) = Palette(weather.Code, weather.IsDay);
-            // в «Закате» — сумеречный лилово-розовый, чтобы карточка не спорила с фиолетовым небом темы
-            if (Isle.Helpers.SunsetTheme.On) { top = Color.FromRgb(0x24, 0x1C, 0x2C); bottom = Color.FromRgb(0x4A, 0x2A, 0x34); }
-            HeroBackground.Background = Frozen(new LinearGradientBrush(top, bottom, 90));
 
             bool snow = IsSnow(weather.Code);
             bool rain = IsRain(weather.Code) || IsThunder(weather.Code);
@@ -264,6 +351,17 @@ namespace Isle.Views
             else if (weather.Code is 45 or 48) AddMist(width, height);
             if (IsThunder(weather.Code)) AddLightning(width, height);
             if (weather.Wind >= 8) AddWind(width, height);
+            // фон рисуется чуть позже открытия — проявляем мягко, а не рывком
+            if (empty) WeatherFx.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 0.6, TimeSpan.FromMilliseconds(300)));
+        }
+
+        /// <summary>Цвет карточки от размера не зависит — ставим сразу, не дожидаясь облаков и осадков.</summary>
+        private void PaintHero(WeatherNow weather)
+        {
+            var (top, bottom) = Palette(weather.Code, weather.IsDay);
+            // в «Закате» — сумеречный лилово-розовый, чтобы карточка не спорила с фиолетовым небом темы
+            if (Isle.Helpers.SunsetTheme.On) { top = Color.FromRgb(0x24, 0x1C, 0x2C); bottom = Color.FromRgb(0x4A, 0x2A, 0x34); }
+            HeroBackground.Background = Frozen(new LinearGradientBrush(top, bottom, 90));
         }
 
         // Кисти для фона погоды: создаём один раз и замораживаем — дождь/туман/порывы рисуют десятки элементов,
@@ -442,6 +540,7 @@ namespace Isle.Views
         private async void OnRefresh(object s, RoutedEventArgs e)
         {
             Desc.Text = "Обновляю…";
+            _loadError = null;
             _cities.Clear();
             // окна ещё нет (старт, стенд) — не падаем: async void без обработки уронил бы приложение
             if (_sel == 0 && TestLoader == null)
@@ -478,6 +577,8 @@ namespace Isle.Views
             return _cities.TryGetValue(CityKey(SelectedCity()), out var c) ? c.w : null;
         }
 
+        private bool HasFresh(SavedCity city) => _cities.TryGetValue(CityKey(city), out var c) && DateTime.UtcNow - c.at < CityCacheTtl;
+
         private async Task LoadSelectedAsync()
         {
             var city = SelectedCity();
@@ -491,7 +592,7 @@ namespace Isle.Views
             // ошибку показываем только для того города, который сейчас выбран: иначе ошибка одного города
             // появлялась на экране другого, пока он ещё грузится
             catch (Exception ex) { if (sel == _sel) _loadError = ex.Message; }
-            if (sel == _sel) Render(true);
+            if (sel == _sel) Render();
         }
 
         public void SelectCity(int index)
@@ -499,22 +600,23 @@ namespace Isle.Views
             var list = Saved();
             if (index < 0 || index >= list.Count) return;
             _sel = index; _adding = false; _addStatus = null; _loadError = null;
-            if (index == 0) { Render(true); return; }
-            var city = list[index];
-            if (_cities.TryGetValue(CityKey(city), out var c) && DateTime.UtcNow - c.at < CityCacheTtl) { Render(true); return; }
-            Render(); // «Загружаю…»
-            _ = LoadSelectedAsync();
+            Render(); // есть в кэше — сразу его погода, нет — «Загружаю…»
+            if (index > 0 && !HasFresh(list[index])) _ = LoadSelectedAsync();
         }
 
         /// <summary>Город в шапке в приоритете: если восход/закат не помещаются рядом, прячем их целиком.</summary>
-        private void OnHeaderSizeChanged(object sender, SizeChangedEventArgs e)
+        private void OnHeaderSizeChanged(object sender, SizeChangedEventArgs e) => FitSunRow();
+
+        private void FitSunRow()
         {
+            if (!_hasSun) { SunRow.Visibility = Visibility.Collapsed; return; }
+            if (HeaderRow.ActualWidth <= 0) return; // ещё не разложено — решит OnHeaderSizeChanged
             SunRow.Visibility = Visibility.Visible;
             SunRow.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             City.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             double refresh = 28;
             double need = City.DesiredSize.Width + SunRow.DesiredSize.Width + SunRow.Margin.Left + SunRow.Margin.Right + refresh;
-            SunRow.Visibility = need <= HeaderRow.ActualWidth ? Visibility.Visible : Visibility.Hidden;
+            SunRow.Visibility = need <= HeaderRow.ActualWidth ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void BuildChips()

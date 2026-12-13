@@ -62,34 +62,42 @@ namespace Isle.Views
         /// <summary>Обновить состояния плиток (после переключения — без повторной анимации появления).</summary>
         private async void Refresh()
         {
+            int turn = ++_refreshTurn; // вкладку обновили ещё раз, пока шёл опрос, — старый ответ не перезаписывает новый
             SyncVolume();
             FillDevices();
             MicBtn.IsChecked = !AppHost.Audio.MicMuted; // подсвечено = микрофон работает, как у остальных кнопок
             MicBtn.ToolTip = AppHost.Audio.MicMuted ? "Микрофон выключен — нажми, чтобы включить" : "Микрофон включён — нажми, чтобы выключить";
 
-            // Network() синхронный (адаптеры, WinRT) — на вкладке «Управление» при каждом показе считаем в фоне
-            var net = await Task.Run(SystemControls.Network);
-            NetName.Text = net.name;
-            NetStatus.Text = net.status;
-            SetTile(NetBtn, NetDot, null, net.up);
-            SetBadge(NetBadgeText, net.up ? "Вкл" : "Нет сети");
-
+            // тема — из реестра, мгновенно: не ждём опроса сети, иначе плитка переключалась с задержкой
             bool dark = SystemControls.IsDarkTheme;
             ThemeStatus.Text = dark ? "Включена" : "Выключена";
             SetTile(ThemeTile, ThemeDot, ThemeIcon, dark);
             SetBadge(ThemeBadgeText, dark ? "Вкл" : "Выкл");
             SetBadge(TaskBadgeText, "Задачи");
 
+            // Network() синхронный (адаптеры, WinRT) — на вкладке «Управление» при каждом показе считаем в фоне
+            var net = await Task.Run(SystemControls.Network);
+            if (turn != _refreshTurn) return;
+            NetName.Text = net.name;
+            NetStatus.Text = net.status;
+            SetTile(NetBtn, NetDot, null, net.up);
+            SetBadge(NetBadgeText, net.up ? "Вкл" : "Нет сети");
+
             var bt = await SystemControls.GetRadio(Radios.RadioKind.Bluetooth);
-            BtStatus.Text = bt == null ? "Нет адаптера" : bt.Value ? "Включён" : "Выключен";
+            if (turn != _refreshTurn) return;
+            // имя подключённого устройства с прошлого раза не стираем, пока не пришёл новый список, — иначе оно мигало при каждом открытии
+            if (bt != true) BtStatus.ToolTip = null;
+            if (bt != true || BtStatus.ToolTip == null) BtStatus.Text = bt == null ? "Нет адаптера" : bt.Value ? "Включён" : "Выключен";
             SetTile(BtTile, BtDot, BtIcon, bt == true);
             SetBadge(BtBadgeText, bt == null ? "Нет" : bt.Value ? "Вкл" : "Выкл");
             if (bt == true)
             {
                 // подключённые устройства: одно — по имени, несколько — числом (имена во всплывающей подсказке)
                 var devices = await SystemControls.ConnectedBluetoothAsync();
-                if (devices.Count == 1) BtStatus.Text = devices[0];
-                else if (devices.Count > 1) BtStatus.Text = devices.Count + " " + Plural(devices.Count, "устройство", "устройства", "устройств");
+                if (turn != _refreshTurn) return;
+                if (devices.Count == 0) BtStatus.Text = "Включён";
+                else if (devices.Count == 1) BtStatus.Text = devices[0];
+                else BtStatus.Text = devices.Count + " " + Plural(devices.Count, "устройство", "устройства", "устройств");
                 BtStatus.ToolTip = devices.Count > 0 ? string.Join("\n", devices) : null;
             }
             ShowLoad();
@@ -101,17 +109,37 @@ namespace Isle.Views
         private readonly Helpers.Smoother _sCpu, _sRam, _sGpu, _sNet; // плавное движение полосок к новому значению
         private bool _loadShown;                                      // первое значение ставим сразу, без прокрутки с нуля
         private bool _loadOn;
+        private bool _loadBaseline;                                   // ждём первый после подписки замер
+        private int _refreshTurn;
         private double _netPeak = 1024 * 1024; // шкала полоски сети: недавний максимум, но не меньше 1 МБ/с
 
         private void SubscribeLoad(bool on)
         {
             if (_bench || on == _loadOn) return;
             _loadOn = on;
-            if (on) { SystemLoad.Changed += OnLoad; SystemLoad.Start(); ApplyLoad(SystemLoad.Latest); }
+            if (on)
+            {
+                _loadBaseline = true;
+                SystemLoad.Changed += OnLoad; SystemLoad.Start();
+                ApplyLoad(SystemLoad.Latest);
+                if (SystemLoad.Latest.Ram == 0) _loadShown = false; // замеров ещё не было — первый ставим сразу
+            }
             else { SystemLoad.Changed -= OnLoad; SystemLoad.Stop(); }
         }
 
-        private void OnLoad(LoadSnapshot s) { if (IsVisible) ApplyLoad(s); }
+        private void OnLoad(LoadSnapshot s)
+        {
+            if (!IsVisible) return;
+            // первый замер после запуска сервиса — только точка отсчёта: видеокарта в нём 0, процессор прежний. Показывали его
+            // как есть — цифра видеокарты падала к нулю и через секунду ехала обратно
+            bool baseline = _loadBaseline;
+            _loadBaseline = false;
+            if (baseline && s.HasGpu && _gpuShown > 0) s = s with { Gpu = _gpuShown };
+            ApplyLoad(s);
+            if (baseline) ShowLoad();
+        }
+
+        private int _gpuShown;
 
         private void ApplyLoad(LoadSnapshot s)
         {
@@ -127,6 +155,7 @@ namespace Isle.Views
                 GpuCell.Visibility = s.HasGpu ? Visibility.Visible : Visibility.Collapsed;
                 LoadGrid.Columns = cols;
             }
+            _gpuShown = s.Gpu;
             if (s.HasGpu) { Roll(GpuVal, s.Gpu + " %", anim); _sGpu.To(s.Gpu / 100.0); }
             Roll(NetVal, "↓" + SystemLoad.FormatSpeed(s.NetDown), anim);
             double v = Math.Max(s.NetDown, s.NetUp);
@@ -228,6 +257,7 @@ namespace Isle.Views
                 WifiList.Children.Clear();
                 _btShownOnce = false;
                 PanelTitle.Text = mode == "bt" ? "Bluetooth" : "Wi-Fi";
+                WifiHint.Text = mode == "bt" ? "ищу устройства…" : "ищу сети…"; // прошлый поиск мог ещё идти — новый не начнётся, и оставалась подсказка чужого списка
                 BtSettingsLink.Visibility = mode == "bt" ? Visibility.Visible : Visibility.Collapsed;
                 WifiPanel.RenderTransformOrigin = mode == "bt" ? new Point(0.4, 0.1) : new Point(0.15, 0.1);
             }
@@ -678,6 +708,8 @@ namespace Isle.Views
 
         private async void OnBluetooth(object s, RoutedEventArgs e)
         {
+            _refreshTurn++; // опрос, начатый до нажатия, уже не нужен
+            BtStatus.ToolTip = null;
             BtStatus.Text = "…";
             var r = await SystemControls.ToggleRadio(Radios.RadioKind.Bluetooth);
             if (r == null) SystemControls.OpenSettings("ms-settings:bluetooth");
@@ -697,7 +729,8 @@ namespace Isle.Views
         private void SyncVolume()
         {
             _settingVolume = true;
-            var v = AppHost.Audio.Volume * 100;
+            // ползунок тянут — не двигаем его под рукой: устройства с грубым шагом громкости возвращают округлённое значение
+            var v = Volume.IsMouseCaptureWithin ? Volume.Value : AppHost.Audio.Volume * 100;
             Volume.Value = v;
             VolText.Text = ((int)Math.Round(v)).ToString();
             VolIcon.Kind = AppHost.Audio.Muted || v < 0.5 ? "Mute" : "Volume";
@@ -708,9 +741,10 @@ namespace Isle.Views
         {
             if (VolText == null) return;
             VolText.Text = ((int)Math.Round(e.NewValue)).ToString();
-            VolIcon.Kind = AppHost.Audio.Muted || e.NewValue < 0.5 ? "Mute" : "Volume"; // на нуле — перечёркнутый динамик
             if (_settingVolume) return;
             AppHost.Audio.Volume = (float)(e.NewValue / 100.0);
+            if (AppHost.Audio.Muted && e.NewValue > 0) AppHost.Audio.Muted = false; // как на «Главной»: подняли громкость — звук включается
+            VolIcon.Kind = AppHost.Audio.Muted || e.NewValue < 0.5 ? "Mute" : "Volume"; // на нуле — перечёркнутый динамик
         }
 
         /// <summary>Колёсико над ползунком: шаг 2 % (как в системном микшере), вверх — громче. Прокрутку чёлки не трогаем.</summary>
@@ -723,12 +757,16 @@ namespace Isle.Views
         private void OnMute(object s, RoutedEventArgs e)
         {
             AppHost.Audio.Muted = !AppHost.Audio.Muted;
-            VolIcon.Kind = AppHost.Audio.Muted ? "Mute" : "Volume";
+            SyncVolume(); // на нулевой громкости значок остаётся перечёркнутым
         }
 
         private void OnMic(object s, RoutedEventArgs e)
         {
-            AppHost.Audio.MicMuted = MicBtn.IsChecked != true;
+            bool mute = MicBtn.IsChecked != true;
+            AppHost.Audio.MicMuted = mute;
+            bool muted = AppHost.Audio.MicMuted;
+            MicBtn.IsChecked = !muted; // микрофона нет или Windows не дала — кнопка показывает, как есть на самом деле
+            if (muted != mute) { ToastBus.Show(new Toast { Title = "Не получилось переключить микрофон", Icon = Icons.Mic, ReplaceKey = "mic", Important = true }); return; }
             MicBtn.ToolTip = AppHost.Audio.MicMuted ? "Микрофон выключен — нажми, чтобы включить" : "Микрофон включён — нажми, чтобы выключить";
             ToastBus.Show(new Toast { Title = AppHost.Audio.MicMuted ? "Микрофон выключен" : "Микрофон включён", Icon = Icons.Mic, On = !AppHost.Audio.MicMuted, ReplaceKey = "mic", Important = true });
         }

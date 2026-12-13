@@ -40,6 +40,7 @@ namespace Isle.Views
 
         private void OnTileDown(object sender, MouseButtonEventArgs e)
         {
+            _downItem = null; // нажали на крестик — прошлая плитка не должна «поехать» за мышью
             if (e.OriginalSource is DependencyObject d && FindButton(d)) return;
             _downItem = (sender as FrameworkElement)?.Tag as ShelfItem;
             _downAt = e.GetPosition(this);
@@ -85,7 +86,29 @@ namespace Isle.Views
             AppHost.Window.SuppressAutoCollapse = true;
             try { DragDrop.DoDragDrop((DependencyObject)sender, data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link); }
             finally { AppHost.Window.SuppressAutoCollapse = false; }
+            RemoveIfMoved(item);
         }
+
+        /// <summary>Проводник на том же диске не копирует, а перемещает файл (и уже после броска) — пустую плитку убираем с полки.</summary>
+        private static async void RemoveIfMoved(ShelfItem item)
+        {
+            try
+            {
+                foreach (int ms in new[] { 700, 3000 })
+                {
+                    await System.Threading.Tasks.Task.Delay(ms);
+                    if (!await System.Threading.Tasks.Task.Run(() => IsGone(item.Path))) continue;
+                    if (AppHost.Shelf.Items.Contains(item)) AppHost.Shelf.Remove(item);
+                    return;
+                }
+            }
+            catch (System.Exception ex) { Journal.Debug("shelf", "проверка после перетаскивания: " + ex.GetType().Name); }
+        }
+
+        /// <summary>Файла или папки больше нет, хотя место, где они лежали, доступно (отключённый диск или сеть — не «нет»).</summary>
+        public static bool IsGone(string path) =>
+            !System.IO.File.Exists(path) && !System.IO.Directory.Exists(path)
+            && System.IO.Directory.Exists(System.IO.Path.GetDirectoryName(path.TrimEnd('\\')));
 
         private static bool FindButton(DependencyObject d)
         {

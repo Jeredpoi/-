@@ -782,10 +782,27 @@ namespace Isle.Overlays
 
         private bool _saving;
 
+        /// <summary>
+        /// Enter нажали, не отпустив мышь: заканчиваем начатое как при обычном отпускании. Иначе, пока тянут точку, пометки
+        /// обрезаны по новой рамке, а сохранялась старая область: мозаика за новой рамкой пропадала, и скрытый текст
+        /// попадал в буфер и файл открытым. У недотянутой мозаики терялась последняя рамка от мыши.
+        /// </summary>
+        private void FinishDrag()
+        {
+            if (_drawing) MarkUp(_page, new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.MouseUpEvent });
+            if (_dragHandle < 0) return;
+            var h = _handles[_dragHandle];
+            _dragHandle = -1;
+            h.ReleaseMouseCapture();
+            ClipMarks(null);
+            if (_comp) { CompSel(null); SetArea(_liveArea); }
+        }
+
         private void SaveMarkup()
         {
             if (_saving) return;
             CommitMarkText();
+            FinishDrag();
             _saving = true;
             var t0 = System.Diagnostics.Stopwatch.StartNew();
             Journal.Info("capture", "сохранение: слоёв пометок " + _ink.Children.Count + ", плиток мозаики " + _patches.Children.Count);

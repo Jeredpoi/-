@@ -36,6 +36,14 @@ namespace Isle.Helpers
         /// <summary>Ограничение кадров в секунду; 0 — как у монитора.</summary>
         public static int MaxFps { get; set; } = 60;
 
+        /// <summary>
+        /// Впереди игра: мелкие анимации чёлки — не чаще 60 кадров/с. Каждый кадр чёлки заставляет Windows пересобирать экран
+        /// поверх игры, а на мониторах с G-Sync/FreeSync такие лишние кадры видны как мерцание. Раскрытие идёт без ограничения.
+        /// </summary>
+        public static bool InGame { get; set; }
+
+        private static int Limit => InGame && !IsActive && (MaxFps == 0 || MaxFps > 60) ? 60 : MaxFps;
+
         /// <summary>Остров спрятан (OLED) — рисовать незачем, анимации стоят.</summary>
         public static bool Hidden { get; set; }
 
@@ -114,7 +122,7 @@ namespace Isle.Helpers
 
         private static void OnRendering(object sender, EventArgs e)
         {
-            if (e is not RenderingEventArgs r || !_pacer.TryStep(r.RenderingTime.TotalSeconds, MaxFps, out double elapsed)) return;
+            if (e is not RenderingEventArgs r || !_pacer.TryStep(r.RenderingTime.TotalSeconds, Limit, out double elapsed)) return;
             double now = Watch.Elapsed.TotalSeconds;
             long ts = System.Diagnostics.Stopwatch.GetTimestamp();
             if (Services.Journal.Verbose) { _costFrames++; if (ts - _costT0 > 10 * System.Diagnostics.Stopwatch.Frequency) DumpCost(ts); }

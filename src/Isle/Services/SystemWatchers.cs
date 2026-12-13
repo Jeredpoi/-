@@ -78,6 +78,34 @@ namespace Isle.Services
         public event Action<bool> FullscreenChanged;
         /// <summary>Сейчас на переднем плане полноэкранное приложение (игра, видео).</summary>
         public bool IsFullscreen => _lastFullscreen;
+
+        /// <summary>Игра вышла вперёд / ушла назад.</summary>
+        public event Action<bool> GameChanged;
+        public bool InGame { get; private set; }
+        /// <summary>В этой игре показываем нагрузку (её не выключили в списке игр).</summary>
+        public bool ShowLoad { get; private set; }
+        /// <summary>Процесс игры, пока она впереди (иначе null).</summary>
+        public string GameProcess { get; private set; }
+
+        // Полный опрос идёт раз в 5 с; при смене переднего окна проверяем сразу (и ещё раз чуть позже: игра не сразу на весь экран)
+        private Win32.WinEventProc _fgProc; // держим ссылку: иначе сборщик мусора убрал бы обработчик
+        private readonly DispatcherTimer _fgSoon = new() { Interval = TimeSpan.FromMilliseconds(400) };
+        private int _fgChecks;
+
+        private void WatchForeground()
+        {
+            _fgSoon.Tick += (_, __) =>
+            {
+                CheckForeground();
+                if (++_fgChecks >= 2) _fgSoon.Stop(); else _fgSoon.Interval = TimeSpan.FromMilliseconds(1500);
+            };
+            _fgProc = (_, __, ___, ____, _____, ______, _______) =>
+            {
+                _fgChecks = 0;
+                _fgSoon.Stop(); _fgSoon.Interval = TimeSpan.FromMilliseconds(400); _fgSoon.Start();
+            };
+            Win32.SetWinEventHook(Win32.EVENT_SYSTEM_FOREGROUND, Win32.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _fgProc, 0, 0, Win32.WINEVENT_OUTOFCONTEXT);
+        }
         public event Action LanguageChanged;
 
         public void Start()
@@ -87,7 +115,11 @@ namespace Isle.Services
             _slow.Tick += (_, __) => Slow();
             _fast.Start();
             _slow.Start();
+            WatchForeground();
             Slow();
+            // игру выключили, добавили или нашли — решаем заново сразу, не дожидаясь смены окна
+            GameLibrary.Changed += () => _slow.Dispatcher.BeginInvoke(new Action(CheckForeground));
+            GameLibrary.Start();
         }
 
         /// <summary>Перечитать раскладку сейчас (после нажатия кнопки раскладки в острове).</summary>
@@ -261,6 +293,11 @@ namespace Isle.Services
                 _lastBattery = BatteryPercent;
             }
 
+            CheckForeground();
+        }
+
+        private void CheckForeground()
+        {
             // Полноэкранные приложения (игры, видео, презентации)
             bool fs = IsForegroundFullscreen();
             if (fs != _lastFullscreen)
@@ -277,6 +314,18 @@ namespace Isle.Services
                 catch { }
                 FullscreenChanged?.Invoke(fs);
             }
+
+            var front = Win32.GetForegroundWindow();
+            Win32.GetWindowThreadProcessId(front, out uint frontPid);
+            if (front == IntPtr.Zero || frontPid == (uint)Environment.ProcessId) return; // сам остров впереди — игра никуда не делась
+            bool game = GameDetector.IsGame(front, fs, out bool load);
+            string process = game ? ProcessOf(front) : null;
+            if (game == InGame && load == ShowLoad && process == GameProcess) return; // из игры сразу в другую — тоже смена
+            InGame = game;
+            ShowLoad = load;
+            GameProcess = process;
+            Journal.Info("watch", "игра: " + (game ? "да — " + process + (load ? "" : " (нагрузка выключена)") : "нет"));
+            GameChanged?.Invoke(game);
         }
 
         public void CheckFullscreenNow() => Slow();

@@ -30,7 +30,7 @@
                 </Border>
                 <DockPanel Margin="16">
                 <Grid DockPanel.Dock="Top" x:Name="HeaderRow" SizeChanged="OnHeaderSizeChanged">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <Button Grid.Column="2" Style="{StaticResource Ghost}" Click="OnRefresh" ToolTip="Обновить">
                         <h:Icon Kind="Restart" Width="13" Height="13" Foreground="#A1A1AB"/>
                     </Button>
@@ -51,7 +51,7 @@
                         </Canvas>
                         <TextBlock x:Name="SunsetText" FontSize="12" FontWeight="SemiBold" Foreground="#F2F2F5" VerticalAlignment="Center"/>
                     </StackPanel>
-                    <TextBlock x:Name="City" Grid.Column="0" Text="—" FontSize="12" Foreground="#E4E4EA" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                    <TextBlock x:Name="City" Grid.Column="0" Text="—" FontSize="12" Foreground="#E4E4EA" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
                     <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect>
                 </TextBlock>
                 </Grid>
@@ -73,25 +73,25 @@
                 <TextBlock DockPanel.Dock="Top" x:Name="TodayRange" FontSize="11" Foreground="#E4E4EA" Margin="0,3,0,0">
                     <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect>
                 </TextBlock>
-                <UniformGrid DockPanel.Dock="Top" Columns="3" Margin="0,10,0,0">
-                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="8,7" Margin="0,0,3,0">
+                <UniformGrid x:Name="NowTiles" DockPanel.Dock="Top" Columns="3" Margin="0,10,0,0">
+                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="6,7" Margin="0,0,3,0">
                         <StackPanel><TextBlock Text="Давление" FontSize="10" Foreground="{DynamicResource Muted}"/><TextBlock x:Name="PressureText" FontSize="12" FontWeight="SemiBold"/></StackPanel>
                     </Border>
-                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="8,7" Margin="3,0">
-                        <StackPanel><TextBlock Text="Облачность" FontSize="10" Foreground="{DynamicResource Muted}"/><TextBlock x:Name="CloudText" FontSize="12" FontWeight="SemiBold"/></StackPanel>
+                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="6,7" Margin="3,0">
+                        <StackPanel><TextBlock Text="Облака" FontSize="10" Foreground="{DynamicResource Muted}"/><TextBlock x:Name="CloudText" FontSize="12" FontWeight="SemiBold"/></StackPanel>
                     </Border>
-                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="8,7" Margin="3,0,0,0">
+                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="6,7" Margin="3,0,0,0">
                         <StackPanel><TextBlock Text="Порывы" FontSize="10" Foreground="{DynamicResource Muted}"/><TextBlock x:Name="GustText" FontSize="12" FontWeight="SemiBold"/></StackPanel>
                     </Border>
                 </UniformGrid>
-                <UniformGrid DockPanel.Dock="Bottom" Columns="3" VerticalAlignment="Bottom">
-                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="8,6" Margin="0,0,4,0">
-                        <StackPanel><TextBlock Text="Ветер" FontSize="10" Foreground="{DynamicResource Muted}"/><TextBlock x:Name="Wind" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/></StackPanel>
+                <UniformGrid x:Name="WindTiles" DockPanel.Dock="Bottom" Columns="3" VerticalAlignment="Bottom">
+                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="6,6" Margin="0,0,4,0">
+                        <StackPanel><TextBlock x:Name="WindLabel" Text="Ветер" FontSize="10" Foreground="{DynamicResource Muted}"/><TextBlock x:Name="Wind" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/></StackPanel>
                     </Border>
-                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="8,6" Margin="2,0">
+                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="6,6" Margin="2,0">
                         <StackPanel><TextBlock Text="Влажность" FontSize="10" Foreground="{DynamicResource Muted}"/><TextBlock x:Name="Hum" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/></StackPanel>
                     </Border>
-                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="8,6" Margin="4,0,0,0">
+                    <Border CornerRadius="10" Background="{DynamicResource Plate}" Padding="6,6" Margin="4,0,0,0">
                         <StackPanel><TextBlock Text="Осадки" FontSize="10" Foreground="{DynamicResource Muted}" ToolTip="Осадки сейчас"/><TextBlock x:Name="Prec" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/></StackPanel>
                     </Border>
                 </UniformGrid>

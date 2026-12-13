@@ -562,7 +562,7 @@ namespace Isle.Services
     /// </summary>
     public static class ChatFiles
     {
-        public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Isle", "chat-files");
+        public static readonly string Dir = Path.Combine(Storage.Dir, "chat-files");
         private static readonly HashSet<string> ImageExt = new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp" };
         private static readonly HashSet<string> TextExt = new(StringComparer.OrdinalIgnoreCase)
         { ".txt", ".md", ".csv", ".json", ".xml", ".html", ".htm", ".css", ".js", ".ts", ".py", ".cs", ".cpp", ".c", ".h", ".java", ".kt", ".go", ".rs", ".php", ".rb", ".sql", ".yml", ".yaml", ".ini", ".log", ".bat", ".ps1", ".sh", ".xaml", ".tsx", ".jsx", ".toml", ".srt" };

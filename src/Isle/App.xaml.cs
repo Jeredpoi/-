@@ -134,10 +134,8 @@ namespace Isle
                 Journal.Info("session", "экран (DIP) " + SystemParameters.PrimaryScreenWidth + "×" + SystemParameters.PrimaryScreenHeight
                     + ", рабочая область " + SystemParameters.WorkArea + ", виртуальный " + SystemParameters.VirtualScreenWidth + "×" + SystemParameters.VirtualScreenHeight
                     + ", рендер tier " + (System.Windows.Media.RenderCapability.Tier >> 16));
-                var json = System.Text.Json.JsonSerializer.Serialize(AppSettings.Current);
-                // ключи и пароли в журнал не попадают
-                json = System.Text.RegularExpressions.Regex.Replace(json, "\"([A-Za-z]*(Key|Password|Token|Protected)[A-Za-z]*)\":\"[^\"]*\"", "\"$1\":\"***\"");
-                Journal.Info("session", "настройки " + json);
+                // ключи, имена, города, папки и игры пользователя — звёздочками, как и при сохранении настроек
+                Journal.Info("session", "настройки " + string.Join(", ", System.Linq.Enumerable.Select(AppSettings.Current.SnapshotForLog(), p => p.Key + "=" + p.Value)));
                 AppSettings.Current.LogBaseline();
             }
             catch (Exception ex) { Journal.Error("session", ex); }

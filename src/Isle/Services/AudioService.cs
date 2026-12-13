@@ -76,10 +76,10 @@ namespace Isle.Services
         /// Звуковые сессии плеера, который сейчас играет. AUMID у плееров разный: «Spotify.exe»,
         /// «SpotifyAB.SpotifyMusic_…!Spotify», «Chrome», «MSEdge», у Firefox — хэш. Сопоставляем с именем процесса.
         /// </summary>
-        private List<AudioSessionControl> SessionsFor(string appId)
+        private static List<AudioSessionControl> SessionsFor(string appId, MMDevice device)
         {
             var result = new List<AudioSessionControl>();
-            if (_device == null || string.IsNullOrWhiteSpace(appId)) return result;
+            if (device == null || string.IsNullOrWhiteSpace(appId)) return result;
             var id = appId.ToLowerInvariant();
             string want = id.Contains("spotify") ? "spotify"
                 : id.Contains("msedge") ? "msedge"
@@ -89,7 +89,7 @@ namespace Isle.Services
                 : System.IO.Path.GetFileNameWithoutExtension(id.Split('!')[0].Split('_')[0].Split('\\').Last());
             try
             {
-                var mgr = _device.AudioSessionManager;
+                var mgr = device.AudioSessionManager;
                 mgr.RefreshSessions();
                 var sessions = mgr.Sessions;
                 for (int i = 0; i < sessions.Count; i++)
@@ -107,11 +107,28 @@ namespace Isle.Services
         }
 
         /// <summary>Громкость плеера 0..1 (как стоит в самом приложении / микшере Windows); null — плеер не найден.</summary>
-        public float? AppVolume(string appId)
+        public float? AppVolume(string appId) => ReadAppVolume(appId, _device);
+
+        /// <summary>
+        /// То же в фоне: перебор звуковых сессий занимал до 200 мс и задерживал раскрытие острова.
+        /// Объекты звука Windows привязаны к своему потоку, поэтому устройство здесь открываем отдельное.
+        /// </summary>
+        public static System.Threading.Tasks.Task<float?> AppVolumeAsync(string appId) => System.Threading.Tasks.Task.Run(() =>
         {
             try
             {
-                var list = SessionsFor(appId);
+                using var en = new MMDeviceEnumerator();
+                using var dev = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                return ReadAppVolume(appId, dev);
+            }
+            catch { return (float?)null; }
+        });
+
+        private static float? ReadAppVolume(string appId, MMDevice device)
+        {
+            try
+            {
+                var list = SessionsFor(appId, device);
                 if (list.Count == 0) return null;
                 // у плеера бывает несколько сессий (старые, тихие) — берём ту, что сейчас звучит
                 var playing = list.Where(x => x.State == NAudio.CoreAudioApi.Interfaces.AudioSessionState.AudioSessionStateActive).ToList();
@@ -126,7 +143,7 @@ namespace Isle.Services
         {
             try
             {
-                var list = SessionsFor(appId);
+                var list = SessionsFor(appId, _device);
                 foreach (var ses in list) ses.SimpleAudioVolume.Volume = Math.Clamp(v, 0f, 1f);
                 return list.Count > 0;
             }

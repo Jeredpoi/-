@@ -22,7 +22,10 @@ namespace Isle.Views
     {
         private string _ip, _url;
         private int _qrModules;
-        private int _seenNotices;
+        private PhoneNotice _seenNotice;       // самое новое из просмотренных уведомлений
+        private PhoneNotice _topNotice;        // верхние строки списков — чтобы понять, что пришло новое
+        private PhoneItem _topIn;
+        private bool _noticesStale;
         private bool _wasOnline;
         private readonly DispatcherTimer _status = new() { Interval = TimeSpan.FromSeconds(1) };
         private readonly DispatcherTimer _windowsPhoneTimer = new() { Interval = TimeSpan.FromSeconds(30) };
@@ -42,11 +45,19 @@ namespace Isle.Views
                 if (!IsVisible) _lastFit = -1;
                 if (IsVisible)
                 {
-                    PhoneLink.Start(); _status.Start(); Refresh();
+                    PhoneLink.Start(); _status.Start();
+                    if (_stale) Refresh(); else UpdateStatus(); // OnShown мог перестроить только что — второй раз подряд не нужно
+                    if (_noticesStale) BuildNotices();
                     _windowsPhoneTimer.Start();
                     _ = RefreshWindowsPhoneStatus();
                 }
-                else { _status.Stop(); _windowsPhoneTimer.Stop(); }
+                else
+                {
+                    _status.Stop(); _windowsPhoneTimer.Stop();
+                    _stale = true;
+                    UpdatePulse(false); // статус без вкладки не обновляется — точка «дышала» бы вечно
+                    HidePhoto();
+                }
             };
             Hook();
             PhoneLink.PairedNow += () => Dispatcher.InvokeAsync(() => DispatcherTimerOnce(2600, () => ShowPaired(true)));
@@ -56,15 +67,15 @@ namespace Isle.Views
                 // показывали код привязанному телефону (потерял закладку) — открыл: снова прячем
                 if (_qrForced && PhoneLink.Paired) { _qrForced = false; DispatcherTimerOnce(2600, () => ShowPaired(true)); }
             };
-            PhoneLink.NoticesChanged += () => Dispatcher.InvokeAsync(BuildNotices);
+            PhoneLink.NoticesChanged += () => Dispatcher.InvokeAsync(() => { if (IsVisible) BuildNotices(); else _noticesStale = true; });
             QrHost.SizeChanged += (_, __) => FitQr();
             // размер клеток пересчитываем, когда вкладку показали (после анимации раскрытия), а не на каждый проход раскладки
             IsVisibleChanged += (_, __) => { if (IsVisible) { _lastFit = -1; Dispatcher.InvokeAsync(FitQr, DispatcherPriority.Background); DispatcherTimerOnce(500, FitQr); } UpdateBreath(); };
             BuildNotices();
         }
 
-        private bool _stale;
-        public void OnShown() { PhoneLink.Start(); _stale = false; Refresh(); }
+        private bool _stale = true;
+        public void OnShown() { PhoneLink.Start(); if (_stale) Refresh(); }
 
         /// <summary>Пришедшее с телефона — в буфер и плашку, даже если вкладку ещё не открывали (сервер стартует с Isle).</summary>
         public static void Hook()
@@ -82,7 +93,7 @@ namespace Isle.Views
                 ClipboardService.IgnoreUntil = DateTime.Now.AddMilliseconds(400); // не дублировать: сами положим в историю
                 ClipboardService.SetText(it.Text);
                 AppHost.Clipboard.AddExternal(new ClipItem { Text = it.Text, Source = "Телефон", Kind = ClipboardService.Classify(it.Text, "") });
-                ToastBus.Show(new Toast { Kind = ToastKind.Success, Title = "Текст с телефона — в буфере", Private = true, Subtitle = it.Text.Length > 60 ? it.Text[..60] + "…" : it.Text, Icon = Icons.Phone, Important = true, Duration = TimeSpan.FromSeconds(3) });
+                ToastBus.Show(new Toast { Kind = ToastKind.Success, Title = "Текст с телефона — в буфере", Private = true, Subtitle = TextTools.Cut(it.Text, 60), Icon = Icons.Phone, Important = true, Duration = TimeSpan.FromSeconds(3) });
                 return;
             }
             AppHost.Clipboard.AddExternal(new ClipItem { Kind = ClipKind.Files, Files = new() { it.Path }, Text = it.Path, Source = "Телефон" });
@@ -118,6 +129,7 @@ namespace Isle.Views
         // ---------- QR и сеть ----------
         private void Refresh()
         {
+            _stale = false;
             var addrs = PhoneLink.Addresses();
             if (_ip == null || addrs.All(a => a.ip != _ip)) _ip = addrs.FirstOrDefault().ip;
             Networks.Children.Clear();
@@ -171,26 +183,35 @@ namespace Isle.Views
                 PairedState.Text = online ? "страница открыта" : "страница закрыта";
                 PairedDot.Fill = online ? GreenBrush : GrayBrush;
             }
+            UpdatePulse(online && IsVisible);
             if (online != _wasOnline)
             {
                 _wasOnline = online;
-                // на связи — точка мягко «дышит» волной
-                if (online)
-                {
-                    var t = TimeSpan.FromSeconds(1.6);
-                    var grow = new System.Windows.Media.Animation.DoubleAnimation(1, 2.6, t) { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever };
-                    PulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
-                    PulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
-                    StatusPulse.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0.6, 0, t) { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever });
-                }
-                else
-                {
-                    PulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-                    PulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                    StatusPulse.BeginAnimation(OpacityProperty, null); StatusPulse.Opacity = 0;
-                    if (!_snaking) Snake.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(400)));
-                }
+                if (!online && !_snaking) Snake.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(400)));
                 UpdateBreath();
+            }
+        }
+
+        private bool _pulsing;
+
+        /// <summary>На связи — точка мягко «дышит» волной (только пока вкладку видно).</summary>
+        private void UpdatePulse(bool on)
+        {
+            if (on == _pulsing) return;
+            _pulsing = on;
+            if (on)
+            {
+                var t = TimeSpan.FromSeconds(1.6);
+                var grow = new System.Windows.Media.Animation.DoubleAnimation(1, 2.6, t) { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever };
+                PulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
+                PulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+                StatusPulse.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0.6, 0, t) { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever });
+            }
+            else
+            {
+                PulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                PulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                StatusPulse.BeginAnimation(OpacityProperty, null); StatusPulse.Opacity = 0;
             }
         }
 
@@ -430,7 +451,7 @@ namespace Isle.Views
             bool notices = PaneNotices.IsChecked == true;
             FilesPane.Visibility = notices ? Visibility.Collapsed : Visibility.Visible;
             NoticesPane.Visibility = notices ? Visibility.Visible : Visibility.Collapsed;
-            if (notices) { _seenNotices = PhoneLink.Notices.Count; BuildNotices(); }
+            if (notices) BuildNotices();
             var shown = notices ? NoticesPane : FilesPane;
             shown.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)));
         }
@@ -438,11 +459,16 @@ namespace Isle.Views
         // ---------- уведомления телефона ----------
         private void BuildNotices()
         {
-            int unseen = PaneNotices.IsChecked == true ? 0 : PhoneLink.Notices.Count - _seenNotices;
-            if (PaneNotices.IsChecked == true) _seenNotices = PhoneLink.Notices.Count;
+            _noticesStale = false;
+            var top = PhoneLink.Notices.FirstOrDefault();
+            if (PaneNotices.IsChecked == true) _seenNotice = top;
+            // не по количеству: список ограничен сотней, и после неё счётчик новых навсегда оставался нулём
+            int seenAt = _seenNotice == null ? -1 : PhoneLink.Notices.IndexOf(_seenNotice);
+            int unseen = seenAt >= 0 ? seenAt : PhoneLink.Notices.Count;
             NoticeBadge.Visibility = unseen > 0 ? Visibility.Visible : Visibility.Collapsed;
             NoticeCount.Text = unseen > 99 ? "99+" : unseen.ToString();
-            bool fresh = NoticeList.Children.Count > 0 && PhoneLink.Notices.Count > NoticeList.Children.Count;
+            bool fresh = NoticeList.Children.Count > 0 && !ReferenceEquals(top, _topNotice);
+            _topNotice = top;
             NoticeList.Children.Clear();
             NoticesEmpty.Visibility = PhoneLink.Notices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             NoticesHint.Text = AppHost.Notifications?.Available == false ? "Сначала разреши Isle доступ к уведомлениям: Параметры Windows → Конфиденциальность → Уведомления." : "";
@@ -546,7 +572,10 @@ namespace Isle.Views
         // ---------- с телефона ----------
         private void BuildIn()
         {
-            bool fresh = InList.Children.Count > 0 && PhoneLink.Received.Count > InList.Children.Count;
+            // по самой записи, а не по количеству: показываем не больше 50, и дальше верхняя строка «въезжала» при каждом обновлении
+            var top = PhoneLink.Received.FirstOrDefault();
+            bool fresh = InList.Children.Count > 0 && !ReferenceEquals(top, _topIn);
+            _topIn = top;
             InList.Children.Clear();
             InEmpty.Visibility = PhoneLink.Received.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             foreach (var it in PhoneLink.Received.Take(50))
@@ -624,14 +653,18 @@ namespace Isle.Views
                 catch { } // формат, который Windows не умеет показывать (например, HEIC без расширения) — копируем только файл
             }
             ClipboardService.IgnoreUntil = DateTime.Now.AddMilliseconds(600); // в историю буфера он уже попал, когда пришёл
-            bool ok = ClipboardWrite.SetOrLater(() =>
+            ClipboardWrite.SetOrLater(() =>
             {
                 var d = new DataObject();
                 d.SetFileDropList(new System.Collections.Specialized.StringCollection { path });
                 if (img != null) d.SetImage(img);
                 return d;
-            }, it.IsPhoto ? "фото с телефона" : "файл с телефона");
-            if (ok) Copied(it.IsPhoto ? "Фото скопировано" : "Файл скопирован");
+            }, it.IsPhoto ? "фото с телефона" : "файл с телефона", ok =>
+            {
+                // буфер был занят и запись дописалась позже (или не вышла) — раньше об этом не говорилось ничего
+                if (ok) Copied(it.IsPhoto ? "Фото скопировано" : "Файл скопирован");
+                else ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Не получилось скопировать", Subtitle = "Буфер занят другой программой", Icon = Icons.Info, Important = true });
+            });
         }
 
         private static void OpenFile(string path)
@@ -650,12 +683,14 @@ namespace Isle.Views
         private void BuildOut()
         {
             OutList.Children.Clear();
-            OutHint.Text = PhoneLink.Outgoing.Count == 0 && PhoneLink.OutgoingText.Length == 0
-                ? "Перетащи сюда файлы — на телефоне появится «Скачать»"
-                : "Ждут на страничке телефона:";
+            OutHint.Text = OutHintText();
             if (PhoneLink.OutgoingText.Length > 0) OutList.Children.Add(OutChip("Text", "Текст из буфера", () => PhoneLink.OfferText("")));
             foreach (var f in PhoneLink.OutgoingSnapshot()) OutList.Children.Add(OutChip("File", f.Name, () => PhoneLink.Unoffer(f)));
         }
+
+        private static string OutHintText() => PhoneLink.Outgoing.Count == 0 && PhoneLink.OutgoingText.Length == 0
+            ? "Перетащи сюда файлы — на странице телефона появится «Скачать»"
+            : "Ждут на странице телефона:";
 
         private FrameworkElement OutChip(string icon, string name, Action remove)
         {
@@ -686,9 +721,7 @@ namespace Isle.Views
             Drop.SetResourceReference(Border.BorderBrushProperty, "CardBorder");
             Drop.SetResourceReference(Border.BackgroundProperty, "Card");
             OutHint.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-            OutHint.Text = PhoneLink.Outgoing.Count == 0 && PhoneLink.OutgoingText.Length == 0
-                ? "Перетащи сюда файлы — на странице телефона появится «Скачать»"
-                : "Ждут на странице телефона:";
+            OutHint.Text = OutHintText();
             e.Handled = true;
         }
 
@@ -813,6 +846,18 @@ namespace Isle.Views
             var fade = new DoubleAnimation(opening ? 1 : 0, dur);
             PhotoBack.BeginAnimation(OpacityProperty, fade);
             PhotoBar.BeginAnimation(OpacityProperty, fade);
+        }
+
+        /// <summary>Вкладку закрыли — просмотр закрывается сразу, как в «Буфере»: полное фото не держим в памяти.</summary>
+        private void HidePhoto()
+        {
+            if (PhotoViewer.Visibility != Visibility.Visible) return;
+            _photoVersion++;
+            _photoPan = null; _photoPanned = false;
+            PhotoImage.ReleaseMouseCapture();
+            PhotoViewer.Visibility = Visibility.Collapsed;
+            PhotoImage.Source = null;
+            PhotoBack.BeginAnimation(OpacityProperty, null); PhotoBar.BeginAnimation(OpacityProperty, null); // следующее фото снова проявится плавно
         }
 
         private void ClosePhoto()

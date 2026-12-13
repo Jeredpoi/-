@@ -19,7 +19,14 @@ namespace Isle.Helpers
         private readonly Dictionary<(int, int), (Image img, Int32Rect px)> _tiles = new();
         private int _block = -1, _ax, _ay;
 
-        public MosaicTiles() { IsHitTestVisible = false; }
+        public MosaicTiles()
+        {
+            IsHitTestVisible = false;
+            // Кусочки — без сглаживания краёв. Когда область доходит до края экрана (или её растянули точками), границы
+            // кусочков попадают на доли пикселя: сглаженные края двух соседей не закрывали строку пикселей до конца,
+            // и в ней просвечивал исходный снимок — на экране и в сохранённой картинке.
+            RenderOptions.SetEdgeMode(this, EdgeMode.Aliased);
+        }
 
         // Зеркало на графическом слое Windows: те же кусочки (те же квадраты) показывает видеокарта,
         // а эта WPF-плитка остаётся невидимой — из неё собирается сохраняемая картинка.

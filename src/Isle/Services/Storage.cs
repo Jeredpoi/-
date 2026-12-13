@@ -8,8 +8,9 @@ namespace Isle.Services
 {
     public static class Storage
     {
-        public static readonly string Dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Isle");
+        /// <summary>Папка данных. ISLE_DATA_DIR — своя папка для тестов и проверочных сборок: настоящие настройки они трогать не должны.</summary>
+        public static readonly string Dir = Environment.GetEnvironmentVariable("ISLE_DATA_DIR") is { Length: > 0 } own ? own
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Isle");
 
         private static readonly JsonSerializerOptions Opts = new() { WriteIndented = true };
 
@@ -306,8 +307,12 @@ namespace Isle.Services
         public bool LyricsOnHome { get; set; } = true;
         public bool ShowClock { get; set; } = true;
         public bool ClockSeconds { get; set; } = false;
-        /// <summary>Нагрузка ПК в свёрнутой чёлке («CPU 32% · RAM 61% · GPU 18% · ↓2,6М»), когда нет музыки, записи и таймера.</summary>
-        public bool LoadInPill { get; set; } = false;
+        /// <summary>В игре вместо часов и погоды — нагрузка ПК («процессор · видеокарта · память · сеть»), пока нет музыки, записи и таймера.</summary>
+        public bool LoadInGames { get; set; } = true;
+        /// <summary>Игры, добавленные вручную (файл .exe или имя процесса). Список подменять целиком: его читает и фоновый поток.</summary>
+        public List<ManualGame> ManualGames { get; set; } = new();
+        /// <summary>Ключи игр, для которых игровой режим выключен (steam:…, epic:…, proc:…). Тоже подменять целиком.</summary>
+        public List<string> DisabledGames { get; set; } = new();
 
         // Spotify (необязательно): только для текста песен из Spicy Lyrics. Без привязки — LRCLIB, как раньше.
         /// <summary>Client ID своего приложения с developer.spotify.com (вход через PKCE, секрет не нужен).</summary>
@@ -389,7 +394,7 @@ namespace Isle.Services
         }
 
         /// <summary>Старые значения по умолчанию → новые (облегчённый turbo хуже ставит знаки препинания).</summary>
-        private static AppSettings Migrate(AppSettings s)
+        internal static AppSettings Migrate(AppSettings s)
         {
             if (s == null) return new AppSettings();
             // файл, отредактированный руками или битый по полям, может прислать null вместо списка — иначе падают вкладки и уведомления
@@ -397,6 +402,8 @@ namespace Isle.Services
             s.Launcher ??= new();
             s.HiddenTabs ??= new();
             s.Cities ??= new();
+            (s.ManualGames ??= new()).RemoveAll(g => g == null);
+            (s.DisabledGames ??= new()).RemoveAll(k => k == null);
             s.AiPreset ??= "groq";
             s.Theme ??= "dark";
             if (s.VoiceModel == "whisper-large-v3-turbo") s.VoiceModel = "whisper-large-v3";
@@ -413,7 +420,7 @@ namespace Isle.Services
         }
         private static Dictionary<string, string> _lastSaved;
 
-        private Dictionary<string, string> SnapshotForLog()
+        internal Dictionary<string, string> SnapshotForLog()
         {
             var now = new Dictionary<string, string>();
             foreach (var p in GetType().GetProperties())
@@ -423,7 +430,7 @@ namespace Isle.Services
                 try { v = p.GetValue(this); } catch { continue; }
                 var str = v is System.Collections.IEnumerable && v is not string ? JsonSerializer.Serialize(v) : v?.ToString() ?? "null";
                 // ключи и пароли, а также имена и места, которые ввёл пользователь (город, аккаунт, телефон, папки, программы), — звёздочками
-                if (System.Text.RegularExpressions.Regex.IsMatch(p.Name, "Key|Password|Token|Protected|UserName|PairedName|City|Cities|Launcher|Folder")) str = string.IsNullOrEmpty(str) || str == "null" ? "(пусто)" : "***";
+                if (System.Text.RegularExpressions.Regex.IsMatch(p.Name, "Key|Password|Token|Protected|UserName|PairedName|City|Cities|Launcher|Folder|ManualGames|DisabledGames")) str = string.IsNullOrEmpty(str) || str == "null" ? "(пусто)" : "***";
                 now[p.Name] = str;
             }
             return now;

@@ -211,19 +211,6 @@
                     </Border>
                 </StackPanel>
             </Grid>
-            <Grid x:Name="RamCell" Margin="8,0">
-                <StackPanel VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal">
-                        <h:RollingNumber x:Name="RamVal" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Bottom"/>
-                        <TextBlock Text="Память" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Bottom"/>
-                    </StackPanel>
-                    <Border Height="3" CornerRadius="1.5" Background="{DynamicResource Plate}" Margin="0,8,0,0">
-                        <Border x:Name="RamBar" CornerRadius="1.5" Background="{StaticResource Fg}" HorizontalAlignment="Stretch" RenderTransformOrigin="0,0.5">
-                            <Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform>
-                        </Border>
-                    </Border>
-                </StackPanel>
-            </Grid>
             <Grid x:Name="GpuCell" Margin="8,0">
                 <StackPanel VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal">
@@ -232,6 +219,19 @@
                     </StackPanel>
                     <Border Height="3" CornerRadius="1.5" Background="{DynamicResource Plate}" Margin="0,8,0,0">
                         <Border x:Name="GpuBar" CornerRadius="1.5" Background="{StaticResource Fg}" HorizontalAlignment="Stretch" RenderTransformOrigin="0,0.5">
+                            <Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform>
+                        </Border>
+                    </Border>
+                </StackPanel>
+            </Grid>
+            <Grid x:Name="RamCell" Margin="8,0">
+                <StackPanel VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <h:RollingNumber x:Name="RamVal" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Bottom"/>
+                        <TextBlock Text="Память" FontSize="12" Foreground="{DynamicResource Muted}" Margin="7,0,0,0" VerticalAlignment="Bottom"/>
+                    </StackPanel>
+                    <Border Height="3" CornerRadius="1.5" Background="{DynamicResource Plate}" Margin="0,8,0,0">
+                        <Border x:Name="RamBar" CornerRadius="1.5" Background="{StaticResource Fg}" HorizontalAlignment="Stretch" RenderTransformOrigin="0,0.5">
                             <Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform>
                         </Border>
                     </Border>

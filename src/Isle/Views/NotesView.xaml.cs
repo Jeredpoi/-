@@ -18,6 +18,7 @@ namespace Isle.Views
         private readonly NotesData _data = Storage.Load<NotesData>("notes.json");
         private Note _current;
         private bool _loading;
+        private bool _xamlDirty; // правили, но форматированный текст ещё не собран (см. FlushXaml)
         private DateTime _deleteArmed = DateTime.MinValue;
         private Note _armedNote; // подтверждение удаления — только для той заметки, где нажали первый раз
         private readonly DispatcherTimer _save = new() { Interval = TimeSpan.FromMilliseconds(600) };
@@ -30,7 +31,7 @@ namespace Isle.Views
             if (_data.Notes.Count == 0) _data.Notes.Add(new Note());
             _save.Tick += (_, __) => { _save.Stop(); SaveNow(); };
             // выход из Isle сразу после набора — последние правки не теряем
-            Application.Current.Exit += (_, __) => { if (_save.IsEnabled) { _save.Stop(); Storage.Save("notes.json", _data); } };
+            Application.Current.Exit += (_, __) => { if (_save.IsEnabled) { _save.Stop(); FlushXaml(); Storage.Save("notes.json", _data); } };
             _disarm.Tick += (_, __) => { _disarm.Stop(); if (Saved.Text.StartsWith("Нажми ещё раз")) Saved.Text = "Сохраняется само"; };
 
             foreach (var m in new[] { 5, 10, 15, 25, 45 })
@@ -69,7 +70,7 @@ namespace Isle.Views
             {
                 // название — первая непустая строка: заметка, начатая с пустой строки, давала вкладку без подписи
                 var title = string.IsNullOrWhiteSpace(n.Text) ? "Заметка" : n.Text.Split('\n').Select(l => l.Trim()).First(l => l.Length > 0);
-                if (title.Length > 16) title = title.Substring(0, 16) + "…";
+                title = Isle.Helpers.TextTools.Cut(title, 16);
                 var t = new ToggleButton { Content = title, Style = (Style)FindResource("Chip"), Margin = new Thickness(0, 0, 6, 0), IsChecked = n == _current };
                 var note = n;
                 t.Click += (_, __) => { SaveNow(); Open(note); };
@@ -80,6 +81,7 @@ namespace Isle.Views
         private void Open(Note n)
         {
             _current = n;
+            _xamlDirty = false;
             _loading = true;
             var doc = new FlowDocument { PagePadding = new Thickness(0), FontFamily = (FontFamily)FindResource("UiFont"), FontSize = 13 };
             Editor.Document = doc;
@@ -112,14 +114,23 @@ namespace Isle.Views
             var plain = PlainText();
             EditorHint.Visibility = plain.Length == 0 && !Editor.IsKeyboardFocusWithin ? Visibility.Visible : Visibility.Collapsed;
             _current.Text = plain;
-            _current.Xaml = DocXaml();
+            _xamlDirty = true; // весь документ в XAML собираем при сохранении, а не на каждую букву: на длинной заметке это тормозило набор
             _current.Updated = DateTime.Now;
             Saved.Text = "Сохраняю…";
             _save.Stop(); _save.Start();
         }
 
+        /// <summary>Форматированный текст открытой заметки — в данные. Вызывать перед записью файла и сменой заметки.</summary>
+        private void FlushXaml()
+        {
+            if (!_xamlDirty || _current == null) return;
+            _xamlDirty = false;
+            _current.Xaml = DocXaml();
+        }
+
         private void SaveNow()
         {
+            FlushXaml();
             Storage.Save("notes.json", _data);
             Saved.Text = "Сохранено " + DateTime.Now.ToString("HH:mm");
             BuildTabs();

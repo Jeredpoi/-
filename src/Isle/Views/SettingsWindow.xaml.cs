@@ -69,6 +69,9 @@ namespace Isle.Views
             Closed += (_, __) => { Services.SpicyLyrics.KeyProblemChanged -= OnSpicyProblem; Services.SpicyLyrics.LimitChanged -= OnSpicyProblem; };
             UpdateSpicyStatus();
             RenderUpdate();
+            GameLibrary.Changed += OnGamesChanged;
+            Closed += (_, __) => GameLibrary.Changed -= OnGamesChanged;
+            RenderGames();
         }
 
         private static System.Windows.Media.Imaging.BitmapSource _sunsetPhoto;
@@ -259,7 +262,7 @@ namespace Isle.Views
         /// <summary>Слова для поиска по меню: название раздела и то, что в нём лежит.</summary>
         private (RadioButton nav, string words)[] NavWords() => new (RadioButton, string)[]
         {
-            (NavGeneral, "общее запуск windows автозапуск полноэкранн игры oled прятать наведен край скриншот запись погода город"),
+            (NavGeneral, "общее запуск windows автозапуск полноэкранн игры игровой режим нагрузка пк процесс exe oled прятать наведен край скриншот запись погода город"),
             (NavLook, "внешний вид тема закат акцент цвет градиент размер масштаб прозрачн непрозрачн вырез macbook плавность fps кадр"),
             (NavHolidays, "праздники новый год снег снегопад сугробы окна гирлянда мигает волна музыка край танцует даты сезон декабрь январь"),
             (NavCharacter, "персонаж клоди глаза никого наряд одежда шапка"),
@@ -408,7 +411,7 @@ namespace Isle.Views
             LyricsHome.IsChecked = S.LyricsOnHome;
             ShowClock.IsChecked = S.ShowClock;
             ClockSeconds.IsChecked = S.ClockSeconds;
-            LoadInPill.IsChecked = S.LoadInPill;
+            LoadInGames.IsChecked = S.LoadInGames;
             PillBars.IsChecked = S.MusicPill == "bars";
             PillTitle.IsChecked = S.MusicPill == "title";
             PillMini.IsChecked = S.MusicPill == "mini";
@@ -545,7 +548,7 @@ namespace Isle.Views
             S.LyricsOnHome = LyricsHome.IsChecked == true;
             S.ShowClock = ShowClock.IsChecked == true;
             S.ClockSeconds = ClockSeconds.IsChecked == true;
-            S.LoadInPill = LoadInPill.IsChecked == true;
+            S.LoadInGames = LoadInGames.IsChecked == true;
             S.Save();
             if (S.LyricsEnabled) _ = AppHost.Lyrics.LoadAsync(AppHost.Media.Current);
             AppHost.Window.ApplyMusicSettings();
@@ -1516,6 +1519,163 @@ namespace Isle.Views
             AppHost.Lyrics?.Reload();
             UpdateSpicyStatus();
             if (k.Length == 0) SpicyStatus.Text = "Свой ключ удалён — снова встроенный ключ Isle.";
+        }
+
+        // ---------- Игровой режим: список игр ----------
+
+        private List<GameRow> _games = new();
+
+        private void OnGamesChanged() => Dispatcher.BeginInvoke(new Action(RenderGames)); // приходит и из фонового потока
+
+        private void RenderGames()
+        {
+            var list = GameLibrary.Snapshot.Games;
+            bool scanning = GameLibrary.Scanning;
+            // список тот же (щёлкнули выключатель) — строки не пересоздаём: прокрутка и значки остаются на месте
+            if (_games.Count == list.Count && _games.Zip(list).All(p => p.First.Same(p.Second)))
+                for (int i = 0; i < list.Count; i++) _games[i].SetEnabled(list[i].Enabled);
+            else
+            {
+                _games = list.Select(g => new GameRow(g)).ToList();
+                GamesList.ItemsSource = _games;
+            }
+            GamesList.Visibility = list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            GamesEmpty.Visibility = list.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+            GamesEmpty.Text = scanning || !GameLibrary.Scanned ? "Ищу игры…" : "Игры не найдены";
+            GamesBadge.Text = scanning ? "Ищу игры…" : list.Count > 0 ? "Игр: " + list.Count : "";
+            GamesRescan.IsEnabled = !scanning;
+        }
+
+        private void OnGamesToggle(object sender, MouseButtonEventArgs e)
+        {
+            bool open = GamesBody.Visibility != Visibility.Visible;
+            GamesBody.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            GamesChevronRot.BeginAnimation(RotateTransform.AngleProperty,
+                new System.Windows.Media.Animation.DoubleAnimation(open ? 90 : 0, TimeSpan.FromMilliseconds(160)) { EasingFunction = new System.Windows.Media.Animation.CubicEase() });
+            if (open && !GameLibrary.Scanned) GameLibrary.ScanAsync(); // открыли сразу после запуска — не ждём отложенного поиска
+        }
+
+        /// <summary>Колесо над списком: на краю (или когда прокручивать нечего) крутим страницу.</summary>
+        private void OnInnerWheel(object sender, MouseWheelEventArgs e)
+        {
+            var sv = (ScrollViewer)sender;
+            if (e.Delta > 0 ? sv.VerticalOffset > 0.5 : sv.VerticalOffset < sv.ScrollableHeight - 0.5) return;
+            e.Handled = true;
+            Scroll.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = MouseWheelEvent });
+        }
+
+        private static GameRow RowOf(object sender) => (sender as FrameworkElement)?.DataContext as GameRow;
+
+        private void OnGameEnabled(object sender, RoutedEventArgs e)
+        {
+            if (RowOf(sender) is GameRow g) GameLibrary.SetEnabled(g.Key, ((CheckBox)sender).IsChecked == true);
+        }
+
+        private void OnGameRemove(object sender, RoutedEventArgs e)
+        {
+            if (RowOf(sender) is not GameRow g) return;
+            GameLibrary.RemoveManual(g.Key);
+            GameStatus("");
+        }
+
+        private void OnGamesRescan(object sender, RoutedEventArgs e) { GameStatus(""); GameLibrary.ScanAsync(); }
+
+        private void GameStatus(string text, bool bad = false)
+        {
+            GamesStatus.Text = text;
+            GamesStatus.Foreground = (Brush)FindResource(bad ? "Danger" : "SNote");
+            GamesStatus.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void AddGame(ManualGame g) =>
+            GameStatus(GameLibrary.AddManual(g) ? "Добавлено: " + g.Name : "Уже есть в списке — нагрузка в этой игре включена");
+
+        private void OnGameAddExe(object sender, RoutedEventArgs e)
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog { Title = "Добавить игру", Filter = "Программы (*.exe)|*.exe", CheckFileExists = true };
+            if (dlg.ShowDialog(this) != true) return;
+            if (!dlg.FileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) { GameStatus("Нужен файл .exe", true); return; }
+            AddGame(new ManualGame { Name = GameLibrary.NiceName(dlg.FileName), Path = dlg.FileName });
+        }
+
+        private async void OnGameProcesses(object sender, RoutedEventArgs e)
+        {
+            if (ProcPanel.Visibility == Visibility.Visible) { ProcPanel.Visibility = Visibility.Collapsed; return; }
+            ProcPanel.Visibility = Visibility.Visible;
+            GameStatus("");
+            ProcList.ItemsSource = null;
+            ProcEmpty.Text = "Смотрю, что запущено…";
+            ProcEmpty.Visibility = Visibility.Visible;
+            var rows = new List<GameRow>();
+            try { rows = (await System.Threading.Tasks.Task.Run(GameLibrary.WindowedProcesses)).Select(p => new GameRow(p.name, p.path)).ToList(); }
+            catch (Exception ex) { Journal.Error("games", "список процессов: " + ex.GetType().Name); }
+            ProcList.ItemsSource = rows;
+            ProcEmpty.Text = "Нет программ с окном — впиши имя процесса";
+            ProcEmpty.Visibility = rows.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private void OnGameAddProcess(object sender, RoutedEventArgs e)
+        {
+            if (RowOf(sender) is not GameRow g) return;
+            ProcPanel.Visibility = Visibility.Collapsed;
+            AddGame(new ManualGame { Name = g.Name, ProcessName = g.Name, Path = g.Exe ?? "" });
+        }
+
+        private void OnProcNameKey(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter) { OnGameAddTyped(sender, null); e.Handled = true; }
+        }
+
+        private void OnGameAddTyped(object sender, RoutedEventArgs e)
+        {
+            var name = GameLibrary.CleanProcessName(ProcName.Text);
+            if (name == null) { GameStatus("Впиши имя процесса, например game.exe", true); return; }
+            ProcName.Text = "";
+            ProcPanel.Visibility = Visibility.Collapsed;
+            AddGame(new ManualGame { Name = name, ProcessName = name });
+        }
+    }
+
+    /// <summary>Строка списка игр или процессов в настройках. Значок читается в фоне, когда строка впервые показалась.</summary>
+    internal sealed class GameRow : System.ComponentModel.INotifyPropertyChanged
+    {
+        public string Key { get; }
+        public string Name { get; }
+        public string Source { get; }
+        public string Exe { get; }
+        public bool Manual { get; }
+        public bool Enabled { get; set; }
+        public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
+
+        private ImageSource _icon;
+        private bool _iconAsked;
+
+        public GameRow(GameEntry g) { Key = g.Key; Name = g.Name; Source = g.Source; Exe = g.Exe; Manual = g.Manual; Enabled = g.Enabled; }
+        public GameRow(string process, string path) { Key = Name = process; Exe = path; }
+
+        public bool Same(GameEntry g) => Key == g.Key && Name == g.Name && Source == g.Source && Exe == g.Exe;
+
+        public void SetEnabled(bool on)
+        {
+            if (Enabled == on) return;
+            Enabled = on;
+            PropertyChanged?.Invoke(this, new(nameof(Enabled)));
+        }
+
+        public ImageSource Icon
+        {
+            get
+            {
+                if (!_iconAsked && !string.IsNullOrEmpty(Exe)) { _iconAsked = true; LoadIcon(); }
+                return _icon;
+            }
+        }
+
+        private async void LoadIcon()
+        {
+            try { _icon = await System.Threading.Tasks.Task.Run(() => System.IO.File.Exists(Exe) ? Native.Win32.ShellIcon(Exe) : null); }
+            catch { return; }
+            if (_icon != null) PropertyChanged?.Invoke(this, new(nameof(Icon)));
         }
     }
 }
