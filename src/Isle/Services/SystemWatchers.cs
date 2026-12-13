@@ -115,6 +115,9 @@ namespace Isle.Services
             _slow.Start();
             WatchForeground();
             Slow();
+            // игру выключили, добавили или нашли — решаем заново сразу, не дожидаясь смены окна
+            GameLibrary.Changed += () => _slow.Dispatcher.BeginInvoke(new Action(CheckForeground));
+            GameLibrary.Start();
         }
 
         /// <summary>Перечитать раскладку сейчас (после нажатия кнопки раскладки в острове).</summary>

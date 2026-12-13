@@ -23,7 +23,7 @@ namespace Isle.Services
             "vlc", "mpc-hc64", "mpc-hc", "mpc-be64", "potplayermini64", "potplayer", "mpv", "wmplayer", "microsoft.media.player", "video.ui",
             "powerpnt", "winword", "excel", "acrobat", "code", "devenv", "rider64", "blender", "photoshop", "krita", "aseprite",
             "obs64", "obs32", "streamlabs obs", "steam", "steamwebhelper", "epicgameslauncher", "losslessscaling", "robloxstudiobeta",
-            "wallpaper32", "wallpaper64", "wallpaperengine", "ui32", "soundpad", "explorer", "isle",
+            "wallpaper32", "wallpaper64", "wallpaperengine", "ui32", "soundpad", "driverbooster", "fences", "explorer", "isle",
         };
 
         private static readonly string[] GameFolders =
@@ -35,8 +35,6 @@ namespace Isle.Services
         /// <summary>Окна игровых движков; в обычном (не полноэкранном) окне такой класс бывает и у программ — поэтому только на весь экран.</summary>
         private static readonly string[] EngineClasses = { "UnityWndClass", "UnrealWindow", "SDL_app", "Valve001", "GLFW30", "LWJGL", "CryENGINE" };
 
-        private static IntPtr _lastWindow;
-        private static string _lastPath = "";
         private static HashSet<string> _known = new(StringComparer.OrdinalIgnoreCase);
         private static long _knownAt;
 
@@ -44,11 +42,30 @@ namespace Isle.Services
         public static bool IsGame(IntPtr window, bool fullscreen)
         {
             if (window == IntPtr.Zero) return false;
-            if (window != _lastWindow) { _lastPath = PathOf(window); _lastWindow = window; }
+            // путь читаем каждый раз (это микросекунды, зовут раз в несколько секунд): и окно, и номер процесса Windows отдаёт повторно,
+            // и запомненный путь мог бы оказаться от уже закрытой программы
+            Win32.GetWindowThreadProcessId(window, out uint pid);
+            string path = PathOf(pid);
+            string process = path.Length > 0 ? GameLibrary.ProcessNameOf(path) : NameOf(pid); // путь могут не отдать (античит, права)
             var cls = new StringBuilder(128);
             Win32.GetClassName(window, cls, cls.Capacity);
             bool exclusive = fullscreen && Win32.SHQueryUserNotificationState(out int state) == 0 && state == 3; // QUNS_RUNNING_D3D_FULL_SCREEN
-            return Classify(_lastPath, cls.ToString(), fullscreen, exclusive, KnownToWindows(_lastPath));
+            return Decide(GameLibrary.Snapshot, path, process, cls.ToString(), fullscreen, exclusive, KnownToWindows(path));
+        }
+
+        internal static bool IsNotGame(string process) => NotGames.Contains(process ?? "");
+
+        /// <summary>Сначала слово пользователя (выключил, добавил сам), потом найденное в магазинах, потом приметы.</summary>
+        internal static bool Decide(GameSnapshot games, string path, string process, string windowClass, bool fullscreen, bool exclusive, bool knownToWindows)
+        {
+            switch (games.Find(path, process))
+            {
+                case GameVerdict.Disabled: return false;
+                case GameVerdict.Manual: return true;
+                case GameVerdict.Found when !IsNotGame(process): return true; // в папке игры бывает и браузер, и плеер
+            }
+            if (string.IsNullOrEmpty(path) && IsNotGame(process)) return false;
+            return Classify(path, windowClass, fullscreen, exclusive, knownToWindows);
         }
 
         internal static bool Classify(string path, string windowClass, bool fullscreen, bool exclusive, bool knownToWindows)
@@ -85,9 +102,15 @@ namespace Isle.Services
             return _known.Contains(path);
         }
 
-        private static string PathOf(IntPtr window)
+        /// <summary>Имя процесса без .exe; работает и там, где путь не отдают.</summary>
+        internal static string NameOf(uint pid)
         {
-            Win32.GetWindowThreadProcessId(window, out uint pid);
+            try { using var p = System.Diagnostics.Process.GetProcessById((int)pid); return p.ProcessName; }
+            catch { return ""; }
+        }
+
+        internal static string PathOf(uint pid)
+        {
             var h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
             if (h == IntPtr.Zero) return "";
             try
