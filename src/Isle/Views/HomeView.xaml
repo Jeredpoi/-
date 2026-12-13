@@ -210,7 +210,7 @@
                 <Button Grid.Column="3" Style="{StaticResource Ghost}" Margin="6,0,0,0" Click="OnOpenMixer" ToolTip="Громкость программ">
                     <h:Icon Kind="Sliders" Width="16" Height="16"/>
                 </Button>
-                <ComboBox x:Name="Devices" Grid.Column="4" Width="190" Margin="10,0,0,0" SelectionChanged="OnDevice" DropDownOpened="OnDevicesOpen"/>
+                <ComboBox x:Name="Devices" Grid.Column="4" Width="190" Margin="10,0,0,0" SelectionChanged="OnDevice" DropDownOpened="OnDevicesOpen" DropDownClosed="OnDevicesClosed"/>
                 <!-- плейсхолдер, пока устройство не выбрано или без имени -->
                 <TextBlock x:Name="DevicesHint" Grid.Column="4" Text="Устройство вывода" Width="150" Margin="20,0,0,0" FontSize="12" Foreground="#A4A4AF" VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis"/>
             </Grid>
