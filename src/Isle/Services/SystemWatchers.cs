@@ -82,6 +82,8 @@ namespace Isle.Services
         /// <summary>Игра вышла вперёд / ушла назад.</summary>
         public event Action<bool> GameChanged;
         public bool InGame { get; private set; }
+        /// <summary>В этой игре показываем нагрузку (её не выключили в списке игр).</summary>
+        public bool ShowLoad { get; private set; }
         /// <summary>Процесс игры, пока она впереди (иначе null).</summary>
         public string GameProcess { get; private set; }
 
@@ -316,11 +318,13 @@ namespace Isle.Services
             var front = Win32.GetForegroundWindow();
             Win32.GetWindowThreadProcessId(front, out uint frontPid);
             if (front == IntPtr.Zero || frontPid == (uint)Environment.ProcessId) return; // сам остров впереди — игра никуда не делась
-            bool game = GameDetector.IsGame(front, fs);
-            if (game == InGame) return;
+            bool game = GameDetector.IsGame(front, fs, out bool load);
+            string process = game ? ProcessOf(front) : null;
+            if (game == InGame && load == ShowLoad && process == GameProcess) return; // из игры сразу в другую — тоже смена
             InGame = game;
-            GameProcess = game ? ProcessOf(front) : null;
-            Journal.Info("watch", "игра: " + (game ? "да — " + ProcessOf(front) : "нет"));
+            ShowLoad = load;
+            GameProcess = process;
+            Journal.Info("watch", "игра: " + (game ? "да — " + process + (load ? "" : " (нагрузка выключена)") : "нет"));
             GameChanged?.Invoke(game);
         }
 

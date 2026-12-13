@@ -213,7 +213,7 @@ namespace Isle
             {
                 Helpers.FrameClock.InGame = game;
                 RenderForGame(game);
-                if (game) AnnounceGame(); else _gameSeen = DateTime.Now;
+                if (!game) _gameSeen = DateTime.Now; else if (AppHost.Watchers.ShowLoad) AnnounceGame();
                 if (State == IslandState.Collapsed) ShowCollapsedContent(false); // часы и погода ↔ нагрузка ПК
             };
             AppHost.WeatherChanged += UpdateWeatherMini;
@@ -1335,7 +1335,7 @@ namespace Isle
             MediaRow.Visibility = media ? Visibility.Visible : Visibility.Collapsed;
             DownloadRow.Visibility = dl ? Visibility.Visible : Visibility.Collapsed;
             // игра — вместо часов и погоды нагрузка ПК; музыка, запись (своя и OBS), таймер и загрузка важнее
-            bool load = AppSettings.Current.LoadInGames && (AppHost.Watchers?.InGame ?? false) && !ownRec && !media && !timer && !dl && !ObsService.Recording && !ObsService.Streaming;
+            bool load = AppSettings.Current.LoadInGames && (AppHost.Watchers?.ShowLoad ?? false) && !ownRec && !media && !timer && !dl && !ObsService.Recording && !ObsService.Streaming;
             LoadRow.Visibility = load ? Visibility.Visible : Visibility.Collapsed;
             IdleRow.Visibility = !timer && !media && !dl && !load ? Visibility.Visible : Visibility.Collapsed;
             SetLoadWanted(load);

@@ -39,8 +39,10 @@ namespace Isle.Services
         private static long _knownAt;
 
         /// <summary>Игра ли это окно. fullscreen — оно занимает весь экран.</summary>
-        public static bool IsGame(IntPtr window, bool fullscreen)
+        /// <param name="load">Показывать ли нагрузку. Выключенная в списке игра остаётся игрой (остров рисует процессор), но без нагрузки.</param>
+        public static bool IsGame(IntPtr window, bool fullscreen, out bool load)
         {
+            load = false;
             if (window == IntPtr.Zero) return false;
             // путь читаем каждый раз (это микросекунды, зовут раз в несколько секунд): и окно, и номер процесса Windows отдаёт повторно,
             // и запомненный путь мог бы оказаться от уже закрытой программы
@@ -50,12 +52,14 @@ namespace Isle.Services
             var cls = new StringBuilder(128);
             Win32.GetClassName(window, cls, cls.Capacity);
             bool exclusive = fullscreen && Win32.SHQueryUserNotificationState(out int state) == 0 && state == 3; // QUNS_RUNNING_D3D_FULL_SCREEN
-            return Decide(GameLibrary.Snapshot, path, process, cls.ToString(), fullscreen, exclusive, KnownToWindows(path));
+            bool known = KnownToWindows(path);
+            load = Decide(GameLibrary.Snapshot, path, process, cls.ToString(), fullscreen, exclusive, known);
+            return load || Classify(path, cls.ToString(), fullscreen, exclusive, known);
         }
 
         internal static bool IsNotGame(string process) => NotGames.Contains(process ?? "");
 
-        /// <summary>Сначала слово пользователя (выключил, добавил сам), потом найденное в магазинах, потом приметы.</summary>
+        /// <summary>Показывать ли нагрузку. Сначала слово пользователя (выключил, добавил сам), потом найденное в магазинах, потом приметы.</summary>
         internal static bool Decide(GameSnapshot games, string path, string process, string windowClass, bool fullscreen, bool exclusive, bool knownToWindows)
         {
             switch (games.Find(path, process))
