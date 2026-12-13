@@ -167,6 +167,9 @@ namespace Isle.Views
             if (instant) { if (_animating) { FrameClock.Tick -= OnViewerFrame; _animating = false; } FinishClose(); return; }
             // обратно — к миниатюре, если строка ещё на месте (её могли прокрутить)
             var thumb = FindThumb(_viewItem) ?? _viewThumb;
+            // строку за это время могли пересоздать («Копировать» поднимает запись наверх): прежняя миниатюра переходит
+            // к другой записи (строки переиспользуются) и без этого осталась бы невидимой
+            if (_viewThumb != null && !ReferenceEquals(_viewThumb, thumb)) _viewThumb.Opacity = 1;
             _viewThumb = thumb;
             _viewFrom = ThumbRect(thumb);
             _viewTo = new Rect(Canvas.GetLeft(ViewerFrame), Canvas.GetTop(ViewerFrame), ViewerFrame.Width, ViewerFrame.Height);

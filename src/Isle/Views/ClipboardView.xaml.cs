@@ -402,7 +402,7 @@ namespace Isle.Views
             data.SetData(DragFormat, "1");
             // и наружу: в Телеграм, Проводник, редактор — как файл или текст
             if (item.IsImage && File.Exists(item.ImagePath)) data.SetFileDropList(new System.Collections.Specialized.StringCollection { item.ImagePath });
-            else if (item.IsFiles) { var sc = new System.Collections.Specialized.StringCollection(); sc.AddRange(item.Files.Where(File.Exists).ToArray()); if (sc.Count > 0) data.SetFileDropList(sc); }
+            else if (item.IsFiles) { var sc = new System.Collections.Specialized.StringCollection(); sc.AddRange(item.Files.Where(f => File.Exists(f) || Directory.Exists(f)).ToArray()); if (sc.Count > 0) data.SetFileDropList(sc); }
             else data.SetText(item.Text);
             _dragItem = item; _dragged = true;
             AppHost.Window.SuppressAutoCollapse = true;
