@@ -54,14 +54,7 @@ namespace Isle.Services
             List<LyricLine> result = null;
             try
             {
-                var url = "https://lrclib.net/api/search?track_name=" + Uri.EscapeDataString(title) +
-                          (string.IsNullOrWhiteSpace(artist) ? "" : "&artist_name=" + Uri.EscapeDataString(CleanArtist(artist)));
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                var json = await Http.GetStringAsync(url);
-                // по исполнителю ничего (у плеера бывает «Исполнитель — Topic», feat. и т. п.) — ищем общим запросом
-                if (!json.Contains("syncedLyrics\":\"") && !string.IsNullOrWhiteSpace(artist))
-                    json = await Http.GetStringAsync("https://lrclib.net/api/search?q=" + Uri.EscapeDataString(CleanArtist(artist) + " " + title));
-                Journal.Debug("lyrics", "поиск за " + sw.ElapsedMilliseconds + " мс, " + json.Length / 1024 + " КБ");
+                var json = await SearchAsync(artist, title);
                 using var doc = JsonDocument.Parse(json);
                 JsonElement? best = null;
                 double bestScore = double.MaxValue;
@@ -165,6 +158,94 @@ namespace Isle.Services
             return v;
         }
 
+        /// <summary>Время слов есть хотя бы у 80 % непустых строк.</summary>
+        public static bool HasWords(List<LyricLine> lines)
+        {
+            if (lines == null) return false;
+            int all = 0, words = 0;
+            foreach (var l in lines)
+            {
+                if (string.IsNullOrWhiteSpace(l.Text)) continue;
+                all++;
+                if (l.Words != null && l.Words.Count > 0) words++;
+            }
+            return all > 0 && words >= all * 0.8;
+        }
+
+        private static string Norm(string t) => Regex.Replace((t ?? "").ToLowerInvariant(), @"[^\p{L}\p{N}]+", "");
+
+        /// <summary>
+        /// Одна ли это запись песни: у половины строк нашлось то же начало, и поют его почти одновременно (середина
+        /// расхождений — до 0,7 с). Сверяем слова подряд, а не строки: источники по-разному режут текст на строки.
+        /// Ремикс, концерт, версия с другим вступлением или чужая песня не пройдут.
+        /// </summary>
+        public static bool SameRecording(List<LyricLine> a, List<LyricLine> b)
+        {
+            if (a == null || b == null) return false;
+            // весь текст b без пробелов и знаков и время начала каждого слова в нём
+            var all = new System.Text.StringBuilder();
+            var starts = new Dictionary<int, double>();
+            foreach (var l in b)
+            {
+                if (l.Words == null || l.Words.Count == 0) { starts[all.Length] = l.At.TotalSeconds; all.Append(Norm(l.Text)); continue; }
+                foreach (var w in l.Words) { starts.TryAdd(all.Length, w.At.TotalSeconds); all.Append(Norm(w.Text)); }
+            }
+            var text = all.ToString();
+            var diffs = new List<double>();
+            int total = 0;
+            foreach (var l in a)
+            {
+                var t = Norm(l.Text);
+                if (t.Length == 0) continue;
+                total++;
+                if (t.Length > 14) t = t.Substring(0, 14);
+                // припев повторяется — берём ближайшее по времени место
+                double best = double.MaxValue;
+                for (int i = text.IndexOf(t, StringComparison.Ordinal); i >= 0; i = text.IndexOf(t, i + 1, StringComparison.Ordinal))
+                    if (starts.TryGetValue(i, out var at)) best = Math.Min(best, Math.Abs(at - l.At.TotalSeconds));
+                if (best < double.MaxValue) diffs.Add(best);
+            }
+            if (total == 0 || diffs.Count * 2 < total) return false;
+            diffs.Sort();
+            return diffs[diffs.Count / 2] <= 0.7;
+        }
+
+        private static async Task<string> SearchAsync(string artist, string title)
+        {
+            var url = "https://lrclib.net/api/search?track_name=" + Uri.EscapeDataString(title) +
+                      (string.IsNullOrWhiteSpace(artist) ? "" : "&artist_name=" + Uri.EscapeDataString(CleanArtist(artist)));
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var json = await Http.GetStringAsync(url);
+            // по исполнителю ничего (у плеера бывает «Исполнитель — Topic», feat. и т. п.) — ищем общим запросом
+            if (!json.Contains("syncedLyrics\":\"") && !string.IsNullOrWhiteSpace(artist))
+                json = await Http.GetStringAsync("https://lrclib.net/api/search?q=" + Uri.EscapeDataString(CleanArtist(artist) + " " + title));
+            Journal.Debug("lyrics", "поиск за " + sw.ElapsedMilliseconds + " мс, " + json.Length / 1024 + " КБ");
+            return json;
+        }
+
+        /// <summary>
+        /// Та же запись, что и reference (текст только со временем строк), но со временем каждого слова; null — не нашлась.
+        /// Перебираем все варианты LRCLIB: под одним названием лежат и чужие песни, и версии с другим вступлением.
+        /// </summary>
+        public static async Task<List<LyricLine>> FindWordsAsync(string artist, string title, List<LyricLine> reference)
+        {
+            if (string.IsNullOrWhiteSpace(title)) return null;
+            var json = await SearchAsync(artist, CleanTitle(title));
+            // разбор — не в потоке интерфейса: вариантов бывает два десятка, каждый со своим текстом
+            return await Task.Run(() =>
+            {
+                using var doc = JsonDocument.Parse(json);
+                foreach (var item in doc.RootElement.EnumerateArray())
+                {
+                    if (!item.TryGetProperty("hasWordSync", out var w) || w.ValueKind != JsonValueKind.True) continue;
+                    if (!item.TryGetProperty("lyricsfile", out var lf) || lf.ValueKind != JsonValueKind.String) continue;
+                    var lines = ParseLyricsFile(lf.GetString());
+                    if (HasWords(lines) && SameRecording(reference, lines)) return lines;
+                }
+                return null;
+            });
+        }
+
         private static string CleanTitle(string t)
         {
             t = Regex.Replace(t, @"\s*[\(\[](official|lyrics?|audio|video|mv|clip|hd|4k)[^\)\]]*[\)\]]", "", RegexOptions.IgnoreCase);
@@ -249,7 +330,7 @@ namespace Isle.Services
             {
                 try { spicy = await SpicyLyrics.TryGetAsync(m); } catch { spicy = null; }
                 if (key != Key) return;
-                if (spicy?.Outcome == SpicyLyrics.Outcome.Ok && spicy.Lines != null) { Set(spicy.Lines, key, SourceSpicy, spicy.Credit); return; }
+                if (spicy?.Outcome == SpicyLyrics.Outcome.Ok && spicy.Lines != null) { SetSpicy(m, spicy, key); return; }
                 // сразу после смены трека (особенно на паузе) Spotify Web API ещё отдаёт прошлую песню —
                 // пока показываем LRCLIB, а Spicy переспрашиваем через 3 и 8 с и когда трек заиграет
                 if (spicy?.Outcome == SpicyLyrics.Outcome.NoMatch)
@@ -286,7 +367,7 @@ namespace Isle.Services
             SpicyLyrics.Result r;
             try { r = await SpicyLyrics.TryGetAsync(m, retryQueued: true); } catch { return; }
             if (key != Key || Loading) return;
-            if (r?.Outcome == SpicyLyrics.Outcome.Ok && r.Lines != null) Set(r.Lines, key, SourceSpicy, r.Credit);
+            if (r?.Outcome == SpicyLyrics.Outcome.Ok && r.Lines != null) SetSpicy(m, r, key);
         }
 
         private async Task ScheduleSpicyRetriesAsync(MediaInfo m, string key)
@@ -321,7 +402,7 @@ namespace Isle.Services
                 case SpicyLyrics.Outcome.Ok when r.Lines != null:
                     _spicyRetryKey = null;
                     Journal.Info("lyrics", "Spicy: текст нашёлся со второй попытки — заменяю " + (string.IsNullOrEmpty(Source) ? "пустой" : Source));
-                    Set(r.Lines, key, SourceSpicy, r.Credit);
+                    SetSpicy(m, r, key);
                     break;
                 case SpicyLyrics.Outcome.NoMatch:
                     break; // ждём следующего повода
@@ -333,6 +414,28 @@ namespace Isle.Services
                     _spicyRetryKey = null; // текста у Spicy нет или сервис на паузе — остаётся LRCLIB
                     break;
             }
+        }
+
+        /// <summary>
+        /// Показать текст Spicy Lyrics. Если в нём время есть только у строк (так бывает у Apple Music), ищем ту же песню
+        /// с временем каждого слова в LRCLIB и подменяем, когда это точно та же запись.
+        /// </summary>
+        private void SetSpicy(MediaInfo m, SpicyLyrics.Result r, string key)
+        {
+            Set(r.Lines, key, SourceSpicy, r.Credit);
+            if (!LyricsService.HasWords(r.Lines)) _ = UpgradeToWordsAsync(m, r.Lines, key);
+        }
+
+        private async Task UpgradeToWordsAsync(MediaInfo m, List<LyricLine> shown, string key)
+        {
+            List<LyricLine> words;
+            try { words = await LyricsService.FindWordsAsync(m.Artist, m.Title, shown); }
+            catch (Exception ex) { Journal.Warn("lyrics", "время слов не загрузилось: " + ex.GetType().Name); return; }
+            // пока искали, трек сменился или текст уже заменили
+            if (key != Key || !ReferenceEquals(Lines, shown)) return;
+            bool ok = words != null;
+            Journal.Info("lyrics", "у Spicy нет времени слов, LRCLIB: " + (ok ? "беру по словам" : "подходящего нет, подсвечиваю строками"));
+            if (ok) Set(words, key, SourceLrclib);
         }
 
         private void Set(List<LyricLine> lines, string key, string source = "", SpicyLyrics.Credit credit = null)

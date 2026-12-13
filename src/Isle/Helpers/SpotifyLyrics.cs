@@ -207,7 +207,9 @@ namespace Isle.Helpers
             var text = line?.Text?.Trim() ?? "";
             if (text.Length == 0) return;
 
-            var segs = line.Words != null && line.Words.Count > 0 ? FromWords(line, text, next) : Synthesize(line, text, next);
+            // времени слов нет — не выдумываем его: строка загорается целиком
+            _whole = line.Words == null || line.Words.Count == 0;
+            var segs = _whole ? Synthesize(line, text, next) : FromWords(line, text, next);
             if (_syl.Length < segs.Count) _syl = new Syl[segs.Count];
             StackPanel group = null;
             int groupIdx = -1, inGroup = 0;
@@ -221,10 +223,10 @@ namespace Isle.Helpers
                 }
                 var syl = new Syl { Ws = s.Ws, We = s.We, Lift = new TranslateTransform(), Group = groupIdx, InGroup = inGroup++ };
                 int len = s.Text.Length;
-                bool split = s.We - s.Ws >= _st.HoldLetters && len >= 2 && len <= 16;
+                bool split = !_whole && s.We - s.Ws >= _st.HoldLetters && len >= 2 && len <= 16;
                 // как RefreshedSweep.Reach у Spicy: короткие слова — 0,5, обычные — 0,25, протяжные (по буквам) — 0,12–0,25
                 syl.Reach = split ? (len <= 2 ? 0.25 : 0.12) : (len <= 2 ? 0.5 : 0.25);
-                if (s.We - s.Ws >= _st.HoldLetters && len >= 2 && len <= 16)
+                if (split)
                 {
                     var sp = new StackPanel { Orientation = Orientation.Horizontal };
                     syl.Letters = new TextBlock[len];
@@ -303,7 +305,8 @@ namespace Isle.Helpers
         }
 
         /// <summary>
-        /// Без разметки: время строки делим между словами по числу букв, чтобы заливка всё равно текла.
+        /// Без разметки: время строки делим между словами по числу букв. На подсветку это не влияет (строка горит
+        /// целиком) — нужно, чтобы знать конец строки и прокручивать длинную строку в пилюле.
         /// Строку поют почти всю паузу до следующей (85%), но не быстрее ~0,22 с на букву.
         /// </summary>
         private static List<Seg> Synthesize(LyricLine line, string text, TimeSpan? next)
@@ -343,6 +346,7 @@ namespace Isle.Helpers
             double pre = active ? Smooth(since / 0.25) : 0;
             double dt = Math.Clamp(now - _lastNow, 0, 0.1);
             _lastNow = now;
+            if (_whole) { PaintWhole(now, active, since); return; }
 
             // Как у Spicy Lyrics: слоги выложены подряд на одну «ленту», и по ней идёт ОДИН мягкий край заливки
             // фиксированной ширины (~0,9 буквы). Слог проходится за своё время; край тянется лишь чуть за слог
@@ -447,6 +451,22 @@ namespace Isle.Helpers
             else if (sing == null) _glowSyl = null;
         }
 
+        /// <summary>Кадр строки без времени слов: вся строка плавно загорается за 0,3 с, без заливки, подъёма и свечения.</summary>
+        private void PaintWhole(double now, bool active, double since)
+        {
+            double lit = active ? Smooth(since / 0.3) : 1;
+            var br = lit >= 1 ? _st.Pal.Full : _st.Pal[_st.Dim + (1 - _st.Dim) * lit];
+            for (int i = 0; i < _n; i++)
+            {
+                var s = _syl[i];
+                SetFg(s.Tb, br);
+                if (s.Y != 0) { s.Y = 0; s.Lift.Y = 0; }
+            }
+            double start = _syl[0].Ws, span = Math.Max(0.1, LastEnd - start);
+            ActiveRight = Flow.ContentWidth * Math.Clamp((now - start) / span, 0, 1);
+        }
+
+        private bool _whole;
         private double _lastNow, _glowOp;
         private Syl _glowSyl;
 
