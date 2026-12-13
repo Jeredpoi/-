@@ -8,8 +8,9 @@ namespace Isle.Services
 {
     public static class Storage
     {
-        public static readonly string Dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Isle");
+        /// <summary>Папка данных. ISLE_DATA_DIR — своя папка для тестов и проверочных сборок: настоящие настройки они трогать не должны.</summary>
+        public static readonly string Dir = Environment.GetEnvironmentVariable("ISLE_DATA_DIR") is { Length: > 0 } own ? own
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Isle");
 
         private static readonly JsonSerializerOptions Opts = new() { WriteIndented = true };
 
@@ -419,7 +420,7 @@ namespace Isle.Services
         }
         private static Dictionary<string, string> _lastSaved;
 
-        private Dictionary<string, string> SnapshotForLog()
+        internal Dictionary<string, string> SnapshotForLog()
         {
             var now = new Dictionary<string, string>();
             foreach (var p in GetType().GetProperties())
