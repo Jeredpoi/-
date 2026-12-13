@@ -189,10 +189,16 @@ namespace Isle
             _shotLate = !copied;
             long copyMs = sw.ElapsedMilliseconds;
             string path = null;
+            bool noFolder = false;
             if (AppSettings.Current.SaveScreenshots)
             {
+                // папка не создаётся (диск отключён, нет доступа) — раньше ошибка обрывала всё, и уведомления о снимке не было вовсе
+                try { path = ScreenTools.NewShotPath(); }
+                catch (Exception ex) { noFolder = true; Journal.Error("capture", "папка для снимков недоступна: " + ex.GetType().Name); }
+            }
+            if (path != null)
+            {
                 // PNG 4K сжимается долго — в фоне, чтобы экран не замирал (картинка заморожена, из другого потока читать можно)
-                path = ScreenTools.NewShotPath();
                 var target = path;
                 if (!bmp.IsFrozen) bmp.Freeze();
                 _ = Task.Run(() =>
@@ -215,7 +221,8 @@ namespace Isle
             ToastBus.Show(new Toast
             {
                 Kind = copied ? ToastKind.Success : ToastKind.Info, Title = copied ? "Снимок скопирован" : "Буфер обмена занят",
-                Subtitle = !copied ? "Скопирую, как освободится" + (path != null ? " · сохранён в Изображения\\Isle" : "") : path != null ? "Сохранён в Изображения\\Isle" : "В буфере обмена",
+                Subtitle = !copied ? "Скопирую, как освободится" + (path != null ? " · сохранён в Изображения\\Isle" : noFolder ? " · в файл сохранить не вышло" : "")
+                    : path != null ? "Сохранён в Изображения\\Isle" : noFolder ? "В буфере обмена · в файл сохранить не вышло" : "В буфере обмена",
                 // в уведомлении — маленькая копия, а для «редактировать» снимок читается из файла: полноразмерный
                 // 4K-снимок (десятки мегабайт) больше не висит в памяти, пока не придёт следующее уведомление
                 Image = Thumb(bmp), Icon = Icons.Crop, Important = true, Duration = TimeSpan.FromSeconds(4.5),
