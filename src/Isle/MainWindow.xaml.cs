@@ -1339,8 +1339,6 @@ namespace Isle
             LoadRow.Visibility = load ? Visibility.Visible : Visibility.Collapsed;
             IdleRow.Visibility = !timer && !media && !dl && !load ? Visibility.Visible : Visibility.Collapsed;
             SetLoadWanted(load);
-            // в OLED-режиме чёлка и в игре спрятана, нагрузку видно по наведению — тогда с подписью «Игровой режим»
-            LoadRow.Titled = AppSettings.Current.OledMode;
             LoadRow.Rec = ObsService.Recording || ObsService.Streaming;
             if (load) LoadRow.Apply(SystemLoad.Latest);
             RevealRow(timer ? TimerRow : media ? MediaRow : dl ? DownloadRow : load ? LoadRow : (UIElement)IdleRow);
@@ -1352,7 +1350,7 @@ namespace Isle
             if (media) (w, h) = ApplyPillMode();
             if (MediaTimer.Visibility == Visibility.Visible) w += 60;
             if (MediaDownload.Visibility == Visibility.Visible) w += 54;
-            if (load) { w = Helpers.LoadStrip.PillWidth(LoadRow.HasGpu, LoadRow.Titled, LoadRow.Rec); h = 34; }
+            if (load) { w = Helpers.LoadStrip.PillWidth(LoadRow.HasGpu, LoadRow.Rec); h = 34; }
             if (dl) { w = 380; h = 54; } // компактно, как остальные состояния чёлки
             if (Buddy.Visibility == Visibility.Visible && (media || timer)) w += 42; // место для Клоди
             // полоса режима выреза — высотой с настоящую свёрнутую чёлку (с загрузкой и музыкой она выше)
@@ -4133,6 +4131,7 @@ namespace Isle
             if (Scaler.Visibility != Visibility.Visible || _oledHidden) return;
             UpdateMiniLive(); AnimMark("мини-плеер");
             AnimateDownloadRing(_frameDt);
+            if (LoadRow.Rec && LoadRow.Visibility == Visibility.Visible) LoadRow.BlinkRec(); // OBS пишет — точка мигает и рядом с нагрузкой
             if (RecChip.Visibility == Visibility.Visible)
             {
                 RecDot.Opacity = (DateTime.Now.Millisecond / 500) % 2 == 0 ? 1 : 0.25;

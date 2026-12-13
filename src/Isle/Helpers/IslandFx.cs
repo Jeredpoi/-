@@ -109,7 +109,8 @@ namespace Isle.Helpers
             if (_island == null) return;
             double w = _island.ActualWidth, h = _island.ActualHeight;
             if (w <= 0 || h <= 0) return;
-            if (Calm) _stillFor = 0;
+            // гасим только у большой панели: маленькая чёлка чуть растёт под курсором, и гирлянда там мигала бы при каждом наведении
+            _stillFor = Calm && h > 120 ? 0 : Settle;
             if (Math.Abs(Width - w) > 0.01 || double.IsNaN(Width)) Width = w;
             if (Math.Abs(Height - (h + Pad)) > 0.01 || double.IsNaN(Height)) Height = h + Pad;
             InvalidateVisual();
