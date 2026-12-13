@@ -19,6 +19,7 @@ namespace Isle.Helpers
         private bool _shown; // первое значение — сразу, дальше цифры прокручиваются
         private readonly UIElement _gpuIcon;
         private readonly StackPanel _title;
+        private readonly Border _rec;
         private bool _hasGpu = true;
 
         public LoadStrip()
@@ -26,6 +27,12 @@ namespace Isle.Helpers
             Orientation = Orientation.Horizontal;
             VerticalAlignment = VerticalAlignment.Center;
             HorizontalAlignment = HorizontalAlignment.Center;
+            _rec = new Border
+            {
+                Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = Freeze(new SolidColorBrush(Color.FromRgb(0xF8, 0x71, 0x71))),
+                Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed
+            };
+            Children.Add(_rec);
             _title = new StackPanel { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 14, 0) };
             _title.Children.Add(new Icon { Data = Icons.Gamepad, Width = 15, Height = 15, StrokeWidth = 2, Foreground = Num, VerticalAlignment = VerticalAlignment.Center });
             _title.Children.Add(new TextBlock { Text = "Игровой режим", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Num, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
@@ -48,7 +55,7 @@ namespace Isle.Helpers
                 FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Num, VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(4, 0, 0, 0)
             };
-            var cell = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(Children.Count == 1 ? 0 : 11, 0, 0, 0) };
+            var cell = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(Children.Count == 2 ? 0 : 11, 0, 0, 0) };
             cell.Children.Add(ic); cell.Children.Add(tb);
             Children.Add(cell);
             icon = cell;
@@ -56,7 +63,14 @@ namespace Isle.Helpers
         }
 
         /// <summary>Ширина пилюли под этот набор значений.</summary>
-        public static double PillWidth(bool hasGpu, bool titled = false) => (hasGpu ? 260 : 206) + (titled ? 124 : 0);
+        public static double PillWidth(bool hasGpu, bool titled = false, bool rec = false) => (hasGpu ? 260 : 206) + (titled ? 124 : 0) + (rec ? 18 : 0);
+
+        /// <summary>Красная точка слева: OBS пишет или ведёт трансляцию.</summary>
+        public bool Rec
+        {
+            get => _rec.Visibility == Visibility.Visible;
+            set { var v = value ? Visibility.Visible : Visibility.Collapsed; if (_rec.Visibility != v) _rec.Visibility = v; }
+        }
 
         /// <summary>Слева подпись «Игровой режим» (OLED: чёлку вызвали посмотреть, места не жалко).</summary>
         public bool Titled

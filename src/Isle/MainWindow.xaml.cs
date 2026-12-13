@@ -1334,13 +1334,14 @@ namespace Isle
             TimerRow.Visibility = timer ? Visibility.Visible : Visibility.Collapsed;
             MediaRow.Visibility = media ? Visibility.Visible : Visibility.Collapsed;
             DownloadRow.Visibility = dl ? Visibility.Visible : Visibility.Collapsed;
-            // игра — вместо часов и погоды нагрузка ПК; музыка, запись (своя и OBS), таймер и загрузка важнее
-            bool load = AppSettings.Current.LoadInGames && (AppHost.Watchers?.ShowLoad ?? false) && !ownRec && !media && !timer && !dl && !ObsService.Recording && !ObsService.Streaming;
+            // игра — вместо часов и погоды нагрузка ПК; музыка, своя запись, таймер и загрузка важнее (запись OBS — красной точкой рядом с нагрузкой)
+            bool load = AppSettings.Current.LoadInGames && (AppHost.Watchers?.ShowLoad ?? false) && !ownRec && !media && !timer && !dl;
             LoadRow.Visibility = load ? Visibility.Visible : Visibility.Collapsed;
             IdleRow.Visibility = !timer && !media && !dl && !load ? Visibility.Visible : Visibility.Collapsed;
             SetLoadWanted(load);
             // в OLED-режиме чёлка и в игре спрятана, нагрузку видно по наведению — тогда с подписью «Игровой режим»
             LoadRow.Titled = AppSettings.Current.OledMode;
+            LoadRow.Rec = ObsService.Recording || ObsService.Streaming;
             if (load) LoadRow.Apply(SystemLoad.Latest);
             RevealRow(timer ? TimerRow : media ? MediaRow : dl ? DownloadRow : load ? LoadRow : (UIElement)IdleRow);
 
@@ -1351,7 +1352,7 @@ namespace Isle
             if (media) (w, h) = ApplyPillMode();
             if (MediaTimer.Visibility == Visibility.Visible) w += 60;
             if (MediaDownload.Visibility == Visibility.Visible) w += 54;
-            if (load) { w = Helpers.LoadStrip.PillWidth(LoadRow.HasGpu, LoadRow.Titled); h = 34; }
+            if (load) { w = Helpers.LoadStrip.PillWidth(LoadRow.HasGpu, LoadRow.Titled, LoadRow.Rec); h = 34; }
             if (dl) { w = 380; h = 54; } // компактно, как остальные состояния чёлки
             if (Buddy.Visibility == Visibility.Visible && (media || timer)) w += 42; // место для Клоди
             // полоса режима выреза — высотой с настоящую свёрнутую чёлку (с загрузкой и музыкой она выше)
