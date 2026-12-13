@@ -119,6 +119,10 @@ namespace Isle.Helpers
             return $"{chars} симв. · {noSpaces} без пробелов · {words} {Plural(words, "слово", "слова", "слов")} · {lines} стр.";
         }
 
+        /// <summary>Первые max символов и «…»; пару суррогатов (эмодзи) посередине не режет — иначе в конце появляется «�».</summary>
+        public static string Cut(string s, int max) =>
+            s.Length <= max ? s : s.Substring(0, char.IsHighSurrogate(s[max - 1]) ? max - 1 : max) + "…";
+
         public static string Plural(int n, string one, string few, string many)
         {
             n = Math.Abs(n) % 100;

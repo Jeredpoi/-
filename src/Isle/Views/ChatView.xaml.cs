@@ -135,7 +135,10 @@ namespace Isle.Views
             {
                 try
                 {
-                    if (Clipboard.ContainsImage() && Clipboard.GetImage() is System.Windows.Media.Imaging.BitmapSource img)
+                    // Excel кладёт вместе с текстом и картинку ячеек — вставляем текст. Текст-ссылка не в счёт: её добавляет
+                    // Firefox к «Копировать изображение»
+                    bool text = Clipboard.ContainsText() && !Uri.IsWellFormedUriString(Clipboard.GetText().Trim(), UriKind.Absolute);
+                    if (!text && Clipboard.ContainsImage() && Clipboard.GetImage() is System.Windows.Media.Imaging.BitmapSource img)
                     { e.Handled = true; AddImage(img); return; }
                     if (Clipboard.ContainsFileDropList())
                     { e.Handled = true; foreach (var f in Clipboard.GetFileDropList()) AddAttachment(f); return; }
@@ -300,18 +303,23 @@ namespace Isle.Views
             if (AppHost.Voice.Recording) { OnRecDone(null, null); return; }
             _recMine = true;
             AppHost.Voice.Start("Говори — текст появится в поле ввода чата");
+            // микрофон недоступен — следующая запись (по горячей клавише) уже не наша
+            if (!AppHost.Voice.Recording) _recMine = false;
         }
 
-        private void OnRecDone(object s, RoutedEventArgs e)
+        private async void OnRecDone(object s, RoutedEventArgs e)
         {
             if (!AppHost.Voice.Recording) return;
             // пока распознаётся — «Распознаю…» вместо волны; текст придёт в поле. Не пришёл (тишина, ошибка) — полоса уйдёт сама
             RecBusy.Visibility = Visibility.Visible; ChatWave.Visibility = Visibility.Collapsed; RecDone.IsEnabled = false;
-            _ = AppHost.Voice.StopAsync(InsertVoice);
             _busyHide?.Stop();
-            _busyHide = new DispatcherTimer { Interval = TimeSpan.FromSeconds(25) };
-            _busyHide.Tick += (_, __) => { _busyHide.Stop(); HideRecordBar(); };
-            _busyHide.Start();
+            var wait = _busyHide = new DispatcherTimer { Interval = TimeSpan.FromSeconds(25) };
+            wait.Tick += (_, __) => { wait.Stop(); HideRecordBar(); };
+            wait.Start();
+            try { await AppHost.Voice.StopAsync(InsertVoice); }
+            catch (Exception ex) { Journal.Debug("chat", "диктовка: " + ex.GetType().Name); }
+            // тишина или ошибка — поле ввода возвращаем сразу, а не через 25 с (текст пришёл или нажали ✕ — ожидание уже снято)
+            if (wait.IsEnabled) { wait.Stop(); HideRecordBar(); }
         }
 
         private void OnRecCancel(object s, RoutedEventArgs e)
@@ -513,7 +521,7 @@ namespace Isle.Views
                 // первая реплика — название; переносы строк в название не нужны, а пустая реплика (только картинка) даёт «Вложение»
                 var first = (real.FirstOrDefault(m => m.IsUser)?.Text ?? "").Replace('\n', ' ').Replace('\r', ' ').Trim();
                 if (first.Length == 0) first = "Вложение";
-                _session.Title = first.Length > 48 ? first.Substring(0, 48) + "…" : first;
+                _session.Title = Isle.Helpers.TextTools.Cut(first, 48);
             }
             _session.Updated = DateTime.Now;
             ChatHistory.Save(_session);
@@ -549,7 +557,7 @@ namespace Isle.Views
         private void OnHistoryClosed(object s, EventArgs e)
         {
             AppHost.Window.SuppressAutoCollapse = false;
-            HistoryBadge.SetResourceReference(Border.BackgroundProperty, "ChipBg");
+            HistoryBadge.ClearValue(Border.BackgroundProperty); // фон из стиля: свой цвет навсегда отключал подсветку при наведении
         }
 
         // поиск по истории: список перестраивается не на каждую букву, а когда пользователь на секунду притормозил
@@ -646,6 +654,7 @@ namespace Isle.Views
 
         private void OpenSession(ChatSession c)
         {
+            if (c.Id == _session.Id && _msgs.Count > 0) return; // уже открыт: перезагрузка обрывала ответ ИИ и теряла «Выполнить / Отмена»
             SaveSession(); // вопрос, заданный во время ответа ИИ, не теряется при переходе в другой разговор
             _cts?.Cancel();
             _busy = false;

@@ -163,7 +163,10 @@ namespace Isle.Services
                 string cache = path.StartsWith(ClipboardService.ImagesDir, StringComparison.OrdinalIgnoreCase)
                     ? Path.Combine(ThumbDir, Path.GetFileNameWithoutExtension(path) + ".jpg") : null;
                 if (cache != null && File.Exists(cache) && File.GetLastWriteTimeUtc(cache) >= File.GetLastWriteTimeUtc(path))
-                    return Decode(cache, 0);
+                {
+                    // копия недописана (выключили посреди записи) или занята — берём саму картинку, а не пустой квадрат
+                    try { return Decode(cache, 0); } catch { }
+                }
                 var b = Decode(path, 80);
                 if (cache != null && b is BitmapSource bs)
                 {
@@ -704,7 +707,12 @@ namespace Isle.Services
         }
 
         /// <summary>Запись не из буфера Windows (например, с телефона) — в историю, как обычная копия.</summary>
-        public void AddExternal(ClipItem item) => Insert(null, item);
+        public void AddExternal(ClipItem item) => Insert(FindSame(Items, item), item);
+
+        /// <summary>Такая же запись, уже лежащая в истории (текст или тот же набор файлов), — её поднимаем, а не дублируем.</summary>
+        public static ClipItem FindSame(IEnumerable<ClipItem> items, ClipItem item) => item.IsImage ? null
+            : item.IsFiles ? items.FirstOrDefault(x => x.IsFiles && x.Files.SequenceEqual(item.Files, StringComparer.OrdinalIgnoreCase))
+            : items.FirstOrDefault(x => !x.IsImage && !x.IsFiles && x.Text == item.Text);
 
         /// <summary>Добавляет новый элемент наверх (или поднимает уже существующий).</summary>
         private void Insert(ClipItem existing, ClipItem fresh)

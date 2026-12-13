@@ -76,6 +76,7 @@ namespace Isle.Services
         public static System.Threading.Tasks.Task<bool> ImageAsync(System.Windows.Media.Imaging.BitmapSource bmp)
         {
             CancelPending("запись картинки в фоне");
+            int mine = Volatile.Read(ref _generation);
             var done = new System.Threading.Tasks.TaskCompletionSource<bool>(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
             var t = new Thread(() =>
             {
@@ -85,7 +86,12 @@ namespace Isle.Services
                     ole = OleInitialize(IntPtr.Zero) >= 0;
                     var data = new DataObject(DataFormats.Bitmap, bmp);
                     var sw = Stopwatch.StartNew();
-                    while (!(ok = Set(data, "картинка", 0)) && sw.ElapsedMilliseconds < 5000) Thread.Sleep(40);
+                    // ждём занятый буфер, но не дольше, чем эта картинка — самое новое: иначе она затёрла бы более позднюю запись
+                    while (!(ok = Set(data, "картинка", 0)) && sw.ElapsedMilliseconds < 5000)
+                    {
+                        Thread.Sleep(40);
+                        if (Volatile.Read(ref _generation) != mine) { Journal.Debug("clipboard", "картинка: ожидание снято — пришла новая запись"); break; }
+                    }
                 }
                 catch (Exception ex) { Journal.Debug("clipboard", "картинка не записана: " + ex.Message); }
                 finally { if (ole) OleUninitialize(); done.TrySetResult(ok); }
@@ -96,10 +102,12 @@ namespace Isle.Services
         }
 
         private static System.Windows.Threading.DispatcherTimer _pending;
+        private static int _generation; // номер последней начатой записи
 
         /// <summary>Снять отложенную запись (её уже не нужно дописывать: пришла более новая).</summary>
         public static void CancelPending(string why)
         {
+            Interlocked.Increment(ref _generation);
             var t = _pending;
             if (t == null) return;
             _pending = null;
