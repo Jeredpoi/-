@@ -172,9 +172,11 @@ namespace Isle.Services
         private static int Depth(Snap s, int i) { int d = 0; for (int k = s.Parent[i]; k >= 0; k = s.Parent[k]) d++; return d; }
 
         /// <summary>Оценка имени: точное совпадение, имя без расширения, начало, начало слова, подстрока; 0 — не подходит.</summary>
-        private static int ScoreName(string name, string q)
+        internal static int ScoreName(string name, string q)
         {
             int i = name.IndexOf(q, StringComparison.OrdinalIgnoreCase);
+            // ё = е (в запросе ё уже заменена): длина имени не меняется, позиции остаются верными
+            if (i < 0 && name.AsSpan().IndexOfAny('ё', 'Ё') >= 0) { name = name.Replace('ё', 'е').Replace('Ё', 'Е'); i = name.IndexOf(q, StringComparison.OrdinalIgnoreCase); }
             if (i < 0) return 0;
             if (name.Length == q.Length) return 1000;
             if (i == 0 && Path.GetFileNameWithoutExtension(name).Length == q.Length) return 900;
@@ -186,7 +188,7 @@ namespace Isle.Services
         public static List<Hit> Search(string q, int max, CancellationToken ct)
         {
             var res = new List<Hit>();
-            q = q?.Trim();
+            q = q?.Trim().Replace('ё', 'е').Replace('Ё', 'Е');
             var s = _snap;
             if (s == null || string.IsNullOrEmpty(q) || q.Length < 2) return res;
             var cands = new ConcurrentBag<(int idx, int score)>();
