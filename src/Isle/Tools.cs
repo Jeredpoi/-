@@ -176,7 +176,9 @@ namespace Isle
             var sw = System.Diagnostics.Stopwatch.StartNew();
             // уже в буфере (записали до полёта) — второй раз не пишем
             bool already = ReferenceEquals(bmp, _earlyShot) && _earlyOk;
-            _earlyShot = null;
+            // чужую отметку не сбрасываем: снимок всего экрана, сделанный, пока прошлый летит в чёлку, стирал её,
+            // и долетевший старый снимок записывался в буфер второй раз — поверх нового
+            if (ReferenceEquals(bmp, _earlyShot)) _earlyShot = null;
             bool copied = already || ScreenTools.CopyImage(bmp, ok =>
             {
                 // буфер был занят и освободился позже — сообщаем итог отдельно
