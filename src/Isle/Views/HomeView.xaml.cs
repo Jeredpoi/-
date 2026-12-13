@@ -473,8 +473,6 @@ namespace Isle.Views
                     LyricsBorder.Background = System.Windows.Media.Brushes.Transparent;
                     FillShade.Background = new SolidColorBrush(Color.FromArgb(0x30, 0, 0, 0));
                     FillShade.Visibility = Visibility.Visible;
-                    PositionGlow();
-                    SetGlowPalette(_glowColors);
                     break;
                 case "fill":
                     Aurora.Visibility = Visibility.Collapsed;
@@ -689,7 +687,8 @@ namespace Isle.Views
             _glowKey = key;
             _glowCover = media.Cover;
             Aurora.SetCover(media.Cover);
-            SetGlowPalette(ExtractGlowPalette(media.Cover));
+            // пятна сейчас спрятаны во всех видах плеера (вместо них Aurora) — не разбираем обложку на цвета зря
+            if (GlowField.Visibility == Visibility.Visible) SetGlowPalette(ExtractGlowPalette(media.Cover));
         }
 
         private void SetGlowPalette(Color[] colors)
@@ -791,18 +790,32 @@ namespace Isle.Views
         /// выводить звук (через секунду-другую после смены трека), до этого — последнее известное значение.
         /// </summary>
         private bool _appVolBusy;
+        /// <summary>Чья громкость сейчас на крутилке (AUMID): у другого плеера своя, чужое число не показываем.</summary>
+        private string _appVolShown;
+        /// <summary>Плеер, который не дал менять громкость извне, — об этом говорит подсказка, пока крутилку не тронут снова.</summary>
+        private string _appVolRefused;
+        private int _appVolTurn; // номер поворота крутилки: проверяем только последний
 
         private async void SyncAppVolume()
         {
             if (!IsVisible) return; // вкладка скрыта — не опрашиваем звуковые сессии зря (обновится при показе)
             var m = AppHost.Media.Current;
             if (!m.HasSession || string.IsNullOrEmpty(m.SourceAppId)) { AppVol.Visibility = Visibility.Collapsed; return; }
-            AppVol.Visibility = Visibility.Visible;
-            if (AppVol.IsMouseCaptured || DateTime.Now - _appVolSetAt < TimeSpan.FromSeconds(1)) return; // крутят сейчас — не перебиваем
             var id = m.SourceAppId;
+            // первый показ или другой плеер: ставим его последнюю известную громкость, а не знаем её — крутилки не видно,
+            // пока не ответит опрос (раньше мелькал 0 или громкость прошлого плеера)
+            if (id != _appVolShown && (_appVolPending.TryGetValue(id, out var last) || _appVolKnown.TryGetValue(id, out last)))
+            {
+                AppVol.Value = last;
+                _appVolShown = id;
+            }
+            AppVol.Visibility = id == _appVolShown ? Visibility.Visible : Visibility.Hidden;
+            if (AppVolTouched(id)) return; // крутят сейчас — не перебиваем
             if (SpotifyControl.Handles(m) && SpotifyControl.VolumePercent is int sp)
             {
                 AppVol.Value = sp / 100.0;
+                _appVolShown = id;
+                AppVol.Visibility = Visibility.Visible;
                 AppVol.ToolTip = "Громкость Spotify · крути колесиком";
                 return;
             }
@@ -812,7 +825,8 @@ namespace Isle.Views
             try { v = await AudioService.AppVolumeAsync(id); }
             finally { _appVolBusy = false; }
             // пока опрашивали, крутилку могли взять, вкладку — закрыть, плеер — сменить
-            if (!IsVisible || AppVol.IsMouseCaptured || DateTime.Now - _appVolSetAt < TimeSpan.FromSeconds(1) || AppHost.Media.Current.SourceAppId != id) return;
+            if (!IsVisible || AppVolTouched(id)) return;
+            if (AppHost.Media.Current.SourceAppId != id) { SyncAppVolume(); return; } // сразу спрашиваем новый плеер, не ждём секундного тика
             if (v.HasValue)
             {
                 if (_appVolPending.Remove(id, out var want) && Math.Abs(want - v.Value) > 0.005)
@@ -824,12 +838,20 @@ namespace Isle.Views
                 AppVol.Value = v.Value;
             }
             else AppVol.Value = _appVolPending.TryGetValue(id, out var p) ? p : _appVolKnown.TryGetValue(id, out var k) ? k : 1.0;
-            AppVol.ToolTip = "Громкость " + (string.IsNullOrEmpty(m.SourceApp) ? "плеера" : m.SourceApp) + " · крути колесиком";
+            _appVolShown = id;
+            AppVol.Visibility = Visibility.Visible;
+            AppVol.ToolTip = id == _appVolRefused ? "Плеер не дал изменить громкость извне — поменяй её в самом приложении"
+                : "Громкость " + (string.IsNullOrEmpty(m.SourceApp) ? "плеера" : m.SourceApp) + " · крути колесиком";
         }
+
+        /// <summary>Крутилку этого плеера держат или только что повернули.</summary>
+        private bool AppVolTouched(string id) => id == _appVolShown && (AppVol.IsMouseCaptured || DateTime.Now - _appVolSetAt < TimeSpan.FromSeconds(1));
 
         private async void OnAppVolume(double v)
         {
             _appVolSetAt = DateTime.Now;
+            _appVolRefused = null;
+            int turn = ++_appVolTurn;
             var m = AppHost.Media.Current;
             var id = m.SourceAppId;
             if (string.IsNullOrEmpty(id)) return;
@@ -842,9 +864,14 @@ namespace Isle.Views
             if (!SetWindowsAppVolume(id, v)) return;
             // некоторые плееры сразу возвращают свою громкость обратно — проверим и скажем честно
             await System.Threading.Tasks.Task.Delay(600);
-            var now = AppHost.Audio.AppVolume(id);
+            if (turn != _appVolTurn) return; // крутят дальше — громкость уже законно другая, проверит последний поворот
+            var now = await AudioService.AppVolumeAsync(id);
+            if (turn != _appVolTurn || AppHost.Media.Current.SourceAppId != id) return;
             if (now.HasValue && Math.Abs(now.Value - v) > 0.04)
+            {
                 AppVol.ToolTip = "Плеер не дал изменить громкость извне — поменяй её в самом приложении";
+                _appVolRefused = id; // секундный опрос не должен тут же вернуть обычную подсказку
+            }
         }
 
         /// <summary>Громкость плеера в микшере Windows. false — звуковой сессии пока нет (применим, когда появится).</summary>
@@ -926,7 +953,8 @@ namespace Isle.Views
         private void SyncVolume()
         {
             _settingVolume = true;
-            var v = AppHost.Audio.Volume * 100;
+            // ползунок тянут — не двигаем его под рукой: устройства с грубым шагом громкости возвращают округлённое значение
+            var v = Volume.IsMouseCaptureWithin ? Volume.Value : AppHost.Audio.Volume * 100;
             Volume.Value = v;
             VolText.Text = ((int)Math.Round(v)).ToString() + " %";
             bool muted = AppHost.Audio.Muted;
@@ -991,10 +1019,12 @@ namespace Isle.Views
         }
 
         private void OnDevicesOpen(object s, EventArgs e) { AppHost.Window.SuppressAutoCollapse = true; FillDevices(); }
+        // снимаем при закрытии списка, а не при выборе: закрыли без выбора — остров оставался раскрытым, а заполнение
+        // списка само меняет выбор и снимало запрет, пока список ещё открыт
+        private void OnDevicesClosed(object s, EventArgs e) => AppHost.Window.SuppressAutoCollapse = false;
 
         private void OnDevice(object s, SelectionChangedEventArgs e)
         {
-            AppHost.Window.SuppressAutoCollapse = false;
             if (_fillingDevices || Devices.SelectedItem is not AudioDevice d) return;
             if (d.Id != AppHost.Audio.DeviceId) AppHost.Audio.SetDefault(d.Id);
         }

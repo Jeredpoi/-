@@ -54,7 +54,7 @@ namespace Isle.Views
             // после полуночи перескакиваем на сегодня один раз; дальше выбранный день не сбрасываем при каждом открытии
             IsVisibleChanged += (_, __) =>
             {
-                if (!IsVisible) return;
+                if (!IsVisible) { _listShown = default; return; } // при следующем открытии лента снова встанет к «сейчас»
                 if (_day.Date != DateTime.Today && _shownToday != DateTime.Today) GoToday();
                 _shownToday = DateTime.Today;
                 Render();
@@ -116,15 +116,24 @@ namespace Isle.Views
                 var day = d;
                 cell.MouseEnter += (_, __) => { if (day != _day.Date) cell.SetResourceReference(Border.BackgroundProperty, "ChipHover"); };
                 cell.MouseLeave += (_, __) => { if (day != _day.Date) cell.Background = Brushes.Transparent; };
+                // двойной щелчок ловим на нажатии: у отпускания ClickCount в WPF всегда 1, и форма не открывалась
+                cell.MouseLeftButtonDown += (_, e) =>
+                {
+                    _doubleClick = e.ClickCount == 2 && FormPane.Visibility != Visibility.Visible;
+                    // день уже выбран первым щелчком; под курсором мог оказаться другой (щёлкнули по соседнему месяцу — сетка сменилась)
+                    if (_doubleClick) OpenForm(null);
+                };
                 cell.MouseLeftButtonUp += (_, e) =>
                 {
+                    if (_doubleClick) { _doubleClick = false; return; }
                     if (FormPane.Visibility == Visibility.Visible) { SetFormDate(day); return; } // форма открыта — клик выбирает дату
-                    if (e.ClickCount >= 2) { _day = day; OpenForm(null); return; }
                     Select(day);
                 };
                 Days.Children.Add(cell);
             }
         }
+
+        private bool _doubleClick;
 
         private void Select(DateTime day)
         {
@@ -134,9 +143,17 @@ namespace Isle.Views
             Render();
         }
 
+        private (string mode, DateTime day) _listShown;
+
         private void RenderList()
         {
             List.Children.Clear();
+            // прокрутку сбрасываем, только когда показываем другой день или вид: подключённый календарь обновился сам —
+            // лента остаётся там, куда её прокрутили
+            var shown = (_mode, _mode == "week" ? _day.Date.AddDays(-(((int)_day.DayOfWeek + 6) % 7)) : _day.Date);
+            bool fresh = shown != _listShown;
+            _listShown = IsVisible ? shown : default; // до показа вкладки прокручивать ещё нечего
+            if (fresh && _mode != "day") ListScroll.ScrollToTop();
             switch (_mode)
             {
                 case "week":
@@ -161,7 +178,7 @@ namespace Isle.Views
                 }
                 case "day":
                     DayTitle.Text = _day.ToString("dddd, d MMMM", Ru).ToUpper(Ru);
-                    RenderTimeline();
+                    RenderTimeline(fresh);
                     break;
                 default:
                 {
@@ -224,7 +241,7 @@ namespace Isle.Views
         }
 
         /// <summary>День по часам: события — блоки на своём времени, «весь день» — сверху. Линия «сейчас» — красная.</summary>
-        private void RenderTimeline()
+        private void RenderTimeline(bool scroll)
         {
             var occ = CalendarService.On(_day);
             foreach (var o in occ.Where(x => x.Event.AllDay || x.Start.Date < _day)) List.Children.Add(EventCard(o, compact: true));
@@ -254,7 +271,7 @@ namespace Isle.Views
             {
                 var b = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 4, 8, 4), Background = Brush(o.Color, 0x40), BorderBrush = Brush(o.Color), BorderThickness = new Thickness(2, 0, 0, 0) };
                 b.Child = new StackPanel { Children = {
-                    new TextBlock { Text = o.Event.Title, FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
+                    new TextBlock { Text = string.IsNullOrWhiteSpace(o.Event.Title) ? "(без названия)" : o.Event.Title, FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
                     new TextBlock { Text = o.TimeText, FontSize = 10, Foreground = muted } } };
                 if (o.Event.Source == "local")
                 {
@@ -287,6 +304,7 @@ namespace Isle.Views
                 }
             }
             List.Children.Add(new Border { Child = canvas, Margin = new Thickness(0, 8, 0, 8) });
+            if (!scroll) return;
             // прокрутка: к ближайшему событию или на час раньше «сейчас»
             double target = (timed.Count > 0 ? timed[0].Start.TimeOfDay.TotalHours : _day == DateTime.Today ? DateTime.Now.TimeOfDay.TotalHours : 8) - 1;
             Dispatcher.InvokeAsync(() => ListScroll.ScrollToVerticalOffset(Math.Max(0, target * H)), System.Windows.Threading.DispatcherPriority.Loaded);
@@ -430,8 +448,24 @@ namespace Isle.Views
             FFrom.Opacity = FTo.Opacity = all ? 0.4 : 1;
         }
 
+        /// <summary>Подогнать конец под набранное руками начало (длительность та же).</summary>
+        private Action _commitStart;
+
+        /// <summary>
+        /// Конец события со временем: конец раньше начала — через полночь (23:00–01:00). Событие, которое шло
+        /// сутки и больше (поездка на три дня), при правке остаётся таким же длинным — раньше становилось однодневным.
+        /// </summary>
+        internal static DateTime TimedEnd(DateTime start, TimeSpan end, CalEvent old)
+        {
+            int days = old is { AllDay: false } && old.End - old.Start >= TimeSpan.FromDays(1) ? (old.End.Date - old.Start.Date).Days : 0;
+            var res = start.Date.AddDays(days) + end;
+            return res <= start ? res.AddDays(1) : res;
+        }
+
         private void OnSave(object s, RoutedEventArgs e)
         {
+            // Enter прямо в поле начала: фокус из него ещё не уходил, и конец оставался от прежнего времени (18:30–11:00 следующего дня)
+            if (FFrom.IsKeyboardFocused) _commitStart?.Invoke();
             var date = _formDate;
             bool all = FAllDay.IsChecked == true;
             // многодневное «весь день» (отпуск на 5 дней) при правке сохраняет свою длину — раньше становилось однодневным
@@ -442,8 +476,7 @@ namespace Isle.Views
                 if (!TryTime(FFrom.Text, out var a)) { ShowError("Время начала — в виде 18:00"); return; }
                 if (!TryTime(FTo.Text, out var b)) b = a + TimeSpan.FromHours(1);
                 start = date.Date + a;
-                end = date.Date + b;
-                if (end <= start) end = end.AddDays(1); // 23:00–01:00 — через полночь
+                end = TimedEnd(start, b, _editing);
             }
             var ev = _editing ?? new CalEvent();
             ev.Title = string.IsNullOrWhiteSpace(FTitle.Text) ? "Событие" : FTitle.Text.Trim();
@@ -509,7 +542,10 @@ namespace Isle.Views
                 int min = (int)t.TotalMinutes;
                 min = dir > 0 ? (min / 15 + 1) * 15 : ((min + 14) / 15 - 1) * 15; // к ближайшей четверти часа
                 min = ((min % 1440) + 1440) % 1440;
+                // набирали руками и нажали стрелку — сначала подгоняем конец под набранное
+                if (isStart && tb.IsKeyboardFocused) _commitStart?.Invoke();
                 SetTime(tb, TimeSpan.FromMinutes(min), isStart);
+                if (isStart) before = TimeSpan.FromMinutes(min); // конец уже сдвинут: при уходе из поля он сдвигался второй раз
             }
             tb.PreviewMouseWheel += (_, e) => { if (!tb.IsEnabled) return; e.Handled = true; Step(e.Delta > 0 ? 1 : -1); };
             tb.PreviewKeyDown += (_, e) =>
@@ -518,7 +554,7 @@ namespace Isle.Views
                 else if (e.Key == Key.Down) { Step(-1); e.Handled = true; }
             };
             // ввели начало руками — конец сдвигаем на ту же длительность, когда поле теряет фокус
-            tb.LostKeyboardFocus += (_, __) =>
+            void Commit()
             {
                 if (!TryTime(tb.Text, out var t)) return;
                 tb.Text = Fmt(t);
@@ -526,8 +562,11 @@ namespace Isle.Views
                 {
                     var dur = end - before; if (dur <= TimeSpan.Zero) dur += TimeSpan.FromDays(1);
                     if (dur > TimeSpan.Zero && dur < TimeSpan.FromDays(1)) FTo.Text = Fmt(Wrap(t + dur));
+                    before = t;
                 }
-            };
+            }
+            tb.LostKeyboardFocus += (_, __) => Commit();
+            if (isStart) _commitStart = Commit;
         }
 
         private void SetTime(TextBox tb, TimeSpan t, bool isStart)
@@ -570,6 +609,13 @@ namespace Isle.Views
             ShowPane(FeedsPane);
         }
 
+        /// <summary>1 событие, 2 события, 5 событий.</summary>
+        internal static string Events(int n)
+        {
+            int m10 = n % 10, m100 = n % 100;
+            return n + " " + (m10 == 1 && m100 != 11 ? "событие" : m10 is >= 2 and <= 4 && m100 is < 12 or > 14 ? "события" : "событий");
+        }
+
         private void RenderFeeds()
         {
             FeedList.Children.Clear();
@@ -577,12 +623,12 @@ namespace Isle.Views
             SoundToggle.IsChecked = AppSettings.Current.CalendarSound;
             var rows = new List<(string color, string name, string sub, Action remove)>
             {
-                (CalendarService.LocalColor, "Мой календарь (Isle)", CalendarService.Local.Count + " событий", null)
+                (CalendarService.LocalColor, "Мой календарь (Isle)", Events(CalendarService.Local.Count), null)
             };
             foreach (var f in CalendarService.Feeds)
             {
                 var feed = f;
-                rows.Add((f.Color, f.Name, f.Error != null ? "не обновился: " + f.Error : f.Count + " событий · обновлён " + (f.LastSync?.ToString("HH:mm") ?? "—"), () => CalendarService.RemoveFeed(feed)));
+                rows.Add((f.Color, f.Name, f.Error != null ? "не обновился: " + f.Error : Events(f.Count) + " · обновлён " + (f.LastSync?.ToString("HH:mm") ?? "—"), () => CalendarService.RemoveFeed(feed)));
             }
             foreach (var (color, name, sub, remove) in rows)
             {
@@ -597,7 +643,7 @@ namespace Isle.Views
                 }
                 dp.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = Brush(color), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
                 dp.Children.Add(new StackPanel { Children = {
-                    new TextBlock { Text = name, FontSize = 13, FontWeight = FontWeights.SemiBold },
+                    new TextBlock { Text = name, FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
                     new TextBlock { Text = sub, FontSize = 10.5, Foreground = (Brush)FindResource("Muted"), TextTrimming = TextTrimming.CharacterEllipsis } } });
                 row.Child = dp;
                 FeedList.Children.Add(row);
