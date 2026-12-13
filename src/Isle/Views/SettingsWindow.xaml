@@ -482,7 +482,7 @@
                                 <StackPanel VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Style="{StaticResource RowTitle}" Text="Игровой режим"/>
-                                        <TextBlock Style="{StaticResource Info}" ToolTip="Вместо часов и погоды. Видна и в OLED-режиме; музыка, запись, таймер и загрузка важнее."/>
+                                        <TextBlock Style="{StaticResource Info}" ToolTip="Вместо часов и погоды. В OLED-режиме чёлка прячется, нагрузка — по наведению на верх экрана; музыка, запись, таймер и загрузка важнее."/>
                                     </StackPanel>
                                     <TextBlock Style="{StaticResource RowNote}" Text="Нагрузка ПК появляется в чёлке сама при запуске игры"/>
                                 </StackPanel>
