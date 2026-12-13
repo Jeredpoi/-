@@ -16,7 +16,6 @@ namespace Isle.Services
         private const int FftSize = 2048; // 2^11
         private const int FftM = 11;
 
-        private WasapiLoopbackCapture _cap;
         private readonly float[] _ring = new float[FftSize];
         private int _ringPos;
         private int _samplesSinceFft;
@@ -106,7 +105,7 @@ namespace Isle.Services
         private int _sampleRate = 48000;
         private readonly object _lock = new();
 
-        public bool Running => _cap != null;
+        public bool Running => _cap != null || _starting;
 
         private string _deviceId;
         private DateTime _startedAt, _lastSound, _lastCheck, _lastReport;
@@ -125,7 +124,7 @@ namespace Isle.Services
         /// </summary>
         public void Watchdog()
         {
-            if (_cap == null || DateTime.Now - _lastCheck < TimeSpan.FromSeconds(1)) return;
+            if (_cap == null || _checking || DateTime.Now - _lastCheck < TimeSpan.FromSeconds(1)) return;
             _lastCheck = DateTime.Now;
             // раз в 10 с — как живёт эквалайзер: если полоски «залипнут», по журналу будет видно почему
             if (DateTime.Now - _lastReport > TimeSpan.FromSeconds(10))
@@ -136,7 +135,20 @@ namespace Isle.Services
                 Journal.Debug("spectrum", "полоски: средняя " + avg.ToString("0.00") + ", макс " + max.ToString("0.00") + ", опорная громкость " + _peakDb.ToString("0") + " дБ, тишина "
                     + (DateTime.Now - _lastSound).TotalSeconds.ToString("0") + " с, перезапусков " + _restarts);
             }
-            var id = DefaultDeviceId();
+            // запрос устройства — вызов в службу звука, бывает и 50 мс: в потоке интерфейса он давал рывок раз в секунду
+            _checking = true;
+            var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                var id = DefaultDeviceId();
+                ui.BeginInvoke(new Action(() => { _checking = false; if (_cap != null) CheckDevice(id); }));
+            });
+        }
+
+        private bool _checking;
+
+        private void CheckDevice(string id)
+        {
             bool switched = id != null && _deviceId != null && id != _deviceId;
             bool deaf = DateTime.Now - _startedAt > TimeSpan.FromSeconds(4) && DateTime.Now - _lastSound > TimeSpan.FromSeconds(4);
             if (!switched && !deaf) return;
@@ -159,29 +171,64 @@ namespace Isle.Services
 
         private DateTime _failedAt;
 
+        // Открыть и закрыть захват звука — 40–80 мс: раньше остров дёргался через 2 с после каждого раскрытия под музыку.
+        // Делаем это в фоне, строго по очереди (_gate); _gen — номер запуска: остановили, пока открывался, — закрываем сразу.
+        private readonly object _gate = new();
+        private volatile WasapiLoopbackCapture _cap;
+        private volatile bool _starting;
+        private int _gen;
+
         public void Start()
         {
-            if (_cap != null) return;
+            if (_cap != null || _starting) return;
             if (DateTime.Now - _failedAt < TimeSpan.FromSeconds(3)) return; // не пробуем каждый кадр, если устройство недоступно
-            try
+            _starting = true;
+            int gen = Interlocked.Increment(ref _gen);
+            System.Threading.Tasks.Task.Run(() =>
             {
-                _deviceId = DefaultDeviceId();
-                _startedAt = _lastSound = DateTime.Now;
-                _cap = new WasapiLoopbackCapture();
-                _sampleRate = _cap.WaveFormat.SampleRate;
-                _cap.DataAvailable += OnData;
-                _cap.RecordingStopped += (_, __) => { };
-                _cap.StartRecording();
-            }
-            catch (Exception ex) { _cap = null; _failedAt = DateTime.Now; Journal.Debug("spectrum", "захват звука не запустился: " + ex.Message); }
+                lock (_gate)
+                {
+                    if (gen != Volatile.Read(ref _gen)) return; // уже остановили (или запустили заново)
+                    WasapiLoopbackCapture c = null;
+                    try
+                    {
+                        _deviceId = DefaultDeviceId();
+                        _startedAt = _lastSound = DateTime.Now;
+                        c = new WasapiLoopbackCapture();
+                        _sampleRate = c.WaveFormat.SampleRate;
+                        c.DataAvailable += OnData;
+                        c.StartRecording();
+                        _cap = c;
+                        // остановили ровно сейчас: Stop мог ещё не увидеть _cap — закрываем сами
+                        if (gen != Volatile.Read(ref _gen)) { if (ReferenceEquals(_cap, c)) _cap = null; Close(c); }
+                        else _starting = false;
+                    }
+                    catch (Exception ex)
+                    {
+                        _cap = null;
+                        if (c != null) Close(c);
+                        _failedAt = DateTime.Now;
+                        if (gen == Volatile.Read(ref _gen)) _starting = false;
+                        Journal.Debug("spectrum", "захват звука не запустился: " + ex.Message);
+                    }
+                }
+            });
+        }
+
+        private void Close(WasapiLoopbackCapture c)
+        {
+            try { c.DataAvailable -= OnData; c.StopRecording(); c.Dispose(); } catch { }
         }
 
         public void Stop()
         {
+            Interlocked.Increment(ref _gen);
+            _starting = false;
             var c = _cap;
             _cap = null;
             if (c == null) return;
-            try { c.DataAvailable -= OnData; c.StopRecording(); c.Dispose(); } catch { }
+            try { c.DataAvailable -= OnData; } catch { }
+            System.Threading.Tasks.Task.Run(() => { lock (_gate) Close(c); });
             lock (_lock) Array.Clear(_bands, 0, BandCount);
             Array.Clear(_norm, 0, BandCount);
             lock (_lock) { _bpm = 0; _energy = 0; _lastBeat = -1; }

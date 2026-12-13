@@ -209,6 +209,13 @@ namespace Isle
                 _slowExpands = 0;
                 if (!fs) SetSoftRender(false, "полноэкранное приложение закрыто");
             };
+            AppHost.Watchers.GameChanged += game =>
+            {
+                Helpers.FrameClock.InGame = game;
+                RenderForGame(game);
+                if (game) AnnounceGame(); else _gameSeen = DateTime.Now;
+                if (State == IslandState.Collapsed) ShowCollapsedContent(false); // часы и погода ↔ нагрузка ПК
+            };
             AppHost.WeatherChanged += UpdateWeatherMini;
 
             _toastTimer.Tick += (_, __) => { _toastTimer.Stop(); NextToast(); };
@@ -384,14 +391,8 @@ namespace Isle
                 // встроенная запись области: красная точка и таймер в чёлке, клик по ним — стоп
                 RegionRecorder.StateChanged += () => Dispatcher.InvokeAsync(UpdateRecChip);
                 RecChip.Cursor = Cursors.Hand; // клики разбирает OnIslandMouseDown: он срабатывает раньше и иначе раскрывал остров
-                // экономим память: свёрнутому острову не нужно держать лишнее в RAM
-                var trim = new DispatcherTimer { Interval = TimeSpan.FromSeconds(90) };
-                trim.Tick += (_, __) =>
-                {
-                    if (State != IslandState.Collapsed) return;
-                    try { Win32.SetProcessWorkingSetSize(System.Diagnostics.Process.GetCurrentProcess().Handle, new IntPtr(-1), new IntPtr(-1)); } catch { }
-                };
-                trim.Start();
+                // Рабочий набор (память процесса) принудительно НЕ сбрасываем: раньше раз в 90 с Isle целиком уходил из RAM,
+                // и первое раскрытие после простоя ждало возврата страниц — по журналу 650–740 мс вместо 20 мс.
                 // календарь: напоминания о событиях плашкой и обновление подключённых календарей
                 try { Services.CalendarService.Start(); } catch (Exception ex) { Journal.Warn("calendar", "старт: " + ex.Message); }
                 // привязанный телефон: страничка-закладка должна открываться сразу, без захода во вкладку
@@ -689,8 +690,9 @@ namespace Isle
 
         private void SetSoftRender(bool soft, string why)
         {
-            // «Всегда»: никогда не уходим на программную отрисовку (она давала микрозависания)
-            if (soft && AppSettings.Current.GpuRender != "auto") return;
+            // «Всегда»: на столе не уходим на программную отрисовку (она давала микрозависания); в игре выбора нет — см. RenderForGame
+            if (soft && !_gameCpu && AppSettings.Current.GpuRender != "auto") return;
+            if (!soft && _gameCpu) return;
             // недавно было медленное раскрытие — держим процессор, пока не пройдут 10 минут
             if (!soft && DateTime.Now < _softUntil) return;
             if (soft == _softRender) return;
@@ -700,6 +702,7 @@ namespace Isle
                 {
                     hs.CompositionTarget.RenderMode = soft ? RenderMode.SoftwareOnly : RenderMode.Default;
                     _softRender = soft;
+                    Helpers.IslandFx.Calm = soft;
                     // мягкая тень под чёлкой пересчитывается каждый кадр раскрытия — пока идёт игра, без неё
                     if (soft) { _shadowEffect ??= IslandShadow.Effect; IslandShadow.Effect = null; }
                     else if (_shadowEffect != null) IslandShadow.Effect = _shadowEffect;
@@ -707,6 +710,49 @@ namespace Isle
                 }
             }
             catch (Exception ex) { Journal.Warn("render", "не удалось сменить отрисовку: " + ex.Message); }
+        }
+
+        private bool _gameCpu; // идёт игра (или только что свернули) — рисуем процессором при любой настройке
+        private DispatcherTimer _gameCpuOff;
+
+        /// <summary>
+        /// Игра забирает видеокарту целиком, и чёлка на ней ждёт своей очереди (в журнале было 12 к/с при 0,08 мс своей работы).
+        /// Процессором то же окно без тени рисуется плавно, поэтому переключаемся сразу, не дожидаясь медленного раскрытия.
+        /// Обратно — через 15 с: после Alt+Tab игра ещё грузит видеокарту, да и дёргать отрисовку туда-сюда незачем.
+        /// </summary>
+        private void RenderForGame(bool game)
+        {
+            _gameCpuOff?.Stop();
+            if (game)
+            {
+                _gameCpu = true;
+                SetSoftRender(true, "идёт игра");
+                return;
+            }
+            if (_gameCpuOff == null)
+            {
+                _gameCpuOff = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+                _gameCpuOff.Tick += (_, __) => { _gameCpuOff.Stop(); _gameCpu = false; SetSoftRender(false, "игра закончилась"); };
+            }
+            _gameCpuOff.Start();
+        }
+
+        private string _announcedGame;
+        private DateTime _gameSeen;
+
+        /// <summary>Игра началась — чёлка выезжает (и в OLED-режиме) с плашкой «Игровой режим». После Alt+Tab в ту же игру не повторяем.</summary>
+        private void AnnounceGame()
+        {
+            if (!AppSettings.Current.LoadInGames) return;
+            string name = AppHost.Watchers?.GameProcess ?? "";
+            bool again = name == _announcedGame && DateTime.Now - _gameSeen < TimeSpan.FromMinutes(10);
+            _announcedGame = name; _gameSeen = DateTime.Now;
+            if (again) return;
+            ToastBus.Show(new Toast
+            {
+                Title = "Игровой режим", Subtitle = "Показываю нагрузку ПК", Icon = Icons.Gamepad, On = true,
+                ReplaceKey = "game", Important = true, Duration = TimeSpan.FromSeconds(2.8)
+            });
         }
 
         /// <summary>Замер раскрытия: если кадров мало (видеокарта занята), переходим на процессор на 10 минут.</summary>
@@ -1288,11 +1334,18 @@ namespace Isle
             TimerRow.Visibility = timer ? Visibility.Visible : Visibility.Collapsed;
             MediaRow.Visibility = media ? Visibility.Visible : Visibility.Collapsed;
             DownloadRow.Visibility = dl ? Visibility.Visible : Visibility.Collapsed;
-            // нагрузка ПК — самое низкое: только когда нет музыки, своей записи, записи OBS, таймера и загрузки
-            bool load = AppSettings.Current.LoadInPill && !ownRec && !media && !timer && !dl && !ObsService.Recording && !ObsService.Streaming;
+            // игра — вместо часов и погоды нагрузка ПК; музыка, запись (своя и OBS), таймер и загрузка важнее
+            bool load = AppSettings.Current.LoadInGames && (AppHost.Watchers?.InGame ?? false) && !ownRec && !media && !timer && !dl && !ObsService.Recording && !ObsService.Streaming;
             LoadRow.Visibility = load ? Visibility.Visible : Visibility.Collapsed;
             IdleRow.Visibility = !timer && !media && !dl && !load ? Visibility.Visible : Visibility.Collapsed;
             SetLoadWanted(load);
+            if (load != _loadPinned)
+            {
+                // пока в игре показываем нагрузку, OLED-режим чёлку не прячет; кончилась игра — прячет, как обычно
+                _loadPinned = load;
+                if (load) { _oledHide.Stop(); OledReveal(false); }
+                else ScheduleOledHide();
+            }
             if (load) LoadRow.Apply(SystemLoad.Latest);
             RevealRow(timer ? TimerRow : media ? MediaRow : dl ? DownloadRow : load ? LoadRow : (UIElement)IdleRow);
 
@@ -1317,6 +1370,7 @@ namespace Isle
         }
 
         private bool _loadWanted;
+        private bool _loadPinned; // в чёлке нагрузка ПК (идёт игра) — в OLED-режиме не прячем
 
         /// <summary>Замеры нагрузки идут только пока пилюля нагрузки на экране: ушла в тост, раскрылась или выключена — отписываемся.</summary>
         private void SetLoadWanted(bool on)
@@ -2523,7 +2577,7 @@ namespace Isle
                 StopAlarmPulse();
                 _currentToast = null;
                 State = IslandState.Collapsed;
-                if (_hideAfterToast && AppSettings.Current.OledMode && !Island.IsMouseOver)
+                if (_hideAfterToast && AppSettings.Current.OledMode && !_loadPinned && !Island.IsMouseOver)
                 {
                     // уведомил — и сразу обратно за край, не переключаясь на музыку/Клоди
                     _hideAfterToast = false;
@@ -2681,13 +2735,17 @@ namespace Isle
             double imageSize = tile;
             // обложка игры — круглая миниатюра (заполняет круг, без полос), остальные картинки — скруглённый квадрат
             ToastImage.Stretch = t.RoundImage ? Stretch.UniformToFill : Stretch.Uniform;
-            // мелкую растровую иконку не растягиваем (мыло): рисуем в родном размере по центру плитки
+            // мелкую растровую иконку не растягиваем на всю плитку (мыло), но и меньше 3/4 плитки не рисуем — терялась
             ToastImage.Width = ToastImage.Height = double.NaN;
             if (notification && !t.RoundImage && t.Image is System.Windows.Media.Imaging.BitmapSource nativeBmp && nativeBmp.PixelWidth > 0)
             {
                 double physPerDip = VisualTreeHelper.GetDpi(this).DpiScaleX * ScaleT.ScaleX;
                 double nw = nativeBmp.PixelWidth / physPerDip, nh = nativeBmp.PixelHeight / physPerDip;
-                if (nw < imageSize - 4 && nh < imageSize - 4) { ToastImage.Width = nw; ToastImage.Height = nh; }
+                if (nw < imageSize - 4 && nh < imageSize - 4)
+                {
+                    double up = Math.Max(1, imageSize * 0.75 / Math.Max(nw, nh));
+                    ToastImage.Width = nw * up; ToastImage.Height = nh * up;
+                }
             }
             ToastImage.Clip = t.Image == null ? null : t.RoundImage
                 ? new EllipseGeometry(new Point(imageSize / 2, imageSize / 2), imageSize / 2, imageSize / 2)
@@ -3591,8 +3649,9 @@ namespace Isle
 
         private void TryOledHide()
         {
-            if (!AppSettings.Current.OledMode) return;
-            if (State != IslandState.Collapsed || Island.IsMouseOver) { ScheduleOledHide(); return; }
+            if (!AppSettings.Current.OledMode || _loadPinned) return;
+            // курсор стоит у верхнего края — не прячем: чёлка тут же выезжала бы обратно и мигала
+            if (State != IslandState.Collapsed || Island.IsMouseOver || CursorAtTopEdge(out _)) { ScheduleOledHide(); return; }
             _oledHidden = true;
             var to = -(Island.ActualHeight + 40);
             SlideT.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(320)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } });
@@ -3602,12 +3661,14 @@ namespace Isle
         /// <summary>Показать чёлку (в OLED-режиме — на N секунд).</summary>
         public void OledReveal(bool scheduleHide = true)
         {
+            bool wasHidden = _oledHidden;
             if (_oledHidden || SlideT.Y < 0)
             {
                 _oledHidden = false;
                 SlideT.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(360)) { EasingFunction = new BackEase { Amplitude = 0.3, EasingMode = EasingMode.EaseOut } });
             }
             EdgeStrip.Visibility = Visibility.Collapsed;
+            if (wasHidden) KeepOnTop(); // пока была спрятана, её не поднимали
             if (scheduleHide) ScheduleOledHide();
         }
 
@@ -3637,6 +3698,32 @@ namespace Isle
         public void KeepIslandOnTop() => KeepOnTop();
 
         [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
+        private string _coverLogged;
+
+        /// <summary>Над чёлкой есть видимое чужое окно, которое её закрывает.</summary>
+        private bool CoveredByOther()
+        {
+            try
+            {
+                var tl = Island.PointToScreen(new Point(0, 0));
+                var br = Island.PointToScreen(new Point(Island.ActualWidth, Island.ActualHeight));
+                int guard = 0;
+                for (var h = GetWindow(_hwnd, 3 /* GW_HWNDPREV */); h != IntPtr.Zero && guard++ < 200; h = GetWindow(h, 3))
+                {
+                    if (!IsWindowVisible(h) || !Win32.GetWindowRect(h, out var r)) continue;
+                    if (r.Right <= tl.X || r.Left >= br.X || r.Bottom <= tl.Y || r.Top >= br.Y) continue;
+                    if (DwmGetWindowAttribute(h, 14 /* DWMWA_CLOAKED */, out int cloaked, 4) == 0 && cloaked != 0) continue; // «видимо», но не на экране
+                    if ((Win32.GetWindowLong(h, Win32.GWL_EXSTYLE) & 0x20 /* WS_EX_TRANSPARENT */) != 0) continue; // прозрачный слой (оверлей Discord, NVIDIA) — с ним не боремся
+                    var who = Win32.ProcessNameOf(h);
+                    if (who != _coverLogged) { _coverLogged = who; Journal.Debug("island", "чёлку закрыло окно «" + who + "» — поднимаю её обратно"); }
+                    return true;
+                }
+                return false;
+            }
+            catch { return true; }
+        }
 
         /// <summary>Все открытые всплывающие окна Isle (списки, меню, подсказки) — поверх чёлки. true — хоть одно открыто.</summary>
         private bool RaiseOurPopups()
@@ -3664,6 +3751,9 @@ namespace Isle
             // открыт выпадающий список, меню или подсказка Isle — поднимаем их над чёлкой, а не чёлку над ними
             // (раньше список звуковых выходов «проваливался» под панель, стоило увести курсор)
             if (RaiseOurPopups()) return;
+            // Спрятанную чёлку поднимать незачем, а ту, над которой никого нет, — тоже: каждая перестановка окон заставляет
+            // Windows заново собирать экран (поверх игры и видео это видно как мигание), а шла она раз в 2 секунды.
+            if (_oledHidden || Scaler.Visibility != Visibility.Visible || !CoveredByOther()) return;
             // HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
             SetWindowPos(_hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010 | 0x0200);
         }
@@ -3887,23 +3977,27 @@ namespace Isle
             // пока открыта — «упор» считаем уже засчитанным: после сворачивания с клавиатуры курсор у края
             // не должен сразу открыть её снова, сначала уведи его от края
             if (State == IslandState.Expanded) { _pushTicks = 1; return; }
-            if (!Win32.GetCursorPos(out var p)) { _pushTicks = 0; return; }
-            bool atTop = false;
+            if (!CursorAtTopEdge(out var p)) { _pushTicks = 0; return; }
+            if (CursorOverRecButtons(p)) { _pushTicks = 0; return; } // тянется к кнопкам записи — не раскрываем
+            if (_oledHidden) { OledReveal(); return; }
+            if (!AppSettings.Current.ExpandOnHover) return; // выключено — открывается только кликом и клавишами
+            double was = _pushTicks; _pushTicks += _frameDt;
+            if (was < 0.2 && _pushTicks >= 0.2 && Scaler.Visibility == Visibility.Visible) { Journal.Info("island", "открыта: курсор у верхнего края"); Expand(null); }
+        }
+
+        /// <summary>Курсор у самого верха экрана над островом (и чуть по бокам от него).</summary>
+        private bool CursorAtTopEdge(out Win32.POINT p)
+        {
+            if (!Win32.GetCursorPos(out p)) return false;
             try
             {
                 // чуть шире самой чёлки: в свёрнутом виде она узкая, по краю легко промахнуться
                 var tl = Island.PointToScreen(new Point(-12, 0));
                 var br = Island.PointToScreen(new Point(Island.ActualWidth + 12, Island.ActualHeight));
                 var screenTop = PointToScreen(new Point(0, 0)).Y; // окно стоит у самого верха экрана
-                atTop = p.Y <= Math.Max(screenTop, tl.Y) + 1 && p.X >= tl.X && p.X <= br.X;
+                return p.Y <= Math.Max(screenTop, tl.Y) + 1 && p.X >= tl.X && p.X <= br.X;
             }
-            catch { }
-            if (!atTop) { _pushTicks = 0; return; }
-            if (CursorOverRecButtons(p)) { _pushTicks = 0; return; } // тянется к кнопкам записи — не раскрываем
-            if (_oledHidden) { OledReveal(); return; }
-            if (!AppSettings.Current.ExpandOnHover) return; // выключено — открывается только кликом и клавишами
-            double was = _pushTicks; _pushTicks += _frameDt;
-            if (was < 0.2 && _pushTicks >= 0.2 && Scaler.Visibility == Visibility.Visible) { Journal.Info("island", "открыта: курсор у верхнего края"); Expand(null); }
+            catch { return false; }
         }
 
         // ----- Акцентный цвет обложки на низе пилюли (режим музыки) -----

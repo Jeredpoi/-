@@ -174,6 +174,7 @@ namespace Isle.Helpers
             return a + (b - a) * s;
         }
 
+        private int _gustSign = 1; // порывы — по очереди в обе стороны, иначе один край подолгу пустел
         private double _gustAmp, _gustT = -1, _gustHold, _nextGust = 8;
 
         private double Wind(double dt)
@@ -183,7 +184,7 @@ namespace Isle.Helpers
             if (_gustT < 0)
             {
                 _nextGust -= dt;
-                if (_nextGust <= 0) { _gustT = 0; _gustHold = 0.5 + _rnd.NextDouble(); _gustAmp = (_rnd.NextDouble() < .5 ? -1 : 1) * (12 + _rnd.NextDouble() * 18) * (0.6 + I / 4); }
+                if (_nextGust <= 0) { _gustT = 0; _gustHold = 0.5 + _rnd.NextDouble(); _gustSign = -_gustSign; _gustAmp = _gustSign * (12 + _rnd.NextDouble() * 18) * (0.6 + I / 4); }
             }
             else
             {
@@ -202,8 +203,14 @@ namespace Isle.Helpers
                 }
             }
             // основа — две медленные волны (точек/с), поверх них порывы; на снежинку действует пропорционально её глубине
-            return 14 * Math.Sin(0.07 * _t) + 6 * Math.Sin(0.23 * _t + 1.3) + gust;
+            return _full ? 14 * Math.Sin(0.07 * _t) + 6 * Math.Sin(0.23 * _t + 1.3) + gust : IslandBreeze(_t) + gust * 0.35;
         }
+
+        /// <summary>
+        /// Ветерок под островом: полоска снега узкая, и прежняя волна (45 с в одну сторону) сдувала её набок —
+        /// с одной стороны чёлки снега было заметно меньше. Качаем слабее и чаще: за жизнь снежинки снос почти гасит сам себя.
+        /// </summary>
+        internal static double IslandBreeze(double t) => 5 * Math.Sin(0.9 * t) + 2.5 * Math.Sin(2.1 * t + 1.3);
 
         // ---------- кадры ----------
         private double _wind;
@@ -283,15 +290,15 @@ namespace Isle.Helpers
                 if (_full)
                 {
                     double topMax = _fullN;
-                    // рождаются и за краями экрана (невидимо): ветер заносит их внутрь, и окна у самого края получают снег наравне со всеми
-                    const double SpawnMargin = 160;
-                    double spanW = Math.Max(1, _spanR - _spanL), wide = (spanW + 2 * SpawnMargin) / spanW;
-                    _accTop += topMax * 0.95 / Math.Max(12, (_spanB - _spanT) / 24) * ((2.5 + 6 * Math.Sqrt(I)) / 4.8) * _rampIn * free * dt * wide;
+                    // ровно по ширине экрана: улетевшую за край снежинку ветер возвращает с другой стороны (см. ниже), поэтому края не пустеют.
+                    // Запас за краями здесь лишний: такие снежинки сразу переносились внутрь, и у краёв снега выходило вдвое больше
+                    double spanW = Math.Max(1, _spanR - _spanL);
+                    _accTop += topMax * 0.95 / Math.Max(12, (_spanB - _spanT) / 24) * ((2.5 + 6 * Math.Sqrt(I)) / 4.8) * _rampIn * free * dt;
                     int guard = 0;
                     while (_accTop >= _nextTop && guard++ < 40)
                     {
                         _accTop -= _nextTop;
-                        Spawn(new Rect(_spanL - SpawnMargin, _spanT - 1, spanW + 2 * SpawnMargin, 1), 0, burst: false, top: true);
+                        Spawn(new Rect(_spanL, _spanT - 1, spanW, 1), 0, burst: false, top: true);
                         _nextTop = -Math.Log(1 - _rnd.NextDouble());
                     }
                 }
@@ -354,6 +361,9 @@ namespace Isle.Helpers
         }
 
         private double Rnd() => _rnd.NextDouble();
+        private double _spread = 0.5;
+        private int _cornerSide = 1;
+        internal static double NextSpread(double x) { x += 0.6180339887498949; return x >= 1 ? x - 1 : x; }
         private static double Lerp(double a, double b, double t) => a + (b - a) * t;
 
         private void Spawn(Rect edge, double cr, bool burst, bool top = false)
@@ -369,7 +379,10 @@ namespace Isle.Helpers
             if (f.Star) _stars++;
             f.R = f.Star ? Lerp(3.5, 5.5, Rnd()) : .8 + z * 2.4;
             double cx = edge.Left + edge.Width / 2, half = Math.Max(4, edge.Width / 2 - cr);
-            f.X = top ? edge.Left + Rnd() * edge.Width : Rnd() < .1 ? cx + Math.Sign(Rnd() - .5) * (half + Rnd() * cr * .7) : cx + (Rnd() * 2 - 1) * half;
+            // место на кромке — не чистый случай (он сбивает снежинки в кучки), а равномерный обход: шаг «золотого сечения» плюс стороны углов по очереди
+            if (top) f.X = edge.Left + Rnd() * edge.Width;
+            else if (Rnd() < .1) f.X = cx + (_cornerSide = -_cornerSide) * (half + Rnd() * cr * .7);
+            else { _spread = NextSpread(_spread); f.X = cx + (_spread * 2 - 1) * half; }
             f.Y0 = edge.Bottom; f.Y = f.Y0 - 2;
             f.VTerm = (18 + z * 52) * Lerp(.9, 1.1, Rnd()) * (I > 2 ? 1.15 : 1);
             f.WindK = 1.2 * z;                // снос ветром пропорционален глубине

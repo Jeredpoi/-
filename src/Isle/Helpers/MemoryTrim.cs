@@ -1,6 +1,5 @@
 using System;
 using System.Runtime;
-using System.Runtime.InteropServices;
 using System.Windows.Threading;
 using Isle.Services;
 
@@ -9,13 +8,11 @@ namespace Isle.Helpers
     /// <summary>
     /// Вернуть память системе после тяжёлого дела (снимок 4K — это десятки мегабайт на каждую копию картинки).
     /// .NET сам не спешит убирать большие массивы, пока памяти хватает: Isle «висел» на 400–600 МБ.
-    /// Полная сборка с уплотнением больших объектов + обрезка рабочего набора — и Isle снова лёгкий.
+    /// Полная сборка с уплотнением больших объектов — и Isle снова лёгкий. Рабочий набор не сбрасываем: это только
+    /// красивая цифра в диспетчере задач, а следующее движение острова потом ждёт, пока Windows вернёт страницы.
     /// </summary>
     public static class MemoryTrim
     {
-        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
-        [DllImport("kernel32.dll")] private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
-
         private static DispatcherTimer _later;
 
         /// <summary>Убрать мусор через delayMs (повторные вызовы сдвигают срок — одна уборка после серии снимков).</summary>
@@ -23,8 +20,16 @@ namespace Isle.Helpers
         {
             _later?.Stop();
             _later = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(delayMs) };
-            _later.Tick += (_, __) => { _later.Stop(); Now(why); };
-            _later.Start();
+            var timer = _later;
+            int waits = 0;
+            timer.Tick += (_, __) =>
+            {
+                // сборка останавливает всё на ~50–100 мс: не посреди анимации и не при открытой панели (но и не откладываем вечно)
+                if (waits++ < 20 && (FrameClock.IsActive || AppHost.Window?.State == IslandState.Expanded)) return;
+                timer.Stop();
+                Now(why);
+            };
+            timer.Start();
         }
 
         public static void Now(string why)
@@ -35,9 +40,6 @@ namespace Isle.Helpers
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
                 GC.Collect(2, GCCollectionMode.Forced, true, true);
-                GC.WaitForPendingFinalizers();
-                GC.Collect(2, GCCollectionMode.Forced, true, true);
-                SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
                 Journal.Info("memory", "уборка после «" + why + "»: память " + (before >> 20) + " → " + (Environment.WorkingSet >> 20) + " МБ, управляемая "
                     + (managed >> 20) + " → " + (GC.GetTotalMemory(false) >> 20) + " МБ, за " + sw.ElapsedMilliseconds + " мс");
             }

@@ -844,8 +844,10 @@ namespace Isle.Services
                     bi.Freeze();
                     return bi;
                 });
-                ScreenTools.CopyImage(b);
-                return true;
+                ShotTaken(b); // событие буфера придёт и к нам: картинка уже есть, читать 4K обратно (до 0,2 с) не нужно
+                if (await ClipboardWrite.ImageAsync(b)) return true;
+                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Не получилось скопировать картинку", Subtitle = "Буфер занят другой программой", Icon = Icons.Info, Important = true });
+                return false;
             }
             catch (Exception ex)
             {

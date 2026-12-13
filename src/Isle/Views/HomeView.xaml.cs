@@ -790,7 +790,9 @@ namespace Isle.Views
         /// Крутилка видна сразу, как есть плеер: звуковая сессия у плеера появляется только когда он начал
         /// выводить звук (через секунду-другую после смены трека), до этого — последнее известное значение.
         /// </summary>
-        private void SyncAppVolume()
+        private bool _appVolBusy;
+
+        private async void SyncAppVolume()
         {
             if (!IsVisible) return; // вкладка скрыта — не опрашиваем звуковые сессии зря (обновится при показе)
             var m = AppHost.Media.Current;
@@ -804,7 +806,13 @@ namespace Isle.Views
                 AppVol.ToolTip = "Громкость Spotify · крути колесиком";
                 return;
             }
-            var v = AppHost.Audio.AppVolume(id);
+            if (_appVolBusy) return; // прошлый опрос ещё идёт
+            _appVolBusy = true;
+            float? v;
+            try { v = await AudioService.AppVolumeAsync(id); }
+            finally { _appVolBusy = false; }
+            // пока опрашивали, крутилку могли взять, вкладку — закрыть, плеер — сменить
+            if (!IsVisible || AppVol.IsMouseCaptured || DateTime.Now - _appVolSetAt < TimeSpan.FromSeconds(1) || AppHost.Media.Current.SourceAppId != id) return;
             if (v.HasValue)
             {
                 if (_appVolPending.Remove(id, out var want) && Math.Abs(want - v.Value) > 0.005)

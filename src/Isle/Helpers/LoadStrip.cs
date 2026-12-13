@@ -7,8 +7,8 @@ using Isle.Services;
 namespace Isle.Helpers
 {
     /// <summary>
-    /// Нагрузка ПК в свёрнутой чёлке: «[ЦП] 32% · [память] 61% · [видеокарта] 18% · [↓] 2,6М» — значки и мелкие цифры.
-    /// Видеокарту прячет, если счётчиков нет.
+    /// Нагрузка ПК в свёрнутой чёлке: «[ЦП] 32% · [видеокарта] 18% · [память] 61% · [↓] 2,6М» — значки и мелкие цифры.
+    /// Чем выше нагрузка, тем краснее цифра. Видеокарту прячет, если счётчиков нет.
     /// </summary>
     public class LoadStrip : StackPanel
     {
@@ -26,8 +26,8 @@ namespace Isle.Helpers
             VerticalAlignment = VerticalAlignment.Center;
             HorizontalAlignment = HorizontalAlignment.Center;
             _cpu = Item(Icons.Cpu, out _);
-            _ram = Item(Icons.Ram, out _);
             _gpu = Item(Icons.Gpu, out _gpuIcon);
+            _ram = Item(Icons.Ram, out _);
             _net = Item(Icons.Download, out _);
             ApplyText(new LoadSnapshot(0, 0, 0, 0, 0));
         }
@@ -51,7 +51,7 @@ namespace Isle.Helpers
         }
 
         /// <summary>Ширина пилюли под этот набор значений.</summary>
-        public static double PillWidth(bool hasGpu) => hasGpu ? 252 : 198;
+        public static double PillWidth(bool hasGpu) => hasGpu ? 260 : 206;
 
         /// <summary>Показывается ли видеокарта (от этого зависит ширина пилюли).</summary>
         public bool HasGpu => _hasGpu;
@@ -65,11 +65,39 @@ namespace Isle.Helpers
 
         private void ApplyText(LoadSnapshot s)
         {
-            Put(_cpu, s.Cpu + "%");
-            Put(_ram, s.Ram + "%");
-            if (s.HasGpu) Put(_gpu, s.Gpu + "%");
+            PutLoad(_cpu, s.Cpu);
+            if (s.HasGpu) PutLoad(_gpu, s.Gpu);
+            PutLoad(_ram, s.Ram);
             Put(_net, SystemLoad.FormatShort(s.NetDown));
         }
+
+        private void PutLoad(RollingNumber n, int percent)
+        {
+            Put(n, percent + "%");
+            var b = BrushFor(percent);
+            if (!ReferenceEquals(n.Foreground, b)) n.Foreground = b;
+        }
+
+        // кисть на каждый процент готовим один раз
+        private static readonly Brush[] ByPercent = new Brush[101];
+
+        private static Brush BrushFor(int percent)
+        {
+            percent = System.Math.Clamp(percent, 0, 100);
+            return ByPercent[percent] ??= percent <= CalmUpTo ? Num : Freeze(new SolidColorBrush(LoadColor(percent)));
+        }
+
+        private const int CalmUpTo = 60, HotAt = 75, MaxAt = 92;
+        private static readonly Color Calm = Color.FromRgb(0xEC, 0xEC, 0xF1), Hot = Color.FromRgb(0xFF, 0xB5, 0x47), Max = Color.FromRgb(0xFF, 0x4D, 0x4D);
+
+        /// <summary>Цвет цифры: до 60 % обычный, на 70 % уже заметно жёлтый, к 75 % — оранжевый, с 92 % — красный; между ними плавно.</summary>
+        internal static Color LoadColor(int percent) =>
+            percent <= CalmUpTo ? Calm
+            : percent <= HotAt ? Mix(Calm, Hot, (percent - CalmUpTo) / (double)(HotAt - CalmUpTo))
+            : Mix(Hot, Max, System.Math.Min(1, (percent - HotAt) / (double)(MaxAt - HotAt)));
+
+        private static Color Mix(Color a, Color b, double k) =>
+            Color.FromRgb((byte)(a.R + (b.R - a.R) * k), (byte)(a.G + (b.G - a.G) * k), (byte)(a.B + (b.B - a.B) * k));
 
         private void Put(RollingNumber n, string text)
         {

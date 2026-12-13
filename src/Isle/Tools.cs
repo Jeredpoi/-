@@ -108,8 +108,12 @@ namespace Isle
             w.Collapse();
             await w.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
             await Task.Delay(wasOpen ? 380 : 60); // сворачивание — пружина ~0,35 с
-            try { Win32.DwmFlush(); Win32.DwmFlush(); } catch { }
-            return ScreenTools.CaptureAll();
+            // снимок 4K — 200–800 мс: в фоне, чтобы остров не замирал (картинка приходит «замороженной»)
+            return await Task.Run(() =>
+            {
+                try { Win32.DwmFlush(); Win32.DwmFlush(); } catch { }
+                return ScreenTools.CaptureAll();
+            });
         }
 
         private static async Task CollapseBeforeCaptureAsync()

@@ -441,6 +441,15 @@
                             </DockPanel>
                             <Border Style="{StaticResource SepIcon}"/>
                             <DockPanel Style="{StaticResource Row}">
+                                <CheckBox DockPanel.Dock="Right" x:Name="LoadInGames" Click="OnMusicToggle"/>
+                                <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Cpu" Width="15" Height="15"/></Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Нагрузка ПК в играх"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Вместо часов и погоды. Видна и в OLED-режиме, музыка и таймер важнее"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource SepIcon}"/>
+                            <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="Oled" Click="OnOled"/>
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Moon" Width="15" Height="15"/></Border>
                                 <StackPanel VerticalAlignment="Center">
@@ -483,7 +492,7 @@
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Monitor" Width="15" Height="15"/></Border>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Ускорение видеокартой"/>
-                                    <TextBlock Style="{StaticResource RowNote}" Text="Если остров мигает или тормозит рядом с тяжёлыми играми — поставь «Авто»" TextWrapping="Wrap" MaxWidth="360"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="В играх остров сам рисуется процессором. Если тормозит рядом с другими тяжёлыми программами — поставь «Авто»" TextWrapping="Wrap" MaxWidth="360"/>
                                 </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource SepIcon}"/>
@@ -887,14 +896,6 @@
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Музыка в свёрнутой"/>
                                     <TextBlock Style="{StaticResource RowNote}" Text="Обложка и полоски, пока играет"/>
-                                </StackPanel>
-                            </DockPanel>
-                            <Border Style="{StaticResource Sep}"/>
-                            <DockPanel Style="{StaticResource Row}">
-                                <CheckBox DockPanel.Dock="Right" x:Name="LoadInPill" Click="OnMusicToggle"/>
-                                <StackPanel VerticalAlignment="Center">
-                                    <TextBlock Style="{StaticResource RowTitle}" Text="Нагрузка ПК в пилюле"/>
-                                    <TextBlock Style="{StaticResource RowNote}" Text="ЦП, память, видеокарта и сеть — для игр. Музыка, запись и таймер важнее"/>
                                 </StackPanel>
                             </DockPanel>
                         </StackPanel>
