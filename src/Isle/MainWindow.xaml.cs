@@ -299,7 +299,7 @@ namespace Isle
             EdgeStrip.MouseEnter += (_, __) =>
             {
                 if (_fullscreenHidden) PeekOverFullscreen();
-                else OledReveal();
+                else RevealByCursor();
             };
             _peekTimer.Tick += (_, __) =>
             {
@@ -750,7 +750,7 @@ namespace Isle
             if (again) return;
             ToastBus.Show(new Toast
             {
-                Title = "Игровой режим", Subtitle = "Показываю нагрузку ПК", Icon = Icons.Gamepad, On = true,
+                Title = "Игровой режим", Subtitle = AppSettings.Current.OledMode ? "Наведи на верх экрана — покажу нагрузку" : "Показываю нагрузку ПК", Icon = Icons.Gamepad, On = true,
                 ReplaceKey = "game", Important = true, Duration = TimeSpan.FromSeconds(2.8)
             });
         }
@@ -1339,13 +1339,8 @@ namespace Isle
             LoadRow.Visibility = load ? Visibility.Visible : Visibility.Collapsed;
             IdleRow.Visibility = !timer && !media && !dl && !load ? Visibility.Visible : Visibility.Collapsed;
             SetLoadWanted(load);
-            if (load != _loadPinned)
-            {
-                // пока в игре показываем нагрузку, OLED-режим чёлку не прячет; кончилась игра — прячет, как обычно
-                _loadPinned = load;
-                if (load) { _oledHide.Stop(); OledReveal(false); }
-                else ScheduleOledHide();
-            }
+            // в OLED-режиме чёлка и в игре спрятана, нагрузку видно по наведению — тогда с подписью «Игровой режим»
+            LoadRow.Titled = AppSettings.Current.OledMode;
             if (load) LoadRow.Apply(SystemLoad.Latest);
             RevealRow(timer ? TimerRow : media ? MediaRow : dl ? DownloadRow : load ? LoadRow : (UIElement)IdleRow);
 
@@ -1356,7 +1351,7 @@ namespace Isle
             if (media) (w, h) = ApplyPillMode();
             if (MediaTimer.Visibility == Visibility.Visible) w += 60;
             if (MediaDownload.Visibility == Visibility.Visible) w += 54;
-            if (load) { w = Helpers.LoadStrip.PillWidth(LoadRow.HasGpu); h = 34; }
+            if (load) { w = Helpers.LoadStrip.PillWidth(LoadRow.HasGpu, LoadRow.Titled); h = 34; }
             if (dl) { w = 380; h = 54; } // компактно, как остальные состояния чёлки
             if (Buddy.Visibility == Visibility.Visible && (media || timer)) w += 42; // место для Клоди
             // полоса режима выреза — высотой с настоящую свёрнутую чёлку (с загрузкой и музыкой она выше)
@@ -1370,7 +1365,6 @@ namespace Isle
         }
 
         private bool _loadWanted;
-        private bool _loadPinned; // в чёлке нагрузка ПК (идёт игра) — в OLED-режиме не прячем
 
         /// <summary>Замеры нагрузки идут только пока пилюля нагрузки на экране: ушла в тост, раскрылась или выключена — отписываемся.</summary>
         private void SetLoadWanted(bool on)
@@ -2577,7 +2571,7 @@ namespace Isle
                 StopAlarmPulse();
                 _currentToast = null;
                 State = IslandState.Collapsed;
-                if (_hideAfterToast && AppSettings.Current.OledMode && !_loadPinned && !Island.IsMouseOver)
+                if (_hideAfterToast && AppSettings.Current.OledMode && !Island.IsMouseOver)
                 {
                     // уведомил — и сразу обратно за край, не переключаясь на музыку/Клоди
                     _hideAfterToast = false;
@@ -3649,7 +3643,7 @@ namespace Isle
 
         private void TryOledHide()
         {
-            if (!AppSettings.Current.OledMode || _loadPinned) return;
+            if (!AppSettings.Current.OledMode) return;
             // курсор стоит у верхнего края — не прячем: чёлка тут же выезжала бы обратно и мигала
             if (State != IslandState.Collapsed || Island.IsMouseOver || CursorAtTopEdge(out _)) { ScheduleOledHide(); return; }
             _oledHidden = true;
@@ -3977,12 +3971,30 @@ namespace Isle
             // пока открыта — «упор» считаем уже засчитанным: после сворачивания с клавиатуры курсор у края
             // не должен сразу открыть её снова, сначала уведи его от края
             if (State == IslandState.Expanded) { _pushTicks = 1; return; }
+            if (_loadPeekAt != 0)
+            {
+                // чёлку только что вызвали посмотреть нагрузку: панель не открываем, пока курсор не уйдёт (400 мс — чёлка ещё выезжает)
+                if (Environment.TickCount64 - _loadPeekAt < 400 || CursorNearIsland(14)) { _pushTicks = 0; return; }
+                _loadPeekAt = 0;
+            }
             if (!CursorAtTopEdge(out var p)) { _pushTicks = 0; return; }
             if (CursorOverRecButtons(p)) { _pushTicks = 0; return; } // тянется к кнопкам записи — не раскрываем
-            if (_oledHidden) { OledReveal(); return; }
+            if (_oledHidden) { RevealByCursor(); return; }
             if (!AppSettings.Current.ExpandOnHover) return; // выключено — открывается только кликом и клавишами
             double was = _pushTicks; _pushTicks += _frameDt;
             if (was < 0.2 && _pushTicks >= 0.2 && Scaler.Visibility == Visibility.Visible) { Journal.Info("island", "открыта: курсор у верхнего края"); Expand(null); }
+        }
+
+        private long _loadPeekAt; // когда спрятанную чёлку вызвали курсором в игре; 0 — не смотрим
+
+        /// <summary>
+        /// Спрятанную чёлку (OLED) вызвали курсором у верхнего края. В игре это «посмотреть нагрузку»: сама панель
+        /// открывается кликом или повторным толчком в край — иначе через 0,2 с она закрыла бы и нагрузку, и игру.
+        /// </summary>
+        private void RevealByCursor()
+        {
+            OledReveal();
+            if (State == IslandState.Collapsed && LoadRow.Visibility == Visibility.Visible) _loadPeekAt = Environment.TickCount64;
         }
 
         /// <summary>Курсор у самого верха экрана над островом (и чуть по бокам от него).</summary>

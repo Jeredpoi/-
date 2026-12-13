@@ -18,6 +18,7 @@ namespace Isle.Helpers
         private readonly RollingNumber _cpu, _ram, _gpu, _net;
         private bool _shown; // первое значение — сразу, дальше цифры прокручиваются
         private readonly UIElement _gpuIcon;
+        private readonly StackPanel _title;
         private bool _hasGpu = true;
 
         public LoadStrip()
@@ -25,6 +26,10 @@ namespace Isle.Helpers
             Orientation = Orientation.Horizontal;
             VerticalAlignment = VerticalAlignment.Center;
             HorizontalAlignment = HorizontalAlignment.Center;
+            _title = new StackPanel { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 14, 0) };
+            _title.Children.Add(new Icon { Data = Icons.Gamepad, Width = 15, Height = 15, StrokeWidth = 2, Foreground = Num, VerticalAlignment = VerticalAlignment.Center });
+            _title.Children.Add(new TextBlock { Text = "Игровой режим", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Num, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            Children.Add(_title);
             _cpu = Item(Icons.Cpu, out _);
             _gpu = Item(Icons.Gpu, out _gpuIcon);
             _ram = Item(Icons.Ram, out _);
@@ -43,7 +48,7 @@ namespace Isle.Helpers
                 FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Num, VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(4, 0, 0, 0)
             };
-            var cell = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(Children.Count == 0 ? 0 : 11, 0, 0, 0) };
+            var cell = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(Children.Count == 1 ? 0 : 11, 0, 0, 0) };
             cell.Children.Add(ic); cell.Children.Add(tb);
             Children.Add(cell);
             icon = cell;
@@ -51,7 +56,14 @@ namespace Isle.Helpers
         }
 
         /// <summary>Ширина пилюли под этот набор значений.</summary>
-        public static double PillWidth(bool hasGpu) => hasGpu ? 260 : 206;
+        public static double PillWidth(bool hasGpu, bool titled = false) => (hasGpu ? 260 : 206) + (titled ? 124 : 0);
+
+        /// <summary>Слева подпись «Игровой режим» (OLED: чёлку вызвали посмотреть, места не жалко).</summary>
+        public bool Titled
+        {
+            get => _title.Visibility == Visibility.Visible;
+            set { var v = value ? Visibility.Visible : Visibility.Collapsed; if (_title.Visibility != v) _title.Visibility = v; }
+        }
 
         /// <summary>Показывается ли видеокарта (от этого зависит ширина пилюли).</summary>
         public bool HasGpu => _hasGpu;
@@ -105,13 +117,13 @@ namespace Isle.Helpers
         }
 
         /// <summary>Для стенда: пилюля нагрузки в обрамлении свёрнутой чёлки с вымышленными значениями.</summary>
-        public static FrameworkElement Still(LoadSnapshot s)
+        public static FrameworkElement Still(LoadSnapshot s, bool titled = false)
         {
-            var strip = new LoadStrip();
+            var strip = new LoadStrip { Titled = titled };
             strip.Apply(s);
             return new Border
             {
-                Width = PillWidth(s.HasGpu), Height = 34, CornerRadius = new CornerRadius(18), Background = Brushes.Black,
+                Width = PillWidth(s.HasGpu, titled), Height = 34, CornerRadius = new CornerRadius(18), Background = Brushes.Black,
                 Child = strip
             };
         }
