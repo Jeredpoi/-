@@ -364,6 +364,8 @@ namespace Isle.Services
         public string HotkeyCollapse { get; set; } = "Escape";
         /// <summary>Командная строка по Alt+Пробел (приложения, действия острова, калькулятор, поиск).</summary>
         public bool CommandBarHotkey { get; set; } = true;
+        /// <summary>Сколько раз и когда запускали пункты Alt+Пробел (ключ — «app:путь» или «act:название»): от этого зависит порядок выдачи.</summary>
+        public Dictionary<string, LaunchStat> LaunchStats { get; set; } = new();
         /// <summary>Запись выбранной области видео (встроенная запись).</summary>
         public string HotkeyRecord { get; set; } = "Ctrl+Alt+R";
         /// <summary>Чем записывать экран: «isle» — встроенная запись области, «obs» — через OBS.</summary>
@@ -399,6 +401,7 @@ namespace Isle.Services
             if (s == null) return new AppSettings();
             // файл, отредактированный руками или битый по полям, может прислать null вместо списка — иначе падают вкладки и уведомления
             s.BannersOff ??= new();
+            s.LaunchStats ??= new();
             s.Launcher ??= new();
             s.HiddenTabs ??= new();
             s.Cities ??= new();

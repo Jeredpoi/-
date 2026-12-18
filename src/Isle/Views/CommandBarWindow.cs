@@ -22,13 +22,9 @@ namespace Isle.Views
     /// </summary>
     public sealed class CommandBarWindow : Window
     {
-        private sealed record Item(string Key, string Title, string Subtitle, string IconData, string Path, Action Run, int Score, bool Delay, Action Reveal = null);
+        private sealed record Item(string Key, string Title, string Subtitle, string IconData, string Path, Action Run, int Score, bool Delay, Action Reveal = null, Action Admin = null, string Complete = null, List<(int Start, int Len)> Hl = null);
 
         private const int MaxRows = 7;
-        private static CommandBarWindow _open;
-
-        /// <summary>Подгружаем список приложений заранее, чтобы первое открытие было мгновенным.</summary>
-        public static void Warmup() { AppCatalog.Ensure(); FileIndex.Start(); }
 
         // ---------- действия острова (те же вызовы, что у плиток на «Главной» и вкладок) ----------
         private sealed record Act(string Title, string Subtitle, string Icon, string Keys, Action Run, bool Delay);
@@ -59,14 +55,19 @@ namespace Isle.Views
         // ---------- окно ----------
         private readonly TextBox _box;
         private readonly StackPanel _list = new();
+        private readonly TextBlock _foot;
+        private readonly Border _card;
+        private readonly TranslateTransform _slide = new();
         private readonly List<Item> _items = new();
         private readonly List<Row> _rows = new();
         private readonly List<Act> _acts = Actions();
-        private int _sel;
+        private readonly object _paneRes = Application.Current?.TryFindResource("Pane");   // сменилась тема — окно пересоздаём
+        private int _sel, _peakRows;
         private bool _touched;      // строку выбрали стрелками или мышью — при догрузке файлов и программ выбор остаётся на ней
+        private bool _resetting, _menuOpen, _warming, _allowClose, _retried;
         private string _q;          // запрос, для которого построен список
         private Win32.POINT _mouse; // где курсор был в прошлый раз: строки, выехавшие под неподвижный курсор, выбор не перехватывают
-        private Item _web; // строка «Искать в интернете» — Ctrl+Enter открывает её сразу
+        private Item _web; // строка «Искать в интернете» — Ctrl+Shift+Enter открывает её сразу
         // файлы и папки: ищем в фоне, результат подставляем, только если запрос в поле не поменялся
         private List<FileIndex.Hit> _files;
         private string _filesQ;
@@ -96,14 +97,14 @@ namespace Isle.Views
                 if (t.Status != TaskStatus.RanToCompletion || cts.IsCancellationRequested) return;
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    if (_closing || _filesPending != q) return;
+                    if (!IsVisible || _filesPending != q) return;
                     _files = t.Result; _filesQ = q;
                     Rebuild(true);
                 }));
             }, TaskScheduler.Default);
         }
 
-        private void OnCatalog() => Dispatcher.BeginInvoke(new Action(() => { if (!_closing && _q != null) Rebuild(true); }));
+        private void OnCatalog() => Dispatcher.BeginInvoke(new Action(() => { if (IsVisible && _q != null) Rebuild(true); }));
 
         private static void OpenPath(string path, bool reveal)
         {
@@ -114,13 +115,62 @@ namespace Isle.Views
             }
             catch (Exception ex) { Journal.Error("cmdbar", "открытие файла: " + ex.GetType().Name); }
         }
-        private bool _seenActive, _closing;
+
+        /// <summary>Запуск от имени администратора. Отказ в окне UAC — не ошибка.</summary>
+        private static void RunAdmin(string path)
+        {
+            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, Verb = "runas" }); }
+            catch (System.ComponentModel.Win32Exception) { }
+            catch (Exception ex) { Journal.Error("cmdbar", "запуск от администратора: " + ex.GetType().Name); }
+        }
+
+        // ---------- одно окно на всё время работы: прогрето заранее, дальше только Show/Hide ----------
+        private static CommandBarWindow _inst;
+        private static bool _fresh;   // окно ещё не показывали по-настоящему
+
+        /// <summary>Подгружаем список приложений и само окно заранее, чтобы первое открытие было мгновенным.</summary>
+        public static void Warmup()
+        {
+            AppCatalog.Ensure(); FileIndex.Start();
+            Application.Current?.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                try { if (_inst == null) { _inst = new CommandBarWindow(); _fresh = true; _inst.Prewarm(); } }
+                catch (Exception ex) { Journal.Error("cmdbar", ex); _inst = null; }
+            }));
+        }
 
         public static void Toggle()
         {
-            if (_open != null) { _open.CloseBar(); return; }
-            try { _open = new CommandBarWindow(); _open.Show(); }
-            catch (Exception ex) { Journal.Error("cmdbar", ex); _open = null; }
+            try
+            {
+                if (_inst != null && !ReferenceEquals(_inst._paneRes, Application.Current?.TryFindResource("Pane")) && !_inst.IsVisible) { _inst.Dispose(); _inst = null; }
+                _inst ??= new CommandBarWindow();
+                if (_inst.IsVisible && !_inst._warming) _inst.HideBar(); else _inst.Open();
+            }
+            catch (Exception ex) { Journal.Error("cmdbar", ex); try { _inst?.Dispose(); } catch { } _inst = null; }
+        }
+
+        private void Dispose()
+        {
+            AppCatalog.Changed -= OnCatalog;
+            _filesCts?.Cancel();
+            foreach (var r in _rows) r.Gone = true;
+            _allowClose = true;
+            try { Close(); } catch { }
+        }
+
+        /// <summary>Невидимый показ за экраном: WPF строит визуальное дерево и JIT-компилирует всё нужное, потом прячем.</summary>
+        private void Prewarm()
+        {
+            _warming = true;
+            ShowActivated = false;
+            Rebuild(false);
+            _card.Opacity = 0;
+            SetWindowPos(new WindowInteropHelper(this).EnsureHandle(), IntPtr.Zero, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010);
+            Show();
+            var t = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
+            t.Tick += (_, __) => { t.Stop(); if (_warming) { _warming = false; Hide(); } };
+            t.Start();
         }
 
         private static Brush Res(string key, Brush fallback) => Application.Current?.TryFindResource(key) as Brush ?? fallback;
@@ -133,42 +183,101 @@ namespace Isle.Views
             ShowInTaskbar = false; Topmost = true; ResizeMode = ResizeMode.NoResize; ShowActivated = true;
             SizeToContent = SizeToContent.Height; Width = 560;
             FontFamily = Application.Current?.TryFindResource("UiFont") as FontFamily ?? new FontFamily("Segoe UI");
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
 
             var field = BuildField(out _box);
             _box.TextChanged += (_, __) =>
             {
-                if (_box.Text.Trim() == _q) return;   // добавили пробел — искать заново нечего
+                if (_resetting || _box.Text.Trim() == _q) return;   // добавили пробел — искать заново нечего
                 _touched = false; Rebuild(false);
             };
 
             var line = Res("CardBorder", new SolidColorBrush(Color.FromArgb(0x12, 255, 255, 255)));
-            _list.Margin = new Thickness(6);
+            _list.Margin = new Thickness(6, 6, 6, 0);
+            _foot = new TextBlock
+            {
+                FontSize = 11, Margin = new Thickness(16, 6, 16, 10), TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = Res("Muted", new SolidColorBrush(Color.FromArgb(0x99, 255, 255, 255))), IsHitTestVisible = false
+            };
             var stack = new StackPanel();
             stack.Children.Add(field);
             stack.Children.Add(new Border { Height = 1, Background = line });
             stack.Children.Add(_list);
+            stack.Children.Add(_foot);
 
-            Content = new Border
+            _card = new Border
             {
                 Margin = new Thickness(18), CornerRadius = new CornerRadius(18),
                 Background = Res("Pane", new SolidColorBrush(Color.FromRgb(0x0B, 0x0B, 0x0D))),
                 BorderBrush = line, BorderThickness = new Thickness(1),
-                Child = stack,
+                Child = stack, RenderTransform = _slide,
                 Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 4, Opacity = 0.55, Color = Colors.Black }
             };
+            Content = _card;
 
-            Loaded += (_, __) =>
-            {
-                Win32.GetCursorPos(out _mouse);
-                AppCatalog.Changed += OnCatalog;
-                Place(); Rebuild(false);
-                Win32.ForceForeground(new WindowInteropHelper(this).Handle); Activate(); _box.Focus(); Keyboard.Focus(_box);
-            };
-            Activated += (_, __) => { _seenActive = true; _box.Focus(); };
-            Deactivated += (_, __) => { if (_seenActive) CloseBar(); };
-            Closed += (_, __) => { AppCatalog.Changed -= OnCatalog; _filesCts?.Cancel(); foreach (var r in _rows) r.Gone = true; if (_open == this) _open = null; };
+            Activated += (_, __) => { if (_warming) return; _seenActive = true; if (!_menuOpen) _box.Focus(); };
+            Deactivated += (_, __) => { if (_seenActive && !_warming && !_menuOpen && IsVisible) HideBar(); };
+            Closing += (_, e) => { if (!_allowClose) { e.Cancel = true; HideBar(); } };   // Alt+F4 только прячет окно
             PreviewKeyDown += OnKey;
+            AppCatalog.Changed += OnCatalog;   // окно живёт всё время работы, подписка одна
+            new WindowInteropHelper(this).EnsureHandle();
             AppCatalog.Ensure();
+        }
+
+        private bool _seenActive;
+
+        /// <summary>Показать окно: сбросить состояние, поставить на монитор с курсором, плавно проявить, отдать фокус полю.</summary>
+        private void Open()
+        {
+            var sw = Stopwatch.StartNew();
+            _warming = false;
+            // раскладка окна, из которого вызвали, — чтобы в поле не печаталось «не на том языке»
+            IntPtr hkl = IntPtr.Zero;
+            try
+            {
+                var fg = Win32.GetForegroundWindow();
+                if (fg != IntPtr.Zero) { uint tid = Win32.GetWindowThreadProcessId(fg, out uint pid); if (pid != (uint)Environment.ProcessId) hkl = Win32.GetKeyboardLayout(tid); }
+            }
+            catch { }
+            _seenActive = false; _retried = false; _menuOpen = false;
+            _resetting = true; _box.Text = ""; _box.CaretIndex = 0; _resetting = false;
+            _touched = false; _sel = 0; _peakRows = 0; _list.MinHeight = 0;
+            _files = null; _filesQ = null; _filesPending = null; _filesCts?.Cancel();
+            Win32.GetCursorPos(out _mouse);
+            AppCatalog.Ensure();
+            Rebuild(false);
+            var hwnd = new WindowInteropHelper(this).EnsureHandle();
+            Place(hwnd);
+            _card.Opacity = 0; _slide.Y = -8;
+            ShowActivated = true;
+            Show();
+            // короткое проявление и сдвиг на карточке (само окно не анимируем — оно полупрозрачное и дорогое)
+            _card.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(1, TimeSpan.FromMilliseconds(110)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
+            _slide.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(130)) { EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } });
+            Win32.ForceForeground(hwnd); Activate(); _box.Focus(); Keyboard.Focus(_box);
+            if (hkl != IntPtr.Zero) Win32.PostMessage(hwnd, 0x0050, IntPtr.Zero, hkl);   // WM_INPUTLANGCHANGEREQUEST
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Place(hwnd)));   // если монитор с другим масштабом перестроил окно
+            // Windows иногда не отдаёт фокус с первого раза — одна повторная попытка
+            var t = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(120) };
+            t.Tick += (_, __) =>
+            {
+                t.Stop();
+                if (!IsVisible || _retried || IsActive) return;
+                _retried = true; Win32.ForceForeground(hwnd); Activate(); _box.Focus();
+            };
+            t.Start();
+            Journal.Debug("cmdbar", "открыто за " + sw.ElapsedMilliseconds + " мс, первое: " + _fresh);
+            _fresh = false;
+        }
+
+        private void HideBar()
+        {
+            if (!IsVisible) return;
+            _filesCts?.Cancel();
+            _menuOpen = false;
+            _card.BeginAnimation(OpacityProperty, null);
+            _slide.BeginAnimation(TranslateTransform.YProperty, null);
+            Hide();
         }
 
         // колонка значков строк: отступ списка 6 + отступ строки 8, плашка 30, до текста ещё 10
@@ -201,7 +310,7 @@ namespace Isle.Views
             // высота поля постоянная, подсказка прячется без перестройки разметки — при вводе и стирании ничего не прыгает
             var hint = new TextBlock
             {
-                Text = "Найти программу, файл или действие…  ↑↓ выбрать · Enter открыть · Esc закрыть", FontSize = 16, IsHitTestVisible = false,
+                Text = "Найти программу, файл или действие…", FontSize = 16, IsHitTestVisible = false,
                 Margin = new Thickness(TextX, 0, 16, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
                 Foreground = Res("Muted", new SolidColorBrush(Color.FromArgb(0x80, 255, 255, 255)))
             };
@@ -219,56 +328,95 @@ namespace Isle.Views
             return field;
         }
 
-        private void Place()
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Win32.POINT pt, uint flags);
+        [System.Runtime.InteropServices.DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr mon, int type, out uint x, out uint y);
+
+        /// <summary>По центру рабочей области монитора, на котором сейчас курсор (иначе основного); позиция в пикселях, масштаб — этого монитора.</summary>
+        private void Place(IntPtr hwnd)
         {
             try
             {
-                var host = AppHost.Window;
-                var wa = SystemParameters.WorkArea;
-                double cx = host != null && host.ActualWidth > 0 ? host.Left + host.ActualWidth / 2 : wa.Left + wa.Width / 2;
-                Left = Math.Max(wa.Left, Math.Min(cx - Width / 2, wa.Right - Width));
-                Top = wa.Top + 40; // под чёлкой (тень занимает 18 px по краям окна)
+                Win32.GetCursorPos(out var pt);
+                var mon = MonitorFromPoint(pt, 1);   // MONITOR_DEFAULTTOPRIMARY
+                var mi = new Win32.MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Win32.MONITORINFO>() };
+                if (mon == IntPtr.Zero || !Win32.GetMonitorInfo(mon, ref mi)) return;
+                double scale = 1;
+                try { if (GetDpiForMonitor(mon, 0, out var dx, out _) == 0 && dx > 0) scale = dx / 96.0; } catch { }
+                int w = (int)Math.Round(Width * scale);
+                int x = mi.rcWork.Left + (mi.rcWork.Right - mi.rcWork.Left - w) / 2;
+                int y = mi.rcWork.Top + (int)Math.Round(40 * scale);   // под чёлкой (тень занимает 18 px по краям окна)
+                SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);   // NOSIZE | NOZORDER | NOACTIVATE
             }
             catch (Exception ex) { Journal.Warn("cmdbar", "позиция: " + ex.Message); }
         }
 
-        private void CloseBar()
-        {
-            if (_closing) return;
-            _closing = true;
-            try { Close(); } catch { }
-        }
-
         private void OnKey(object s, KeyEventArgs e)
         {
+            var mods = Keyboard.Modifiers;
+            bool ctrl = (mods & ModifierKeys.Control) != 0, shift = (mods & ModifierKeys.Shift) != 0;
             switch (e.Key)
             {
-                case Key.Escape: CloseBar(); e.Handled = true; break;
-                case Key.Down: Select(_sel + 1); e.Handled = true; break;
-                case Key.Up: Select(_sel - 1); e.Handled = true; break;
+                case Key.Escape:
+                    // первый Esc чистит поле, второй закрывает
+                    if (_box.Text.Length > 0) _box.Text = ""; else HideBar();
+                    e.Handled = true; break;
+                case Key.Down: Select(_sel + 1, true); e.Handled = true; break;
+                case Key.Up: Select(_sel - 1, true); e.Handled = true; break;
+                case Key.PageDown: Select(Math.Min(_sel + 4, _items.Count - 1), false); e.Handled = true; break;
+                case Key.PageUp: Select(Math.Max(_sel - 4, 0), false); e.Handled = true; break;
+                case Key.Home when ctrl || _box.Text.Length == 0: Select(0, false); e.Handled = true; break;
+                case Key.End when ctrl || _box.Text.Length == 0: Select(_items.Count - 1, false); e.Handled = true; break;
+                case Key.Tab:
+                    // автодополнение: название выбранного пункта
+                    if (_sel >= 0 && _sel < _items.Count && _items[_sel].Complete is { } full && !string.Equals(full, _box.Text, StringComparison.Ordinal))
+                    { _box.Text = full; _box.CaretIndex = full.Length; }
+                    e.Handled = true; break;
                 case Key.Enter:
-                    // Ctrl+Enter — сразу в интернет по тексту запроса, даже если выше есть программа с таким именем
-                    if ((Keyboard.Modifiers & ModifierKeys.Control) != 0 && _web != null) Run(_web);
-                    // Shift+Enter у файла или папки — показать в проводнике
-                    else if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0 && _sel >= 0 && _sel < _items.Count && _items[_sel].Reveal != null)
-                        Run(_items[_sel] with { Run = _items[_sel].Reveal });
-                    else if (_sel >= 0 && _sel < _items.Count) Run(_items[_sel]);
-                    e.Handled = true;
-                    break;
+                    {
+                        var it = _sel >= 0 && _sel < _items.Count ? _items[_sel] : null;
+                        // Ctrl+Shift+Enter — сразу в интернет по тексту запроса, даже если выше есть программа с таким именем
+                        if (ctrl && shift && _web != null) Run(_web);
+                        // Ctrl+Enter — программа от имени администратора
+                        else if (ctrl && it?.Admin != null) Run(it with { Run = it.Admin });
+                        // Shift+Enter — показать файл, папку или программу в проводнике
+                        else if (shift && it?.Reveal != null) Run(it with { Run = it.Reveal });
+                        else if (it != null) Run(it);
+                        e.Handled = true;
+                        break;
+                    }
             }
         }
 
-        private void Select(int i)
+        private void Select(int i, bool wrap)
         {
             if (_items.Count == 0) return;
-            _sel = (i + _items.Count) % _items.Count;
+            _sel = wrap ? (i + _items.Count) % _items.Count : Math.Clamp(i, 0, _items.Count - 1);
             _touched = true;
             Paint();
         }
 
+        private static LaunchStat Stat(string key) => AppSettings.Current.LaunchStats.TryGetValue(key, out var s) ? s : null;
+
+        /// <summary>Запомнить запуск: от счётчика зависит порядок выдачи и список на пустом запросе.</summary>
+        private static void Record(string key)
+        {
+            try
+            {
+                var st = AppSettings.Current.LaunchStats;
+                if (!st.TryGetValue(key, out var s)) st[key] = s = new LaunchStat();
+                s.N++; s.Last = DateTime.UtcNow.Ticks;
+                if (st.Count > 200)   // забытые пункты не копим
+                    foreach (var k in st.OrderBy(kv => kv.Value.Last).Take(50).Select(kv => kv.Key).ToList()) st.Remove(k);
+                AppSettings.Current.SaveSoon();
+            }
+            catch (Exception ex) { Journal.Debug("cmdbar", "счётчик запусков: " + ex.GetType().Name); }
+        }
+
         private void Run(Item it)
         {
-            CloseBar();
+            if (it.Key.StartsWith("app:", StringComparison.Ordinal) || it.Key.StartsWith("act:", StringComparison.Ordinal)) Record(it.Key);
+            HideBar();
             // экранным инструментам даём окну уйти с экрана — иначе оно попало бы в снимок
             var t = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(it.Delay ? 160 : 10) };
             t.Tick += (_, __) =>
@@ -277,6 +425,16 @@ namespace Isle.Views
                 try { it.Run(); } catch (Exception ex) { Journal.Error("cmdbar", ex); }
             };
             t.Start();
+        }
+
+        private static string Foot(Item it)
+        {
+            var s = "Enter — открыть";
+            if (it == null) return s + "  ·  Esc — закрыть";
+            if (it.Admin != null) s += "  ·  Ctrl+Enter — от администратора";
+            if (it.Reveal != null) s += "  ·  Shift+Enter — в папке";
+            if (it.Complete != null) s += "  ·  Tab — дополнить";
+            return s + "  ·  Esc";
         }
 
         /// <summary>keep — запрос тот же, подоспели файлы или программы: выбранная пользователем строка остаётся выбранной.</summary>
@@ -297,8 +455,9 @@ namespace Isle.Views
                 return n.Contains(ql, StringComparison.Ordinal) || (other != null && n.Contains(other, StringComparison.Ordinal));
             }).ToList();
             if (files != null && files.Count > 0) room += 2;   // с файлами строк чуть больше
+            var now = DateTime.UtcNow;
 
-            if (any && HomeView.TryCalc(q, out var calc))
+            if (any && QuickCalc.TryEval(q, out var calc))
             {
                 var expr = q;
                 _items.Add(new Item("calc", "= " + calc, "Enter — скопировать результат", Icons.Check, null, () =>
@@ -309,24 +468,44 @@ namespace Isle.Views
             }
 
             var found = new List<Item>();
-            foreach (var a in _acts)
-            {
-                int s = Math.Max(AppSearch.Score(new[] { AppSearch.Norm(a.Title) }, ql, other), AppSearch.Score(new[] { AppSearch.Norm(a.Keys) }, ql, other) / 2);
-                if (s > 0) found.Add(new Item("act:" + a.Title, a.Title, a.Subtitle, a.Icon, null, a.Run, s, a.Delay));
-            }
             var apps = AppCatalog.Apps;
-            if (any && apps != null)
-                foreach (var a in apps)
+            if (any)
+            {
+                foreach (var a in _acts)
                 {
-                    int s = AppSearch.Score(a.Names, ql, other);
+                    int s = Math.Max(AppSearch.Score(new[] { AppSearch.Norm(a.Title) }, ql, other), AppSearch.Score(new[] { AppSearch.Norm(a.Keys) }, ql, other) / 2);
                     if (s <= 0) continue;
-                    var path = a.Path;
-                    found.Add(new Item("app:" + path, a.Name, "Приложение", Icons.Layers, path, () => AppCatalog.Launch(path), s + 1, false)); // при равной оценке приложение выше действия
+                    var key = "act:" + a.Title;
+                    var st = Stat(key);
+                    found.Add(new Item(key, a.Title, a.Subtitle, a.Icon, null, a.Run, s + (st == null ? 0 : AppSearch.Boost(st.N, st.Last, now)), a.Delay, Hl: AppSearch.MatchRanges(a.Title, ql, other)));
                 }
+                if (apps != null)
+                    foreach (var a in apps)
+                    {
+                        int s = AppSearch.Score(a.Names, ql, other);
+                        if (s <= 0) continue;
+                        found.Add(AppItem(a, s + 1 + AppBoost(a.Path, now), ql, other)); // при равной оценке приложение выше действия
+                    }
+            }
+            else
+            {
+                // пустой ввод: недавние и частые приложения и действия, затем остальные действия
+                var rec = new List<(Item It, int Rank)>();
+                if (apps != null)
+                    foreach (var a in apps)
+                        if (Stat("app:" + a.Path) is { } st) rec.Add((AppItem(a, 1, "", null), AppSearch.Frecency(st.N, st.Last, now)));
+                foreach (var a in _acts)
+                {
+                    var key = "act:" + a.Title;
+                    rec.Add((new Item(key, a.Title, a.Subtitle, a.Icon, null, a.Run, 0, a.Delay), Stat(key) is { } st ? AppSearch.Frecency(st.N, st.Last, now) : 0));
+                }
+                found = rec.Select((x, i) => (x.It, x.Rank, i)).OrderByDescending(x => x.Rank).ThenBy(x => x.i).Select(x => x.It).ToList();
+            }
             // программы и действия — сверху, но оставляем место под файлы и папки
             int fileRows = files == null ? 0 : Math.Min(files.Count, MaxFiles);
             int appRoom = Math.Max(room - fileRows, Math.Min(3, room));
-            var best = found.OrderByDescending(i => i.Score).ThenBy(i => i.Title.Length).Take(Math.Max(0, appRoom - _items.Count)).ToList();
+            var best = (any ? found.OrderByDescending(i => i.Score).ThenBy(i => i.Title.Length) : found.AsEnumerable())
+                .Take(Math.Max(0, appRoom - _items.Count)).ToList();
             // файлы заняли место — выбранная строка не должна пропасть из-под рук
             if (chosen != null && best.Count > 0 && best.All(i => i.Key != chosen) && found.FirstOrDefault(i => i.Key == chosen) is { } mine) best[^1] = mine;
             _items.AddRange(best);
@@ -341,15 +520,17 @@ namespace Isle.Views
                     bool twin = files.Count(x => string.Equals(x.Name, f.Name, StringComparison.OrdinalIgnoreCase)) > 1;
                     string parentName = Path.GetFileName(where.TrimEnd('\\'));
                     string title = twin ? f.Name + " — " + (string.IsNullOrEmpty(parentName) ? where : parentName) : f.Name;
-                    _items.Add(new Item("file:" + path, title, (f.IsDir ? "Папка · " : "") + where + " · Shift+Enter — в проводнике", f.IsDir ? Icons.Folder : Icons.File, path,
-                        () => OpenPath(path, false), 0, false, () => OpenPath(path, true)));
+                    _items.Add(new Item("file:" + path, title, (f.IsDir ? "Папка · " : "") + where, f.IsDir ? Icons.Folder : Icons.File, path,
+                        () => OpenPath(path, false), 0, false, () => OpenPath(path, true), Complete: f.Name, Hl: AppSearch.MatchRanges(title, ql, other)));
                 }
 
             _web = null;
             if (any)
             {
                 var query = q;
-                _web = new Item("web", "Искать в интернете: " + (q.Length > 40 ? q.Substring(0, 40) + "…" : q), "Откроется в браузере · Ctrl+Enter — сразу", Icons.Search, null, () =>
+                bool nothing = _items.Count == 0;
+                _web = new Item("web", "Искать в интернете: " + (q.Length > 40 ? q.Substring(0, 40) + "…" : q),
+                    nothing ? "Ничего не найдено · Enter — искать в интернете" : "Откроется в браузере · Ctrl+Shift+Enter — сразу", Icons.Search, null, () =>
                 {
                     try { Process.Start(new ProcessStartInfo("https://www.google.com/search?q=" + Uri.EscapeDataString(query)) { UseShellExecute = true }); }
                     catch (Exception ex) { Journal.Error("cmdbar", "поиск в интернете: " + ex.GetType().Name); }
@@ -360,13 +541,25 @@ namespace Isle.Views
             Sync();
             int at = chosen == null ? 0 : _items.FindIndex(i => i.Key == chosen);
             _sel = at >= 0 ? at : Math.Min(_sel, Math.Max(0, _items.Count - 1));
-            _list.Visibility = _items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            _list.Visibility = _foot.Visibility = _items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            // высота окна за один сеанс только растёт: при вводе и стирании оно не прыгает
+            if (_rows.Count > _peakRows && IsVisible | _warming) { _peakRows = _rows.Count; _list.MinHeight = 0; _list.UpdateLayout(); _list.MinHeight = _list.ActualHeight; }
             Paint();
+        }
+
+        private static int AppBoost(string path, DateTime now) => Stat("app:" + path) is { } st ? AppSearch.Boost(st.N, st.Last, now) : 0;
+
+        private static Item AppItem(AppCatalog.Entry a, int score, string ql, string other)
+        {
+            var path = a.Path;
+            bool file = !path.StartsWith(AppCatalog.AppsPrefix, StringComparison.Ordinal) && !path.Contains("://");
+            return new Item("app:" + path, a.Name, "Приложение", Icons.Layers, path, () => AppCatalog.Launch(path), score, false,
+                file ? () => OpenPath(path, true) : null, file ? () => RunAdmin(path) : null, a.Name, string.IsNullOrEmpty(ql) ? null : AppSearch.MatchRanges(a.Name, ql, other));
         }
 
         private sealed class Row
         {
-            public string Key;
+            public string Key, HlKey;
             public Border Root;
             public TextBlock Title, Subtitle;
             public volatile bool Gone;   // строки больше нет в списке — значок для неё не нужен
@@ -381,7 +574,7 @@ namespace Isle.Views
             foreach (var it in _items)
             {
                 if (!old.Remove(it.Key, out var row)) row = NewRow(it);
-                if (row.Title.Text != it.Title) row.Title.Text = it.Title;
+                SetTitle(row, it.Title, it.Hl);
                 if (row.Subtitle.Text != it.Subtitle) row.Subtitle.Text = it.Subtitle;
                 _rows.Add(row);
             }
@@ -393,6 +586,28 @@ namespace Isle.Views
                 _list.Children.Remove(root);
                 _list.Children.Insert(i, root);
             }
+        }
+
+        /// <summary>Название с подсветкой совпавших символов; если ничего не изменилось — не трогаем.</summary>
+        private static void SetTitle(Row r, string title, List<(int Start, int Len)> hl)
+        {
+            hl ??= new();
+            var key = title + "\u0001" + string.Join(",", hl.Select(x => x.Start + ":" + x.Len));
+            if (r.HlKey == key) return;
+            r.HlKey = key;
+            var tb = r.Title;
+            if (hl.Count == 0) { tb.Text = title; return; }
+            tb.Inlines.Clear();
+            var accent = Res("Accent", Brushes.White);
+            int pos = 0;
+            foreach (var (s, l) in hl.OrderBy(x => x.Start))
+            {
+                if (s < pos || s + l > title.Length) continue;
+                if (s > pos) tb.Inlines.Add(new System.Windows.Documents.Run(title[pos..s]));
+                tb.Inlines.Add(new System.Windows.Documents.Run(title.Substring(s, l)) { FontWeight = FontWeights.ExtraBold, Foreground = accent });
+                pos = s + l;
+            }
+            if (pos < title.Length) tb.Inlines.Add(new System.Windows.Documents.Run(title[pos..]));
         }
 
         private Row NewRow(Item it)
@@ -427,7 +642,31 @@ namespace Isle.Views
                 int i = _rows.IndexOf(row);
                 if (i >= 0 && i < _items.Count) Run(_items[i]);
             };
+            row.Root.MouseRightButtonUp += (_, e) =>
+            {
+                int i = _rows.IndexOf(row);
+                if (i < 0 || i >= _items.Count) return;
+                e.Handled = true;
+                _sel = i; _touched = true; Paint();
+                ShowMenu(_items[i], row.Root);
+            };
             return row;
+        }
+
+        /// <summary>Правый клик по строке: открыть, от администратора, расположение. Пока меню открыто, потеря фокуса окно не закрывает.</summary>
+        private void ShowMenu(Item it, FrameworkElement target)
+        {
+            var menu = new ContextMenu { PlacementTarget = target, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+            void Add(string text, Action act) { var m = new MenuItem { Header = text }; m.Click += (_, __) => act(); menu.Items.Add(m); }
+            Add("Открыть", () => Run(it));
+            if (it.Admin != null) Add("Запустить от администратора", () => Run(it with { Run = it.Admin }));
+            if (it.Reveal != null) Add("Показать в папке", () => Run(it with { Run = it.Reveal }));
+            _menuOpen = true;
+            menu.Closed += (_, __) =>
+            {
+                Dispatcher.BeginInvoke(new Action(() => { _menuOpen = false; if (IsVisible) { Activate(); _box.Focus(); } }));
+            };
+            menu.IsOpen = true;
         }
 
         private static Icon Vector(string data) => new() { Data = data, Width = 15, Height = 15, StrokeWidth = 2, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -441,6 +680,9 @@ namespace Isle.Views
             // запасная кисть — одна на все нажатия стрелок (раньше новая создавалась при каждом Paint, даже когда ресурс есть)
             var on = Res("SelBg", SelFallback);
             for (int i = 0; i < _rows.Count; i++) _rows[i].Root.Background = i == _sel ? on : Brushes.Transparent;
+            var cur = _sel >= 0 && _sel < _items.Count ? _items[_sel] : null;
+            var f = _web == cur && cur != null ? "Enter — искать в интернете  ·  Esc" : Foot(cur);
+            if (_foot.Text != f) _foot.Text = f;
         }
     }
 }
