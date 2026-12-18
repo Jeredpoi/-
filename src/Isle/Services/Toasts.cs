@@ -86,11 +86,9 @@ namespace Isle.Services
 
     public static class ToastBus
     {
-        /// <summary>Заголовок для журнала: у чужих уведомлений — только приложение и длина, без текста.</summary>
+        /// <summary>Заголовок для журнала: только вид, приложение и длина — текст плашек (диктовка, треки, имена) в журнал не пишем.</summary>
         public static string LogTitle(Toast t, int max = 80) =>
-            t == null ? "" : t.PrivateTitle ? "(заголовок не пишем)" : t.Kind == ToastKind.Notification
-                ? "(" + (string.IsNullOrEmpty(t.Source) ? "" : t.Source + ", ") + (t.Title?.Length ?? 0) + " симв.)"
-                : Journal.Short(t.Title, max);
+            t == null ? "" : "(" + (t.Kind == ToastKind.Notification && !string.IsNullOrEmpty(t.Source) ? t.Source + ", " : "") + (t.Title?.Length ?? 0) + " симв.)";
 
         public static event Action<Toast> Raised;
 
@@ -98,9 +96,9 @@ namespace Isle.Services
         {
             if (t == null) return; // пустой тост — ничего не показываем, иначе падало бы на журнале
             Journal.Info("toast", t.Kind + (t.Warning ? "/внимание" : "") + (t.On.HasValue ? "/" + (t.On.Value ? "вкл" : "выкл") : "") + " " + LogTitle(t)
-                + (string.IsNullOrEmpty(t.Subtitle) ? "" : " · " + (t.Private || t.Kind == ToastKind.Notification ? "(" + t.Subtitle.Length + " симв. — не пишем)" : Journal.Short(t.Subtitle, 120)))
+                + (string.IsNullOrEmpty(t.Subtitle) ? "" : " · " + "(" + t.Subtitle.Length + " симв. — не пишем)")
                 // ключ чужого уведомления — «notif|приложение|заголовок»: в заголовке имя отправителя или текст, в журнал не пишем
-                + (t.ReplaceKey != null ? " key=" + (t.Kind == ToastKind.Notification ? "(скрыт)" : t.ReplaceKey) : "")
+                + (t.ReplaceKey != null ? " key=(скрыт)" : "")
                 + (t.Progress.HasValue ? " " + (t.Progress.Value * 100).ToString("0") + "%" : "")
                 + (AppSettings.Current.DoNotDisturb && !t.Important ? " — скрыто («Не беспокоить»)" : ""));
             if (AppSettings.Current.DoNotDisturb && !t.Important) return;

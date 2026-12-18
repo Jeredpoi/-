@@ -460,7 +460,7 @@ namespace Isle.Views
                         if (!cb.IsEnabled || e.Handled) return;
                         // клики по самому флажку и по вложенным кнопкам/спискам не трогаем
                         for (var d = e.OriginalSource as DependencyObject; d != null && !ReferenceEquals(d, dp); d = VisualTreeHelper.GetParent(d) ?? LogicalTreeHelper.GetParent(d))
-                            if (d is ButtonBase || d is Selector || d is Slider || d is TextBoxBase) return;
+                            if (d is ButtonBase || d is Selector || d is Slider || d is TextBoxBase || d is System.Windows.Documents.Hyperlink) return;
                         cb.IsChecked = cb.IsChecked != true;
                         cb.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, cb));
                         e.Handled = true;
