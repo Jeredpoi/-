@@ -20,7 +20,7 @@
                         </ItemsControl.ItemsPanel>
                     </ItemsControl>
                 </ScrollViewer>
-                <Button Grid.Column="1" Style="{StaticResource Flat}" Width="28" Height="26" Padding="0" Click="OnAddNote" ToolTip="Новая заметка">
+                <Button Grid.Column="1" Style="{StaticResource Flat}" Width="28" Height="28" Padding="0" Click="OnAddNote" ToolTip="Новая заметка">
                     <h:Icon Kind="Plus" Width="12" Height="12"/>
                 </Button>
             </Grid>
@@ -101,7 +101,7 @@
                     <ListBox x:Name="RemList">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border x:Name="r" Background="{DynamicResource Plate}" CornerRadius="10" Padding="10,6">
+                                <Border x:Name="r" Background="{DynamicResource Plate}" CornerRadius="10" Padding="10,6" ToolTip="{Binding Text}">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -116,6 +116,11 @@
                                         </Button>
                                     </Grid>
                                 </Border>
+                                <DataTemplate.Triggers>
+                                    <Trigger SourceName="r" Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="r" Property="Background" Value="{DynamicResource ChipHover}"/>
+                                    </Trigger>
+                                </DataTemplate.Triggers>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>

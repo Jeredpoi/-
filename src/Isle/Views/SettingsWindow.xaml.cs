@@ -27,6 +27,7 @@ namespace Isle.Views
         {
             InitializeComponent();
             ApplyTheme();
+            Loaded += (_, __) => MakeRowsClickable(this);
             SourceInitialized += (_, __) => DarkTitleBar();
             // после сворачивания/перекрытия перерисовываем окно целиком, без «застрявших» кусков
             Activated += (_, __) => InvalidateVisual();
@@ -441,6 +442,32 @@ namespace Isle.Views
             CmdBarKey.IsChecked = S.CommandBarHotkey;
             SaveShots.IsChecked = S.SaveScreenshots;
             UpdateDeps();
+        }
+
+        /// <summary>Строка с переключателем справа нажимается целиком (не только сам флажок): рука и переключение по клику на подписи.</summary>
+        private static void MakeRowsClickable(DependencyObject root)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < n; i++)
+            {
+                var ch = VisualTreeHelper.GetChild(root, i);
+                if (ch is DockPanel dp && dp.Children.OfType<CheckBox>().FirstOrDefault(c => DockPanel.GetDock(c) == Dock.Right) is CheckBox cb)
+                {
+                    dp.Background = Brushes.Transparent;
+                    dp.Cursor = Cursors.Hand;
+                    dp.MouseLeftButtonUp += (_, e) =>
+                    {
+                        if (!cb.IsEnabled || e.Handled) return;
+                        // клики по самому флажку и по вложенным кнопкам/спискам не трогаем
+                        for (var d = e.OriginalSource as DependencyObject; d != null && !ReferenceEquals(d, dp); d = VisualTreeHelper.GetParent(d) ?? LogicalTreeHelper.GetParent(d))
+                            if (d is ButtonBase || d is Selector || d is Slider || d is TextBoxBase) return;
+                        cb.IsChecked = cb.IsChecked != true;
+                        cb.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, cb));
+                        e.Handled = true;
+                    };
+                }
+                MakeRowsClickable(ch);
+            }
         }
 
         private void OnToggle(object s, RoutedEventArgs e)
