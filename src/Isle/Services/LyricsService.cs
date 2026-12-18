@@ -44,6 +44,7 @@ namespace Isle.Services
 
         /// <summary>Последний запрос упал из-за сети (а не «текста нет») — стоит повторить.</summary>
         public static bool LastFailed { get; private set; }
+        public static int CacheCount => Cache.Count;   // для сводки [stats]
 
         public static async Task<List<LyricLine>> GetAsync(string artist, string title, TimeSpan duration)
         {

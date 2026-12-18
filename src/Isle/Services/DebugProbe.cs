@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -209,6 +210,22 @@ namespace Isle.Services
             catch { return ""; }
         }
 
+        /// <summary>Сколько элементов в основных кэшах — только числа, без пользовательского текста. Значки уведомлений (NotificationApps) не считаются.</summary>
+        private static string CacheCounts()
+        {
+            string Safe(Func<int> f) { try { return f().ToString(); } catch { return "?"; } }
+            var fi = FileIndex.Stats();
+            return "индекс файлов " + fi.Entries + " записей / " + fi.Names + " имён / " + fi.Pending + " правок"
+                + ", значки оболочки " + Safe(() => Native.Win32.IconCacheCount)
+                + ", значки приложений " + Safe(() => AppCatalog.IconCount) + " (приложений " + Safe(() => AppCatalog.Apps?.Count ?? 0) + ")"
+                + ", типы файлов " + Safe(() => Helpers.FileBadge.CacheCount)
+                + ", Steam " + Safe(() => SteamDownloadService.IconCount)
+                + ", буфер " + Safe(() => AppHost.Clipboard?.Items.Count ?? 0) + " (картинок " + Safe(() => AppHost.Clipboard?.Items.Count(x => x.IsImage) ?? 0) + ")"
+                + ", миниатюры телефона " + Safe(() => Views.PhoneView.ThumbCount)
+                + ", миниатюры чата " + Safe(() => ChatFiles.ThumbCount)
+                + ", тексты песен " + Safe(() => LyricsService.CacheCount) + "/" + Safe(() => SpicyLyrics.CacheCount);
+        }
+
         private static void Stats()
         {
             try
@@ -227,6 +244,7 @@ namespace Isle.Services
                     fg = fp.ProcessName;
                 }
                 catch { }
+                Journal.Debug("stats", "кэши (шт.): " + CacheCounts());
                 Journal.Debug("stats", "процессор Isle " + Math.Round(cpu, 1) + "%, память " + (p.WorkingSet64 >> 20) + " МБ (управляемая " + (GC.GetTotalMemory(false) >> 20)
                     + " МБ, сборок " + GC.CollectionCount(0) + "/" + GC.CollectionCount(1) + "/" + GC.CollectionCount(2) + "), потоков " + p.Threads.Count
                     + "; такт анимаций " + (running ? Math.Round(fps) + " к/с, худший кадр " + Math.Round(worst) + " мс" : "стоит")

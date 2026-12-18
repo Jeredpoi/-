@@ -289,5 +289,51 @@ namespace Isle.Services
             catch (Exception ex) { Journal.Debug("notify", "активатор: " + ex.GetType().Name); return false; }
             finally { if (com != null && Marshal.IsComObject(com)) Marshal.ReleaseComObject(com); }
         }
+
+        // ===== Ссылка внутри launch =====
+
+        private static readonly System.Text.RegularExpressions.Regex LaunchUri =
+            new(@"(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{1,30}):(//)?[^\s""'|<>&]+", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        /// <summary>
+        /// Своя замена активатору: в launch тоста часто лежит адрес — сайт у уведомлений браузера, deep link самого приложения.
+        /// Берём http(s) и протоколы, которые открывает то же приложение (обработчик протокола — его exe). Прочее (file:, ms-… и т. п.) не трогаем.
+        /// </summary>
+        internal static string UriFromLaunch(string launch, string appName, string appId)
+        {
+            if (string.IsNullOrWhiteSpace(launch)) return null;
+            string exeName = null;
+            foreach (var text in new[] { launch, SafeUnescape(launch) })
+            {
+                foreach (System.Text.RegularExpressions.Match m in LaunchUri.Matches(text))
+                {
+                    var scheme = m.Groups[1].Value.ToLowerInvariant();
+                    if (!Uri.TryCreate(m.Value, UriKind.Absolute, out var u)) continue;
+                    if (scheme is "http" or "https")
+                    {
+                        if (m.Groups[2].Success && !string.IsNullOrEmpty(u.Host)) return u.AbsoluteUri;
+                        continue;
+                    }
+                    exeName ??= Path.GetFileName(ResolveExe(appName, appId) ?? "") ?? "";
+                    if (exeName.Length > 0 && ProtocolOwnedBy(scheme, exeName)) return m.Value;
+                }
+            }
+            return null;
+        }
+
+        private static string SafeUnescape(string s) { try { return Uri.UnescapeDataString(s); } catch { return s; } }
+
+        /// <summary>Протокол открывает именно этот exe: HKCR\&lt;схема&gt;\shell\open\command.</summary>
+        private static bool ProtocolOwnedBy(string scheme, string exeName)
+        {
+            try
+            {
+                using var k = Registry.ClassesRoot.OpenSubKey(scheme);
+                if (k?.GetValue("URL Protocol") == null) return false;
+                using var cmd = k.OpenSubKey(@"shell\open\command");
+                return cmd?.GetValue("") is string c && c.Contains(exeName, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
     }
 }
