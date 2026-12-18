@@ -32,6 +32,7 @@ namespace Isle.Helpers
         private static readonly Brush Drop = Freeze(new SolidColorBrush(Color.FromRgb(0x7C, 0xC4, 0xFF)));
         private static readonly Brush Bolt = Freeze(new SolidColorBrush(Color.FromRgb(0xFF, 0xE0, 0x5A)));
         private static readonly Brush Ice = Freeze(new SolidColorBrush(Color.FromRgb(0xC8, 0xE8, 0xFF)));
+        private static readonly Brush HeatBrush = Freeze(new SolidColorBrush(Color.FromArgb(170, 0xFF, 0x9A, 0x4A)));
         private static readonly Brush Fog = Freeze(new SolidColorBrush(Color.FromArgb(200, 0xD6, 0xDD, 0xE5)));
 
         private static T Freeze<T>(T f) where T : Freezable { f.Freeze(); return f; }
@@ -110,7 +111,7 @@ namespace Isle.Helpers
         {
             double angle = _t * 25; // лучи медленно вращаются и «дышат»
             double pulse = 1 + Math.Sin(_t * 2.4) * 0.08;
-            var pen = new Pen(SunBrush, 1.5 * k) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            var pen = new Pen(SunBrush, 1.5 * k) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }; pen.Freeze();
             for (int i = 0; i < 8; i++)
             {
                 double a = (angle + i * 45) * Math.PI / 180;
@@ -154,7 +155,7 @@ namespace Isle.Helpers
 
         private void DrawDrops(DrawingContext dc, int count, double speed)
         {
-            var pen = new Pen(Drop, 1.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            var pen = new Pen(Drop, 1.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }; pen.Freeze();
             for (int i = 0; i < count; i++)
             {
                 double x = 6 + i * (12.0 / Math.Max(1, count - 1));
@@ -204,7 +205,7 @@ namespace Isle.Helpers
 
         private void DrawFog(DrawingContext dc)
         {
-            var pen = new Pen(Fog, 1.6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            var pen = new Pen(Fog, 1.6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }; pen.Freeze();
             for (int i = 0; i < 3; i++)
             {
                 double shift = Math.Sin(_t * 0.9 + i * 1.6) * 2.2;
@@ -215,7 +216,7 @@ namespace Isle.Helpers
 
         private void DrawWind(DrawingContext dc)
         {
-            var pen = new Pen(CloudLight, 1.5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            var pen = new Pen(CloudLight, 1.5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }; pen.Freeze();
             for (int i = 0; i < 3; i++)
             {
                 double ph = (_t * 0.8 + i * 0.33) % 1;
@@ -236,7 +237,7 @@ namespace Isle.Helpers
 
         private void DrawFrost(DrawingContext dc)
         {
-            var pen = new Pen(Ice, 1.4) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            var pen = new Pen(Ice, 1.4) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }; pen.Freeze();
             dc.PushTransform(new RotateTransform(_t * 15, 12, 12)); // снежинка медленно вращается
             for (int i = 0; i < 6; i++)
             {
@@ -252,7 +253,7 @@ namespace Isle.Helpers
 
         private void DrawHeat(DrawingContext dc)
         {
-            var pen = new Pen(new SolidColorBrush(Color.FromArgb(170, 0xFF, 0x9A, 0x4A)), 1.1) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            var pen = new Pen(HeatBrush, 1.1) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }; pen.Freeze();
             for (int i = 0; i < 3; i++)
             {
                 double ph = (_t * 0.5 + i * 0.33) % 1;

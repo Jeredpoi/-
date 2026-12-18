@@ -568,25 +568,33 @@ namespace Isle.Views
             AppHost.Window.ApplyMusicSettings();
         }
 
-        private void ReadAutostart()
+        private async void ReadAutostart()
         {
-            try { Autostart.IsChecked = SystemControls.Autostart; }
+            try
+            {
+                // schtasks.exe — отдельный процесс: на UI-потоке окно настроек открывалось с заметной паузой
+                bool on = await System.Threading.Tasks.Task.Run(() => SystemControls.Autostart);
+                Autostart.IsChecked = on;
+            }
             catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
             {
                 Autostart.IsEnabled = false;
                 Autostart.ToolTip = "Windows ограничивает доступ к настройке автозапуска.";
             }
+            catch { }
         }
 
-        private void OnAutostart(object s, RoutedEventArgs e)
+        private async void OnAutostart(object s, RoutedEventArgs e)
         {
+            bool want = Autostart.IsChecked == true;
             try
             {
-                SystemControls.Autostart = Autostart.IsChecked == true;
+                // создание/удаление задачи — до нескольких запусков schtasks.exe, не на UI-потоке
+                await System.Threading.Tasks.Task.Run(() => SystemControls.Autostart = want);
                 ToastBus.Show(new Toast
                 {
                     Kind = ToastKind.Success,
-                    Title = Autostart.IsChecked == true ? "Автозапуск включён" : "Автозапуск выключен", On = Autostart.IsChecked == true,
+                    Title = want ? "Автозапуск включён" : "Автозапуск выключен", On = want,
                     Icon = Icons.Check
                 });
             }

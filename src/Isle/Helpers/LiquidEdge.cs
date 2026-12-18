@@ -418,7 +418,10 @@ namespace Isle.Helpers
             {
                 var a = (byte)(255 * Math.Clamp(d.Life, 0, 1));
                 var dropFill = fill is SolidColorBrush sb ? new SolidColorBrush(Color.FromArgb(a, sb.Color.R, sb.Color.G, sb.Color.B)) : Fill;
-                dc.DrawEllipse(dropFill, new Pen(new SolidColorBrush(Color.FromArgb((byte)(a / 3), 255, 255, 255)), 0.6), new Point(d.X, d.Y), d.R, d.R * 1.15);
+                if (!ReferenceEquals(dropFill, Fill) && !dropFill.IsFrozen) dropFill.Freeze(); // свои кисти «капель» живут один кадр — замороженные дешевле; чужую Fill не трогаем
+                var rim = new SolidColorBrush(Color.FromArgb((byte)(a / 3), 255, 255, 255)); rim.Freeze();
+                var rimPen = new Pen(rim, 0.6); rimPen.Freeze();
+                dc.DrawEllipse(dropFill, rimPen, new Point(d.X, d.Y), d.R, d.R * 1.15);
             }
         }
     }

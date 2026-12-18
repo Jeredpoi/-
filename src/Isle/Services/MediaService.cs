@@ -147,8 +147,13 @@ namespace Isle.Services
         private void OnPlayback(WinMedia.GlobalSystemMediaTransportControlsSession s, WinMedia.PlaybackInfoChangedEventArgs e) { if (PreferredSource == null) Attach(); else _ = RefreshAsync(); }
         private void OnTimeline(WinMedia.GlobalSystemMediaTransportControlsSession s, WinMedia.TimelinePropertiesChangedEventArgs e) => _ = RefreshAsync();
 
+        // номер последнего запроса: события Windows запускают несколько RefreshAsync подряд, и более медленный старый
+        // ответ раньше мог затереть свежий (на миг возвращалась прошлая песня или пауза)
+        private int _refreshSeq;
+
         public async Task RefreshAsync()
         {
+            int seq = System.Threading.Interlocked.Increment(ref _refreshSeq);
             var info = new MediaInfo();
             var s = _session;
             Windows.Storage.Streams.IRandomAccessStreamReference thumb = null;
@@ -185,9 +190,10 @@ namespace Isle.Services
             }
 
             // 1) сразу показываем новое название и время — не ждём обложку
-            bool changedTrack = false;
+            bool changedTrack = false, stale = false;
             await _ui.InvokeAsync(() =>
             {
+                if (seq != _refreshSeq) { stale = true; return; } // пока ждали Windows, пришёл более свежий запрос
                 var newKey = info.Title + "|" + info.Artist;
                 changedTrack = newKey != _lastKey && !string.IsNullOrEmpty(info.Title);
                 if (changedTrack && info.Position > TimeSpan.FromSeconds(3) && Current.Title != info.Title)
@@ -207,6 +213,8 @@ namespace Isle.Services
                     TrackChanged?.Invoke(info);
                 }
             });
+
+            if (stale) return;
 
             // 2) догружаем обложку и показываем ещё раз
             if (thumb != null)

@@ -187,6 +187,8 @@ namespace Isle.Services
                 while (true)
                 {
                     System.Threading.Thread.Sleep(120);
+                    // плашка Caps Lock выключена — незачем каждые 120 мс подключаться к вводу чужого окна (AttachThreadInput)
+                    if (!AppSettings.Current.CapsToasts) { _capsTruthSent = null; continue; }
                     bool? caps = ReadCapsTruth(out string how);
                     if (caps == null)
                     {
@@ -238,6 +240,7 @@ namespace Isle.Services
         /// </summary>
         public void OnCapsKey()
         {
+            if (!AppSettings.Current.CapsToasts) { _lastCaps = null; return; } // состояние не ведём — при включении прочитаем заново
             if (!_lastCaps.HasValue) _lastCaps = ReadCapsTruth(out _) ?? (Win32.GetKeyState(Win32.VK_CAPITAL) & 1) != 0;
             bool caps = !_lastCaps.Value;
             _lastCaps = caps;
