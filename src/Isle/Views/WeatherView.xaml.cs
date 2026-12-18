@@ -537,6 +537,18 @@ namespace Isle.Views
             _ => (Color.FromRgb(0x2D, 0x55, 0x7E), Color.FromRgb(0x62, 0x94, 0xA6))
         };
 
+        /// <summary>Клик по температуре — подробный прогноз в системном приложении «Погода» (если оно есть).</summary>
+        private void OnOpenWeatherApp(object s, MouseButtonEventArgs e)
+        {
+            e.Handled = true;
+            try
+            {
+                using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("bingweather:") { UseShellExecute = true });
+                AppHost.Window.Collapse();
+            }
+            catch (Exception ex) { Journal.Debug("weather", "приложение «Погода» не открылось: " + ex.GetType().Name); }
+        }
+
         private async void OnRefresh(object s, RoutedEventArgs e)
         {
             Desc.Text = "Обновляю…";

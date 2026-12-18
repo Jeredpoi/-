@@ -55,7 +55,7 @@
                     <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="6" ShadowDepth="0" Opacity="0.8"/></TextBlock.Effect>
                 </TextBlock>
                 </Grid>
-                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,8,0,0">
+                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,8,0,0" Background="Transparent" Cursor="Hand" ToolTip="Подробный прогноз в приложении «Погода»" MouseLeftButtonUp="OnOpenWeatherApp">
                     <h:WeatherGlyph x:Name="GlyphAnim" Width="54" Height="54" VerticalAlignment="Center"/>
                     <TextBlock x:Name="Temp" Text="—" FontSize="50" FontWeight="SemiBold" Margin="10,0,0,0">
                         <TextBlock.Effect><DropShadowEffect Color="#000000" BlurRadius="14" ShadowDepth="0" Opacity="0.6"/></TextBlock.Effect>
