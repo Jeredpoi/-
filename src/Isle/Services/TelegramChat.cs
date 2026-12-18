@@ -32,43 +32,15 @@ namespace Isle.Services
             return title.Length > 64 ? title.Substring(0, 64) : title;
         }
 
-        // CLSID активатора тостов Telegram Desktop (константа в исходниках tdesktop: ToastActivator)
-        private static readonly Guid ToastActivatorClsid = new("F11932D3-6110-4BBC-9B02-B2EC07A1BD19");
-
-        [ComImport, Guid("53E31837-6600-4A81-9395-75CFFE746F94"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface INotificationActivationCallback
+        /// <summary>Жив ли тот же процесс Telegram, что показал тост (pid=… в launch): только он поймёт peer/msg.</summary>
+        public static bool SameProcessAlive(string launch)
         {
-            [PreserveSig]
-            int Activate([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId, [MarshalAs(UnmanagedType.LPWStr)] string invokedArgs,
-                         IntPtr data, uint count);
-        }
-
-        /// <summary>
-        /// Активировать тост Telegram его же аргументом запуска (pid=…&amp;peer=…&amp;msg=…). Работает, только если жив тот же
-        /// процесс Telegram, что показал тост (pid в аргументе). false — не вышло, нужен запасной путь.
-        /// </summary>
-        public static bool TryActivate(string appId, string launch)
-        {
-            if (string.IsNullOrEmpty(launch) || string.IsNullOrEmpty(appId)) return false;
-            object com = null;
-            try
-            {
-                int pid = 0;
-                foreach (var part in launch.Split('&'))
-                    if (part.StartsWith("pid=", StringComparison.Ordinal)) int.TryParse(part.Substring(4), out pid);
-                if (pid <= 0) return false;
-                try { using var p = Process.GetProcessById(pid); if (!p.ProcessName.Equals("Telegram", StringComparison.OrdinalIgnoreCase)) return false; }
-                catch { return false; } // тот Telegram уже закрыт — активатор открыл бы только окно
-                var type = Type.GetTypeFromCLSID(ToastActivatorClsid);
-                if (type == null) return false;
-                com = Activator.CreateInstance(type);
-                if (com is not INotificationActivationCallback cb) return false;
-                int hr = cb.Activate(appId, launch, IntPtr.Zero, 0);
-                Journal.Debug("notify", "Telegram: COM-активация hr=0x" + hr.ToString("X8"));
-                return hr >= 0;
-            }
-            catch (Exception ex) { Journal.Debug("notify", "Telegram: COM-активация не удалась: " + ex.GetType().Name); return false; }
-            finally { if (com != null && Marshal.IsComObject(com)) Marshal.ReleaseComObject(com); }
+            int pid = 0;
+            foreach (var part in (launch ?? "").Split('&'))
+                if (part.StartsWith("pid=", StringComparison.Ordinal)) int.TryParse(part.Substring(4), out pid);
+            if (pid <= 0) return true; // в launch нет pid — пусть решает сам Telegram
+            try { using var p = Process.GetProcessById(pid); return p.ProcessName.Equals("Telegram", StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
         }
 
         private static bool TelegramInForeground()

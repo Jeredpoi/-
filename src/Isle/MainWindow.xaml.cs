@@ -1070,7 +1070,7 @@ namespace Isle
                         Isle.Services.SystemControls.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + nt.FolderPath + "\"") { UseShellExecute = true });
                         Journal.Debug("notify", "клик: открыта папка из уведомления");
                     }
-                    else if (nt.LaunchAppId != null) NotificationApps.Activate(nt.LaunchAppId, nt.Title, nt.LaunchArgs);
+                    else if (nt.LaunchAppId != null) NotificationApps.Activate(nt.LaunchAppId, nt.Title, nt.LaunchArgs, nt.AppName);
                 }
                 catch (Exception ex) { App.Log("клик по уведомлению: " + ex.Message); }
                 e.Handled = true;
@@ -1080,7 +1080,7 @@ namespace Isle
             if (State == IslandState.Toast && !AlarmService.Ringing && _currentToast?.LaunchAppId is string appId
                 && FindParent<Button>(e.OriginalSource as DependencyObject) == null)
             {
-                NotificationApps.Activate(appId, _currentToast.Title, _currentToast.LaunchArgs); // окно уже запущенного приложения, иначе запуск; с телефона — «Связь с телефоном»
+                NotificationApps.Activate(appId, _currentToast.Title, _currentToast.LaunchArgs, _currentToast.AppName); // окно уже запущенного приложения, иначе запуск; с телефона — «Связь с телефоном»
                 _toastTimer.Stop();
                 NextToast();
                 e.Handled = true;
