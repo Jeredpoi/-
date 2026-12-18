@@ -28,7 +28,9 @@ namespace Isle.Overlays
         private readonly Border _hint;
         private readonly TextBlock _hintText;
         private readonly Border _swatch = new() { Width = 22, Height = 22, CornerRadius = new CornerRadius(6), BorderBrush = Brushes.White, BorderThickness = new Thickness(1) };
-        private byte[] _px;
+        private bool _pxReady;          // пипетка берёт цвет прямо из снимка: копия всех пикселей (33 МБ на 4K) больше не нужна
+        private readonly byte[] _px1 = new byte[4];
+        private byte[] _pxFull;            // запасной путь для редкого формата снимка
         private int _pw, _ph;
         private Point? _start;
         private readonly TaskCompletionSource<object> _tcs = new();
@@ -141,11 +143,13 @@ namespace Isle.Overlays
             MouseRightButtonDown += (_, __) => { if (!_markup) Finish(null); };
             if (mode == CaptureMode.Pipette)
             {
-                // пиксели готовим в фоне — слой появляется сразу, без подвисания
-                System.Threading.Tasks.Task.Run(() =>
+                // цвет читаем одним пикселем прямо из замороженного снимка — отдельная копия массива на 4K (≈33 МБ) не нужна
+                _pw = shot.PixelWidth; _ph = shot.PixelHeight;
+                _pxReady = shot.IsFrozen && shot.Format is { } f && (f == PixelFormats.Bgr32 || f == PixelFormats.Bgra32 || f == PixelFormats.Pbgra32);
+                if (!_pxReady) System.Threading.Tasks.Task.Run(() =>
                 {
                     var px = ScreenTools.Bgra(shot, out int w, out int h);
-                    Dispatcher.InvokeAsync(() => { _pw = w; _ph = h; _px = px; });
+                    Dispatcher.InvokeAsync(() => { _pw = w; _ph = h; _pxFull = px; _pxReady = true; });
                 });
             }
         }
@@ -200,7 +204,7 @@ namespace Isle.Overlays
             if (_markup) { CommitMarkText(); return; }
             if (_mode == CaptureMode.Pipette)
             {
-                if (_px == null) return; // пиксели ещё готовятся (4K, несколько мониторов) — иначе скопировался бы чёрный
+                if (!_pxReady) return; // пиксели ещё готовятся (4K, несколько мониторов) — иначе скопировался бы чёрный
                 var c = ColorAt(e.GetPosition(this));
                 Finish(c);
                 return;
@@ -217,7 +221,7 @@ namespace Isle.Overlays
             if (_mode == CaptureMode.Pipette)
             {
                 // пиксели ещё готовятся (4K, несколько мониторов) — не показываем чёрный как настоящий цвет
-                if (_px == null) { _hintText.Text = "Готовлю цвета экрана… · Esc — отмена"; return; }
+                if (!_pxReady) { _hintText.Text = "Готовлю цвета экрана… · Esc — отмена"; return; }
                 var c = ColorAt(p);
                 _swatch.Background = new SolidColorBrush(c);
                 _hintText.Text = Hex(c) + "  ·  rgb(" + c.R + ", " + c.G + ", " + c.B + ")  ·  клик — скопировать";
@@ -294,11 +298,12 @@ namespace Isle.Overlays
 
         private Color ColorAt(Point p)
         {
-            if (_px == null) return Colors.Black;
+            if (!_pxReady) return Colors.Black;
             int x = Math.Clamp((int)(p.X * Kx), 0, _pw - 1);
             int y = Math.Clamp((int)(p.Y * Ky), 0, _ph - 1);
-            int i = (y * _pw + x) * 4;
-            return Color.FromRgb(_px[i + 2], _px[i + 1], _px[i]);
+            if (_pxFull != null) { int i = (y * _pw + x) * 4; return Color.FromRgb(_pxFull[i + 2], _pxFull[i + 1], _pxFull[i]); }
+            _shot.CopyPixels(new Int32Rect(x, y, 1, 1), _px1, 4, 0);
+            return Color.FromRgb(_px1[2], _px1[1], _px1[0]);
         }
 
         public static string Hex(Color c) => "#" + c.R.ToString("X2") + c.G.ToString("X2") + c.B.ToString("X2");

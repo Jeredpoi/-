@@ -568,6 +568,8 @@ namespace Isle.Services
         /// <summary>Игры без картинок в кэше: не перебирать папки каждые полсекунды, а заглянуть снова через 10 с.</summary>
         private static readonly ConcurrentDictionary<string, DateTime> IconMiss = new(StringComparer.OrdinalIgnoreCase);
 
+        public static int IconCount => IconCache.Count + InfoCache.Count;   // для сводки [stats]
+
         private static ImageSource FindAppIcon(string root, int appId)
         {
             string cacheKey = root + "|" + appId;
@@ -582,6 +584,7 @@ namespace Isle.Services
                     image.BeginInit(); image.UriSource = new Uri(path); image.CacheOption = BitmapCacheOption.OnLoad;
                     image.DecodePixelHeight = 192; image.EndInit(); image.Freeze(); // 192 — запас под масштаб экрана 150–200 %
                     IconMiss.TryRemove(cacheKey, out _);
+                    if (IconCache.Count >= 100) IconCache.Clear(); // предел памяти: обложки перечитаются
                     return IconCache[cacheKey] = image;
                 }
                 catch { }

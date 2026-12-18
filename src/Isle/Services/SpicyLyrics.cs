@@ -56,6 +56,7 @@ namespace Isle.Services
         private static readonly HttpClient Http = CreateClient();
         /// <summary>id трека Spotify → текст (null — у сервиса текста нет). Живёт до выхода из программы.</summary>
         private static readonly Dictionary<string, (List<LyricLine> Lines, Credit Credit)> Cache = new();
+        public static int CacheCount { get { lock (Cache) return Cache.Count; } }   // для сводки [stats]
         /// <summary>«Исполнитель|Название» → id трека Spotify (null — не Spotify или не совпало).</summary>
         private static readonly Dictionary<string, string> Ids = new();
         private static DateTime _pausedUntil = DateTime.MinValue;

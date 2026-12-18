@@ -49,18 +49,29 @@ namespace Isle.Services
         /// слоя выделения (чёрные прямоугольники, «пелена», чёрные квадраты при рисовании), а PNG сохранялся с дырами.
         /// Делаем каждый пиксель непрозрачным и отдаём Bgr32 — формат без альфы.
         /// </summary>
-        public static BitmapSource Opaque(BitmapSource src)
+        public static unsafe BitmapSource Opaque(BitmapSource src)
         {
             int w = src.PixelWidth, h = src.PixelHeight;
-            var px = new byte[w * h * 4];
-            if (src.Format == PixelFormats.Bgra32 || src.Format == PixelFormats.Bgr32 || src.Format == PixelFormats.Pbgra32) src.CopyPixels(px, w * 4, 0);
-            else new FormatConvertedBitmap(src, PixelFormats.Bgr32, null, 0).CopyPixels(px, w * 4, 0);
-            // альфа — старший байт каждого пикселя (little-endian): одной операцией на 4 байта, без побайтового цикла на 4K
-            var words = MemoryMarshal.Cast<byte, uint>(px.AsSpan());
-            for (int i = 0; i < words.Length; i++) words[i] |= 0xFF000000u;
-            var opaque = BitmapSource.Create(w, h, src.DpiX > 0 ? src.DpiX : 96, src.DpiY > 0 ? src.DpiY : 96, PixelFormats.Bgr32, null, px, w * 4);
-            opaque.Freeze();
-            return opaque;
+            // пишем сразу в буфер картинки: промежуточный массив на 4K — это ещё 33 МБ в куче больших объектов на каждый снимок
+            var wb = new WriteableBitmap(w, h, src.DpiX > 0 ? src.DpiX : 96, src.DpiY > 0 ? src.DpiY : 96, PixelFormats.Bgr32, null);
+            wb.Lock();
+            try
+            {
+                int stride = wb.BackBufferStride;
+                BitmapSource from = src.Format == PixelFormats.Bgra32 || src.Format == PixelFormats.Bgr32 || src.Format == PixelFormats.Pbgra32
+                    ? src : new FormatConvertedBitmap(src, PixelFormats.Bgr32, null, 0);
+                from.CopyPixels(Int32Rect.Empty, wb.BackBuffer, stride * h, stride);
+                // альфа — старший байт каждого пикселя (little-endian): одной операцией на 4 байта, без побайтового цикла на 4K
+                for (int y = 0; y < h; y++)
+                {
+                    uint* row = (uint*)((byte*)wb.BackBuffer + (long)y * stride);
+                    for (int x = 0; x < w; x++) row[x] |= 0xFF000000u;
+                }
+                wb.AddDirtyRect(new Int32Rect(0, 0, w, h));
+            }
+            finally { wb.Unlock(); }
+            wb.Freeze();
+            return wb;
         }
 
         /// <summary>Путь для нового снимка в «Изображения\\Isle» (папка создаётся).</summary>
