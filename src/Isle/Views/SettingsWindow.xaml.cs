@@ -27,6 +27,7 @@ namespace Isle.Views
         {
             InitializeComponent();
             ApplyTheme();
+            Loaded += (_, __) => MakeRowsClickable(this);
             SourceInitialized += (_, __) => DarkTitleBar();
             // после сворачивания/перекрытия перерисовываем окно целиком, без «застрявших» кусков
             Activated += (_, __) => InvalidateVisual();
@@ -443,6 +444,32 @@ namespace Isle.Views
             UpdateDeps();
         }
 
+        /// <summary>Строка с переключателем справа нажимается целиком (не только сам флажок): рука и переключение по клику на подписи.</summary>
+        private static void MakeRowsClickable(DependencyObject root)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < n; i++)
+            {
+                var ch = VisualTreeHelper.GetChild(root, i);
+                if (ch is DockPanel dp && dp.Children.OfType<CheckBox>().FirstOrDefault(c => DockPanel.GetDock(c) == Dock.Right) is CheckBox cb)
+                {
+                    dp.Background = Brushes.Transparent;
+                    dp.Cursor = Cursors.Hand;
+                    dp.MouseLeftButtonUp += (_, e) =>
+                    {
+                        if (!cb.IsEnabled || e.Handled) return;
+                        // клики по самому флажку и по вложенным кнопкам/спискам не трогаем
+                        for (var d = e.OriginalSource as DependencyObject; d != null && !ReferenceEquals(d, dp); d = VisualTreeHelper.GetParent(d) ?? LogicalTreeHelper.GetParent(d))
+                            if (d is ButtonBase || d is Selector || d is Slider || d is TextBoxBase || d is System.Windows.Documents.Hyperlink) return;
+                        cb.IsChecked = cb.IsChecked != true;
+                        cb.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, cb));
+                        e.Handled = true;
+                    };
+                }
+                MakeRowsClickable(ch);
+            }
+        }
+
         private void OnToggle(object s, RoutedEventArgs e)
         {
             UpdateDeps();
@@ -568,25 +595,33 @@ namespace Isle.Views
             AppHost.Window.ApplyMusicSettings();
         }
 
-        private void ReadAutostart()
+        private async void ReadAutostart()
         {
-            try { Autostart.IsChecked = SystemControls.Autostart; }
+            try
+            {
+                // schtasks.exe — отдельный процесс: на UI-потоке окно настроек открывалось с заметной паузой
+                bool on = await System.Threading.Tasks.Task.Run(() => SystemControls.Autostart);
+                Autostart.IsChecked = on;
+            }
             catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
             {
                 Autostart.IsEnabled = false;
                 Autostart.ToolTip = "Windows ограничивает доступ к настройке автозапуска.";
             }
+            catch { }
         }
 
-        private void OnAutostart(object s, RoutedEventArgs e)
+        private async void OnAutostart(object s, RoutedEventArgs e)
         {
+            bool want = Autostart.IsChecked == true;
             try
             {
-                SystemControls.Autostart = Autostart.IsChecked == true;
+                // создание/удаление задачи — до нескольких запусков schtasks.exe, не на UI-потоке
+                await System.Threading.Tasks.Task.Run(() => SystemControls.Autostart = want);
                 ToastBus.Show(new Toast
                 {
                     Kind = ToastKind.Success,
-                    Title = Autostart.IsChecked == true ? "Автозапуск включён" : "Автозапуск выключен", On = Autostart.IsChecked == true,
+                    Title = want ? "Автозапуск включён" : "Автозапуск выключен", On = want,
                     Icon = Icons.Check
                 });
             }

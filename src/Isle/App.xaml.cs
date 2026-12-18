@@ -143,6 +143,7 @@ namespace Isle
 
         protected override void OnExit(ExitEventArgs e)
         {
+            try { Services.AppSettings.FlushPending(); } catch { } // ползунок, который двигали меньше 400 мс назад, не должен потеряться при выходе
             try { AppHost.Notifications?.RestoreBanners(); } catch { }
             try { Services.DeviceBattery.Stop(); } catch { } // наблюдатели Bluetooth и таймеры заряда
             try { Helpers.NotchBar.Unregister(); } catch { } // зарезервированная полоса сверху не должна пережить Isle
@@ -190,7 +191,7 @@ namespace Isle
                 _single?.ReleaseMutex();
                 _single?.Dispose();
                 _single = null;
-                System.Diagnostics.Process.Start(psi);
+                System.Diagnostics.Process.Start(psi)?.Dispose();
                 Current.Shutdown();
             }
             catch (Exception ex) { Trace("перезапуск не удался: " + ex.GetType().Name, true); }

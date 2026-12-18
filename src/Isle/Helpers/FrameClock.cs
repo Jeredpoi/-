@@ -82,7 +82,8 @@ namespace Isle.Helpers
         /// <summary>Подписка: в обработчик приходит длина кадра в секундах (не больше 0,1 — после зависаний без скачков).</summary>
         public static event Action<double> Tick
         {
-            add { if (value == null) return; _tick += value; RefreshHandlers(); }
+            // повторная подписка того же обработчика (Loaded дважды) не должна удваивать шаг анимации
+            add { if (value == null) return; _tick -= value; _tick += value; RefreshHandlers(); }
             remove
             {
                 if (value == null) return;

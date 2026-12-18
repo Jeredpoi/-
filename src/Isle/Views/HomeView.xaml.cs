@@ -883,6 +883,15 @@ namespace Isle.Views
             return true;
         }
 
+        /// <summary>Клик по обложке/названию — открыть приложение-источник музыки (окно плеера на передний план).</summary>
+        private void OnOpenPlayerApp(object s, MouseButtonEventArgs e)
+        {
+            var id = AppHost.Media.Current.SourceAppId;
+            if (string.IsNullOrEmpty(id)) return;
+            e.Handled = true;
+            if (NotificationApps.Activate(id)) AppHost.Window.Collapse();
+        }
+
         private void OnPrev(object s, RoutedEventArgs e) => AppHost.Media.Previous();
 
         private async void OnRepeat(object s, RoutedEventArgs e)

@@ -233,7 +233,7 @@ namespace Isle.Services
                 FilePath = file,
                 FolderPath = folder,
                 LaunchAppId = appId, // клик — открыть приложение (с телефона — «Связь с телефоном»)
-                Duration = TimeSpan.FromSeconds(count > 1 ? 6 : 5),
+                Duration = TimeSpan.FromSeconds((count > 1 ? 6 : 5) + Math.Min(4, body.Length / 60)), // длинный текст читается дольше
                 // одна плашка на отправителя: повтор обновляет её (или заменяет ждущую в очереди)
                 ReplaceKey = "notif|" + (appId ?? app) + "|" + title,
             };
