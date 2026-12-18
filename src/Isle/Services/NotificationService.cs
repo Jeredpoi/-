@@ -124,7 +124,8 @@ namespace Isle.Services
                     // Telegram: launch тоста (peer/msg) берём из базы уведомлений Windows. Запись туда может опаздывать
                     // (особенно когда сообщения идут пачкой), а удалённое у Windows уведомление пропадает из базы —
                     // поэтому плашку показываем сразу, launch ищем в фоне с повторами и только потом убираем уведомление у Windows
-                    bool telegram = !phone && TelegramChat.IsTelegramDesktop(appId);
+                    // То же для любого приложения с COM-активатором тостов (Claude и другие Electron-программы): по launch оно само откроет нужное место
+                    bool findLaunch = !phone && appId != null && (TelegramChat.IsTelegramDesktop(appId) || NotificationApps.HasToastActivator(appId));
                     ToastBus.Show(toast);
                     if (BannersSuppressed && appId != null) SuppressBanner(appId); // следующие от этого приложения — без всплывашки Windows
                     // «только в острове»: убираем уведомление у Windows — плашка справа снизу исчезает (без дубля).
@@ -132,7 +133,7 @@ namespace Isle.Services
                     // Остров может его не показать (панель открыта, чёлка спрятана над полноэкранным) — тогда тоже оставляем
                     // в центре уведомлений Windows: раньше такое уведомление терялось совсем
                     bool remove = AppSettings.Current.NotificationsOnlyInIsland && !AppSettings.Current.DoNotDisturb && AppHost.Window?.CanShowNotifications == true;
-                    if (telegram) _ = FindTelegramLaunchAsync(toast, n.Id, appId, n.CreationTime, remove);
+                    if (findLaunch) _ = FindLaunchAsync(toast, n.Id, appId, n.CreationTime, remove);
                     else if (remove) RemoveFromWindows(n.Id);
                 }
                 if (_seen.Count > 2000)
@@ -174,8 +175,8 @@ namespace Isle.Services
             catch (Exception ex) { Journal.Debug("notify", "не удалось убрать у Windows: " + ex.Message); }
         }
 
-        /// <summary>launch тоста Telegram из базы уведомлений: повторы до ~3 с; уведомление у Windows убираем только после поиска.</summary>
-        private async Task FindTelegramLaunchAsync(Toast toast, uint id, string appId, DateTimeOffset created, bool remove)
+        /// <summary>launch тоста (Telegram, приложения с активатором) из базы уведомлений: повторы до ~3 с; уведомление у Windows убираем только после поиска.</summary>
+        private async Task FindLaunchAsync(Toast toast, uint id, string appId, DateTimeOffset created, bool remove)
         {
             string l = null;
             int tries = 0;
@@ -187,7 +188,7 @@ namespace Isle.Services
                 if (l != null) break;
             }
             toast.LaunchArgs = l;
-            Journal.Debug("notify", l != null ? "Telegram: launch найден в базе (попытка " + tries + ")" : "Telegram: launch в базе не найден за ~3 с");
+            Journal.Debug("notify", l != null ? "launch найден в базе (попытка " + tries + ")" : "launch в базе не найден за ~3 с");
             if (remove) RemoveFromWindows(id);
         }
 
@@ -232,6 +233,7 @@ namespace Isle.Services
                 OpenFolderPath = code == null && link == null && IsDownload(title, body) ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + "\\Downloads" : null,
                 FilePath = file,
                 FolderPath = folder,
+                AppName = app,
                 LaunchAppId = appId, // клик — открыть приложение (с телефона — «Связь с телефоном»)
                 Duration = TimeSpan.FromSeconds((count > 1 ? 6 : 5) + Math.Min(4, body.Length / 60)), // длинный текст читается дольше
                 // одна плашка на отправителя: повтор обновляет её (или заменяет ждущую в очереди)

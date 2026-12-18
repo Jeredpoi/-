@@ -111,6 +111,9 @@ namespace Isle.Services
 
         private static bool Show(IntPtr h)
         {
+            // вывод вперёд — из потока интерфейса: у фонового потока нет очереди ввода, и AttachThreadInput с ним не срабатывает
+            var d = System.Windows.Application.Current?.Dispatcher;
+            if (d != null && !d.CheckAccess()) { try { return d.Invoke(() => Show(h)); } catch { } }
             if (IsIconic(h)) ShowWindow(h, 9); // SW_RESTORE — только если свёрнуто (развёрнутое не уменьшаем)
             Isle.Native.Win32.ForceForeground(h);
             return true;
@@ -134,6 +137,24 @@ namespace Isle.Services
             if (h == IntPtr.Zero) return false;
             Journal.Debug("notify", "окно найдено по exe");
             return Show(h);
+        }
+
+        /// <summary>Окно процесса с таким именем exe («claude.exe») из любой папки: у Squirrel/Electron ярлык ведёт на заглушку,
+        /// а окно у exe в подпапке версии.</summary>
+        public static bool FocusByExeName(string exeName)
+        {
+            if (string.IsNullOrWhiteSpace(exeName)) return false;
+            var h = Find(w => string.Equals(Path.GetFileName(ExeOf(w) ?? ""), exeName, StringComparison.OrdinalIgnoreCase), out _);
+            if (h == IntPtr.Zero) return false;
+            Journal.Debug("notify", "окно найдено по имени exe");
+            return Show(h);
+        }
+
+        /// <summary>Имя exe процесса, чьё окно сейчас впереди. null — не узнать.</summary>
+        public static string ForegroundExeName()
+        {
+            try { var fg = GetForegroundWindow(); return fg == IntPtr.Zero ? null : Path.GetFileName(ExeOf(fg) ?? ""); }
+            catch { return null; }
         }
     }
 }

@@ -27,7 +27,7 @@ namespace Isle.Services
     /// и аргументов запуска в API нет — «нажать» действие уведомления или отправить ответ слушатель не может.
     /// Поэтому клик по плашке просто открывает приложение-отправителя.
     /// </summary>
-    public static class NotificationApps
+    public static partial class NotificationApps
     {
         // приложения ПК по куску AUMID/имени: короткое имя и цвет (если Windows не дала DisplayName или значка)
         private static readonly (string key, Known app)[] DesktopApps =
@@ -38,7 +38,7 @@ namespace Isle.Services
             ("outlook", K("Outlook", "O", 0x0078D4)), ("microsoft.windowscommunicationsapps", K("Почта", "П", 0x0078D4)),
             ("teams", K("Teams", "T", 0x6264A7)), ("vk", K("VK", "VK", 0x0077FF)), ("slack", K("Slack", "S", 0x4A154B)),
             ("obs", K("OBS", "O", 0x302E31)), ("obsstudio", K("OBS", "O", 0x302E31)), ("epicgames", K("Epic Games", "E", 0x2A2A2A)), ("spotify", K("Spotify", "S", 0x1DB954)),
-            ("viber", K("Viber", "V", 0x7360F2)), ("skype", K("Skype", "S", 0x00AFF0)), ("signal", K("Signal", "S", 0x3A76F0)),
+            ("claude", K("Claude", "C", 0xD97757)), ("viber", K("Viber", "V", 0x7360F2)), ("skype", K("Skype", "S", 0x00AFF0)), ("signal", K("Signal", "S", 0x3A76F0)),
         };
 
         private static Known LookupDesktop(string text)
@@ -276,13 +276,18 @@ namespace Isle.Services
                 else if (!string.IsNullOrEmpty(appId))
                 {
                     bool packaged = appId.Contains('!');
+                    // стандартный значок «просто exe» (Windows не знает значка приложения) за значок не считаем — ищем дальше
+                    var logo = IsGenericIcon(packageLogo) ? null : packageLogo;
                     // у пакетов (Store) логотип из AppInfo самый точный; у обычных exe он бывает пустым — сначала «Пуск»
-                    result = packaged ? packageLogo : null;
-                    result ??= RegisteredIcon(appId, px);
-                    result ??= ShellAppIcon(appId, px);
-                    result ??= packageLogo;
+                    result = packaged ? logo : null;
+                    result ??= NotGeneric(RegisteredIcon(appId, px));
+                    result ??= NotGeneric(ShellAppIcon(appId, px));
+                    // Windows не связала AUMID с ярлыком (Claude, другие Electron/Squirrel) — значок самого exe или ярлыка с тем же именем
+                    if (result == null && ResolveExe(app, appId) is { } exe) result = NotGeneric(ShellFileIcon(exe, px));
+                    result ??= StartMenuIcon(app, px);
+                    result ??= logo;
                     // собственный логотип уведомления крупнее найденного значка — берём его (растровые значки не растягиваем)
-                    if (packageLogo is BitmapSource pl && result is BitmapSource rs && pl.PixelWidth > rs.PixelWidth) result = pl;
+                    if (logo is BitmapSource pl && result is BitmapSource rs && pl.PixelWidth > rs.PixelWidth) result = pl;
                     // совсем без значка — монограмма на цвете узнанного приложения
                     if (result == null)
                     {
@@ -382,7 +387,7 @@ namespace Isle.Services
                 try
                 {
                     var lnk = Directory.EnumerateFiles(Environment.GetFolderPath(dir), app + ".lnk", opt).FirstOrDefault();
-                    if (lnk != null && ShellFileIcon(lnk, px) is { } icon) return icon;
+                    if (lnk != null && ShellFileIcon(lnk, px) is { } icon && !IsGenericIcon(icon)) return icon;
                 }
                 catch { }
             }
@@ -616,32 +621,64 @@ namespace Isle.Services
         // ===== Клик =====
 
         /// <summary>
-        /// Открыть приложение, приславшее уведомление. С телефона — «Связь с телефоном».
-        /// Обычное exe уже запущено — выводим его окно на передний план; иначе запускаем через «Пуск»
-        /// (shell:AppsFolder\AUMID — так же открываются и Store-приложения).
-        /// Аргументы запуска уведомления сторонним приложениям не отдаются, поэтому конкретный чат Telegram Desktop
-        /// открываем поиском по имени из заголовка уведомления (см. TelegramChat).
+        /// Открыть то, откуда пришло уведомление. Идёт в фоне (COM-активация и поиск окон не тормозят остров).
+        /// 1) есть launch тоста и COM-активатор приложения — делаем ровно то, что сделала бы Windows по клику на тост
+        ///    (Telegram открывает нужный чат, Electron-приложения — свою страницу); потом дотягиваем окно вперёд;
+        /// 2) Telegram без launch — окно и поиск чата по имени из заголовка;
+        /// 3) иначе — окно приложения (по AUMID, по exe, по имени процесса) или запуск.
         /// </summary>
-        public static bool Activate(string appId, string title = null, string launchArgs = null)
+        public static bool Activate(string appId, string title = null, string launchArgs = null, string appName = null)
         {
-            if (string.IsNullOrWhiteSpace(appId)) return false;
-            if (TelegramChat.IsTelegramDesktop(appId) && !NotificationService.IsPhoneLink("", appId))
+            if (string.IsNullOrWhiteSpace(appId) && string.IsNullOrWhiteSpace(appName)) return false;
+            // разрешение на передний план даём сразу, пока остров — активный процесс (клик только что был по нему)
+            NotificationWindows.AllowAnyForeground();
+            _ = System.Threading.Tasks.Task.Run(() =>
             {
-                // точный путь: тот же launch, что получил бы Telegram при клике по тосту Windows
-                if (!string.IsNullOrEmpty(launchArgs) && TelegramChat.TryActivate(appId, launchArgs)) return true;
-                var chat = TelegramChat.ChatName(title);
-                var ok = ActivateApp(appId);
-                if (ok && chat != null) TelegramChat.OpenChatAsync(chat);
-                return ok;
-            }
-            return ActivateApp(appId);
+                try { ActivateCore(appId, title, launchArgs, appName); }
+                catch (Exception ex) { Journal.Debug("notify", "клик по уведомлению: " + ex.GetType().Name); }
+            });
+            return true;
         }
 
-        private static bool ActivateApp(string appId)
+        private static void ActivateCore(string appId, string title, string launchArgs, string appName)
         {
-            // запускаемому приложению разрешаем занять передний план: иначе его окно только мигает в панели задач
+            bool phone = NotificationService.IsPhoneLink(appName ?? "", appId);
+            if (!phone && !string.IsNullOrEmpty(launchArgs) && !string.IsNullOrEmpty(appId) && ToastActivate(appId, launchArgs))
+            {
+                Journal.Info("notify", "клик по уведомлению → активатор приложения");
+                FollowToFront(appId, appName);
+                return;
+            }
+            if (!phone && TelegramChat.IsTelegramDesktop(appId))
+            {
+                var chat = TelegramChat.ChatName(title);
+                var ok = ActivateApp(appId, appName);
+                if (ok && chat != null) TelegramChat.OpenChatAsync(chat);
+                return;
+            }
+            ActivateApp(appId, appName);
+        }
+
+        /// <summary>После активации тостом приложение само открывает нужное место, но вперёд его окно Windows может не пустить — дотягиваем.</summary>
+        private static void FollowToFront(string appId, string appName)
+        {
+            var exe = ResolveExe(appName, appId);
+            var name = exe != null ? Path.GetFileName(exe) : null;
+            if (name != null)
+                for (int i = 0; i < 8; i++)
+                {
+                    System.Threading.Thread.Sleep(150);
+                    if (string.Equals(NotificationWindows.ForegroundExeName(), name, StringComparison.OrdinalIgnoreCase)) return; // приложение вышло само
+                }
+            else System.Threading.Thread.Sleep(600);
+            if (NotificationWindows.FocusByAumid(appId)) return;
+            if (name != null) NotificationWindows.FocusByExeName(name);
+        }
+
+        private static bool ActivateApp(string appId, string appName)
+        {
             NotificationWindows.AllowAnyForeground();
-            if (NotificationService.IsPhoneLink("", appId))
+            if (NotificationService.IsPhoneLink(appName ?? "", appId))
             {
                 Journal.Info("notify", "клик по уведомлению с телефона → «Связь с телефоном»");
                 if (NotificationWindows.FocusByAumid(PhoneLinkAumid)) return true;
@@ -649,22 +686,35 @@ namespace Isle.Services
             }
             try
             {
-                // 1) окно с тем же AUMID (Store-приложения, PWA, Telegram…)
+                // 1) окно с тем же AUMID (Store-приложения, PWA)
                 if (NotificationWindows.FocusByAumid(appId)) { Journal.Info("notify", "клик по уведомлению → окно по AUMID"); return true; }
-                var exe = ShellAppExe(appId);
+                // 2) exe приложения: из «Пуска» по AUMID, среди запущенных процессов, по ярлыку с тем же именем
+                var exe = ResolveExe(appName, appId);
                 if (exe != null)
                 {
-                    // 2) окно любого процесса этого exe (браузеры), затем главное окно процесса
-                    if (NotificationWindows.FocusByExe(exe) || AppLauncher.FocusRunning(exe)) { Journal.Info("notify", "клик по уведомлению → окно " + Path.GetFileName(exe)); return true; }
-                    // 3) окна нет (свёрнуто в трей) — повторный запуск обычно показывает окно уже работающего экземпляра
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = true });
-                    Journal.Info("notify", "клик по уведомлению → запуск " + Path.GetFileName(exe));
+                    var name = Path.GetFileName(exe);
+                    if (NotificationWindows.FocusByExe(exe) || NotificationWindows.FocusByExeName(name) || AppLauncher.FocusRunning(exe))
+                    { Journal.Info("notify", "клик по уведомлению → окно " + name); return true; }
+                    // 3) окна нет (свёрнуто в трей) — повторный запуск показывает окно уже работающего экземпляра; потом дотягиваем вперёд
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe) })?.Dispose();
+                    Journal.Info("notify", "клик по уведомлению → запуск " + name);
+                    for (int i = 0; i < 20; i++)
+                    {
+                        System.Threading.Thread.Sleep(150);
+                        if (string.Equals(NotificationWindows.ForegroundExeName(), name, StringComparison.OrdinalIgnoreCase)) break;
+                        if (i >= 3 && NotificationWindows.FocusByExeName(name)) break;
+                    }
                     return true;
                 }
             }
-            catch (Exception ex) { Journal.Debug("notify", "активация: " + ex.Message); }
+            catch (Exception ex) { Journal.Debug("notify", "активация: " + ex.GetType().Name); }
             Journal.Info("notify", "клик по уведомлению → запуск приложения");
-            return NotificationService.LaunchApp(appId);
+            if (!string.IsNullOrEmpty(appId) && NotificationService.LaunchApp(appId)) return true;
+            // 4) Windows не знает такой AUMID — ярлык «Пуска» с именем приложения
+            var lnk = StartMenuLink(appName);
+            if (lnk == null) { Journal.Debug("notify", "клик по уведомлению: приложение не найдено"); return false; }
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(lnk) { UseShellExecute = true })?.Dispose();
+            return true;
         }
     }
 }
