@@ -124,8 +124,8 @@ namespace Isle.Services
                     // Telegram: launch тоста (peer/msg) берём из базы уведомлений Windows. Запись туда может опаздывать
                     // (особенно когда сообщения идут пачкой), а удалённое у Windows уведомление пропадает из базы —
                     // поэтому плашку показываем сразу, launch ищем в фоне с повторами и только потом убираем уведомление у Windows
-                    // То же для любого приложения с COM-активатором тостов (Claude и другие Electron-программы): по launch оно само откроет нужное место
-                    bool findLaunch = !phone && appId != null && (TelegramChat.IsTelegramDesktop(appId) || NotificationApps.HasToastActivator(appId));
+                    // То же для любого приложения: по launch его активатор (или ссылка внутри launch) открывает нужное место
+                    bool findLaunch = !phone && appId != null;
                     ToastBus.Show(toast);
                     if (BannersSuppressed && appId != null) SuppressBanner(appId); // следующие от этого приложения — без всплывашки Windows
                     // «только в острове»: убираем уведомление у Windows — плашка справа снизу исчезает (без дубля).
@@ -180,7 +180,9 @@ namespace Isle.Services
         {
             string l = null;
             int tries = 0;
-            foreach (int wait in new[] { 0, 250, 500, 1000, 1500 })
+            // у приложений с активатором (Telegram, Electron) запись в базе может опаздывать — ждём дольше; остальным хватит двух попыток
+            bool patient = TelegramChat.IsTelegramDesktop(appId) || NotificationApps.HasToastActivator(appId);
+            foreach (int wait in patient ? new[] { 0, 250, 500, 1000, 1500 } : new[] { 0, 400 })
             {
                 if (wait > 0) await Task.Delay(wait);
                 tries++;
@@ -188,7 +190,7 @@ namespace Isle.Services
                 if (l != null) break;
             }
             toast.LaunchArgs = l;
-            Journal.Debug("notify", l != null ? "launch найден в базе (попытка " + tries + ")" : "launch в базе не найден за ~3 с");
+            Journal.Debug("notify", l != null ? "launch найден в базе (попытка " + tries + ")" : "launch в базе не найден");
             if (remove) RemoveFromWindows(id);
         }
 
@@ -347,16 +349,20 @@ namespace Isle.Services
         }
 
         /// <summary>Открыть приложение по его AUMID через штатный API активации Windows.</summary>
-        public static bool LaunchApp(string appId)
+        public static bool LaunchApp(string appId) => LaunchApp(appId, null);
+
+        /// <summary>Открыть приложение по AUMID с аргументом (у пакетов — аргумент тоста: приложение откроет то же, что по клику на уведомление).</summary>
+        public static bool LaunchApp(string appId, string arguments)
         {
             if (string.IsNullOrWhiteSpace(appId)) return false;
             object manager = null;
             try
             {
                 manager = new ApplicationActivationManager();
-                int hr = ((IApplicationActivationManager)manager).ActivateApplication(appId, null, 0, out _);
+                int hr = ((IApplicationActivationManager)manager).ActivateApplication(appId, arguments, 0, out _);
                 if (hr >= 0) return true;
                 Journal.Warn("notify", "Windows не активировала приложение по AUMID (0x" + hr.ToString("X8") + "): " + appId);
+                if (arguments != null) return false; // с аргументом запасной путь ниже не годится — пусть решает вызывающий
             }
             catch (Exception ex) { Journal.Warn("notify", "активация приложения по AUMID: " + ex.Message); }
             finally { if (manager != null && Marshal.IsComObject(manager)) Marshal.ReleaseComObject(manager); }

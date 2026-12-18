@@ -32,6 +32,27 @@ namespace Isle.Services
             return title.Length > 64 ? title.Substring(0, 64) : title;
         }
 
+        /// <summary>
+        /// Прямая ссылка на чат по launch тоста Telegram Desktop («…&amp;peer=…&amp;msg=…»). В peer старшие биты — тип:
+        /// 0 — пользователь (tg://openmessage?user_id=), 2 — канал/супергруппа (tg://privatepost?channel=&amp;post=).
+        /// Обычной группе ссылки нет — null.
+        /// </summary>
+        public static string DeepLink(string launch)
+        {
+            ulong peer = 0; long msg = 0;
+            foreach (var part in (launch ?? "").Split('&'))
+            {
+                if (part.StartsWith("peer=", StringComparison.Ordinal)) ulong.TryParse(part.Substring(5), out peer);
+                else if (part.StartsWith("msg=", StringComparison.Ordinal)) long.TryParse(part.Substring(4), out msg);
+            }
+            if (peer == 0) return null;
+            ulong type = peer >> 48, id = peer & 0xFFFFFFFFFFFFUL;
+            if (id == 0) return null;
+            if (type == 0) return "tg://openmessage?user_id=" + id;
+            if (type == 2) return "tg://privatepost?channel=" + id + (msg > 0 ? "&post=" + msg : "");
+            return null;
+        }
+
         /// <summary>Жив ли тот же процесс Telegram, что показал тост (pid=… в launch): только он поймёт peer/msg.</summary>
         public static bool SameProcessAlive(string launch)
         {

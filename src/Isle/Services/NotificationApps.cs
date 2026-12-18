@@ -643,9 +643,32 @@ namespace Isle.Services
         private static void ActivateCore(string appId, string title, string launchArgs, string appName)
         {
             bool phone = NotificationService.IsPhoneLink(appName ?? "", appId);
-            if (!phone && !string.IsNullOrEmpty(launchArgs) && !string.IsNullOrEmpty(appId) && ToastActivate(appId, launchArgs))
+            bool hasLaunch = !phone && !string.IsNullOrEmpty(launchArgs) && !string.IsNullOrEmpty(appId);
+            // Telegram: прямая ссылка на чат из peer/msg тоста — надёжнее активатора (тот иногда отвечает «ок», но чат не открывает)
+            if (hasLaunch && TelegramChat.IsTelegramDesktop(appId) && TelegramChat.DeepLink(launchArgs) is { } tg && OpenUri(tg))
+            {
+                Journal.Info("notify", "клик по уведомлению → ссылка на чат Telegram");
+                FollowToFront(appId, appName);
+                return;
+            }
+            // 1) активатор тостов приложения — ровно то, что сделала бы Windows по клику
+            if (hasLaunch && ToastActivate(appId, launchArgs))
             {
                 Journal.Info("notify", "клик по уведомлению → активатор приложения");
+                FollowToFront(appId, appName);
+                return;
+            }
+            // 2) своя замена активатору: ссылка внутри launch (сайт из уведомления браузера, протокол самого приложения)
+            if (hasLaunch && UriFromLaunch(launchArgs, appName, appId) is { } uri && OpenUri(uri))
+            {
+                Journal.Info("notify", "клик по уведомлению → ссылка из уведомления");
+                FollowToFront(appId, appName);
+                return;
+            }
+            // 3) пакет (Store): запуск с аргументом тоста — приложение получает его так же, как при клике по уведомлению
+            if (hasLaunch && appId.Contains('!') && NotificationService.LaunchApp(appId, launchArgs))
+            {
+                Journal.Info("notify", "клик по уведомлению → пакет с аргументом тоста");
                 FollowToFront(appId, appName);
                 return;
             }
@@ -657,6 +680,12 @@ namespace Isle.Services
                 return;
             }
             ActivateApp(appId, appName);
+        }
+
+        private static bool OpenUri(string uri)
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose(); return true; }
+            catch (Exception ex) { Journal.Debug("notify", "ссылка не открылась: " + ex.GetType().Name); return false; }
         }
 
         /// <summary>После активации тостом приложение само открывает нужное место, но вперёд его окно Windows может не пустить — дотягиваем.</summary>
