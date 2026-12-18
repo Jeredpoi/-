@@ -95,7 +95,7 @@ namespace Isle.Services
             }
             Add(appName?.Replace(" ", ""));
             if (!string.IsNullOrEmpty(appId))
-                foreach (var part in appId.Split(new[] { '.', '_', '!', '-', ' ', '\\', '/' }, StringSplitOptions.RemoveEmptyEntries).Reverse())
+                foreach (var part in Enumerable.Reverse(appId.Split(new[] { '.', '_', '!', '-', ' ', '\\', '/' }, StringSplitOptions.RemoveEmptyEntries)))
                     Add(part);
             return list;
         }
