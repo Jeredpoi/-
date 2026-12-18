@@ -364,6 +364,8 @@ namespace Isle.Services
         public string HotkeyCollapse { get; set; } = "Escape";
         /// <summary>Командная строка по Alt+Пробел (приложения, действия острова, калькулятор, поиск).</summary>
         public bool CommandBarHotkey { get; set; } = true;
+        /// <summary>Сколько раз и когда запускали пункты Alt+Пробел (ключ — «app:путь» или «act:название»): от этого зависит порядок выдачи.</summary>
+        public Dictionary<string, LaunchStat> LaunchStats { get; set; } = new();
         /// <summary>Запись выбранной области видео (встроенная запись).</summary>
         public string HotkeyRecord { get; set; } = "Ctrl+Alt+R";
         /// <summary>Чем записывать экран: «isle» — встроенная запись области, «obs» — через OBS.</summary>
@@ -399,6 +401,7 @@ namespace Isle.Services
             if (s == null) return new AppSettings();
             // файл, отредактированный руками или битый по полям, может прислать null вместо списка — иначе падают вкладки и уведомления
             s.BannersOff ??= new();
+            s.LaunchStats ??= new();
             s.Launcher ??= new();
             s.HiddenTabs ??= new();
             s.Cities ??= new();
@@ -430,7 +433,7 @@ namespace Isle.Services
                 try { v = p.GetValue(this); } catch { continue; }
                 var str = v is System.Collections.IEnumerable && v is not string ? JsonSerializer.Serialize(v) : v?.ToString() ?? "null";
                 // ключи и пароли, а также имена и места, которые ввёл пользователь (город, аккаунт, телефон, папки, программы), — звёздочками
-                if (System.Text.RegularExpressions.Regex.IsMatch(p.Name, "Key|Password|Token|Protected|UserName|PairedName|City|Cities|Launcher|Folder|ManualGames|DisabledGames")) str = string.IsNullOrEmpty(str) || str == "null" ? "(пусто)" : "***";
+                if (System.Text.RegularExpressions.Regex.IsMatch(p.Name, "Key|Password|Token|Protected|UserName|PairedName|City|Cities|Launcher|LaunchStats|Folder|ManualGames|DisabledGames")) str = string.IsNullOrEmpty(str) || str == "null" ? "(пусто)" : "***";
                 now[p.Name] = str;
             }
             return now;

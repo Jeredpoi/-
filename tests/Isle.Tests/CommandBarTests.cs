@@ -83,6 +83,53 @@ namespace Isle.Tests
             Assert.True(s[0] > s[1] && s[1] > s[2] && s[2] > s[3] && s[3] > 0);
         }
 
+        [Theory]
+        [InlineData("2+2*3", "8")]
+        [InlineData("(2+2)*3", "12")]
+        [InlineData("2^3^2", "512")]
+        [InlineData("-5+10", "5")]
+        [InlineData("50%*4", "2")]
+        [InlineData("2×3", "6")]
+        [InlineData("10/4", "2,5")]
+        public void QuickCalcEvaluates(string expr, string expected)
+        {
+            Assert.True(QuickCalc.TryEval(expr, out var r));
+            Assert.Equal(expected, r.Replace('.', ','));
+        }
+
+        [Theory]
+        [InlineData("1/0")]
+        [InlineData("2+")]
+        [InlineData("(2+3")]
+        [InlineData("abc+1")]
+        [InlineData("PyCharm 2025.3.3")]
+        [InlineData("2025")]
+        [InlineData("2+2; drop")]
+        public void QuickCalcRejectsGarbage(string expr) => Assert.False(QuickCalc.TryEval(expr, out _));
+
+        [Fact]
+        public void FrequentAndRecentRankHigher()
+        {
+            var now = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+            long day = now.AddHours(-2).Ticks, old = now.AddDays(-90).Ticks;
+            Assert.Equal(0, AppSearch.Boost(0, day, now));
+            Assert.True(AppSearch.Boost(10, day, now) > AppSearch.Boost(10, old, now));
+            Assert.True(AppSearch.Boost(10, day, now) > AppSearch.Boost(1, day, now));
+            Assert.True(AppSearch.Boost(10000, day, now) <= 15);
+            Assert.True(AppSearch.Frecency(5, day, now) > AppSearch.Frecency(5, old, now));
+            Assert.True(AppSearch.Frecency(1, old, now) > AppSearch.Frecency(0, old, now) - 1);
+        }
+
+        [Fact]
+        public void HighlightsMatchedLetters()
+        {
+            Assert.Equal(new[] { (0, 4) }, AppSearch.MatchRanges("Steam", "stea", null).ToArray());
+            Assert.Equal(new[] { (0, 1), (7, 1), (14, 1) }, AppSearch.MatchRanges("Visual Studio Code", "vsc", null).ToArray());
+            Assert.Equal(new[] { (0, 1) }, AppSearch.MatchRanges("Калькулятор", "к", null).ToArray());
+            Assert.Empty(AppSearch.MatchRanges("Steam", "xyz", null));
+            Assert.Equal(new[] { (0, 13) }, AppSearch.MatchRanges("Visual Studio Code", "visual studio", null).ToArray());
+        }
+
         [Fact]
         public void ExpressionIsStillCalculated()
         {

@@ -71,7 +71,7 @@ namespace Isle.Views
         {
             if ((sender as FrameworkElement)?.Tag is not ShelfItem i) return;
             if (!System.IO.File.Exists(i.Path) && !System.IO.Directory.Exists(i.Path)) { OpenItem(i); return; }
-            try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + i.Path + "\""); }
+            try { Isle.Services.SystemControls.Start("explorer.exe", "/select,\"" + i.Path + "\""); }
             catch (System.Exception ex) { Isle.Services.Journal.Warn("shelf", "показать в папке: " + ex.GetType().Name); }
         }
 

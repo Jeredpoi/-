@@ -298,6 +298,87 @@ namespace Isle.Services
         }
     }
 
+    /// <summary>Счётчик запусков пункта командной строки: сколько раз и когда (UTC-тики) последний раз.</summary>
+    public sealed class LaunchStat { public int N { get; set; } public long Last { get; set; } }
+
+    /// <summary>Простой калькулятор для командной строки: + − * / ^ % (процент), скобки, запятая или точка. Свой разбор, без eval.</summary>
+    internal static class QuickCalc
+    {
+        public static bool TryEval(string expr, out string result)
+        {
+            result = null;
+            if (string.IsNullOrWhiteSpace(expr) || expr.Length > 120) return false;
+            var s = expr.Replace('×', '*').Replace('÷', '/').Replace('−', '-').Replace(',', '.').Replace(" ", "");
+            if (s.Length < 3 || !s.Any(char.IsDigit) || !s.Any(c => "+-*/^%".Contains(c))) return false;
+            var p = new Parser(s);
+            if (!p.Run(out double d) || double.IsNaN(d) || double.IsInfinity(d)) return false;
+            result = Math.Round(d, 10).ToString("0.##########", System.Globalization.CultureInfo.CurrentCulture);
+            return true;
+        }
+
+        private sealed class Parser
+        {
+            private readonly string _s; private int _i, _depth;
+            public Parser(string s) { _s = s; }
+            public bool Run(out double v)
+            {
+                v = 0;
+                try { v = Sum(); return _i == _s.Length; }
+                catch (FormatException) { return false; }
+            }
+            private char Cur => _i < _s.Length ? _s[_i] : '\0';
+            private double Sum()
+            {
+                double v = Product();
+                while (Cur == '+' || Cur == '-') { char o = _s[_i++]; double r = Product(); v = o == '+' ? v + r : v - r; }
+                return v;
+            }
+            private double Product()
+            {
+                double v = Power();
+                while (Cur == '*' || Cur == '/')
+                {
+                    char o = _s[_i++]; double r = Power();
+                    if (o == '/' && r == 0) throw new FormatException();
+                    v = o == '*' ? v * r : v / r;
+                }
+                return v;
+            }
+            private double Power()
+            {
+                double b = Unary();
+                if (Cur == '^') { _i++; return Math.Pow(b, Power()); }
+                return b;
+            }
+            private double Unary()
+            {
+                if (Cur == '-') { _i++; return -Unary(); }
+                if (Cur == '+') { _i++; return Unary(); }
+                double v = Atom();
+                while (Cur == '%') { _i++; v /= 100; }
+                return v;
+            }
+            private double Atom()
+            {
+                if (++_depth > 40) throw new FormatException();
+                try
+                {
+                    if (Cur == '(')
+                    {
+                        _i++; double v = Sum();
+                        if (Cur != ')') throw new FormatException();
+                        _i++; return v;
+                    }
+                    int from = _i;
+                    while (char.IsDigit(Cur) || Cur == '.') _i++;
+                    if (from == _i || !double.TryParse(_s.AsSpan(from, _i - from), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var n)) throw new FormatException();
+                    return n;
+                }
+                finally { _depth--; }
+            }
+        }
+    }
+
     /// <summary>Оценка совпадений для Alt+Пробел: имя, псевдонимы системных программ, забытая раскладка, ё = е.</summary>
     internal static class AppSearch
     {
@@ -320,6 +401,58 @@ namespace Isle.Services
             (new[] { "Microsoft.Windows.ControlPanel" }, new[] { "панель управления", "control panel" }),
             (new[] { @"\regedit.exe" }, new[] { "редактор реестра", "regedit", "registry editor" }),
         };
+
+        /// <summary>Добавка к оценке за частоту и недавность запусков: до 15 баллов, чтобы не перебить разницу между классами совпадений.</summary>
+        public static int Boost(int count, long lastTicks, DateTime nowUtc)
+        {
+            if (count <= 0) return 0;
+            double b = Math.Min(8, Math.Log2(count + 1) * 2.5);
+            var age = nowUtc - new DateTime(Math.Clamp(lastTicks, DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks), DateTimeKind.Utc);
+            b += age.TotalHours < 24 ? 7 : age.TotalDays < 7 ? 4 : age.TotalDays < 30 ? 2 : 0;
+            return (int)Math.Min(15, b);
+        }
+
+        /// <summary>Порядок для пустого запроса: чем выше, тем раньше (частота и недавность вместе).</summary>
+        public static int Frecency(int count, long lastTicks, DateTime nowUtc) => count <= 0 ? 0 : Boost(count, lastTicks, nowUtc) * 100 + Math.Min(count, 99);
+
+        /// <summary>
+        /// Какие символы названия совпали с запросом (для подсветки): подстрока, начала слов или первые буквы слов.
+        /// Пары (начало, длина) в исходной строке; пусто — подсвечивать нечего.
+        /// </summary>
+        public static List<(int Start, int Len)> MatchRanges(string title, string q, string other)
+        {
+            var res = new List<(int, int)>();
+            var hay = Norm(title);
+            if (hay.Length != (title ?? "").Length || string.IsNullOrEmpty(q)) return res;
+            foreach (var cand in new[] { q, other })
+            {
+                if (string.IsNullOrEmpty(cand)) continue;
+                int i = hay.IndexOf(cand, StringComparison.Ordinal);
+                if (i >= 0) { res.Add((i, cand.Length)); return res; }
+            }
+            var words = new List<(int Start, int Len)>();
+            int from = -1;
+            for (int i = 0; i <= hay.Length; i++)
+            {
+                bool w = i < hay.Length && char.IsLetterOrDigit(hay[i]);
+                if (w && from < 0) from = i;
+                else if (!w && from >= 0) { words.Add((from, i - from)); from = -1; }
+            }
+            var parts = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length > 1)
+            {
+                foreach (var p in parts)
+                {
+                    var w = words.FirstOrDefault(x => x.Len > 0 && string.CompareOrdinal(hay, x.Start, p, 0, p.Length) == 0);
+                    if (w.Len == 0) { res.Clear(); return res; }
+                    res.Add((w.Start, p.Length));
+                }
+                return res;
+            }
+            if (words.Count > 1 && q.Length <= words.Count && q.Select((c, k) => hay[words[k].Start] == c).All(x => x))
+                for (int k = 0; k < q.Length; k++) res.Add((words[k].Start, 1));
+            return res;
+        }
 
         public static string Norm(string s) => (s ?? "").Trim().ToLowerInvariant().Replace('ё', 'е');
 

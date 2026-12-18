@@ -263,7 +263,7 @@ namespace Isle.Views
             }
             _btTimer.Stop();
             var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
-            var dur = TimeSpan.FromMilliseconds(show ? 320 : 200);
+            var dur = TimeSpan.FromMilliseconds(show ? 150 : 120);
             if (show)
             {
                 WifiPanel.Visibility = Visibility.Visible;

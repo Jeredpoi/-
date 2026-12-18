@@ -52,13 +52,14 @@ namespace Isle.Views
             // иначе каждое копирование в системе заново строило бы папки и полосы, которых никто не видит
             Svc.Items.CollectionChanged += (_, __) =>
             {
+                if (!IsVisible) _stale = true;
                 if (_refreshQueued || !IsVisible) return;
                 _refreshQueued = true;
                 Dispatcher.InvokeAsync(() => { _refreshQueued = false; RefreshAll(); }, DispatcherPriority.Background);
             };
-            Svc.Folders.CollectionChanged += (_, __) => { if (IsVisible) RebuildFolders(); };
-            Svc.ActiveFolderChanged += () => { if (!IsVisible) return; RebuildFolders(); UpdateRecordBar(); };
-            Svc.FolderAppsChanged += () => { if (!IsVisible) return; RebuildFolders(); UpdateAppsBar(); };
+            Svc.Folders.CollectionChanged += (_, __) => { if (IsVisible) RebuildFolders(); else _stale = true; };
+            Svc.ActiveFolderChanged += () => { if (!IsVisible) { _stale = true; return; } RebuildFolders(); UpdateRecordBar(); };
+            Svc.FolderAppsChanged += () => { if (!IsVisible) { _stale = true; return; } RebuildFolders(); UpdateAppsBar(); };
             _undoTimer.Tick += (_, __) => FinishUndo();
             // чёлку свернули или ушли на другую вкладку — просмотр закрывается сразу, без анимации
             IsVisibleChanged += (_, __) => { if (!IsVisible) CloseViewer(instant: true); };
@@ -68,8 +69,12 @@ namespace Isle.Views
         public void OnShown()
         {
             _view.Refresh(); // обновить «N мин назад»
-            RefreshAll();
+            // панели папок и типов перестраиваем, только если пока вкладка была скрыта, что-то изменилось — иначе рывок при каждом переключении
+            if (_stale) { _stale = false; RefreshAll(); }
+            else { UpdateRecordBar(); UpdateAppsBar(); }
         }
+
+        private bool _stale = true;
 
         public void FocusSearch() => Dispatcher.InvokeAsync(() => { Search.Focus(); Search.SelectAll(); }, DispatcherPriority.Input);
 
@@ -594,7 +599,7 @@ namespace Isle.Views
                     case ClipKind.Files:
                         var first = item.Files.FirstOrDefault(f => File.Exists(f) || Directory.Exists(f));
                         if (first == null) { ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Файлов больше нет", Icon = Icons.Folder, Important = true }); break; }
-                        System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + first + "\"");
+                        Isle.Services.SystemControls.Start("explorer.exe", "/select,\"" + first + "\"");
                         AppHost.Window.Collapse();
                         break;
                     case ClipKind.Image:

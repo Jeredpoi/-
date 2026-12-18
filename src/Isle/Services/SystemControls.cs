@@ -399,14 +399,20 @@ namespace Isle.Services
         public static void OpenSettings(string uri = "ms-settings:") => Shell(uri);
         public static void TaskManager() => Run("taskmgr", "");
 
+        /// <summary>Запуск процесса в фоне: вызывающий не ждёт оболочку Windows.</summary>
+        public static void Start(ProcessStartInfo psi) =>
+            System.Threading.Tasks.Task.Run(() => { try { Process.Start(psi); } catch (Exception ex) { Journal.Debug("shell", "запуск: " + ex.GetType().Name); } });
+        public static void Start(string file, string args) => Start(new ProcessStartInfo(file, args) { UseShellExecute = true });
+
         public static void Shell(string target, string args = "")
         {
-            try { Process.Start(new ProcessStartInfo(target, args) { UseShellExecute = true }); } catch { }
+            // запуск оболочки (Проводник, ссылка, параметры) может занять сотни мс — не в UI-потоке
+            System.Threading.Tasks.Task.Run(() => { try { Process.Start(new ProcessStartInfo(target, args) { UseShellExecute = true }); } catch { } });
         }
 
         private static void Run(string exe, string args)
         {
-            try { Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true }); } catch { }
+            System.Threading.Tasks.Task.Run(() => { try { Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true }); } catch { } });
         }
 
         public static bool RunCommand(string line)

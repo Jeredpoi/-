@@ -70,6 +70,8 @@ namespace Isle
             {
                 if (_state != value) Journal.Info("island", "состояние " + _state + " → " + value);
                 _state = value;
+                // свёрнутая чёлка целиком кликабельна (раскрывает панель) — рука; у раскрытой и плашек свои курсоры
+                if (Island != null && value != IslandState.Toast) Island.Cursor = value == IslandState.Collapsed ? Cursors.Hand : null;
             }
         }
         /// <summary>Окно, которое было активным до того, как пользователь кликнул в остров (туда вставляем из буфера).</summary>
@@ -1050,12 +1052,12 @@ namespace Isle
                     }
                     else if (nt.OpenUrl != null && Uri.TryCreate(nt.OpenUrl, UriKind.Absolute, out var uri) && (uri.Scheme == "http" || uri.Scheme == "https"))
                     {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+                        Isle.Services.SystemControls.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
                         Journal.Debug("notify", "клик: открыта ссылка");
                     }
                     else if (nt.OpenFolderPath != null && System.IO.Directory.Exists(nt.OpenFolderPath))
                     {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + nt.OpenFolderPath + "\"") { UseShellExecute = true });
+                        Isle.Services.SystemControls.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + nt.OpenFolderPath + "\"") { UseShellExecute = true });
                         Journal.Debug("notify", "клик: открыта папка загрузок");
                     }
                     else if (!string.IsNullOrEmpty(nt.FilePath) && File.Exists(nt.FilePath))
@@ -1065,7 +1067,7 @@ namespace Isle
                     }
                     else if (!string.IsNullOrEmpty(nt.FolderPath) && Directory.Exists(nt.FolderPath))
                     {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + nt.FolderPath + "\"") { UseShellExecute = true });
+                        Isle.Services.SystemControls.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + nt.FolderPath + "\"") { UseShellExecute = true });
                         Journal.Debug("notify", "клик: открыта папка из уведомления");
                     }
                     else if (nt.LaunchAppId != null) NotificationApps.Activate(nt.LaunchAppId, nt.Title, nt.LaunchArgs);
@@ -1464,6 +1466,8 @@ namespace Isle
             if (mode == "mini") { MiniTitle.Text = m.Title; MiniSub.Text = m.Artist; }
             else if (mode != "lyrics") MiniTitle.Text = string.IsNullOrEmpty(m.Artist) ? m.Title : m.Title + " — " + m.Artist;
             MiniCover.Source = m.Cover;
+            // название может обрезаться — полный текст в подсказке
+            MiniTitle.ToolTip = string.IsNullOrEmpty(m.Artist) ? m.Title : m.Title + " — " + m.Artist;
         }
 
         private int _collapseVersion;
@@ -2966,7 +2970,7 @@ namespace Isle
         {
             var path = Path.GetFullPath(file.Replace('/', '\\'));
             Journal.Info("files", "показать файл в Проводнике"); // путь не пишем: в нём имя пользователя и название файла
-            System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + path + "\"");
+            Isle.Services.SystemControls.Start("explorer.exe", "/select,\"" + path + "\"");
         }
 
         private void OnToastFolder(object sender, RoutedEventArgs e)
@@ -2979,7 +2983,7 @@ namespace Isle
                 if (!string.IsNullOrEmpty(t.FilePath) && File.Exists(t.FilePath))
                     ShowInExplorer(t.FilePath);
                 else if (!string.IsNullOrWhiteSpace(t.FolderPath) && Directory.Exists(t.FolderPath))
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(t.FolderPath) { UseShellExecute = true });
+                    Isle.Services.SystemControls.Start(new System.Diagnostics.ProcessStartInfo(t.FolderPath) { UseShellExecute = true });
             }
             catch (Exception ex) { App.Trace("не удалось открыть папку: " + ex.Message); }
         }
@@ -3458,7 +3462,7 @@ namespace Isle
             try
             {
                 if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
+                    Isle.Services.SystemControls.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
             }
             catch (Exception ex) { App.Trace("не удалось открыть папку: " + ex.Message); }
             ClearDownloadDone(); // клик — открыть папку и свернуть пилюлю
@@ -3927,10 +3931,19 @@ namespace Isle
         }
 
 
+        private DateTime _clockTipDay;
+
         private void Clock()
         {
             var cs = AppSettings.Current;
-            ClockText.Text = DateTime.Now.ToString((cs.Use24h ? "HH:mm" : "h:mm") + (cs.ClockSeconds ? ":ss" : ""));
+            var nowDt = DateTime.Now;
+            ClockText.Text = nowDt.ToString((cs.Use24h ? "HH:mm" : "h:mm") + (cs.ClockSeconds ? ":ss" : ""));
+            // подсказка с датой — меняем только раз в сутки, а не каждую секунду
+            if (_clockTipDay != nowDt.Date)
+            {
+                _clockTipDay = nowDt.Date;
+                ClockText.ToolTip = nowDt.ToString("dddd, d MMMM", System.Globalization.CultureInfo.GetCultureInfo("ru-RU")) + " · клик — раскрыть";
+            }
             ClockText.Visibility = cs.ShowClock ? Visibility.Visible : Visibility.Collapsed;
             if (AppHost.Timer != null)
             {
@@ -4354,6 +4367,7 @@ namespace Isle
         {
             var w = AppHost.Weather;
             WeatherMini.Text = w == null ? "" : w.Glyph + " " + WeatherService.Deg(w.Temp) + "°";
+            WeatherMini.ToolTip = w == null ? null : "Погода на улице · клик — раскрыть";
             if (State == IslandState.Collapsed) ShowCollapsedContent(true);
         }
 

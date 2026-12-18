@@ -119,12 +119,16 @@ namespace Isle.Views
             if (AppHost.Window.IsActive) Dispatcher.InvokeAsync(() => Input.Focus(), DispatcherPriority.Input);
         }
 
+        private void OnAiConnect(object s, RoutedEventArgs e) => AppHost.Window?.OpenSettings("ai");
+
         private void UpdateModelLine()
         {
             var s = AppSettings.Current;
             var preset = AiService.Preset(s.AiPreset);
-            ModelLine.Text = (string.IsNullOrWhiteSpace(s.AiKey) && s.AiPreset != "ollama")
-                ? "Подключи ИИ: шестерёнка справа вверху → «ИИ» (Groq — бесплатно)"
+            var noAi = string.IsNullOrWhiteSpace(s.AiKey) && s.AiPreset != "ollama";
+            AiConnectBtn.Visibility = noAi ? Visibility.Visible : Visibility.Collapsed;
+            ModelLine.Text = noAi
+                ? "ИИ пока не подключён (Groq — бесплатно)"
                 : (preset?.Title ?? "ИИ") + " · " + s.AiModel + " · помнит весь разговор · Shift+Enter — новая строка";
         }
 
