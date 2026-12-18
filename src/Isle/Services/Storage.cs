@@ -433,7 +433,7 @@ namespace Isle.Services
                 try { v = p.GetValue(this); } catch { continue; }
                 var str = v is System.Collections.IEnumerable && v is not string ? JsonSerializer.Serialize(v) : v?.ToString() ?? "null";
                 // ключи и пароли, а также имена и места, которые ввёл пользователь (город, аккаунт, телефон, папки, программы), — звёздочками
-                if (System.Text.RegularExpressions.Regex.IsMatch(p.Name, "Key|Password|Token|Protected|UserName|PairedName|City|Cities|Launcher|Folder|ManualGames|DisabledGames")) str = string.IsNullOrEmpty(str) || str == "null" ? "(пусто)" : "***";
+                if (System.Text.RegularExpressions.Regex.IsMatch(p.Name, "Key|Password|Token|Protected|UserName|PairedName|City|Cities|Launcher|LaunchStats|Folder|ManualGames|DisabledGames")) str = string.IsNullOrEmpty(str) || str == "null" ? "(пусто)" : "***";
                 now[p.Name] = str;
             }
             return now;
