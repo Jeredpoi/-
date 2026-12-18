@@ -460,7 +460,10 @@
                         <DockPanel Style="{StaticResource Row}">
                             <CheckBox DockPanel.Dock="Right" x:Name="Autostart" Click="OnAutostart"/>
                             <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Power" Width="15" Height="15"/></Border>
-                            <TextBlock Style="{StaticResource RowTitle}" Text="Запуск с Windows"/>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Style="{StaticResource RowTitle}" Text="Запуск с Windows"/>
+                                <TextBlock Style="{StaticResource RowNote}" Text="Isle стартует сам при входе в систему"/>
+                            </StackPanel>
                         </DockPanel>
                     </Border>
 
@@ -678,9 +681,12 @@
                                         <RadioButton Style="{StaticResource SSegment}" GroupName="theme" Content="Закат" Click="OnTheme" Tag="sunset"/>
                                     </StackPanel>
                                 </Border>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Style="{StaticResource RowTitle}" Text="Тема"/>
-                                    <TextBlock Style="{StaticResource Info}" ToolTip="«Закат» — неоновый вечер у океана: пальмы за матовым стеклом, розовый акцент, у Клоди гавайская рубашка."/>
+                                <StackPanel VerticalAlignment="Center" DockPanel.Dock="Left">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="Тема"/>
+                                        <TextBlock Style="{StaticResource Info}" ToolTip="«Закат» — неоновый вечер у океана: пальмы за матовым стеклом, розовый акцент, у Клоди гавайская рубашка."/>
+                                    </StackPanel>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Оформление острова и настроек"/>
                                 </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource Sep}"/>
@@ -911,9 +917,12 @@
                                         <RadioButton Style="{StaticResource SSegment}" GroupName="ch" Content="Никого" x:Name="ChNone" Click="OnCharacter" Tag="none"/>
                                     </StackPanel>
                                 </Border>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Style="{StaticResource RowTitle}" Text="Кто в чёлке"/>
-                                    <TextBlock Style="{StaticResource Info}" ToolTip="Клоди пляшет под музыку, думает вместе с ИИ, радуется готовому и засыпает, когда тебя нет."/>
+                                <StackPanel VerticalAlignment="Center" DockPanel.Dock="Left">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="Кто в чёлке"/>
+                                        <TextBlock Style="{StaticResource Info}" ToolTip="Клоди пляшет под музыку, думает вместе с ИИ, радуется готовому и засыпает, когда тебя нет."/>
+                                    </StackPanel>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Персонаж, который живёт в чёлке"/>
                                 </StackPanel>
                             </DockPanel>
                         </StackPanel>
@@ -988,7 +997,10 @@
                             <Border Style="{StaticResource Sep}"/>
                             <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="Clock24" Click="OnToggle"/>
-                                <TextBlock Style="{StaticResource RowTitle}" Text="24-часовой формат"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="24-часовой формат"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="21:05 вместо 9:05 PM"/>
+                                </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource Sep}"/>
                             <DockPanel Style="{StaticResource Row}">
@@ -1018,9 +1030,12 @@
                                         <RadioButton Style="{StaticResource SSegment}" GroupName="pill" x:Name="PillLyrics" Content="С текстом" Tag="lyrics" Click="OnPill"/>
                                     </StackPanel>
                                 </Border>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Style="{StaticResource RowTitle}" Text="Пилюля"/>
-                                    <TextBlock Style="{StaticResource Info}" ToolTip="«Обычная» — обложка и полоски ритма. «С названием» — трек и полоса времени. «Мини-плеер» — обложка, полоса и кнопки; открывается щелчком. «С текстом» — строка песни, которая звучит."/>
+                                <StackPanel VerticalAlignment="Center" DockPanel.Dock="Left">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="Пилюля"/>
+                                        <TextBlock Style="{StaticResource Info}" ToolTip="«Обычная» — обложка и полоски ритма. «С названием» — трек и полоса времени. «Мини-плеер» — обложка, полоса и кнопки; открывается щелчком. «С текстом» — строка песни, которая звучит."/>
+                                    </StackPanel>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Вид свёрнутой чёлки, когда играет музыка"/>
                                 </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource Sep}"/>
@@ -1033,9 +1048,12 @@
                                         <RadioButton Style="{StaticResource SSegment}" GroupName="hp" x:Name="HpCompact" Content="Компактный" Tag="compact" Click="OnHomePlayer"/>
                                     </StackPanel>
                                 </Border>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Style="{StaticResource RowTitle}" Text="Плеер на Главной"/>
-                                    <TextBlock Style="{StaticResource Info}" ToolTip="«Свечение» — цветные пятна плавно движутся в оттенках обложки. «Зеркало» — прежний размытый фон. «Заливка» — весь плеер в цветах обложки. «Компактный» — обложка слева, без свечения."/>
+                                <StackPanel VerticalAlignment="Center" DockPanel.Dock="Left">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="Плеер на Главной"/>
+                                        <TextBlock Style="{StaticResource Info}" ToolTip="«Свечение» — цветные пятна плавно движутся в оттенках обложки. «Зеркало» — прежний размытый фон. «Заливка» — весь плеер в цветах обложки. «Компактный» — обложка слева, без свечения."/>
+                                    </StackPanel>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Фон и вид плеера на вкладке «Главная»"/>
                                 </StackPanel>
                             </DockPanel>
                         </StackPanel>
@@ -1120,25 +1138,37 @@
                             <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="Volume" Click="OnToggle"/>
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Volume" Width="15" Height="15"/></Border>
-                                <TextBlock Style="{StaticResource RowTitle}" Text="Громкость"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Громкость"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Полоска в чёлке при смене громкости"/>
+                                </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource SepIcon}"/>
                             <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="Layout" Click="OnToggle"/>
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Keyboard" Width="15" Height="15"/></Border>
-                                <TextBlock Style="{StaticResource RowTitle}" Text="Смена раскладки"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Смена раскладки"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Короткая подсказка RU / EN при переключении"/>
+                                </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource SepIcon}"/>
                             <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="Caps" Click="OnToggle"/>
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Caps" Width="15" Height="15"/></Border>
-                                <TextBlock Style="{StaticResource RowTitle}" Text="Caps Lock"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Caps Lock"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Показывать, когда Caps Lock включён или выключен"/>
+                                </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource SepIcon}"/>
                             <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="Battery" Click="OnToggle"/>
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Battery" Width="15" Height="15"/></Border>
-                                <TextBlock Style="{StaticResource RowTitle}" Text="Зарядка и низкий заряд"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="Зарядка и низкий заряд"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Когда подключили зарядку и когда ноутбук садится"/>
+                                </StackPanel>
                             </DockPanel>
                             <Border Style="{StaticResource SepIcon}"/>
                             <DockPanel Style="{StaticResource Row}">
@@ -1153,7 +1183,10 @@
                             <DockPanel Style="{StaticResource Row}">
                                 <CheckBox DockPanel.Dock="Right" x:Name="Vpn" Click="OnToggle"/>
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Tile}"><h:Icon Kind="Shield" Width="15" Height="15"/></Border>
-                                <TextBlock Style="{StaticResource RowTitle}" Text="VPN и страна"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource RowTitle}" Text="VPN и страна"/>
+                                    <TextBlock Style="{StaticResource RowNote}" Text="Всплывашка при подключении VPN и смене страны"/>
+                                </StackPanel>
                             </DockPanel>
                         </StackPanel>
                     </Border>

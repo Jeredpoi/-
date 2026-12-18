@@ -114,6 +114,11 @@
                 <h:Character x:Name="ChatBuddy" Width="78" Height="54" HorizontalAlignment="Center"/>
                 <TextBlock Text="Спроси что угодно" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,16,0,4"/>
                 <TextBlock x:Name="ModelLine" Style="{StaticResource MutedText}" HorizontalAlignment="Center"/>
+                <!-- ИИ не подключён: действие вместо одной подсказки -->
+                <Button x:Name="AiConnectBtn" Style="{StaticResource Ghost}" HorizontalAlignment="Center" Margin="0,8,0,0" Padding="14,7" Visibility="Collapsed"
+                        Cursor="Hand" Click="OnAiConnect" ToolTip="Открыть настройки ИИ — Groq бесплатный">
+                    <TextBlock Text="Подключить ИИ" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/>
+                </Button>
                 <TextBlock x:Name="RecentTitle" Text="НЕДАВНИЕ РАЗГОВОРЫ" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" Margin="0,16,0,6"/>
                 <StackPanel x:Name="RecentChats"/>
                 <StackPanel x:Name="Suggestions" Margin="0,14,0,0"/>

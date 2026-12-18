@@ -47,6 +47,8 @@ namespace Isle
             // все ползунки: клик по полоске переносит ручку и сразу даёт тянуть её дальше (точная подстройка одним жестом)
             EventManager.RegisterClassHandler(typeof(System.Windows.Controls.Slider), UIElement.PreviewMouseLeftButtonDownEvent,
                 new System.Windows.Input.MouseButtonEventHandler(OnSliderTrackDown), true);
+            // обрезанный многоточием текст — с подсказкой полного текста
+            Helpers.AutoTip.Register();
             // кодировки вроде SJIS/GB2312 (их перебирает библиотека QR-кода) — иначе по три исключения на каждый QR
             try { System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance); } catch { }
             int bi = Array.IndexOf(e.Args, "--bench");

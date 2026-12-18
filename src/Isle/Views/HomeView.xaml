@@ -31,6 +31,10 @@
                     <TextBlock Text="НЕДАВНО СКОПИРОВАНО" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
                 </DockPanel>
                 <TextBlock x:Name="RecentEmpty" DockPanel.Dock="Top" Style="{StaticResource MutedText}" Text="Включи музыку или скопируй что-нибудь — появится здесь" Margin="2,20,0,0" TextWrapping="Wrap"/>
+                <Button x:Name="RecentEmptyBtn" DockPanel.Dock="Top" Style="{StaticResource Ghost}" HorizontalAlignment="Left" Margin="0,8,0,0" Padding="10,6" Cursor="Hand"
+                        Click="OnMusicSettings" ToolTip="Какие плееры показывать и как выглядит плеер">
+                    <TextBlock Text="Настроить музыку" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/>
+                </Button>
                 <ItemsControl x:Name="Recent">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>

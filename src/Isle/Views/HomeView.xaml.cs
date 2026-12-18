@@ -103,7 +103,7 @@ namespace Isle.Views
         {
             var top = AppHost.Clipboard.Items.Take(4).ToList();
             Recent.ItemsSource = top;
-            RecentEmpty.Visibility = top.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            RecentEmpty.Visibility = RecentEmptyBtn.Visibility = top.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void OnRecentClick(object sender, MouseButtonEventArgs e)
@@ -209,6 +209,8 @@ namespace Isle.Views
             }
             finally { AppHost.Window.SuppressAutoCollapse = false; }
         }
+
+        private void OnMusicSettings(object s, RoutedEventArgs e) => AppHost.Window?.OpenSettings("music");
 
         private void OnOpenClipboard(object s, RoutedEventArgs e) => AppHost.Window.SelectTab("clip");
 

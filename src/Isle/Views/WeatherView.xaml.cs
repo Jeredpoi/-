@@ -58,6 +58,8 @@ namespace Isle.Views
             if (_sel > 0 && !HasFresh(SelectedCity())) _ = LoadSelectedAsync();
         }
 
+        private void OnPickCity(object s, RoutedEventArgs e) => AppHost.Window?.OpenSettings("general");
+
         private void Render()
         {
             if (!_adding) BuildChips();
@@ -67,7 +69,9 @@ namespace Isle.Views
                 City.Text = SelectedCity().Name;
                 string err = _sel > 0 ? _loadError : AppHost.Window?.WeatherError;
                 Desc.Text = err == null ? "Загружаю погоду…"
-                    : "Не удалось загрузить погоду — нажми ↻ обновить (" + (err.Length > 60 ? err.Substring(0, 60) + "…" : err) + ")";
+                    : "Не удалось загрузить погоду. Проверь интернет";
+                Desc.ToolTip = err;
+                ErrActions.Visibility = err == null ? Visibility.Collapsed : Visibility.Visible;
                 // пока грузится другой город, прежние числа остаются приглушёнными — от них и пойдёт переход; не загрузился — чужие числа убираем
                 bool foreign = _shownCity != null && _shownCity != CityKey(SelectedCity());
                 if (_shownCity == null || (foreign && err != null)) ClearValues();
@@ -75,6 +79,8 @@ namespace Isle.Views
                 FitSunRow();
                 return;
             }
+            ErrActions.Visibility = Visibility.Collapsed;
+            Desc.ToolTip = null;
             bool first = _shownCity == null; // до этого были прочерки
             _shownCity = CityKey(SelectedCity());
             SetStale(false);
