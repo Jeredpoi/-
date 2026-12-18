@@ -34,7 +34,7 @@
                 <ItemsControl x:Name="Recent">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border x:Name="r" CornerRadius="10" Padding="8,6" Background="Transparent" Cursor="Hand" Tag="{Binding}" MouseLeftButtonUp="OnRecentClick">
+                            <Border x:Name="r" CornerRadius="10" Padding="8,6" Background="Transparent" Cursor="Hand" Tag="{Binding}" MouseLeftButtonUp="OnRecentClick" ToolTip="Клик — вставить · Shift+клик — только скопировать">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
@@ -108,7 +108,7 @@
                     </Button>
                     <!-- Громкость самого плеера (Spotify, браузер…): крути колесиком; в левом верхнем углу, напротив кнопки источника -->
                     <h:VolumeKnob x:Name="AppVol" Width="38" Height="38" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,-10,0,0" Visibility="Collapsed"/>
-                    <StackPanel x:Name="CoverHeader" VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <StackPanel x:Name="CoverHeader" VerticalAlignment="Center" HorizontalAlignment="Center" Background="Transparent" Cursor="Hand" ToolTip="Открыть плеер" MouseLeftButtonUp="OnOpenPlayerApp">
                         <Border x:Name="CoverBox" Width="84" Height="84" CornerRadius="14" Background="{DynamicResource Plate}" ClipToBounds="True" HorizontalAlignment="Center">
                             <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.5"/></Border.Effect>
                             <Grid>

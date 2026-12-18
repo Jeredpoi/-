@@ -33,7 +33,7 @@
                 <Button Style="{StaticResource Ghost}" Width="30" Height="30" Padding="0" Click="OnNext" ToolTip="Вперёд">
                     <h:Icon Kind="ChevRight" Width="15" Height="15"/>
                 </Button>
-                <Button x:Name="TodayBtn" Style="{StaticResource Ghost}" Padding="10,5" Margin="6,0,0,0" Click="OnToday">
+                <Button x:Name="TodayBtn" Style="{StaticResource Ghost}" Padding="10,5" Margin="6,0,0,0" Click="OnToday" ToolTip="Перейти к сегодняшнему дню">
                     <TextBlock Text="Сегодня" FontSize="12"/>
                 </Button>
             </StackPanel>
@@ -90,10 +90,10 @@
                                     <Border Height="34" CornerRadius="12" BorderThickness="1" Background="{DynamicResource Card}" BorderBrush="{DynamicResource CardBorder}"
                                             ToolTip="Стрелки — день вперёд/назад, или кликни день в календаре слева">
                                         <DockPanel>
-                                            <Button DockPanel.Dock="Left" Style="{StaticResource Ghost}" Width="30" Height="30" Padding="0" Click="OnFormPrevDay">
+                                            <Button DockPanel.Dock="Left" Style="{StaticResource Ghost}" Width="30" Height="30" Padding="0" Click="OnFormPrevDay" ToolTip="Предыдущий день">
                                                 <h:Icon Kind="ChevLeft" Width="13" Height="13"/>
                                             </Button>
-                                            <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Width="30" Height="30" Padding="0" Click="OnFormNextDay">
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Width="30" Height="30" Padding="0" Click="OnFormNextDay" ToolTip="Следующий день">
                                                 <h:Icon Kind="ChevRight" Width="13" Height="13"/>
                                             </Button>
                                             <TextBlock x:Name="FDateText" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>

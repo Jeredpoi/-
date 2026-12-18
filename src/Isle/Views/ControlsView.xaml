@@ -351,7 +351,7 @@
                 </Grid>
                 <!-- у Bluetooth внизу — ссылка на Параметры (подключение наушников и мышей Windows доверяет только им) -->
                 <Button x:Name="BtSettingsLink" DockPanel.Dock="Bottom" Style="{StaticResource Bare}" HorizontalAlignment="Left" Margin="4,6,0,0"
-                        Click="OnBtSettings" Visibility="Collapsed" Cursor="Hand">
+                        Click="OnBtSettings" Visibility="Collapsed" Cursor="Hand" ToolTip="Открыть параметры Bluetooth в Windows">
                     <StackPanel Orientation="Horizontal">
                         <h:Icon Kind="Gear" Width="13" Height="13" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
                         <TextBlock Text="Настройки Bluetooth" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" Margin="6,0,0,0" VerticalAlignment="Center"/>

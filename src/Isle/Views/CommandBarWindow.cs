@@ -201,7 +201,7 @@ namespace Isle.Views
             // высота поля постоянная, подсказка прячется без перестройки разметки — при вводе и стирании ничего не прыгает
             var hint = new TextBlock
             {
-                Text = "Найти программу, файл или действие…", FontSize = 16, IsHitTestVisible = false,
+                Text = "Найти программу, файл или действие…  ↑↓ выбрать · Enter открыть · Esc закрыть", FontSize = 16, IsHitTestVisible = false,
                 Margin = new Thickness(TextX, 0, 16, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
                 Foreground = Res("Muted", new SolidColorBrush(Color.FromArgb(0x80, 255, 255, 255)))
             };

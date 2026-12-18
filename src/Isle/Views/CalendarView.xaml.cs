@@ -236,8 +236,39 @@ namespace Isle.Views
                 row.ToolTip = "Клик — изменить";
                 row.MouseLeftButtonUp += (_, __) => OpenForm(e);
             }
-            else row.ToolTip = "Из календаря «" + (CalendarService.Feeds.FirstOrDefault(f => f.Id == e.Source)?.Name ?? "?") + "» — изменить можно там";
+            else
+            {
+                var feedName = CalendarService.Feeds.FirstOrDefault(f => f.Id == e.Source)?.Name ?? "?";
+                var link = MeetLink(e);
+                if (link != null)
+                {
+                    // у события из внешнего календаря в месте стоит ссылка (встреча) — клик открывает её
+                    row.Cursor = Cursors.Hand;
+                    row.MouseEnter += (_, __) => row.SetResourceReference(Border.BackgroundProperty, "ChipHover");
+                    row.MouseLeave += (_, __) => row.SetResourceReference(Border.BackgroundProperty, "Plate");
+                    row.ToolTip = "Клик — открыть ссылку встречи · из календаря «" + feedName + "»";
+                    row.MouseLeftButtonUp += (_, __) => OpenMeetLink(link);
+                }
+                else row.ToolTip = "Из календаря «" + feedName + "» — изменить можно там";
+            }
             return row;
+        }
+
+        /// <summary>Ссылка встречи из поля «место» (если там http/https), иначе null.</summary>
+        private static string MeetLink(CalEvent e)
+        {
+            var loc = e?.Location?.Trim();
+            return loc != null && (loc.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || loc.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) ? loc : null;
+        }
+
+        private void OpenMeetLink(string url)
+        {
+            try
+            {
+                using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+                AppHost.Window.Collapse();
+            }
+            catch (Exception ex) { Journal.Debug("calendar", "ссылка встречи не открылась: " + ex.GetType().Name); }
         }
 
         /// <summary>День по часам: события — блоки на своём времени, «весь день» — сверху. Линия «сейчас» — красная.</summary>
@@ -273,6 +304,14 @@ namespace Isle.Views
                 b.Child = new StackPanel { Children = {
                     new TextBlock { Text = string.IsNullOrWhiteSpace(o.Event.Title) ? "(без названия)" : o.Event.Title, FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
                     new TextBlock { Text = o.TimeText, FontSize = 10, Foreground = muted } } };
+                var blockLink = o.Event.Source == "local" ? null : MeetLink(o.Event);
+                if (blockLink != null)
+                {
+                    b.Cursor = Cursors.Hand; b.ToolTip = "Клик — открыть ссылку встречи";
+                    b.MouseLeftButtonUp += (_, __) => OpenMeetLink(blockLink);
+                    var normal0 = b.Background; var hover0 = Brush(o.Color, 0x66);
+                    b.MouseEnter += (_, __) => b.Background = hover0; b.MouseLeave += (_, __) => b.Background = normal0;
+                }
                 if (o.Event.Source == "local")
                 {
                     b.Cursor = Cursors.Hand; var ev = o.Event; b.MouseLeftButtonUp += (_, __) => OpenForm(ev);
