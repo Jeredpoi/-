@@ -20,13 +20,38 @@ namespace Isle.Services
     /// </summary>
     internal static class FileIndex
     {
+        /// <summary>
+        /// Компактный снимок: уникальные имена лежат одним массивом символов (Pool) со смещениями (Off), а у записи — только номер имени.
+        /// Раньше это были ~600 тыс. отдельных строк (по ~30 байт служебных данных на каждую) и массив ссылок: на 1,1 млн записей
+        /// выходило на ~20–25 МБ больше. Имя записи достаётся без выделения памяти (Name), строка — только для найденных (NameStr).
+        /// </summary>
         private sealed class Snap
         {
-            public string[] Names;   // у корня — «C:\»
+            public char[] Pool;      // все уникальные имена подряд
+            public int[] Off;        // Off[id]..Off[id+1] — имя номер id; длина = число уникальных имён + 1
+            public int[] NameId;     // у записи — номер имени (у корня имя — «C:\»)
             public int[] Parent;     // -1 у корня
             public bool[] Dir;
             public int Count;
+            public ReadOnlySpan<char> Name(int i) { int id = NameId[i]; return new ReadOnlySpan<char>(Pool, Off[id], Off[id + 1] - Off[id]); }
+            public string NameStr(int i) => Name(i).ToString();
+            public int UniqueCount => Off.Length - 1;
+
+            /// <summary>Собрать из списка уникальных строк и номеров имён у записей.</summary>
+            public static Snap Make(List<string> uniq, int[] nameId, int[] parent, bool[] dir, int count)
+            {
+                long total = 0;
+                foreach (var u in uniq) total += u.Length;
+                var pool = new char[total]; var off = new int[uniq.Count + 1];
+                int pos = 0;
+                for (int k = 0; k < uniq.Count; k++) { off[k] = pos; uniq[k].CopyTo(0, pool, pos, uniq[k].Length); pos += uniq[k].Length; }
+                off[uniq.Count] = pos;
+                return new Snap { Pool = pool, Off = off, NameId = nameId, Parent = parent, Dir = dir, Count = count };
+            }
         }
+
+        /// <summary>Сколько записей и уникальных имён в индексе (для сводки [stats]).</summary>
+        public static (int Entries, int Names, int Pending) Stats() { var s = _snap; return (s?.Count ?? 0, s?.UniqueCount ?? 0, Added.Count + Removed.Count); }
 
         public sealed record Hit(string Path, string Name, bool IsDir, int Score);
 
@@ -59,9 +84,16 @@ namespace Isle.Services
                     var sw = System.Diagnostics.Stopwatch.StartNew();
                     var cached = LoadCache();
                     if (cached != null) { _snap = cached; Journal.Info("files", "индекс из кэша: " + cached.Count + " записей за " + sw.ElapsedMilliseconds + " мс"); }
-                    // кэша нет — поиск пока пустой: обходим почти сразу и в полную силу; есть — обновляем позже и тихо
-                    Thread.Sleep(cached != null ? 60_000 : 5_000);
-                    Rescan("первый обход", background: cached != null);
+                    // кэша нет — поиск пока пустой: обходим почти сразу и в полную силу; есть — обновляем позже и тихо.
+                    // Свежий кэш (до 2 часов) не пересобираем: обход на миллион записей — это ~100 МБ временной памяти при каждом запуске
+                    TimeSpan age = TimeSpan.MaxValue;
+                    if (cached != null) try { age = DateTime.UtcNow - File.GetLastWriteTimeUtc(CachePath); } catch { }
+                    if (cached != null && age < TimeSpan.FromHours(2)) _builtAt = DateTime.Now - age;
+                    else
+                    {
+                        Thread.Sleep(cached != null ? 60_000 : 5_000);
+                        Rescan("первый обход", background: cached != null);
+                    }
                     Background(true);
                     StartWatchers();
                     while (true)
@@ -91,8 +123,10 @@ namespace Isle.Services
                 Added.Clear(); Removed.Clear();
                 SaveCache(snap);
                 Journal.Info("files", why + ": " + snap.Count + " записей за " + Math.Round(sw.Elapsed.TotalSeconds, 1) + " с");
-                // мусор обхода (временные списки, словарь имён) — вернуть сразу; фоновая сборка не останавливает поток интерфейса
-                GC.Collect(2, GCCollectionMode.Forced, false);
+                // мусор обхода (списки на миллион записей, словарь имён, прежний снимок) — вернуть сразу. Раньше сборка шла «в фоне»
+                // и откладывалась: в журнале управляемая куча после обхода висела на 140–150 МБ вместо 80. Раз в несколько часов, на фоновом потоке
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Forced, true, true);
             }
             catch (Exception ex) { Journal.Warn("files", why + ": " + ex.GetType().Name); }
             finally { Volatile.Write(ref _scanning, 0); }
@@ -108,14 +142,14 @@ namespace Isle.Services
         /// </summary>
         private static Snap Build(bool background)
         {
-            var names = new List<string>(1 << 20); var parent = new List<int>(1 << 20); var dir = new List<bool>(1 << 20);
-            var pool = new Dictionary<string, string>(StringComparer.Ordinal);
+            var names = new List<int>(1 << 20); var parent = new List<int>(1 << 20); var dir = new List<bool>(1 << 20);
+            var pool = new Dictionary<string, int>(StringComparer.Ordinal); var uniq = new List<string>(1 << 19);
             var sync = new object();
             var queue = new ConcurrentStack<(int idx, string path)>();
             int pending = 0;
             foreach (var root in Roots())
             {
-                names.Add(root); parent.Add(-1); dir.Add(true);
+                names.Add(Intern(pool, uniq, root)); parent.Add(-1); dir.Add(true);
                 queue.Push((names.Count - 1, root)); pending++;
             }
             var opts = new EnumerationOptions { IgnoreInaccessible = true, RecurseSubdirectories = false, ReturnSpecialDirectories = false, AttributesToSkip = FileAttributes.System | FileAttributes.ReparsePoint };
@@ -144,8 +178,7 @@ namespace Isle.Services
                             for (int k = 0; k < buf.Count; k++)
                             {
                                 var (name, isDir) = buf[k];
-                                if (!pool.TryGetValue(name, out var interned)) { pool[name] = name; interned = name; }
-                                names.Add(interned); parent.Add(pi); dir.Add(isDir);
+                                names.Add(Intern(pool, uniq, name)); parent.Add(pi); dir.Add(isDir);
                                 if (isDir && !SkipInside.Contains(name)) subs.Add((first + k, Path.Combine(path, name)));
                             }
                         }
@@ -158,13 +191,19 @@ namespace Isle.Services
             var threads = Enumerable.Range(0, workers).Select(_ => new Thread(Worker) { IsBackground = true, Priority = background ? ThreadPriority.Lowest : ThreadPriority.BelowNormal, Name = "Isle file index worker" }).ToList();
             threads.ForEach(t => t.Start());
             threads.ForEach(t => t.Join());
-            return new Snap { Names = names.ToArray(), Parent = parent.ToArray(), Dir = dir.ToArray(), Count = names.Count };
+            return Snap.Make(uniq, names.ToArray(), parent.ToArray(), dir.ToArray(), names.Count);
+        }
+
+        private static int Intern(Dictionary<string, int> pool, List<string> uniq, string name)
+        {
+            if (!pool.TryGetValue(name, out int id)) { id = uniq.Count; pool[name] = id; uniq.Add(name); }
+            return id;
         }
 
         private static string FullPath(Snap s, int i)
         {
             var parts = new List<string>(12);
-            for (int k = i; k >= 0; k = s.Parent[k]) parts.Add(s.Names[k]);
+            for (int k = i; k >= 0; k = s.Parent[k]) parts.Add(s.NameStr(k));
             parts.Reverse();
             return Path.Combine(parts.ToArray());
         }
@@ -172,11 +211,11 @@ namespace Isle.Services
         private static int Depth(Snap s, int i) { int d = 0; for (int k = s.Parent[i]; k >= 0; k = s.Parent[k]) d++; return d; }
 
         /// <summary>Оценка имени: точное совпадение, имя без расширения, начало, начало слова, подстрока; 0 — не подходит.</summary>
-        internal static int ScoreName(string name, string q)
+        internal static int ScoreName(ReadOnlySpan<char> name, string q)
         {
-            int i = name.IndexOf(q, StringComparison.OrdinalIgnoreCase);
-            // ё = е (в запросе ё уже заменена): длина имени не меняется, позиции остаются верными
-            if (i < 0 && name.AsSpan().IndexOfAny('ё', 'Ё') >= 0) { name = name.Replace('ё', 'е').Replace('Ё', 'Е'); i = name.IndexOf(q, StringComparison.OrdinalIgnoreCase); }
+            int i = name.IndexOf(q.AsSpan(), StringComparison.OrdinalIgnoreCase);
+            // ё = е (в запросе ё уже заменена): длина имени не меняется, позиции остаются верными; строка — только в этом редком случае
+            if (i < 0 && name.IndexOfAny('ё', 'Ё') >= 0) { var alt = name.ToString().Replace('ё', 'е').Replace('Ё', 'Е'); return ScoreName(alt.AsSpan(), q); }
             if (i < 0) return 0;
             if (name.Length == q.Length) return 1000;
             if (i == 0 && Path.GetFileNameWithoutExtension(name).Length == q.Length) return 900;
@@ -200,7 +239,7 @@ namespace Isle.Services
                 for (int i = from; i < to && found < 400; i++)
                 {
                     if (s.Parent[i] < 0) continue;
-                    int sc = ScoreName(s.Names[i], q);
+                    int sc = ScoreName(s.Name(i), q);
                     if (sc == 0) continue;
                     cands.Add((i, sc + (s.Dir[i] ? 60 : 0)));
                     found++;
@@ -213,7 +252,7 @@ namespace Isle.Services
             {
                 var path = FullPath(s, idx);
                 if (Removed.ContainsKey(path)) continue;
-                res.Add(new Hit(path, s.Names[idx], s.Dir[idx], score - Penalty(path)));
+                res.Add(new Hit(path, s.NameStr(idx), s.Dir[idx], score - Penalty(path)));
             }
             foreach (var kv in Added)
             {
@@ -300,18 +339,11 @@ namespace Isle.Services
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
                 using (var w = new BinaryWriter(fs))
                 {
-                    var ids = new Dictionary<string, int>(StringComparer.Ordinal);
-                    var uniq = new List<string>();
-                    var nameId = new int[s.Count];
-                    for (int i = 0; i < s.Count; i++)
-                    {
-                        if (!ids.TryGetValue(s.Names[i], out int id)) { id = uniq.Count; ids[s.Names[i]] = id; uniq.Add(s.Names[i]); }
-                        nameId[i] = id;
-                    }
                     w.Write(1); // версия формата
-                    w.Write(uniq.Count); foreach (var n in uniq) w.Write(n);
+                    w.Write(s.UniqueCount);
+                    for (int k = 0; k < s.UniqueCount; k++) w.Write(new string(s.Pool, s.Off[k], s.Off[k + 1] - s.Off[k]));
                     w.Write(s.Count);
-                    for (int i = 0; i < s.Count; i++) { w.Write(nameId[i]); w.Write(s.Parent[i]); w.Write(s.Dir[i]); }
+                    for (int i = 0; i < s.Count; i++) { w.Write(s.NameId[i]); w.Write(s.Parent[i]); w.Write(s.Dir[i]); }
                 }
                 File.Move(tmp, CachePath, true);
             }
@@ -326,12 +358,13 @@ namespace Isle.Services
                 using var fs = new FileStream(CachePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
                 using var r = new BinaryReader(fs);
                 if (r.ReadInt32() != 1) return null;
-                var uniq = new string[r.ReadInt32()];
-                for (int i = 0; i < uniq.Length; i++) uniq[i] = r.ReadString();
+                int u = r.ReadInt32();
+                var uniq = new List<string>(u);
+                for (int i = 0; i < u; i++) uniq.Add(r.ReadString());
                 int n = r.ReadInt32();
-                var s = new Snap { Names = new string[n], Parent = new int[n], Dir = new bool[n], Count = n };
-                for (int i = 0; i < n; i++) { s.Names[i] = uniq[r.ReadInt32()]; s.Parent[i] = r.ReadInt32(); s.Dir[i] = r.ReadBoolean(); }
-                return s;
+                var nameId = new int[n]; var parent = new int[n]; var dir = new bool[n];
+                for (int i = 0; i < n; i++) { nameId[i] = r.ReadInt32(); parent[i] = r.ReadInt32(); dir[i] = r.ReadBoolean(); }
+                return Snap.Make(uniq, nameId, parent, dir, n);
             }
             catch (Exception ex) { Journal.Debug("files", "кэш индекса не прочитан: " + ex.GetType().Name); return null; }
         }

@@ -572,6 +572,8 @@ namespace Isle.Services
 
         private static readonly Dictionary<string, System.Windows.Media.ImageSource> Thumbs = new();
 
+        public static int ThumbCount => Thumbs.Count;   // для сводки [stats]
+
         public static System.Windows.Media.ImageSource Thumb(string path)
         {
             if (path == null) return null;

@@ -161,6 +161,7 @@ namespace Isle.Services
         private static BlockingCollection<(string Path, Func<bool> Wanted, Action<ImageSource> Done)> _iconQueue;
 
         /// <summary>Значок из кэша; true и null — уже пробовали, значка нет.</summary>
+        public static int IconCount => IconCache.Count;   // для сводки [stats]
         public static bool TryIcon(string path, out ImageSource icon) => IconCache.TryGetValue(path, out icon);
 
         /// <summary>

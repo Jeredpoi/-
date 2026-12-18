@@ -224,6 +224,9 @@ namespace Isle.Native
         // значки могут запрашивать и фоновые потоки — доступ к словарю только под замком; предел памяти 300 значков
         private static readonly System.Collections.Generic.Dictionary<string, System.Windows.Media.ImageSource> IconCache = new();
 
+        /// <summary>Сколько значков в кэше (для сводки [stats]).</summary>
+        public static int IconCacheCount { get { lock (IconCache) return IconCache.Count; } }
+
         private static bool TryCachedIcon(string path, out System.Windows.Media.ImageSource icon)
         {
             lock (IconCache) return IconCache.TryGetValue(path, out icon);

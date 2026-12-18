@@ -109,6 +109,8 @@ namespace Isle.Views
         // миниатюры кэшируем: список перестраивается на каждое изменение (приход файла, новый QR-статус), а фото декодировать дорого
         private static readonly System.Collections.Generic.Dictionary<string, BitmapSource> ThumbCache = new();
 
+        public static int ThumbCount => ThumbCache.Count;   // для сводки [stats]
+
         private static BitmapSource LoadThumb(string path, int h)
         {
             string key = path + "|" + h;

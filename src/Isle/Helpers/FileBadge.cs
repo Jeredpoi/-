@@ -22,6 +22,7 @@ namespace Isle.Helpers
 
         private static readonly Dictionary<string, Spec> Specs = Build();
         private static readonly ConcurrentDictionary<string, ImageSource> Cache = new(StringComparer.OrdinalIgnoreCase);
+        public static int CacheCount => Cache.Count;   // для сводки [stats]
         private static readonly HashSet<string> Images = new(StringComparer.OrdinalIgnoreCase) { "png", "jpg", "jpeg", "gif", "webp", "bmp" };
         // у этих типов лучше системный значок (у программ и ярлыков он свой)
         private static readonly HashSet<string> SystemOnly = new(StringComparer.OrdinalIgnoreCase) { "exe", "lnk", "url", "ico", "msi", "scr" };
