@@ -639,23 +639,30 @@ namespace Isle.Services
 
         private static bool ActivateApp(string appId)
         {
+            // запускаемому приложению разрешаем занять передний план: иначе его окно только мигает в панели задач
+            NotificationWindows.AllowAnyForeground();
             if (NotificationService.IsPhoneLink("", appId))
             {
                 Journal.Info("notify", "клик по уведомлению с телефона → «Связь с телефоном»");
+                if (NotificationWindows.FocusByAumid(PhoneLinkAumid)) return true;
                 return NotificationService.LaunchApp(PhoneLinkAumid);
             }
             try
             {
+                // 1) окно с тем же AUMID (Store-приложения, PWA, Telegram…)
+                if (NotificationWindows.FocusByAumid(appId)) { Journal.Info("notify", "клик по уведомлению → окно по AUMID"); return true; }
                 var exe = ShellAppExe(appId);
-                if (exe != null && AppLauncher.FocusRunning(exe)) { Journal.Info("notify", "клик по уведомлению → окно " + Path.GetFileName(exe)); return true; }
                 if (exe != null)
                 {
+                    // 2) окно любого процесса этого exe (браузеры), затем главное окно процесса
+                    if (NotificationWindows.FocusByExe(exe) || AppLauncher.FocusRunning(exe)) { Journal.Info("notify", "клик по уведомлению → окно " + Path.GetFileName(exe)); return true; }
+                    // 3) окна нет (свёрнуто в трей) — повторный запуск обычно показывает окно уже работающего экземпляра
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = true });
                     Journal.Info("notify", "клик по уведомлению → запуск " + Path.GetFileName(exe));
                     return true;
                 }
             }
-            catch { }
+            catch (Exception ex) { Journal.Debug("notify", "активация: " + ex.Message); }
             Journal.Info("notify", "клик по уведомлению → запуск приложения");
             return NotificationService.LaunchApp(appId);
         }

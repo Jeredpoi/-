@@ -264,13 +264,14 @@ namespace Isle
                 // в режиме выреза не тянемся: под чёлкой вкладки браузера, и «вытянутая» чёлка закрывала бы их
                 if (State == IslandState.Collapsed && !_hoverGrown && !Helpers.NotchBar.Active) { _hoverGrown = true; AnimateSize(Island.Width + 16, Math.Max(38, Island.Height), 260); } // остров «тянется» к курсору
                 // навёл на всплывашку — она не исчезает, пока курсор на ней (и не превращается в панель)
-                if (State == IslandState.Toast) _toastTimer.Stop();
+                if (State == IslandState.Toast) { _toastTimer.Stop(); SetToastHover(true); }
                 // По наведению на саму чёлку панель НЕ открывается: на ней кнопки (папка загрузки, мини-плеер, таймер),
                 // и курсор просто «проходит» по ней. Открывается, когда курсор упирается в верхний край экрана — см. CheckTopPush.
             };
             Island.MouseLeave += (_, __) =>
             {
                 // ушёл со всплывашки — она ещё немного побудет и закроется
+                SetToastHover(false);
                 if (State == IslandState.Toast && _currentToast != null && !AlarmService.Ringing)
                 { _toastTimer.Stop(); _toastTimer.Interval = TimeSpan.FromSeconds(2.5); _toastTimer.Start(); }
                 if (State == IslandState.Expanded && !_pinned && !IsActive && !SuppressAutoCollapse) _leaveClose.Start();
@@ -290,6 +291,14 @@ namespace Isle
             // колёсико над свёрнутой чёлкой — громкость системы, шаг 5 %; плашка громкости (если включена) покажет результат
             Island.MouseWheel += (_, e) =>
             {
+                // над уведомлением колесо — к следующему из очереди (пролистать пропущенные)
+                if (State == IslandState.Toast && _currentToast?.Kind == ToastKind.Notification && _toasts.Count > 0 && !AlarmService.Ringing)
+                {
+                    _toastTimer.Stop();
+                    NextToast();
+                    e.Handled = true;
+                    return;
+                }
                 if (State != IslandState.Collapsed || AppHost.Audio == null) return;
                 float v = AppHost.Audio.Volume;
                 AppHost.Audio.Volume = Math.Clamp(v + (e.Delta > 0 ? 0.05f : -0.05f), 0f, 1f);
@@ -2520,7 +2529,7 @@ namespace Isle
                 RenderToast(t);
                 _toastTimer.Stop();
                 _toastTimer.Interval = t.Duration;
-                _toastTimer.Start();
+                if (!(t.Kind == ToastKind.Notification && Island.IsMouseOver)) _toastTimer.Start(); // под курсором не гасим: запустится, когда курсор уйдёт
                 return;
             }
             if (t.ReplaceKey != null)
@@ -2553,6 +2562,35 @@ namespace Isle
             }
             else _toasts.Enqueue(t);
             if (State == IslandState.Collapsed) NextToast();
+            else UpdateToastMore();
+        }
+
+        /// <summary>«+N» у уведомления — сколько ещё уведомлений ждут своей очереди.</summary>
+        private void UpdateToastMore()
+        {
+            int more = State == IslandState.Toast && _currentToast?.Kind == ToastKind.Notification ? _toasts.Count(x => x.Kind == ToastKind.Notification) : 0;
+            ToastMoreBadge.Visibility = more > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (more > 0) ToastMore.Text = "+" + more;
+        }
+
+        /// <summary>Наведение на уведомление: «×» в углу, текст чуть ярче — понятно, что плашка живая и кликабельная.</summary>
+        private void SetToastHover(bool hover)
+        {
+            bool n = State == IslandState.Toast && _currentToast?.Kind == ToastKind.Notification;
+            ToastCloseButton.Visibility = hover && n ? Visibility.Visible : Visibility.Collapsed;
+            if (n && _currentToast.LaunchAppId != null) ToastSub.Foreground = hover ? Brushes.White : ToastSubDim;
+            else ToastSub.Foreground = ToastSubDim;
+        }
+
+        private static readonly Brush ToastSubDim = Frozen(new SolidColorBrush(Color.FromRgb(0x8B, 0x8B, 0x95)));
+        private static Brush Frozen(SolidColorBrush b) { b.Freeze(); return b; }
+
+        private void OnToastClose(object sender, RoutedEventArgs e)
+        {
+            e.Handled = true;
+            if (State != IslandState.Toast) return;
+            _toastTimer.Stop();
+            NextToast();
         }
 
         private void NextToast()
@@ -2596,7 +2634,7 @@ namespace Isle
             RevealRow(ToastRow);
             RenderToast(t);
             _toastTimer.Interval = t.Duration;
-            _toastTimer.Start();
+            if (!(t.Kind == ToastKind.Notification && Island.IsMouseOver)) _toastTimer.Start();
         }
 
         /// <summary>
@@ -2630,8 +2668,16 @@ namespace Isle
             // «Стикер» / «Фото» без текста — курсивом
             bool notification = t.Kind == ToastKind.Notification;
             ToastTitle.FontWeight = notification ? FontWeights.Bold : FontWeights.SemiBold;
-            ToastSource.Text = notification ? t.Source ?? "" : "";
-            ToastSource.Visibility = notification && !string.IsNullOrEmpty(t.Source) ? Visibility.Visible : Visibility.Collapsed;
+            // давность — только у «залежавшихся» в очереди (свежее «только что» ничего не добавляет)
+            string ago = notification && t.At is { } at && DateTime.Now - at > TimeSpan.FromSeconds(40) ? t.AgoText : "";
+            string source = notification ? t.Source ?? "" : "";
+            if (ago.Length > 0) source = source.Length > 0 ? source + " · " + ago : ago;
+            ToastSource.Text = source;
+            ToastSource.Visibility = source.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            UpdateToastMore();
+            // длинное уведомление не влезает в две строки — полный текст в подсказке при наведении
+            ToastRow.ToolTip = notification && ((t.Subtitle?.Length ?? 0) > 70 || t.Title.Length > 34) ? t.Title + (string.IsNullOrEmpty(t.Subtitle) ? "" : "\n" + t.Subtitle) : null;
+            SetToastHover(Island.IsMouseOver);
             ToastSub.TextWrapping = notification ? TextWrapping.Wrap : TextWrapping.NoWrap;
             ToastSub.LineStackingStrategy = notification ? LineStackingStrategy.BlockLineHeight : LineStackingStrategy.MaxHeight;
             ToastSub.LineHeight = notification ? 17 : double.NaN;
