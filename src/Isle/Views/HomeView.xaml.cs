@@ -57,6 +57,7 @@ namespace Isle.Views
             InitializeComponent();
             InitializeGlow();
             InitNewYear();
+            InitQuickActions();
             AppHost.Media.Changed += Refresh;
             AppHost.Lyrics.Changed += OnLyricsChanged;
             // щелчок по строке текста — перемотка тем же путём, что и ползунок (через Spotify Web API, где он рулит)
@@ -892,6 +893,25 @@ namespace Isle.Views
             if (string.IsNullOrEmpty(id)) return;
             e.Handled = true;
             if (NotificationApps.Activate(id)) AppHost.Window.Collapse();
+        }
+
+        /// <summary>Быстрые действия плеера: правый клик по обложке — скопировать «исполнитель — трек», средний — пауза/играть, пробел и стрелки — управление, когда не печатаем.</summary>
+        private void InitQuickActions()
+        {
+            CoverHeader.MouseRightButtonUp += (_, e) =>
+            {
+                var t = Title.Text; var a = Artist.Text;
+                if (string.IsNullOrWhiteSpace(t) || t.StartsWith("Включи музыку", StringComparison.Ordinal)) return;
+                ClipboardService.SetText(string.IsNullOrWhiteSpace(a) ? t : a + " — " + t);
+                ToastBus.Show(new Toast { Kind = ToastKind.Success, Title = "Название трека скопировано", Icon = Icons.Copy, Important = true, Duration = TimeSpan.FromSeconds(1.2) });
+                e.Handled = true;
+            };
+            CoverHeader.MouseDown += (_, e) => { if (e.ChangedButton == MouseButton.Middle) { AppHost.Media.PlayPause(); e.Handled = true; } };
+            PreviewKeyDown += (_, e) =>
+            {
+                if (Keyboard.Modifiers != ModifierKeys.None || Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase or TextBox or Button or Slider) return;
+                if (e.Key == Key.Space) { AppHost.Media.PlayPause(); e.Handled = true; }
+            };
         }
 
         private void OnPrev(object s, RoutedEventArgs e) => AppHost.Media.Previous();

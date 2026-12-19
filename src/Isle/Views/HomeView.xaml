@@ -112,7 +112,7 @@
                     </Button>
                     <!-- Громкость самого плеера (Spotify, браузер…): крути колесиком; в левом верхнем углу, напротив кнопки источника -->
                     <h:VolumeKnob x:Name="AppVol" Width="38" Height="38" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,-10,0,0" Visibility="Collapsed"/>
-                    <StackPanel x:Name="CoverHeader" VerticalAlignment="Center" HorizontalAlignment="Center" Background="Transparent" Cursor="Hand" ToolTip="Открыть плеер" MouseLeftButtonUp="OnOpenPlayerApp">
+                    <StackPanel x:Name="CoverHeader" VerticalAlignment="Center" HorizontalAlignment="Center" Background="Transparent" Cursor="Hand" ToolTip="Клик — открыть плеер · правый клик — скопировать название · средняя кнопка — пауза" MouseLeftButtonUp="OnOpenPlayerApp">
                         <Border x:Name="CoverBox" Width="84" Height="84" CornerRadius="14" Background="{DynamicResource Plate}" ClipToBounds="True" HorizontalAlignment="Center">
                             <Border.Effect><DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.5"/></Border.Effect>
                             <Grid>
