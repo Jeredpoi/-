@@ -24,6 +24,24 @@ namespace Isle.Views
         public WeatherView()
         {
             InitializeComponent();
+            // клавиши: ←/→ — соседний город, F5 или R — обновить; колесо над чипами городов листает города
+            Focusable = true; FocusVisualStyle = null;
+            MouseLeftButtonDown += (_, __) => { if (!IsKeyboardFocusWithin) Focus(); };
+            PreviewKeyDown += (_, e) =>
+            {
+                if (_adding || Keyboard.Modifiers != ModifierKeys.None || Keyboard.FocusedElement is TextBox) return;
+                int n = Saved().Count;
+                if (e.Key == Key.Left && n > 1) { SelectCity((_sel - 1 + n) % n); e.Handled = true; }
+                else if (e.Key == Key.Right && n > 1) { SelectCity((_sel + 1) % n); e.Handled = true; }
+                else if (e.Key == Key.F5 || e.Key == Key.R) { OnRefresh(null, null); e.Handled = true; }
+            };
+            Chips.PreviewMouseWheel += (_, e) =>
+            {
+                int n = Saved().Count;
+                if (_adding || n < 2) return;
+                SelectCity((_sel + (e.Delta < 0 ? 1 : n - 1)) % n);
+                e.Handled = true;
+            };
             _fxRedraw.Tick += (_, __) =>
             {
                 _fxRedraw.Stop();
@@ -93,16 +111,16 @@ namespace Isle.Views
             SetNumber(Feels, w.Feels, v => "По ощущениям ≈ " + WeatherService.Deg(v) + "°");
             Feels.ToolTip = "Примерная температура с учётом ветра и влажности";
             PressureText.Text = w.Pressure > 0 ? Math.Round(w.Pressure).ToString("0", CultureInfo.CurrentCulture) + " гПа" : "—";
-            CloudText.Text = w.CloudCover < 0 ? "—" : Math.Clamp((int)Math.Round(w.CloudCover), 0, 100) + "%";
+            CloudText.Text = w.CloudCover < 0 ? "—" : Math.Clamp((int)Math.Round(w.CloudCover), 0, 100) + "\u00A0%";
             GustText.Text = w.WindGust < 0 ? "—" : w.WindGust.ToString("0.#", CultureInfo.CurrentCulture) + " м/с";
             TodayRange.Text = "Сегодня: " + WeatherService.Deg(w.TodayMin) + "° … " + WeatherService.Deg(w.TodayMax) + "°";
             SetNumber(Wind, w.Wind, v => v.ToString("0.#", c) + " м/с");
             WindLabel.Text = "Ветер " + w.WindFrom; // направление — в подписи: рядом с числом не помещалось и обрезалось
-            SetNumber(Hum, w.Humidity, v => Math.Round(v) + "%");
+            SetNumber(Hum, w.Humidity, v => Math.Round(v) + "\u00A0%");
             SetNumber(Prec, w.Precip, v => v.ToString("0.#", c) + " мм");
             _hasSun = w.Sunrise != default || w.Sunset != default;
-            SunriseText.Text = w.Sunrise == default ? "—" : w.Sunrise.ToString("HH:mm");
-            SunsetText.Text = w.Sunset == default ? "—" : w.Sunset.ToString("HH:mm");
+            SunriseText.Text = w.Sunrise == default ? "—" : Isle.Helpers.TextTools.Time(w.Sunrise);
+            SunsetText.Text = w.Sunset == default ? "—" : Isle.Helpers.TextTools.Time(w.Sunset);
             FitSunRow();
             SunRow.ToolTip = w.UvIndex >= 0 ? "УФ-индекс: " + w.UvText : null;
             if (!ReferenceEquals(w, _listsFor)) // та же погода — строки уже стоят, заново их не создаём
@@ -118,7 +136,7 @@ namespace Isle.Views
                         Name = day.Name,
                         DateText = w.ForecastNow.Date.AddDays(i).ToString("dd.MM", CultureInfo.GetCultureInfo("ru-RU")),
                         Kind = day.Kind, MinText = day.MinText, MaxText = day.MaxText,
-                        PrecipText = day.PrecipText, PrecipProbabilityText = day.PrecipProbability > 0 ? "· " + day.PrecipProbability + "%" : "",
+                        PrecipText = day.PrecipText, PrecipProbabilityText = day.PrecipProbability > 0 ? "· " + day.PrecipProbability + "\u00A0%" : "",
                         BarLeft = day.BarLeft, BarWidth = day.BarWidth
                     });
                 }
@@ -609,7 +627,7 @@ namespace Isle.Views
             }
             // ошибку показываем только для того города, который сейчас выбран: иначе ошибка одного города
             // появлялась на экране другого, пока он ещё грузится
-            catch (Exception ex) { if (sel == _sel) _loadError = ex.Message; }
+            catch (Exception ex) { if (sel == _sel) _loadError = Isle.Helpers.ErrorText.Short(ex); }
             if (sel == _sel) Render();
         }
 
@@ -710,7 +728,7 @@ namespace Isle.Views
                 _adding = false; _addStatus = null; _addQuery = null;
                 SelectCity(existing);
             }
-            catch (Exception ex) { _addStatus = "Нет связи: " + (ex.Message.Length > 30 ? ex.Message.Substring(0, 30) + "…" : ex.Message); BuildChips(); }
+            catch (Exception ex) { _addStatus = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); BuildChips(); }
         }
 
         private async void RemoveCity(int index)

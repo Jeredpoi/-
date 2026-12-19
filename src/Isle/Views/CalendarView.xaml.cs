@@ -32,6 +32,7 @@ namespace Isle.Views
         public CalendarView()
         {
             InitializeComponent();
+            Focusable = true; FocusVisualStyle = null;
             CalendarService.Load();
             // вкладка скрыта — сетку не перестраиваем: OnShown перерисует при показе
             CalendarService.Changed += () => Dispatcher.InvokeAsync(() => { if (IsVisible) Render(); });
@@ -46,6 +47,25 @@ namespace Isle.Views
             {
                 if (e.Key == Key.Enter) { OnSave(null, null); e.Handled = true; }
                 else if (e.Key == Key.Escape) { OnCancel(null, null); e.Handled = true; }
+            };
+            // клавиши на сетке: стрелки — день/неделя, PgUp/PgDn — месяц, T — сегодня, N или Enter — новое событие
+            PreviewKeyDown += (_, e) =>
+            {
+                if (FormPane.Visibility == Visibility.Visible || FeedsPane.Visibility == Visibility.Visible) return;
+                if (Keyboard.Modifiers != ModifierKeys.None || Keyboard.FocusedElement is TextBox or Button) return;
+                switch (e.Key)
+                {
+                    case Key.Left: Select(_day.AddDays(-1)); break;
+                    case Key.Right: Select(_day.AddDays(1)); break;
+                    case Key.Up: Select(_day.AddDays(-7)); break;
+                    case Key.Down: Select(_day.AddDays(7)); break;
+                    case Key.PageUp: Select(_day.AddMonths(-1)); break;
+                    case Key.PageDown: Select(_day.AddMonths(1)); break;
+                    case Key.T: GoToday(); break;
+                    case Key.N: OpenForm(null); break;
+                    default: return;
+                }
+                e.Handled = true;
             };
             FeedsPane.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { OnCancel(null, null); e.Handled = true; } };
             // ошибка в форме прячется, как только начали исправлять
@@ -119,6 +139,7 @@ namespace Isle.Views
                 // двойной щелчок ловим на нажатии: у отпускания ClickCount в WPF всегда 1, и форма не открывалась
                 cell.MouseLeftButtonDown += (_, e) =>
                 {
+                    if (!IsKeyboardFocusWithin) Focus(); // чтобы после клика по дню работали стрелки
                     _doubleClick = e.ClickCount == 2 && FormPane.Visibility != Visibility.Visible;
                     // день уже выбран первым щелчком; под курсором мог оказаться другой (щёлкнули по соседнему месяцу — сетка сменилась)
                     if (_doubleClick) OpenForm(null);
@@ -220,7 +241,7 @@ namespace Isle.Views
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.Children.Add(new Border { Width = 3, CornerRadius = new CornerRadius(1.5), Background = Brush(o.Color), Margin = new Thickness(0, 1, 10, 1) });
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = o.TimeText + (e.Rule != null ? "  ↻" : "") + (e.Reminder.HasValue && !e.AllDay ? "" : ""), FontSize = 11, FontWeight = FontWeights.SemiBold,
+            info.Children.Add(new TextBlock { Text = o.TimeText + (o.StatusText.Length > 0 ? " · " + o.StatusText : "") + (e.Rule != null ? "  ↻" : "") + (e.Reminder.HasValue && !e.AllDay ? "" : ""), FontSize = 11, FontWeight = FontWeights.SemiBold,
                 Foreground = (Brush)FindResource("Muted") });
             info.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(e.Title) ? "(без названия)" : e.Title, FontSize = compact ? 13 : 14, FontWeight = FontWeights.SemiBold,
                 TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
@@ -728,7 +749,7 @@ namespace Isle.Views
                 Status("Перенесено событий: " + n + " — они теперь в «Мой календарь»", false);
                 RenderFeeds();
             }
-            catch (Exception ex) { Status("Файл не прочитался: " + ex.Message, true); }
+            catch (Exception ex) { Status("Файл не прочитался: " + Isle.Helpers.ErrorText.Short(ex), true); }
             finally { if (AppHost.Window != null) AppHost.Window.SuppressAutoCollapse = false; }
         }
 

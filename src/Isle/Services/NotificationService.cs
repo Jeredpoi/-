@@ -56,7 +56,7 @@ namespace Isle.Services
             }
             catch (Exception ex)
             {
-                Status = "Недоступно: " + ex.Message;
+                Status = "Недоступно: " + Isle.Helpers.ErrorText.Short(ex);
             }
         }
 

@@ -181,6 +181,7 @@ namespace Isle
             AppHost.Media.Changed += () => { if (State == IslandState.Collapsed) ShowCollapsedContent(true); UpdateMini(); };
             AppHost.Timer.Changed += () =>
             {
+                Clock(); // таймер стартовал или встал — частота часов подстраивается
                 UpdateTimerPill();
                 if (State == IslandState.Collapsed) ShowCollapsedContent(true);
             };
@@ -330,7 +331,21 @@ namespace Isle
             KeyDown += (_, e) =>
             {
                 if (e.Key == Key.Escape && AlarmService.Ringing) { AlarmService.Stop(); e.Handled = true; return; }
-                if (MatchesCollapseHotkey(e) && State == IslandState.Expanded) { Collapse(); e.Handled = true; }
+                if (MatchesCollapseHotkey(e) && State == IslandState.Expanded) { Collapse(); e.Handled = true; return; }
+                // Ctrl+1…9 — вкладка по номеру, Ctrl+Tab / Ctrl+Shift+Tab — следующая / предыдущая (только в открытой панели)
+                if (State != IslandState.Expanded || Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) return;
+                bool ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+                if (!ctrl) return;
+                var vis = Helpers.IslandTabs.Visible();
+                int n = e.Key >= Key.D1 && e.Key <= Key.D9 ? e.Key - Key.D1 : -1;
+                if (n >= 0 && n < vis.Count) { SelectTab(vis[n]); e.Handled = true; }
+                else if (e.Key == Key.Tab && vis.Count > 1)
+                {
+                    int i = vis.IndexOf(_currentTab);
+                    int step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1;
+                    SelectTab(vis[((i < 0 ? 0 : i) + step + vis.Count) % vis.Count]);
+                    e.Handled = true;
+                }
             };
             // таймер в свёрнутой чёлке: правый клик — отменить, средний — пауза/продолжить
             TimerRow.MouseRightButtonUp += (_, e) =>
@@ -363,6 +378,13 @@ namespace Isle
             Island.DragLeave += (_, __) => DropHint.Visibility = Visibility.Collapsed;
             Island.Drop += OnDrop;
 
+            // последняя вкладка прошлого запуска (если она существует и не скрыта)
+            try
+            {
+                var last = AppSettings.Current.LastTab;
+                if (!string.IsNullOrEmpty(last) && Array.IndexOf(TabOrder, last) >= 0 && !Helpers.IslandTabs.IsHidden(last)) _currentTab = last;
+            }
+            catch (Exception ex) { Journal.Debug("island", "последняя вкладка: " + ex.GetType().Name); }
             _ready = true;
             Journal.Mark("MainWindow: службы и обработчики готовы");
 
@@ -571,7 +593,10 @@ namespace Isle
                         bool ctrl = ctrlK || (Win32.GetAsyncKeyState(0x11) & 0x8000) != 0;
                         bool altNow = alt || altK;
                         if ((shift && (altNow || ctrl) && (shiftK || ctrlK || altK)) || (win && v == 0x20))
+                        {
                             Services.SystemWatchers.LayoutKeysAt = DateTime.UtcNow.Ticks;
+                            AppHost.Watchers?.PokeLanguage(); // раскладка вот-вот сменится — несколько секунд читаем её часто
+                        }
                     }
                 }
                 if (k.vkCode == 0x2C && !alt && !win && AppSettings.Current.PrintScreenIsle)  // VK_SNAPSHOT
@@ -903,6 +928,12 @@ namespace Isle
             foreach (var id in _registeredHotkeys) Win32.UnregisterHotKey(_hwnd, id);
             if (_kbHook != IntPtr.Zero) { Win32.UnhookWindowsHookEx(_kbHook); _kbHook = IntPtr.Zero; }
             if (_displaySettingsHandler != null) { Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= _displaySettingsHandler; _displaySettingsHandler = null; }
+            if (_powerPlaceHandler != null) { Microsoft.Win32.SystemEvents.PowerModeChanged -= _powerPlaceHandler; _powerPlaceHandler = null; }
+            if (_unlockHandler != null) { Microsoft.Win32.SystemEvents.SessionSwitch -= _unlockHandler; _unlockHandler = null; }
+            _placeSoon.Stop();
+            if (_snowPowerHandler != null) { Microsoft.Win32.SystemEvents.PowerModeChanged -= _snowPowerHandler; _snowPowerHandler = null; }
+            if (_snowPrefHandler != null) { Microsoft.Win32.SystemEvents.UserPreferenceChanged -= _snowPrefHandler; _snowPrefHandler = null; }
+            _snowSeasonTimer?.Stop();
             StopWeatherNetworkWatch();
             AppHost.Audio?.Dispose();
             AppHost.Spectrum?.Dispose();
@@ -993,15 +1024,34 @@ namespace Isle
         private bool _displayHooked;
         private EventHandler _displaySettingsHandler; // храним, чтобы отписаться при закрытии (событие статическое, живёт дольше окна)
 
+        private readonly DispatcherTimer _placeSoon = new();
+        private Microsoft.Win32.PowerModeChangedEventHandler _powerPlaceHandler;
+        private Microsoft.Win32.SessionSwitchEventHandler _unlockHandler;
+
+        /// <summary>Отложенное PlaceWindow: серия событий (экран, DPI, сон) даёт одно размещение, а не пять подряд.</summary>
+        private void PlaceSoon(int ms)
+        {
+            _placeSoon.Stop();
+            _placeSoon.Interval = TimeSpan.FromMilliseconds(ms);
+            _placeSoon.Start();
+        }
+
         private void PlaceWindow()
         {
             if (!_displayHooked)
             {
                 _displayHooked = true;
                 // сменили разрешение, монитор или масштаб — чёлка должна остаться сверху по центру
-                _displaySettingsHandler = (_, __) => Dispatcher.InvokeAsync(PlaceWindow, DispatcherPriority.Background);
+                // Windows шлёт DisplaySettingsChanged пачкой (смена режима, подключение монитора) — склеиваем в одно размещение
+                _placeSoon.Tick += (_, __) => { _placeSoon.Stop(); if (IsLoaded) PlaceWindow(); };
+                _displaySettingsHandler = (_, __) => Dispatcher.BeginInvoke(new Action(() => PlaceSoon(400)));
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged += _displaySettingsHandler;
-                DpiChanged += (_, __) => Dispatcher.InvokeAsync(PlaceWindow, DispatcherPriority.Background);
+                // после сна и разблокировки мониторы пересчитываются не сразу: остров мог остаться на старом месте/масштабе
+                _powerPlaceHandler = (_, e) => { if (e.Mode == Microsoft.Win32.PowerModes.Resume) Dispatcher.BeginInvoke(new Action(() => PlaceSoon(1500))); };
+                Microsoft.Win32.SystemEvents.PowerModeChanged += _powerPlaceHandler;
+                _unlockHandler = (_, e) => { if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) Dispatcher.BeginInvoke(new Action(() => PlaceSoon(800))); };
+                Microsoft.Win32.SystemEvents.SessionSwitch += _unlockHandler;
+                DpiChanged += (_, __) => PlaceSoon(150);
             }
             // размер окна в DIP не меняется, но физический (и Left) зависит от монитора/DPI — пересчитываем
             // ширина окна постоянная (полная под масштаб), меняется только высота (MainWindow.Fit.cs) — центруем как раньше
@@ -1726,6 +1776,7 @@ namespace Isle
             int from = Array.IndexOf(TabOrder, _currentTab), to = Array.IndexOf(TabOrder, tab);
             _slideDir = to >= from ? 1 : -1;
             _currentTab = tab;
+            if (_ready && AppSettings.Current.LastTab != tab) { AppSettings.Current.LastTab = tab; AppSettings.Current.SaveSoon(); }
             var rb = TabButton(tab);
             if (rb.IsChecked != true) rb.IsChecked = true; // вызовет OnTab ещё раз — это безопасно
             MoveTabIndicator(rb, State == IslandState.Expanded);
@@ -2148,12 +2199,12 @@ namespace Isle
             {
                 bool sys = rec.SysOn;
                 RecSysIcon.Kind = sys ? "Volume" : "Mute";
-                RecSysIcon.Foreground = new SolidColorBrush(sys ? Color.FromRgb(0x4A, 0xDE, 0x80) : Color.FromRgb(0xF8, 0x71, 0x71));
+                RecSysIcon.Foreground = (Brush)FindResource(sys ? "Success" : "Danger");
                 RecSys.ToolTip = sys ? "Звук компьютера пишется · клик — заглушить" : "Звук компьютера заглушён · клик — включить";
                 bool on = rec.MicOn;
                 RecMicIcon.Kind = on ? "Mic" : "MicOff";
                 // как на панели записи: зелёный — пишется, красный — выключен
-                RecMicIcon.Foreground = new SolidColorBrush(on ? Color.FromRgb(0x4A, 0xDE, 0x80) : Color.FromRgb(0xF8, 0x71, 0x71));
+                RecMicIcon.Foreground = (Brush)FindResource(on ? "Success" : "Danger");
                 RecMic.ToolTip = on ? "Микрофон пишется · клик — выключить" : "Микрофон выключен · клик — включить";
             }
             if (!own) RecText.Text = ObsService.Streaming ? (ObsService.Recording ? "LIVE · REC" : "LIVE") : "REC";
@@ -2185,6 +2236,8 @@ namespace Isle
         public void RefreshSnow() => UpdateSnow(_lastWeatherSnow);
 
         private DispatcherTimer _snowSeasonTimer;
+        private Microsoft.Win32.PowerModeChangedEventHandler _snowPowerHandler;
+        private Microsoft.Win32.UserPreferenceChangedEventHandler _snowPrefHandler;
 
         /// <summary>Раз в час и при пробуждении ПК перепроверяем дату сезона (ночь через Новый год, сон на много дней), а также настройку Windows «анимации».</summary>
         private void StartSnowSeasonWatch()
@@ -2192,14 +2245,17 @@ namespace Isle
             _snowSeasonTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(1) };
             _snowSeasonTimer.Tick += (_, __) => RefreshSnow();
             _snowSeasonTimer.Start();
-            Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) =>
+            // события статические и живут дольше окна — держим обработчики в полях, чтобы отписаться при закрытии
+            _snowPowerHandler = (_, e) =>
             {
                 if (e.Mode == Microsoft.Win32.PowerModes.Resume) Dispatcher.BeginInvoke(new Action(RefreshSnow));
             };
-            Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, e) =>
+            _snowPrefHandler = (_, e) =>
             {
                 if (e.Category == Microsoft.Win32.UserPreferenceCategory.General) Dispatcher.BeginInvoke(new Action(RefreshSnow));
             };
+            Microsoft.Win32.SystemEvents.PowerModeChanged += _snowPowerHandler;
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += _snowPrefHandler;
         }
 
         private void UpdateSnow(bool weatherSnow)
@@ -3408,7 +3464,7 @@ namespace Isle
             if (DateTime.Now - _lastShownLog >= TimeSpan.FromSeconds(1))
             {
                 _lastShownLog = DateTime.Now;
-                Diag.Write("показано: «" + state.Name + "» " + (state.Progress is double p ? (int)Math.Floor(p * 100) + "%" : "—")
+                Diag.Write("показано: «" + state.Name + "» " + (state.Progress is double p ? (int)Math.Floor(p * 100) + "\u00A0%" : "—")
                     + " · " + DlSpeed.Text + DlSub.Text);
             }
         }
@@ -3533,7 +3589,7 @@ namespace Isle
                 else if (d.Got > 0) rest.Add(SizeText(d.Got));
                 if (!string.IsNullOrEmpty(d.Eta)) rest.Add("осталось " + d.Eta.TrimStart('~'));
                 DlSub.Text = rest.Count == 0 ? "" : (speed.Length > 0 ? " · " : "") + string.Join(" · ", rest);
-                string pct = d.Progress.HasValue ? (int)Math.Floor(Math.Clamp(d.Progress.Value, 0, 1) * 100) + "%" : "";
+                string pct = d.Progress.HasValue ? (int)Math.Floor(Math.Clamp(d.Progress.Value, 0, 1) * 100) + "\u00A0%" : "";
                 DlPercent.Text = pct;
                 DlPercent.Visibility = pct.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
                 MediaDownload.Text = "↓ " + (pct.Length > 0 ? pct : "…");
@@ -3950,10 +4006,14 @@ namespace Isle
                 UpdateTimerPill();
                 TimerCancel.Visibility = AppHost.Timer.Running || AppHost.Timer.Paused || _benchTimer != null ? Visibility.Visible : Visibility.Collapsed;
             }
+            // без секунд и без таймера секундный тик впустую будит процесс: тикаем раз в 5 с и точно к смене минуты
+            bool fast = cs.ClockSeconds || AppHost.Timer != null && (AppHost.Timer.Running || AppHost.Timer.Paused) || _benchTimer != null;
+            var wantInt = fast ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(Math.Clamp(60 - nowDt.Second + 0.05, 0.25, 5));
+            if (_clock.Interval != wantInt) _clock.Interval = wantInt;
             var w = AppHost.Watchers;
             bool showBattery = w != null && w.HasBattery && w.BatteryPercent >= 0;
             BatteryMini.Visibility = showBattery ? Visibility.Visible : Visibility.Collapsed;
-            if (showBattery) BatteryMini.Text = (w.Charging ? "⚡" : "") + w.BatteryPercent + "%";
+            if (showBattery) BatteryMini.Text = (w.Charging ? "⚡" : "") + w.BatteryPercent + "\u00A0%";
         }
 
         private Color AccentColor()
@@ -4353,7 +4413,7 @@ namespace Isle
             }
             catch (Exception ex)
             {
-                WeatherError = ex.Message; App.Log("weather: " + ex.Message);
+                WeatherError = Isle.Helpers.ErrorText.Short(ex); App.Log("weather: " + ex.GetType().Name);
                 // Повтор с нарастающей паузой: 15 с, 30 с, 1, 2, потом каждые 5 минут
                 _weatherFailures++;
                 _weatherRetry.Stop();

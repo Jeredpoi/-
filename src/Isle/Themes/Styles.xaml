@@ -1,5 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
 
     <Color x:Key="BgColor">#000000</Color>
     <SolidColorBrush x:Key="Bg" Color="#000000"/>
@@ -28,9 +29,19 @@
     <SolidColorBrush x:Key="Red" Color="#B9B9C3"/>
     <!-- ошибки и удаление — везде один красный -->
     <SolidColorBrush x:Key="Danger" Color="#F87171"/>
+    <SolidColorBrush x:Key="DangerBg" Color="#3A1214"/>
+    <!-- успех, «онлайн», VPN — везде один зелёный -->
+    <SolidColorBrush x:Key="Success" Color="#4ADE80"/>
     <!-- всплывающие окошки (подсказки, списки, меню) — непрозрачные, в «Закате» лиловые; рамка поля в фокусе -->
     <SolidColorBrush x:Key="Popup" Color="#1A1A1F"/>
     <SolidColorBrush x:Key="FocusBorder" Color="#4A4A55"/>
+    <!-- типоразмеры и радиусы: подпись 11, основной 12, акцентный 13, заголовок 16; чип 10, карточка 16 -->
+    <sys:Double x:Key="FontCaption">11</sys:Double>
+    <sys:Double x:Key="FontBody">12</sys:Double>
+    <sys:Double x:Key="FontEmph">13</sys:Double>
+    <sys:Double x:Key="FontTitle">16</sys:Double>
+    <CornerRadius x:Key="RadiusChip">10</CornerRadius>
+    <CornerRadius x:Key="RadiusCard">16</CornerRadius>
     <FontFamily x:Key="UiFont">Segoe UI Variable Text, Segoe UI</FontFamily>
 
     <!-- Цвет текста не задаём здесь: он наследуется от окна/кнопки (иначе ломаются тёмные кнопки и выпадающие списки) -->
@@ -41,7 +52,7 @@
 
     <Style x:Key="MutedText" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
         <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
-        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="FontSize" Value="{StaticResource FontBody}"/>
     </Style>
 
     <!-- Подсказки при наведении — в цветах Isle, а не белые системные -->
@@ -70,7 +81,7 @@
         <Setter Property="Background" Value="{DynamicResource Card}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource CardBorder}"/>
         <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="CornerRadius" Value="16"/>
+        <Setter Property="CornerRadius" Value="{StaticResource RadiusCard}"/>
         <Setter Property="Padding" Value="12"/>
     </Style>
 
@@ -112,10 +123,10 @@
                             <Trigger.ExitActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <DoubleAnimation Storyboard.TargetName="sc" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.22">
+                                        <DoubleAnimation Storyboard.TargetName="sc" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15">
                                             <DoubleAnimation.EasingFunction><BackEase Amplitude="0.6" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
-                                        <DoubleAnimation Storyboard.TargetName="sc" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.22">
+                                        <DoubleAnimation Storyboard.TargetName="sc" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15">
                                             <DoubleAnimation.EasingFunction><BackEase Amplitude="0.6" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                     </Storyboard>
@@ -204,10 +215,10 @@
                             <Trigger.ExitActions>
                                 <BeginStoryboard>
                                     <Storyboard>
-                                        <DoubleAnimation Storyboard.TargetName="sc" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.22">
+                                        <DoubleAnimation Storyboard.TargetName="sc" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.15">
                                             <DoubleAnimation.EasingFunction><BackEase Amplitude="0.6" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
-                                        <DoubleAnimation Storyboard.TargetName="sc" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.22">
+                                        <DoubleAnimation Storyboard.TargetName="sc" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.15">
                                             <DoubleAnimation.EasingFunction><BackEase Amplitude="0.6" EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
                                         </DoubleAnimation>
                                     </Storyboard>

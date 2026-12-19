@@ -23,8 +23,8 @@
         <SolidColorBrush x:Key="SNavSel" Color="#1C1C21"/>
         <SolidColorBrush x:Key="SSep" Color="#0FFFFFFF"/>
         <SolidColorBrush x:Key="SNote" Color="#8A8A96"/>
-        <SolidColorBrush x:Key="SRowNote" Color="#7C7C86"/>
-        <SolidColorBrush x:Key="SLabel" Color="#85858F"/>
+        <SolidColorBrush x:Key="SRowNote" Color="#8A8A96"/>
+        <SolidColorBrush x:Key="SLabel" Color="#8F8F9A"/>
         <SolidColorBrush x:Key="STile" Color="#1C1C21"/>
         <SolidColorBrush x:Key="SKeyCap" Color="#1E1E23"/>
         <SolidColorBrush x:Key="SKeyCapEdge" Color="#0E0E11"/>
@@ -175,7 +175,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="b" Background="Transparent" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="b" Background="Transparent" CornerRadius="8" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -412,7 +412,7 @@
                 <!-- низ: версия и тихий выход -->
                 <DockPanel DockPanel.Dock="Bottom" Margin="18,6,10,14" LastChildFill="False">
                     <TextBlock x:Name="VersionText" Text="Версия" FontSize="11" Foreground="{DynamicResource SLabel}" VerticalAlignment="Center"/>
-                    <Button DockPanel.Dock="Right" Style="{StaticResource SQuiet}" Height="28" MinWidth="0" FontSize="11.5" Content="Закрыть Isle" Click="OnExit"/>
+                    <Button DockPanel.Dock="Right" Style="{StaticResource SQuiet}" Height="28" MinWidth="0" FontSize="12" Content="Закрыть Isle" Click="OnExit"/>
                 </DockPanel>
 
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -439,7 +439,7 @@
                         <RadioButton Style="{StaticResource Nav}" Tag="{h:IconFor Info, Size=14}" x:Name="NavUpdates" Checked="OnNav">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="О программе"/>
-                                <Border x:Name="UpdateDot" Width="7" Height="7" CornerRadius="3.5" Background="#4ADE80" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                <Border x:Name="UpdateDot" Width="7" Height="7" CornerRadius="3.5" Background="{DynamicResource Success}" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                             </StackPanel>
                         </RadioButton>
                     </StackPanel>
@@ -515,7 +515,7 @@
                                                 <ContentControl DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource GameIcon}" Focusable="False"/>
                                                 <StackPanel VerticalAlignment="Center">
                                                     <TextBlock Style="{StaticResource RowTitle}" FontSize="13" Text="{Binding Name}"/>
-                                                    <TextBlock Style="{StaticResource RowNote}" FontSize="11.5" Margin="0,1,0,0" Text="{Binding Source}"/>
+                                                    <TextBlock Style="{StaticResource RowNote}" FontSize="12" Margin="0,1,0,0" Text="{Binding Source}"/>
                                                 </StackPanel>
                                             </DockPanel>
                                             <DataTemplate.Triggers>
@@ -708,7 +708,7 @@
                             <DockPanel Style="{StaticResource Row}">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Slider x:Name="ScaleSlider" Width="200" Minimum="70" Maximum="200" IsSnapToTickEnabled="True" TickFrequency="5" VerticalAlignment="Center" ValueChanged="OnScale"/>
-                                    <TextBlock x:Name="ScaleText" Width="48" TextAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource SNote}"/>
+                                    <TextBlock x:Name="ScaleText" Width="48" TextAlignment="Right" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource SNote}"/>
                                 </StackPanel>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Размер"/>
@@ -719,7 +719,7 @@
                             <DockPanel Style="{StaticResource Row}">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Slider x:Name="OpacitySlider" Width="200" Minimum="50" Maximum="100" IsSnapToTickEnabled="True" TickFrequency="5" VerticalAlignment="Center" ValueChanged="OnOpacity"/>
-                                    <TextBlock x:Name="OpacityText" Width="48" TextAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource SNote}"/>
+                                    <TextBlock x:Name="OpacityText" Width="48" TextAlignment="Right" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource SNote}"/>
                                 </StackPanel>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Непрозрачность"/>
@@ -828,7 +828,7 @@
                             <DockPanel Style="{StaticResource Row}">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Slider x:Name="SnowAmountSlider" Width="200" Minimum="100" Maximum="300" IsSnapToTickEnabled="True" TickFrequency="25" VerticalAlignment="Center" ValueChanged="OnSnowAmount"/>
-                                    <TextBlock x:Name="SnowAmountText" Width="48" TextAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource SNote}"/>
+                                    <TextBlock x:Name="SnowAmountText" Width="48" TextAlignment="Right" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource SNote}"/>
                                 </StackPanel>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Количество снега"/>
@@ -839,7 +839,7 @@
                             <DockPanel Style="{StaticResource Row}">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Slider x:Name="PileSpeedSlider" Width="200" Minimum="50" Maximum="300" IsSnapToTickEnabled="True" TickFrequency="25" VerticalAlignment="Center" ValueChanged="OnPileSpeed"/>
-                                    <TextBlock x:Name="PileSpeedText" Width="48" TextAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource SNote}"/>
+                                    <TextBlock x:Name="PileSpeedText" Width="48" TextAlignment="Right" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource SNote}"/>
                                 </StackPanel>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock Style="{StaticResource RowTitle}" Text="Скорость роста сугробов"/>
@@ -860,7 +860,7 @@
                                 <StackPanel VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Style="{StaticResource RowTitle}" Text="Снег на окнах (сугробы)"/>
-                                        <Border Background="#302D8BFA" CornerRadius="5" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                        <Border Background="#302D8BFA" CornerRadius="6" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
                                             <TextBlock Text="БЕТА" FontSize="9" FontWeight="Bold" Foreground="#FF8CCBFF"/>
                                         </Border>
                                     </StackPanel>

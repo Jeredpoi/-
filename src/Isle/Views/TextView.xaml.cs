@@ -50,7 +50,7 @@ namespace Isle.Views
                     if (Input.SelectionLength > 0) Input.SelectedText = res;
                     else Input.Text = res;
                 }
-                catch (Exception ex) { Error.Text = "Не получилось: " + ex.Message; }
+                catch (Exception ex) { Error.Text = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); }
             };
             ToolGrid.Children.Add(b);
         }

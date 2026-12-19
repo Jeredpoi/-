@@ -19,8 +19,8 @@ namespace Isle.Views
         private static readonly Brush On = new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xF1));
         private static readonly Brush Off = Brushes.Black;
         private static readonly Brush OnBorder = new SolidColorBrush(Color.FromRgb(0x4A, 0x4A, 0x52));
-        private static readonly Brush DangerBg = new SolidColorBrush(Color.FromRgb(0x3A, 0x12, 0x14));
-        private static readonly Brush DangerFg = new SolidColorBrush(Color.FromRgb(0xF8, 0x71, 0x71));
+        private Brush DangerBg => (Brush)FindResource("DangerBg");
+        private Brush DangerFg => (Brush)FindResource("Danger");
 
         private string _armed;
         private readonly DispatcherTimer _disarm = new() { Interval = ConfirmTime };
@@ -32,6 +32,16 @@ namespace Isle.Views
         public ControlsView()
         {
             InitializeComponent();
+            // клавиши: ↑/↓ — громкость на 5 %, M — звук вкл/выкл, пока не печатаем пароль и не стоим на ползунке
+            Focusable = true; FocusVisualStyle = null;
+            MouseLeftButtonDown += (_, __) => { if (!IsKeyboardFocusWithin) Focus(); };
+            PreviewKeyDown += (_, e) =>
+            {
+                if (Keyboard.Modifiers != ModifierKeys.None || Keyboard.FocusedElement is TextBox or PasswordBox or Slider or Button) return;
+                if (e.Key == Key.Up) { Volume.Value = Math.Clamp(Volume.Value + 5, 0, 100); e.Handled = true; }
+                else if (e.Key == Key.Down) { Volume.Value = Math.Clamp(Volume.Value - 5, 0, 100); e.Handled = true; }
+                else if (e.Key == Key.M) { OnMute(null, null); e.Handled = true; }
+            };
             _load.Tick += (_, __) => ShowLoad();
             _barCpu = (ScaleTransform)CpuBar.RenderTransform; _barRam = (ScaleTransform)RamBar.RenderTransform;
             _barGpu = (ScaleTransform)GpuBar.RenderTransform; _barNet = (ScaleTransform)NetBar.RenderTransform;
@@ -146,8 +156,8 @@ namespace Isle.Views
             // вкладка скрыта (или стенд без окна) — ничего не анимируем, сразу встаём на значения
             bool anim = IsVisible && _loadShown;
             foreach (var sm in new[] { _sCpu, _sRam, _sGpu, _sNet }) sm.Enabled = anim;
-            Roll(CpuVal, s.Cpu + " %", anim); _sCpu.To(s.Cpu / 100.0);
-            Roll(RamVal, s.Ram + " %", anim); _sRam.To(s.Ram / 100.0);
+            Roll(CpuVal, s.Cpu + "\u00A0%", anim); _sCpu.To(s.Cpu / 100.0);
+            Roll(RamVal, s.Ram + "\u00A0%", anim); _sRam.To(s.Ram / 100.0);
             // нет счётчиков видеокарты (старая Windows, виртуалка) — ячейку прячем, остальные делят место
             int cols = s.HasGpu ? 4 : 3;
             if (GpuCell.Visibility == Visibility.Visible != s.HasGpu)
@@ -156,7 +166,7 @@ namespace Isle.Views
                 LoadGrid.Columns = cols;
             }
             _gpuShown = s.Gpu;
-            if (s.HasGpu) { Roll(GpuVal, s.Gpu + " %", anim); _sGpu.To(s.Gpu / 100.0); }
+            if (s.HasGpu) { Roll(GpuVal, s.Gpu + "\u00A0%", anim); _sGpu.To(s.Gpu / 100.0); }
             Roll(NetVal, "↓" + SystemLoad.FormatSpeed(s.NetDown), anim);
             double v = Math.Max(s.NetDown, s.NetUp);
             _netPeak = Math.Max(1024 * 1024, Math.Max(_netPeak * 0.97, v));
@@ -184,11 +194,11 @@ namespace Isle.Views
             if (_loadOn)
             {
                 var s = SystemLoad.Latest;
-                LoadText.Text = "ЦП " + s.Cpu + "% · ОЗУ " + s.Ram + "%";
+                LoadText.Text = "ЦП " + s.Cpu + "\u00A0% · ОЗУ " + s.Ram + "\u00A0%";
                 return;
             }
             var (cpu, ram) = SystemControls.Load();
-            LoadText.Text = "ЦП " + cpu + "% · ОЗУ " + ram + "%";
+            LoadText.Text = "ЦП " + cpu + "\u00A0% · ОЗУ " + ram + "\u00A0%";
         }
 
         private static string Plural(int n, string one, string few, string many)
@@ -622,11 +632,11 @@ namespace Isle.Views
             {
                 bool low = b <= 20;
                 var bat = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0),
-                    ToolTip = (d.Charging ? "Заряжается · " : "Заряд ") + b + " %" };
+                    ToolTip = (d.Charging ? "Заряжается · " : "Заряд ") + b + "\u00A0%" };
                 if (d.Charging)
                     bat.Children.Add(new Helpers.Icon { Data = Icons.Bolt, Width = 13, Height = 13, Foreground = On, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 3, 0) });
                 bat.Children.Add(new Helpers.Icon { Data = Icons.Battery, Width = 16, Height = 16, Foreground = low ? DangerFg : muted, VerticalAlignment = VerticalAlignment.Center });
-                var pct = new TextBlock { Text = b + "%", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = low ? DangerFg : fg,
+                var pct = new TextBlock { Text = b + "\u00A0%", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = low ? DangerFg : fg,
                     Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
                 pct.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
                 bat.Children.Add(pct);
@@ -679,7 +689,7 @@ namespace Isle.Views
             v.BtStatus.Text = "WH-1000XM4";
             SetTile(v.BtTile, v.BtDot, v.BtIcon, true); SetBadge(v.BtBadgeText, "Вкл");
             v.ThemeStatus.Text = "Включена"; SetTile(v.ThemeTile, v.ThemeDot, v.ThemeIcon, true); SetBadge(v.ThemeBadgeText, "Вкл");
-            SetBadge(v.TaskBadgeText, "Задачи"); v.LoadText.Text = "ЦП 12% · ОЗУ 48%";
+            SetBadge(v.TaskBadgeText, "Задачи"); v.LoadText.Text = "ЦП 12\u00A0% · ОЗУ 48\u00A0%";
             v.SyncVolume(); v.FillDevices();
             if (showList == "bt")
             {

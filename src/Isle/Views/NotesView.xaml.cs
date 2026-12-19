@@ -19,10 +19,7 @@ namespace Isle.Views
         private Note _current;
         private bool _loading;
         private bool _xamlDirty; // правили, но форматированный текст ещё не собран (см. FlushXaml)
-        private DateTime _deleteArmed = DateTime.MinValue;
-        private Note _armedNote; // подтверждение удаления — только для той заметки, где нажали первый раз
         private readonly DispatcherTimer _save = new() { Interval = TimeSpan.FromMilliseconds(600) };
-        private readonly DispatcherTimer _disarm = new() { Interval = TimeSpan.FromSeconds(3) };
 
         public NotesView()
         {
@@ -32,7 +29,6 @@ namespace Isle.Views
             _save.Tick += (_, __) => { _save.Stop(); SaveNow(); };
             // выход из Isle сразу после набора — последние правки не теряем
             Application.Current.Exit += (_, __) => { if (_save.IsEnabled) { _save.Stop(); FlushXaml(); Storage.Save("notes.json", _data); } };
-            _disarm.Tick += (_, __) => { _disarm.Stop(); if (Saved.Text.StartsWith("Нажми ещё раз")) Saved.Text = "Сохраняется само"; };
 
             foreach (var m in new[] { 5, 10, 15, 25, 45 })
             {
@@ -50,6 +46,11 @@ namespace Isle.Views
             UpdateRemHint();
             UpdateTimer();
             Open(_data.Notes[0]);
+            PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control) { OnAddNote(null, null); e.Handled = true; }
+                else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { Search.Focus(); Search.SelectAll(); e.Handled = true; }
+            };
             Editor.GotKeyboardFocus += (_, __) => EditorHint.Visibility = Visibility.Collapsed;
             Editor.LostKeyboardFocus += (_, __) => EditorHint.Visibility = PlainText().Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -66,8 +67,11 @@ namespace Isle.Views
         private void BuildTabs()
         {
             NoteTabs.Items.Clear();
+            var q = Search.Text.Trim();
             foreach (var n in _data.Notes)
             {
+                // поиск: показываем только заметки с этим текстом; открытая заметка остаётся вкладкой
+                if (q.Length > 0 && n != _current && (n.Text ?? "").IndexOf(q, StringComparison.CurrentCultureIgnoreCase) < 0) continue;
                 // название — первая непустая строка: заметка, начатая с пустой строки, давала вкладку без подписи
                 var title = string.IsNullOrWhiteSpace(n.Text) ? "Заметка" : n.Text.Split('\n').Select(l => l.Trim()).First(l => l.Length > 0);
                 title = Isle.Helpers.TextTools.Cut(title, 16);
@@ -75,6 +79,21 @@ namespace Isle.Views
                 var note = n;
                 t.Click += (_, __) => { SaveNow(); Open(note); };
                 NoteTabs.Items.Add(t);
+            }
+        }
+
+        private void OnSearchChanged(object s, TextChangedEventArgs e) => BuildTabs();
+
+        private void OnSearchKey(object s, KeyEventArgs e)
+        {
+            if (e.Key == Key.Escape) { Search.Text = ""; Editor.Focus(); e.Handled = true; }
+            else if (e.Key == Key.Enter)
+            {
+                // Enter — открыть первую найденную заметку
+                var q = Search.Text.Trim();
+                var hit = _data.Notes.FirstOrDefault(n => q.Length > 0 && (n.Text ?? "").IndexOf(q, StringComparison.CurrentCultureIgnoreCase) >= 0);
+                if (hit != null) { SaveNow(); Open(hit); Editor.Focus(); }
+                e.Handled = true;
             }
         }
 
@@ -132,7 +151,7 @@ namespace Isle.Views
         {
             FlushXaml();
             Storage.Save("notes.json", _data);
-            Saved.Text = "Сохранено " + DateTime.Now.ToString("HH:mm");
+            Saved.Text = "Сохранено " + Isle.Helpers.TextTools.Time(DateTime.Now);
             BuildTabs();
         }
 
@@ -154,21 +173,30 @@ namespace Isle.Views
         private void OnDeleteNote(object s, RoutedEventArgs e)
         {
             if (_current == null) return;
-            // удаление в два нажатия, чтобы не стереть заметку случайно
-            if (!string.IsNullOrWhiteSpace(_current.Text) && (_armedNote != _current || (DateTime.Now - _deleteArmed).TotalSeconds > 3))
-            {
-                _deleteArmed = DateTime.Now;
-                _armedNote = _current;
-                Saved.Text = "Нажми ещё раз, чтобы удалить";
-                _disarm.Stop(); _disarm.Start(); // через 3 с подсказка уходит — как и сама возможность удалить
-                return;
-            }
-            _deleteArmed = DateTime.MinValue;
-            _armedNote = null;
-            _data.Notes.Remove(_current);
+            // вместо «нажми ещё раз» — удаляем сразу, но на несколько секунд даём вернуть заметку кликом по плашке
+            FlushXaml();
+            var gone = _current;
+            int idx = _data.Notes.IndexOf(gone);
+            bool hadText = !string.IsNullOrWhiteSpace(gone.Text);
+            _data.Notes.Remove(gone);
             if (_data.Notes.Count == 0) _data.Notes.Add(new Note());
-            Open(_data.Notes[0]);
+            Open(_data.Notes[Math.Min(Math.Max(idx, 0), _data.Notes.Count - 1)]);
             SaveNow();
+            if (!hadText) return;
+            ToastBus.Show(new Toast
+            {
+                Kind = ToastKind.Info, Title = "Заметка удалена", Subtitle = "Нажми, чтобы вернуть", Icon = Icons.Info, Important = true,
+                Duration = TimeSpan.FromSeconds(6),
+                OnClick = () =>
+                {
+                    SaveNow();
+                    // пустую заметку, оставшуюся вместо удалённой, убираем, чтобы не плодить вкладки
+                    if (_data.Notes.Count == 1 && string.IsNullOrWhiteSpace(_data.Notes[0].Text)) _data.Notes.Clear();
+                    _data.Notes.Insert(Math.Min(Math.Max(idx, 0), _data.Notes.Count), gone);
+                    Open(gone);
+                    SaveNow();
+                }
+            });
         }
 
         private void OnCopy(object s, RoutedEventArgs e)

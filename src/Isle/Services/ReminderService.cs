@@ -13,14 +13,14 @@ namespace Isle.Services
         public string Text { get; set; } = "";
         public DateTime When { get; set; }
         public bool Daily { get; set; }
-        public string WhenText => (Daily ? "каждый день в " + When.ToString("HH:mm") : Pretty(When));
+        public string WhenText => (Daily ? "каждый день в " + Isle.Helpers.TextTools.Time(When) : Pretty(When));
 
         private static string Pretty(DateTime t)
         {
             var today = DateTime.Today;
-            if (t.Date == today) return "сегодня в " + t.ToString("HH:mm");
-            if (t.Date == today.AddDays(1)) return "завтра в " + t.ToString("HH:mm");
-            return t.ToString("dd.MM в HH:mm");
+            if (t.Date == today) return "сегодня в " + Isle.Helpers.TextTools.Time(t);
+            if (t.Date == today.AddDays(1)) return "завтра в " + Isle.Helpers.TextTools.Time(t);
+            return t.ToString("dd.MM") + " в " + Isle.Helpers.TextTools.Time(t);
         }
     }
 
@@ -39,8 +39,26 @@ namespace Isle.Services
             if (_started) return; // повторный вызов не должен удваивать проверку
             _started = true;
             foreach (var r in Storage.Load<RemindersData>("reminders.json").Items.OrderBy(x => x.When)) Items.Add(r);
-            _timer.Tick += (_, __) => Check();
+            _timer.Tick += (_, __) => { Check(); Reschedule(); };
+            Items.CollectionChanged += (_, __) => Reschedule();
+            Reschedule();
             _timer.Start();
+        }
+
+        /// <summary>Следующая проверка — к ближайшему напоминанию (не чаще чем через полсекунды, не реже чем через 30 с), а не каждые 5 с впустую.</summary>
+        internal static TimeSpan NextDelay(DateTime? nearest, DateTime now)
+        {
+            if (nearest == null) return TimeSpan.FromSeconds(30);
+            var d = nearest.Value - now;
+            return d < TimeSpan.FromMilliseconds(500) ? TimeSpan.FromMilliseconds(500) : d > TimeSpan.FromSeconds(30) ? TimeSpan.FromSeconds(30) : d;
+        }
+
+        private void Reschedule()
+        {
+            DateTime? nearest = null;
+            foreach (var r in Items) if (nearest == null || r.When < nearest) nearest = r.When;
+            var want = NextDelay(nearest, DateTime.Now);
+            if (_timer.Interval != want) _timer.Interval = want;
         }
 
         public Reminder Add(string input)

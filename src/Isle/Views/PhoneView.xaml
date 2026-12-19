@@ -41,11 +41,11 @@
                             <Rectangle.Effect><DropShadowEffect Color="#FB923C" BlurRadius="16" ShadowDepth="0" Opacity="0.9"/></Rectangle.Effect>
                         </Rectangle>
                         <!-- телефон открыл страничку: по краю пробегает зелёная змейка и замыкается в рамку -->
-                        <Rectangle x:Name="Snake" Stroke="#4ADE80" StrokeThickness="3" StrokeDashCap="Flat"
+                        <Rectangle x:Name="Snake" Stroke="{DynamicResource Success}" StrokeThickness="3" StrokeDashCap="Flat"
                                    IsHitTestVisible="False" Opacity="0">
                             <Rectangle.Effect><DropShadowEffect x:Name="SnakeGlow" Color="#4ADE80" BlurRadius="14" ShadowDepth="0" Opacity="0.8"/></Rectangle.Effect>
                         </Rectangle>
-                        <Border x:Name="QrOk" Width="64" Height="64" CornerRadius="32" Background="#4ADE80" Opacity="0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
+                        <Border x:Name="QrOk" Width="64" Height="64" CornerRadius="32" Background="{DynamicResource Success}" Opacity="0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
                             <Border.RenderTransform><ScaleTransform x:Name="QrOkScale" ScaleX="0.5" ScaleY="0.5"/></Border.RenderTransform>
                             <Border.Effect><DropShadowEffect Color="#000" BlurRadius="18" ShadowDepth="0" Opacity="0.5"/></Border.Effect>
                             <h:Icon Kind="Check" Width="30" Height="30" StrokeWidth="3" Foreground="#05210F"/>
@@ -53,10 +53,10 @@
                     </Grid>
                     <TextBlock x:Name="QrTitle" Text="Наведи камеру телефона" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,16,0,3"/>
                     <TextBlock x:Name="QrSub" Text="Откроется страничка — без приложений" Style="{StaticResource MutedText}" FontSize="11" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
-                    <Border x:Name="StatusPill" HorizontalAlignment="Center" Margin="0,12,0,0" CornerRadius="11" Padding="10,4" Background="{DynamicResource Plate}">
+                    <Border x:Name="StatusPill" HorizontalAlignment="Center" Margin="0,12,0,0" CornerRadius="10" Padding="10,4" Background="{DynamicResource Plate}">
                         <StackPanel Orientation="Horizontal">
                             <Grid Width="8" Height="8" VerticalAlignment="Center">
-                                <Ellipse x:Name="StatusPulse" Fill="#4ADE80" Opacity="0" RenderTransformOrigin="0.5,0.5">
+                                <Ellipse x:Name="StatusPulse" Fill="{DynamicResource Success}" Opacity="0" RenderTransformOrigin="0.5,0.5">
                                     <Ellipse.RenderTransform><ScaleTransform x:Name="PulseScale"/></Ellipse.RenderTransform>
                                 </Ellipse>
                                 <Ellipse x:Name="StatusDot" Fill="#6F6F79"/>
@@ -65,7 +65,7 @@
                         </StackPanel>
                     </Border>
                     <!-- Отдельно от QR-сайта: подключение телефона к Windows по Bluetooth и заряд, если Windows его сообщает. -->
-                    <Border x:Name="WindowsPhoneStatus" HorizontalAlignment="Center" Margin="0,7,0,0" CornerRadius="11" Padding="10,5"
+                    <Border x:Name="WindowsPhoneStatus" HorizontalAlignment="Center" Margin="0,7,0,0" CornerRadius="10" Padding="10,5"
                             Background="{DynamicResource Plate}" Visibility="Collapsed"
                             ToolTip="Состояние Bluetooth из Windows — отдельно от передачи файлов по QR">
                         <StackPanel Orientation="Horizontal">
@@ -88,15 +88,15 @@
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
                         <TextBlock Text="Не открывается?" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
-                        <TextBlock Style="{StaticResource MutedText}" FontSize="11.5" TextWrapping="Wrap" LineHeight="16" Margin="0,0,0,7"
+                        <TextBlock Style="{StaticResource MutedText}" FontSize="12" TextWrapping="Wrap" LineHeight="16" Margin="0,0,0,7"
                                    Text="1. Одна сеть: общий Wi-Fi или интернет с телефона (точка доступа, USB)."/>
-                        <TextBlock Style="{StaticResource MutedText}" FontSize="11.5" TextWrapping="Wrap" LineHeight="16" Margin="0,0,0,7"
+                        <TextBlock Style="{StaticResource MutedText}" FontSize="12" TextWrapping="Wrap" LineHeight="16" Margin="0,0,0,7"
                                    Text="2. Разреши Isle в брандмауэре Windows для частных сетей."/>
-                        <TextBlock Style="{StaticResource MutedText}" FontSize="11.5" TextWrapping="Wrap" LineHeight="16" Margin="0,0,0,7"
+                        <TextBlock Style="{StaticResource MutedText}" FontSize="12" TextWrapping="Wrap" LineHeight="16" Margin="0,0,0,7"
                                    Text="3. Несколько сетей — выбери другую над «Ссылкой» и отсканируй заново."/>
-                        <TextBlock Style="{StaticResource MutedText}" FontSize="11.5" TextWrapping="Wrap" LineHeight="16" Margin="0,0,0,7"
+                        <TextBlock Style="{StaticResource MutedText}" FontSize="12" TextWrapping="Wrap" LineHeight="16" Margin="0,0,0,7"
                                    Text="4. VPN на телефоне — выключи на время."/>
-                        <TextBlock x:Name="HttpsNote" Style="{StaticResource MutedText}" FontSize="11.5" TextWrapping="Wrap" LineHeight="16"/>
+                        <TextBlock x:Name="HttpsNote" Style="{StaticResource MutedText}" FontSize="12" TextWrapping="Wrap" LineHeight="16"/>
                         <Button x:Name="HttpsToggle" Style="{StaticResource Flat}" Padding="12,6" HorizontalAlignment="Left" Margin="0,8,0,0" Click="OnHttpsToggle">
                             <TextBlock x:Name="HttpsToggleText" FontSize="12"/>
                         </Button>
@@ -136,7 +136,7 @@
                 </RadioButton>
                 <RadioButton x:Name="PaneNotices" Style="{StaticResource Segment}" GroupName="phonepane" Click="OnPane">
                     <StackPanel Orientation="Horizontal"><h:Icon Kind="Bell" Width="13" Height="13"/><TextBlock Text="Уведомления" Margin="7,0,0,0"/>
-                        <Border x:Name="NoticeBadge" Background="#4ADE80" CornerRadius="7" MinWidth="14" Height="14" Padding="4,0" Margin="7,0,0,0" Visibility="Collapsed">
+                        <Border x:Name="NoticeBadge" Background="{DynamicResource Success}" CornerRadius="8" MinWidth="14" Height="14" Padding="4,0" Margin="7,0,0,0" Visibility="Collapsed">
                             <TextBlock x:Name="NoticeCount" FontSize="9" FontWeight="Bold" Foreground="#05210F" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                     </StackPanel>

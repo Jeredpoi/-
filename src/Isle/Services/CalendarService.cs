@@ -56,7 +56,22 @@ namespace Isle.Services
         /// </summary>
         public string Key => (Event.Source == "local" ? Event.Id : Event.Source + "|" + (Event.Uid ?? Event.Title) + "|" + Event.RecurrenceId?.ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture))
             + "|" + Start.ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture);
-        public string TimeText => Event.AllDay ? "Весь день" : Start.ToString("HH:mm") + "–" + End.ToString("HH:mm");
+        // событие через полночь — у конца показываем день: «22:00 – завтра, 02:00»
+        public string TimeText => Event.AllDay ? "Весь день"
+            : Isle.Helpers.TextTools.Time(Start) + (End.Date == Start.Date ? "–" + Isle.Helpers.TextTools.Time(End)
+                : " – " + Isle.Helpers.TextTools.DayName(End) + ", " + Isle.Helpers.TextTools.Time(End));
+        /// <summary>«идёт сейчас» или «через 5 мин» (в пределах часа до начала); иначе пусто.</summary>
+        public string StatusText
+        {
+            get
+            {
+                if (Event.AllDay) return "";
+                var now = DateTime.Now;
+                if (now >= Start && now < End) return "идёт сейчас";
+                if (now < Start && Start - now <= TimeSpan.FromMinutes(60)) return "через " + CalendarService.Minutes((int)Math.Ceiling((Start - now).TotalMinutes));
+                return "";
+            }
+        }
     }
 
     /// <summary>Подключённый календарь: ссылка iCal (Google, Outlook, Apple iCloud) — обновляется сама.</summary>
@@ -249,7 +264,7 @@ namespace Isle.Services
             }
             catch (Exception ex)
             {
-                f.Error = ex is HttpRequestException ? "нет связи или ссылка закрыта" : ex.Message;
+                f.Error = ex is HttpRequestException ? "нет связи или ссылка закрыта" : Isle.Helpers.ErrorText.Short(ex);
                 // в журнале — только тип ошибки: текст исключения может содержать адрес календаря
                 Journal.Warn("calendar", "подключённый календарь не обновился: " + ex.GetType().Name);
                 if (throwOnError) throw;
@@ -371,7 +386,7 @@ namespace Isle.Services
 
         // ---------- напоминания ----------
         // проверка раз в 5 секунд: плашка и звук в начале события — без заметной задержки
-        private static readonly DispatcherTimer Ticker = new() { Interval = TimeSpan.FromSeconds(5) };
+        private static readonly DispatcherTimer Ticker = new() { Interval = TimeSpan.FromSeconds(15) }; // окна напоминаний — минуты, 15 с хватает
         private static readonly DispatcherTimer FeedTimer = new() { Interval = TimeSpan.FromMinutes(30) };
         /// <summary>Уже показанные напоминания: ключ → начало события (по нему старые записи убираются — Isle работает днями).</summary>
         private static readonly Dictionary<string, DateTime> Fired = new();

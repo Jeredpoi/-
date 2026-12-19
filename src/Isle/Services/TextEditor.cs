@@ -64,7 +64,7 @@ namespace Isle.Services
             catch (Exception ex)
             {
                 Restore(saved);
-                Show("Не удалось переписать", ex.Message, 6, failed: true);
+                Show("Не удалось переписать", Isle.Helpers.ErrorText.Sentence(ex), 6, failed: true);
                 return;
             }
 

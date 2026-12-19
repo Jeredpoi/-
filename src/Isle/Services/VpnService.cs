@@ -76,7 +76,7 @@ namespace Isle.Services
                     if (killed == 0) return "Не нашёл программу VPN — отключи его в самом клиенте";
                 }
             }
-            catch (Exception ex) { return "Не получилось: " + ex.Message; }
+            catch (Exception ex) { return "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); }
             // отключили сами — пропажу адаптера подтверждать 6 с не нужно; ждём текущую проверку (она прервёт ожидание)
             _confirmFast = true;
             try
@@ -212,7 +212,7 @@ namespace Isle.Services
         {
             Kind = ToastKind.Info,
             Title = active ? "VPN подключён" + (Country.Length > 0 ? " · " + Country : "") : "VPN отключён",
-            Subtitle = active ? (CountryName.Length > 0 ? CountryName + " · " : "") + Name : (CountryName.Length > 0 ? "Сейчас вы: " + CountryName : "Трафик идёт напрямую"),
+            Subtitle = active ? (CountryName.Length > 0 ? CountryName + " · " : "") + Name : (CountryName.Length > 0 ? "Ты сейчас: " + CountryName : "Трафик идёт напрямую"),
             Icon = Icons.Shield, On = active, ReplaceKey = "vpn",
             Accent = active ? System.Windows.Media.Color.FromRgb(0x4A, 0xDE, 0x80) : System.Windows.Media.Color.FromRgb(0xA1, 0xA1, 0xAB)
         });

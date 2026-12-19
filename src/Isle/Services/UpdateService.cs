@@ -100,7 +100,7 @@ namespace Isle.Services
                 throw new Exception(ex is TaskCanceledException or TimeoutException
                     ? "GitHub не ответил за 8 секунд. Проверь интернет/VPN и попробуй ещё раз"
                     : ex is HttpRequestException hre && hre.StatusCode == System.Net.HttpStatusCode.NotFound
-                        ? "релизов пока нет" : ex.Message);
+                        ? "релизов пока нет" : Isle.Helpers.ErrorText.Short(ex));
             }
             finally
             {
@@ -205,7 +205,7 @@ namespace Isle.Services
             });
         }
 
-        private static string Mb(long bytes) => (bytes / 1048576.0).ToString(bytes < 10 * 1048576 ? "0.0" : "0") + " МБ";
+        private static string Mb(long bytes) => Isle.Helpers.TextTools.FileSize(bytes);
 
         public static bool Installing { get; private set; }
 
@@ -228,7 +228,7 @@ namespace Isle.Services
                 // плашку обновляем не чаще чем на каждый процент
                 if (p < 1 && p - last < 0.01) return;
                 last = p;
-                Show(p, p >= 1 ? "Устанавливаю — Isle перезапустится сам" : "Скачиваю… " + (int)(p * 100) + "%" + (a.Size > 0 ? " · " + Mb((long)(a.Size * p)) + " из " + Mb(a.Size) : ""));
+                Show(p, p >= 1 ? "Устанавливаю — Isle перезапустится сам" : "Скачиваю… " + (int)(p * 100) + "\u00A0%" + (a.Size > 0 ? " · " + Mb((long)(a.Size * p)) + " из " + Mb(a.Size) : ""));
             });
             try { await DownloadAndInstallAsync(a, progress); }
             catch (InvalidOperationException) when (Installing) { } // уже обновляется (кнопкой в настройках) — второй загрузки не будет

@@ -68,7 +68,7 @@ namespace Isle.Services
                 if (!NextSnowAt.HasValue) return "Снег в прогнозе не ожидается";
                 var day = NextSnowAt.Value.Date - ForecastNow.Date;
                 var when = day == TimeSpan.Zero ? "сегодня" : day == TimeSpan.FromDays(1) ? "завтра" : NextSnowAt.Value.ToString("dd.MM");
-                return "Снег ожидается " + when + " около " + NextSnowAt.Value.ToString("HH:mm");
+                return "Снег ожидается " + when + " около " + Isle.Helpers.TextTools.Time(NextSnowAt.Value);
             }
         }
         /// <summary>Ближайшее явление в следующие 12 часов, которого нет сейчас (null — спокойно).</summary>
@@ -80,7 +80,7 @@ namespace Isle.Services
                 if (NextAlert == null) return SnowForecast;
                 var day = NextAlert.At.Date - ForecastNow.Date;
                 var when = day == TimeSpan.Zero ? "сегодня" : day == TimeSpan.FromDays(1) ? "завтра" : NextAlert.At.ToString("dd.MM");
-                return NextAlert.Glyph + " " + NextAlert.Title + " " + when + " около " + NextAlert.At.ToString("HH:mm");
+                return NextAlert.Glyph + " " + NextAlert.Title + " " + when + " около " + Isle.Helpers.TextTools.Time(NextAlert.At);
             }
         }
         public List<HourWeather> Hours = new();
@@ -243,7 +243,7 @@ namespace Isle.Services
                 if (weather.Hours.Count >= 8) continue;
                 weather.Hours.Add(new HourWeather
                 {
-                    Time = weather.Hours.Count == 0 ? "Сейчас" : point.At.ToString("HH:mm"), Temp = Deg(point.Temp) + "°", At = point.At,
+                    Time = weather.Hours.Count == 0 ? "Сейчас" : Isle.Helpers.TextTools.Time(point.At), Temp = Deg(point.Temp) + "°", At = point.At,
                     Icon = Glyph(point.Code, point.IsDay), Kind = Helpers.WeatherGlyph.KindFor(point.Code, point.IsDay, point.Temp, point.Wind),
                     Snowfall = ArrayNumber(hourly.GetProperty("snowfall"), points.IndexOf(point)), PrecipitationProbability = point.Probability
                 });
@@ -326,7 +326,7 @@ namespace Isle.Services
                 if (weather.Hours.Count >= 8) continue;
                 weather.Hours.Add(new HourWeather
                 {
-                    Time = weather.Hours.Count == 0 ? "Сейчас" : point.At.ToString("HH:mm"),
+                    Time = weather.Hours.Count == 0 ? "Сейчас" : Isle.Helpers.TextTools.Time(point.At),
                     Temp = WeatherService.Deg(point.Temp) + "°", Icon = Glyph(point.Code, point.IsDay), At = point.At,
                     Kind = Helpers.WeatherGlyph.KindFor(point.Code, point.IsDay, point.Temp, point.Wind),
                     Snowfall = IsSnow(point.Code) ? point.Precip : 0, PrecipitationProbability = point.Probability
@@ -464,7 +464,7 @@ namespace Isle.Services
             var hours = points.Where(p => p.At >= now.AddMinutes(-30) && p.At <= now.AddHours(24)).OrderBy(p => p.At).ToList();
             if (hours.Count == 0) return "";
             string Noun(IEnumerable<ForecastPoint> ps) => ps.Any(p => IsSnow(p.Code)) ? "снег" : ps.Any(p => p.Code >= 95) ? "гроза" : "дождь";
-            string T(DateTime d) => d.ToString("HH:mm");
+            string T(DateTime d) => Isle.Helpers.TextTools.Time(d);
             if (IsWet(w.Code, w.Precip))
             {
                 var dry = hours.FirstOrDefault(p => p.At > now && !IsWet(p.Code, p.Precip));

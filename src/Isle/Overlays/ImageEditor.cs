@@ -189,6 +189,7 @@ namespace Isle.Overlays
             KeyDown += (_, e) =>
             {
                 if (_textBox != null) return; // клавиши идут в поле текста
+                if (e.IsRepeat && e.Key != Key.Z) return; // зажатый Enter/Esc не должен срабатывать повторно
                 if (e.Key == Key.Escape) Close();
                 else if (e.Key == Key.Enter) Done();
                 else if (e.Key == Key.Z && Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) Undo();

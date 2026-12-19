@@ -149,6 +149,12 @@ namespace Isle.Views
                 }
                 catch (Exception ex) { Journal.Debug("chat", "вставка вложения: " + ex.Message); }
             }
+            // стрелка вверх в пустом поле — вернуть своё последнее сообщение (поправить и отправить заново)
+            if (e.Key == Key.Up && Keyboard.Modifiers == ModifierKeys.None && Input.Text.Length == 0 && !_busy)
+            {
+                var last = _session?.Messages?.LastOrDefault(m => m.IsUser && !string.IsNullOrWhiteSpace(m.Text));
+                if (last != null) { e.Handled = true; Input.Text = last.Text; Input.CaretIndex = Input.Text.Length; return; }
+            }
             if (e.Key == Key.Back && Input.Text.Length == 0 && _attach.Count > 0) { e.Handled = true; RemoveAttachment(_attach[^1]); return; }
             if (e.Key == Key.Enter && !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
             {
@@ -640,6 +646,13 @@ namespace Isle.Views
                 Scroll.Visibility = Visibility.Collapsed;
             }
             ChatHistory.Delete(chat.Id);
+            // разговор можно вернуть кликом по плашке в течение нескольких секунд
+            ToastBus.Show(new Toast
+            {
+                Kind = ToastKind.Info, Title = "Разговор удалён", Subtitle = "Нажми, чтобы вернуть", Icon = Icons.Info, Important = true,
+                Duration = TimeSpan.FromSeconds(5),
+                OnClick = () => { ChatHistory.Save(chat); BuildRecent(); }
+            });
         }
 
         private void ClearHistory()

@@ -35,6 +35,7 @@
                                     <ContextMenu>
                                         <MenuItem Header="Открыть" Tag="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Click="OnMenuOpen"/>
                                         <MenuItem Header="Показать в папке" Tag="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Click="OnMenuShowInFolder"/>
+                                        <MenuItem Header="Скопировать путь" Tag="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Click="OnMenuCopyPath"/>
                                         <Separator/>
                                         <MenuItem Header="Убрать с полки" Tag="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Click="OnRemove"/>
                                     </ContextMenu>

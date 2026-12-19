@@ -237,7 +237,7 @@ namespace Isle.Views
 
                 WindowsPhoneName.Text = string.IsNullOrWhiteSpace(phone.Name) ? "Телефон" : phone.Name;
                 string connection = phone.Connected ? "Bluetooth подключён" : "Bluetooth не подключён";
-                WindowsPhoneState.Text = phone.Battery is int charge ? connection + " · " + charge + "%" : connection + " · заряд неизвестен";
+                WindowsPhoneState.Text = phone.Battery is int charge ? connection + " · " + charge + "\u00A0%" : connection + " · заряд неизвестен";
                 WindowsPhoneStatus.Visibility = Visibility.Visible;
             }
             catch (Exception ex) { Journal.Debug("phone", "статус Bluetooth-телефона: " + ex.Message); }
@@ -490,7 +490,7 @@ namespace Isle.Views
                 info.Children.Add(new TextBlock { Text = n.Title, FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
                 if (n.Body.Length > 0) info.Children.Add(new TextBlock { Text = n.Body.Replace('\n', ' '), Style = (Style)FindResource("MutedText"), FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 34, TextWrapping = TextWrapping.Wrap });
                 Grid.SetColumn(info, 1); g.Children.Add(info);
-                var time = new TextBlock { Text = n.Time.ToString("HH:mm"), Style = (Style)FindResource("MutedText"), FontSize = 11, VerticalAlignment = VerticalAlignment.Top };
+                var time = new TextBlock { Text = Isle.Helpers.TextTools.Time(n.Time), Style = (Style)FindResource("MutedText"), FontSize = 11, VerticalAlignment = VerticalAlignment.Top };
                 Grid.SetColumn(time, 2); g.Children.Add(time);
                 row.Child = g;
                 NoticeList.Children.Add(row);
@@ -604,7 +604,7 @@ namespace Isle.Views
                 g.Children.Add(icon);
                 var info = new StackPanel { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
                 info.Children.Add(new TextBlock { Text = it.Text != null ? it.Text.Replace('\n', ' ') : it.Name, FontSize = 13, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis });
-                info.Children.Add(new TextBlock { Text = (it.Text != null ? "текст · в буфере" : Size(it.Size)) + " · " + it.Time.ToString("HH:mm"), Style = (Style)FindResource("MutedText"), FontSize = 11 });
+                info.Children.Add(new TextBlock { Text = (it.Text != null ? "текст · в буфере" : Size(it.Size)) + " · " + Isle.Helpers.TextTools.Time(it.Time), Style = (Style)FindResource("MutedText"), FontSize = 11 });
                 Grid.SetColumn(info, 1); g.Children.Add(info);
                 // справа — кнопки «Открыть» и «Показать в папке»; клик по самой записи только копирует
                 if (it.Path != null)
@@ -623,6 +623,41 @@ namespace Isle.Views
                     else if (File.Exists(it.Path)) CopyFile(it);
                     else ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Файла больше нет", Subtitle = it.Name, Icon = Icons.File, Important = true, Duration = TimeSpan.FromSeconds(2) });
                 };
+                // правый клик: то же, что кнопки, плюс «Копировать»; файл можно вытащить из списка в Проводник или другое окно
+                row.MouseRightButtonUp += (_, e) =>
+                {
+                    var menu = new ContextMenu { PlacementTarget = row };
+                    var copy = new MenuItem { Header = it.Text != null ? "Скопировать текст" : "Скопировать" };
+                    copy.Click += (_, __) =>
+                    {
+                        if (it.Text != null) { ClipboardService.SetText(it.Text); Copied(); }
+                        else if (File.Exists(it.Path)) CopyFile(it);
+                    };
+                    menu.Items.Add(copy);
+                    if (it.Path != null)
+                    {
+                        var open = new MenuItem { Header = "Открыть" }; open.Click += (_, __) => OpenFile(it.Path); menu.Items.Add(open);
+                        var show = new MenuItem { Header = "Показать в папке" }; show.Click += (_, __) => ShowInFolder(it.Path); menu.Items.Add(show);
+                    }
+                    menu.IsOpen = true;
+                    e.Handled = true;
+                };
+                if (it.Path != null)
+                {
+                    Point? down = null;
+                    row.PreviewMouseLeftButtonDown += (_, e) => down = e.GetPosition(row);
+                    row.MouseLeave += (_, __) => down = null;
+                    row.MouseMove += (_, e) =>
+                    {
+                        if (down == null || e.LeftButton != MouseButtonState.Pressed || !File.Exists(it.Path)) return;
+                        var p = e.GetPosition(row);
+                        if (Math.Abs(p.X - down.Value.X) < 8 && Math.Abs(p.Y - down.Value.Y) < 8) return;
+                        down = null;
+                        AppHost.Window.SuppressAutoCollapse = true;
+                        try { DragDrop.DoDragDrop(row, new DataObject(DataFormats.FileDrop, new[] { it.Path }), DragDropEffects.Copy); }
+                        finally { AppHost.Window.SuppressAutoCollapse = false; }
+                    };
+                }
                 InList.Children.Add(row);
             }
             if (fresh && InList.Children.Count > 0) SlideIn((FrameworkElement)InList.Children[0]);

@@ -99,6 +99,7 @@ namespace Isle.Services
         public static bool Streaming { get; private set; }
         public static event Action Changed;
         private static readonly System.Windows.Threading.DispatcherTimer Poll = new() { Interval = TimeSpan.FromSeconds(3) };
+        private static readonly TimeSpan PollBusy = TimeSpan.FromSeconds(3), PollIdle = TimeSpan.FromSeconds(10);
         private static bool _polling;
 
         /// <summary>Следит за OBS: горит REC/LIVE, а сохранённая запись приходит карточкой.</summary>
@@ -115,9 +116,9 @@ namespace Isle.Services
 
         private static async Task PollOnce()
         {
-            bool rec = false, live = false, known = false;
+            bool rec = false, live = false, known = false, running = false;
             // список процессов — не в потоке интерфейса (раз в 3 с он подтормаживал анимацию)
-            if (AppSettings.Current.ObsStatus && await Task.Run(IsObsRunning))
+            if (AppSettings.Current.ObsStatus && (running = await Task.Run(IsObsRunning)))
             {
                 try
                 {
@@ -129,6 +130,9 @@ namespace Isle.Services
                 }
                 catch { return; }
             }
+            // OBS не запущен (или слежение выключено) — незачем перечислять процессы каждые 3 с
+            var wantPoll = running || Recording || Streaming ? PollBusy : PollIdle;
+            if (Poll.Interval != wantPoll) Poll.Interval = wantPoll;
             bool stoppedRec = Recording && !rec;
             if (rec == Recording && live == Streaming) return;
             Recording = rec; Streaming = live;

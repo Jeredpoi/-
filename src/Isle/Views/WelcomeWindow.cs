@@ -653,7 +653,7 @@ namespace Isle.Views
                 for (int i = 0; i < 2; i++)
                     _eyes.Children.Add(new Border { Width = 5, Height = 10, CornerRadius = new CornerRadius(2.5), Background = Brushes.White, Margin = new Thickness(i == 0 ? 0 : 4, 0, 0, 0) });
                 mini.Children.Add(_eyes);
-                var time = new TextBlock { Text = DateTime.Now.ToString("HH:mm"), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
+                var time = new TextBlock { Text = Isle.Helpers.TextTools.Time(DateTime.Now), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
                 mini.Children.Add(time);
                 _weather = new TextBlock { FontSize = 12, Foreground = Brushes.White, Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
                 mini.Children.Add(_weather);
@@ -1995,7 +1995,7 @@ namespace Isle.Views
                     catch (Exception ex) { Journal.Warn("welcome", "погода после выбора города: " + ex.Message); }
                     preview.Refresh();
                 }
-                catch (Exception ex) { status.Text = "Нет связи: " + ex.Message; }
+                catch (Exception ex) { status.Text = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); }
                 finally { busy = false; }
             }
             var findBtn = Pill("Найти", false, Find, small: true);
@@ -2084,7 +2084,7 @@ namespace Isle.Views
                 catch (Exception ex)
                 {
                     try { auto.IsChecked = SystemControls.Autostart; } catch { }
-                    autoSub.Text = "Не получилось: " + ex.Message;
+                    autoSub.Text = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex);
                     autoSub.Foreground = Red;
                 }
             };
@@ -2156,7 +2156,7 @@ namespace Isle.Views
                     var progress = new Progress<string>(t => { stSub.Text = t; Journal.Info("welcome", "Steam: " + t); });
                     bool ok;
                     try { ok = await SteamClientApi.ActivateAsync(progress); }
-                    catch (Exception ex) { ok = false; stSub.Text = "Ошибка: " + ex.Message; }
+                    catch (Exception ex) { ok = false; stSub.Text = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); }
                     if (ok)
                     {
                         s.SteamExactActivated = true;

@@ -65,23 +65,23 @@
                                     <Border x:Name="RecStop" Visibility="Collapsed" Width="30" Height="26" CornerRadius="13" Background="#5A1A1E" Cursor="Hand" VerticalAlignment="Center">
                                         <Grid>
                                             <StackPanel x:Name="RecPauseGlyph" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                                <Border Width="3.5" Height="11" CornerRadius="1.2" Background="#F87171"/>
-                                                <Border Width="3.5" Height="11" CornerRadius="1.2" Background="#F87171" Margin="3,0,0,0"/>
+                                                <Border Width="3.5" Height="11" CornerRadius="1.2" Background="{DynamicResource Danger}"/>
+                                                <Border Width="3.5" Height="11" CornerRadius="1.2" Background="{DynamicResource Danger}" Margin="3,0,0,0"/>
                                             </StackPanel>
-                                            <Border x:Name="RecStopGlyph" Visibility="Collapsed" Width="10" Height="10" CornerRadius="2" Background="#F87171" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            <Border x:Name="RecStopGlyph" Visibility="Collapsed" Width="10" Height="10" CornerRadius="2" Background="{DynamicResource Danger}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Grid>
                                     </Border>
                                     <Border x:Name="RecResume" Visibility="Collapsed" Margin="4,0,0,0" Width="30" Height="26" CornerRadius="13" Background="#1D3A2A" Cursor="Hand" VerticalAlignment="Center">
-                                        <h:Icon Kind="Play" Width="13" Height="13" Foreground="#4ADE80" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <h:Icon Kind="Play" Width="13" Height="13" Foreground="{DynamicResource Success}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
-                                    <Ellipse x:Name="RecDot" Width="6" Height="6" Fill="#F87171" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="RecText" Text="REC" Margin="4,0,0,0" FontSize="10" FontWeight="Bold" Foreground="#F87171" VerticalAlignment="Center"/>
+                                    <Ellipse x:Name="RecDot" Width="6" Height="6" Fill="{DynamicResource Danger}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="RecText" Text="REC" Margin="4,0,0,0" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource Danger}" VerticalAlignment="Center"/>
                                     <!-- зелёный — пишется, красный — заглушён; клик — переключить -->
                                     <Border x:Name="RecSys" Visibility="Collapsed" Margin="6,0,0,0" Width="30" Height="26" CornerRadius="13" Background="#2C2C34" Cursor="Hand" VerticalAlignment="Center">
-                                        <h:Icon x:Name="RecSysIcon" Kind="Volume" Width="15" Height="15" StrokeWidth="2" Foreground="#4ADE80" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <h:Icon x:Name="RecSysIcon" Kind="Volume" Width="15" Height="15" StrokeWidth="2" Foreground="{DynamicResource Success}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
                                     <Border x:Name="RecMic" Visibility="Collapsed" Margin="4,0,0,0" Width="30" Height="26" CornerRadius="13" Background="#2C2C34" Cursor="Hand" VerticalAlignment="Center">
-                                        <h:Icon x:Name="RecMicIcon" Kind="Mic" Width="15" Height="15" StrokeWidth="2" Foreground="#F87171" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <h:Icon x:Name="RecMicIcon" Kind="Mic" Width="15" Height="15" StrokeWidth="2" Foreground="{DynamicResource Danger}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
                                 </StackPanel>
                             </Border>
@@ -202,7 +202,7 @@
                                 <TextBlock x:Name="DlPercent" Width="44" TextAlignment="Right" FontSize="18" FontWeight="Light" Foreground="#ECECF1" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
                                 <!-- загрузка завершена: зелёная галочка + белая кнопка папки -->
                                 <StackPanel x:Name="DlDonePanel" Orientation="Horizontal" Visibility="Collapsed" VerticalAlignment="Center">
-                                    <Path x:Name="DlCheck" Data="M3 12.5l6 6L21 6.5" Stroke="#4ADE80" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                    <Path x:Name="DlCheck" Data="M3 12.5l6 6L21 6.5" Stroke="{DynamicResource Success}" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                                           Width="24" Height="24" Stretch="None" Margin="0,0,6,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
                                         <Path.RenderTransform><ScaleTransform ScaleX="0.75" ScaleY="0.75"/></Path.RenderTransform>
                                     </Path>
@@ -242,12 +242,12 @@
                                         <Border x:Name="ToastSwatchFill" Margin="5.5" CornerRadius="9"/>
                                     </Border>
                                     <!-- пипетка: зелёная «змейка» обегает плитку и замыкается — цвет скопирован -->
-                                    <Rectangle x:Name="ToastSnake" RadiusX="14" RadiusY="14" Stroke="#4ADE80" StrokeThickness="2.5" Visibility="Collapsed" IsHitTestVisible="False"/>
+                                    <Rectangle x:Name="ToastSnake" RadiusX="14" RadiusY="14" Stroke="{DynamicResource Success}" StrokeThickness="2.5" Visibility="Collapsed" IsHitTestVisible="False"/>
                                     <h:Icon x:Name="ToastIcon" Kind="Info" Width="17" Height="17"/>
                                     <!-- диктовка: Клоди слушает и кивает в такт голосу -->
                                     <h:Character x:Name="ToastBuddy" Width="32" Height="24" Mood="Listening" Visibility="Collapsed" IsHitTestVisible="False"/>
                                     <!-- «выключено»: косая черта поверх значка -->
-                                    <Line x:Name="ToastOffSlash" X1="9" Y1="9" X2="25" Y2="25" Stroke="#F87171" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                    <Line x:Name="ToastOffSlash" X1="9" Y1="9" X2="25" Y2="25" Stroke="{DynamicResource Danger}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                           HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed" IsHitTestVisible="False"/>
                                     <TextBlock x:Name="ToastBadge" FontSize="14" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                                     <h:WeatherGlyph x:Name="ToastWeather" Margin="2" Visibility="Collapsed"/>
@@ -369,8 +369,8 @@
                                         ToolTip="Клик — открыть приложение VPN · Shift+клик — отключить · правый клик — проверить снова">
                                     <Border x:Name="VpnBox" Background="#123A26" CornerRadius="13" Height="26" Padding="10,0">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <h:Icon Kind="Shield" Width="12" Height="12" StrokeWidth="2" Foreground="#4ADE80"/>
-                                            <TextBlock x:Name="VpnText" Text="VPN" Margin="5,0,0,0" FontSize="11" FontWeight="Bold" Foreground="#4ADE80" VerticalAlignment="Center"/>
+                                            <h:Icon Kind="Shield" Width="12" Height="12" StrokeWidth="2" Foreground="{DynamicResource Success}"/>
+                                            <TextBlock x:Name="VpnText" Text="VPN" Margin="5,0,0,0" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Success}" VerticalAlignment="Center"/>
                                         </StackPanel>
                                     </Border>
                                 </Button>
@@ -411,10 +411,10 @@
                         <StackPanel>
                             <StackPanel Orientation="Horizontal">
                                 <Border Width="26" Height="26" CornerRadius="8" Background="#123A26">
-                                    <h:Icon Kind="Shield" Width="13" Height="13" StrokeWidth="2" Foreground="#4ADE80"/>
+                                    <h:Icon Kind="Shield" Width="13" Height="13" StrokeWidth="2" Foreground="{DynamicResource Success}"/>
                                 </Border>
                                 <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock x:Name="VpnCardTitle" Text="VPN подключён" FontSize="13" FontWeight="SemiBold" Foreground="#4ADE80"/>
+                                    <TextBlock x:Name="VpnCardTitle" Text="VPN подключён" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Success}"/>
                                     <TextBlock x:Name="VpnCardName" FontSize="11" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                             </StackPanel>

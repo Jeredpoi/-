@@ -177,7 +177,7 @@ namespace Isle.Views
             UpdCheckBtn.IsEnabled = false;
             UpdStatus.Text = "Проверяю…";
             try { await UpdateService.CheckAsync(false); RenderUpdate(); }
-            catch (Exception ex) { UpdStatus.Text = "Не удалось проверить: " + ex.Message; }
+            catch (Exception ex) { UpdStatus.Text = "Не удалось проверить: " + Isle.Helpers.ErrorText.Short(ex); }
             finally { UpdCheckBtn.IsEnabled = true; }
         }
 
@@ -192,12 +192,12 @@ namespace Isle.Views
             var progress = new Progress<double>(p =>
             {
                 bar.Width = Math.Max(0, (UpdProgress.ActualWidth) * p);
-                UpdStatus.Text = p < 1 ? "Скачиваю… " + (int)(p * 100) + "%" : "Устанавливаю — Isle перезапустится сам";
+                UpdStatus.Text = p < 1 ? "Скачиваю… " + (int)(p * 100) + "\u00A0%" : "Устанавливаю — Isle перезапустится сам";
             });
             try { await UpdateService.DownloadAndInstallAsync(a, progress); }
             catch (Exception ex)
             {
-                UpdStatus.Text = "Не получилось: " + ex.Message;
+                UpdStatus.Text = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex);
                 UpdInstallBtn.IsEnabled = UpdCheckBtn.IsEnabled = true;
             }
         }
@@ -368,18 +368,18 @@ namespace Isle.Views
             SnowEnabled.IsChecked = S.SnowEnabled;
             SnowFullScreen.IsChecked = S.SnowFullScreen;
             SnowAmountSlider.Value = Math.Clamp(Math.Round(S.SnowAmount / 25.0) * 25, 100, 300);
-            SnowAmountText.Text = (int)SnowAmountSlider.Value + "%";
+            SnowAmountText.Text = (int)SnowAmountSlider.Value + "\u00A0%";
             PileSpeedSlider.Value = Math.Clamp(Math.Round(S.PileSpeed / 25.0) * 25, 50, 300);
-            PileSpeedText.Text = (int)PileSpeedSlider.Value + "%";
+            PileSpeedText.Text = (int)PileSpeedSlider.Value + "\u00A0%";
             FillSnowDates();
             EdgeDance.IsChecked = S.EdgeDance;
             GarlandWhy.Text = "Сейчас: " + (AppHost.Window?.Fx.GarlandReason ?? "—");
             SnowWhy.Text = "Сейчас: " + (AppHost.Window?.SnowReason ?? "—");
             foreach (var rb in Themes.Children.OfType<RadioButton>()) rb.IsChecked = (string)rb.Tag == (S.Theme ?? "dark");
             ScaleSlider.Value = Math.Round(S.Scale * 100);
-            ScaleText.Text = (int)ScaleSlider.Value + "%";
+            ScaleText.Text = (int)ScaleSlider.Value + "\u00A0%";
             OpacitySlider.Value = Math.Round(S.IslandOpacity * 100);
-            OpacityText.Text = (int)OpacitySlider.Value + "%";
+            OpacityText.Text = (int)OpacitySlider.Value + "\u00A0%";
             CoverTint.IsChecked = S.CoverTint;
             UpdatePreview();
 
@@ -544,7 +544,7 @@ namespace Isle.Views
             var progress = new Progress<string>(t => SteamExactStatus.Text = t);
             bool ok;
             try { ok = await Services.SteamClientApi.ActivateAsync(progress); }
-            catch (Exception ex) { SteamExactStatus.Text = "Ошибка: " + ex.Message; ok = false; }
+            catch (Exception ex) { SteamExactStatus.Text = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); ok = false; }
             if (ok)
             {
                 S.SteamExactActivated = true;
@@ -628,7 +628,7 @@ namespace Isle.Views
             catch (Exception ex)
             {
                 ReadAutostart();
-                ToastBus.Show(new Toast { Title = "Не удалось изменить автозапуск", Subtitle = ex.Message, Icon = Icons.Info, Important = true });
+                ToastBus.Show(new Toast { Title = "Не удалось изменить автозапуск", Subtitle = Isle.Helpers.ErrorText.Sentence(ex), Icon = Icons.Info, Important = true });
             }
         }
 
@@ -890,7 +890,7 @@ namespace Isle.Views
         private void OnSnowAmount(object s, RoutedPropertyChangedEventArgs<double> e)
         {
             if (SnowAmountText == null) return;
-            SnowAmountText.Text = (int)e.NewValue + "%";
+            SnowAmountText.Text = (int)e.NewValue + "\u00A0%";
             if (_loading) return;
             S.SnowAmount = (int)e.NewValue;
             S.SaveSoon();
@@ -900,7 +900,7 @@ namespace Isle.Views
         private void OnPileSpeed(object s, RoutedPropertyChangedEventArgs<double> e)
         {
             if (PileSpeedText == null) return;
-            PileSpeedText.Text = (int)e.NewValue + "%";
+            PileSpeedText.Text = (int)e.NewValue + "\u00A0%";
             if (_loading) return;
             S.PileSpeed = (int)e.NewValue;
             S.SaveSoon();
@@ -940,7 +940,7 @@ namespace Isle.Views
         private void OnScale(object s, RoutedPropertyChangedEventArgs<double> e)
         {
             if (ScaleText == null) return;
-            ScaleText.Text = (int)e.NewValue + "%";
+            ScaleText.Text = (int)e.NewValue + "\u00A0%";
             if (_loading) return;
             S.Scale = e.NewValue / 100.0;
             S.SaveSoon(); // на диск — с паузой, а не на каждое движение ползунка
@@ -951,7 +951,7 @@ namespace Isle.Views
         private void OnOpacity(object s, RoutedPropertyChangedEventArgs<double> e)
         {
             if (OpacityText == null) return;
-            OpacityText.Text = (int)e.NewValue + "%";
+            OpacityText.Text = (int)e.NewValue + "\u00A0%";
             if (_loading) return;
             S.IslandOpacity = e.NewValue / 100.0;
             S.SaveSoon();
@@ -1150,7 +1150,7 @@ namespace Isle.Views
             catch (Exception ex)
             {
                 menu.Items.Clear();
-                menu.Items.Add(new MenuItem { Header = "Ошибка: " + ex.Message, IsEnabled = false });
+                menu.Items.Add(new MenuItem { Header = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex), IsEnabled = false });
             }
         }
 
@@ -1217,7 +1217,7 @@ namespace Isle.Views
             catch (Exception ex)
             {
                 menu.Items.Clear();
-                menu.Items.Add(new MenuItem { Header = "Не удалось загрузить: " + ex.Message, IsEnabled = false });
+                menu.Items.Add(new MenuItem { Header = "Не удалось загрузить: " + Isle.Helpers.ErrorText.Short(ex), IsEnabled = false });
             }
         }
 
@@ -1333,7 +1333,7 @@ namespace Isle.Views
                 SetCityStatus("Готово: " + S.City);
                 await AppHost.Window.RefreshWeather();
             }
-            catch (Exception ex) { SetCityStatus("Нет связи: " + ex.Message); }
+            catch (Exception ex) { SetCityStatus("Не получилось: " + Isle.Helpers.ErrorText.Short(ex)); }
         }
 
         // ---------- Клавиши ----------

@@ -211,6 +211,8 @@ namespace Isle.Services
         public List<string> TabOrder { get; set; }
         /// <summary>Спрятанные вкладки (Главную спрятать нельзя).</summary>
         public List<string> HiddenTabs { get; set; } = new();
+        /// <summary>Последняя открытая вкладка острова — после перезапуска открываем её, а не «Главную».</summary>
+        public string LastTab { get; set; } = "home";
         /// <summary>Порт странички для телефона (постоянный — разрешение брандмауэра не теряется).</summary>
         public int PhonePort { get; set; }
         /// <summary>Страничка телефона по https через local-ip.sh (без интернета у телефона — выключить, будет http).</summary>
