@@ -653,7 +653,7 @@ namespace Isle.Views
                 for (int i = 0; i < 2; i++)
                     _eyes.Children.Add(new Border { Width = 5, Height = 10, CornerRadius = new CornerRadius(2.5), Background = Brushes.White, Margin = new Thickness(i == 0 ? 0 : 4, 0, 0, 0) });
                 mini.Children.Add(_eyes);
-                var time = new TextBlock { Text = DateTime.Now.ToString("HH:mm"), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
+                var time = new TextBlock { Text = Isle.Helpers.TextTools.Time(DateTime.Now), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
                 mini.Children.Add(time);
                 _weather = new TextBlock { FontSize = 12, Foreground = Brushes.White, Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
                 mini.Children.Add(_weather);

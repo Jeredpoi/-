@@ -132,7 +132,7 @@ namespace Isle.Views
         {
             FlushXaml();
             Storage.Save("notes.json", _data);
-            Saved.Text = "Сохранено " + DateTime.Now.ToString("HH:mm");
+            Saved.Text = "Сохранено " + Isle.Helpers.TextTools.Time(DateTime.Now);
             BuildTabs();
         }
 

@@ -220,7 +220,7 @@ namespace Isle.Views
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.Children.Add(new Border { Width = 3, CornerRadius = new CornerRadius(1.5), Background = Brush(o.Color), Margin = new Thickness(0, 1, 10, 1) });
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = o.TimeText + (e.Rule != null ? "  ↻" : "") + (e.Reminder.HasValue && !e.AllDay ? "" : ""), FontSize = 11, FontWeight = FontWeights.SemiBold,
+            info.Children.Add(new TextBlock { Text = o.TimeText + (o.StatusText.Length > 0 ? " · " + o.StatusText : "") + (e.Rule != null ? "  ↻" : "") + (e.Reminder.HasValue && !e.AllDay ? "" : ""), FontSize = 11, FontWeight = FontWeights.SemiBold,
                 Foreground = (Brush)FindResource("Muted") });
             info.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(e.Title) ? "(без названия)" : e.Title, FontSize = compact ? 13 : 14, FontWeight = FontWeights.SemiBold,
                 TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });

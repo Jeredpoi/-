@@ -101,8 +101,8 @@ namespace Isle.Views
             SetNumber(Hum, w.Humidity, v => Math.Round(v) + "\u00A0%");
             SetNumber(Prec, w.Precip, v => v.ToString("0.#", c) + " мм");
             _hasSun = w.Sunrise != default || w.Sunset != default;
-            SunriseText.Text = w.Sunrise == default ? "—" : w.Sunrise.ToString("HH:mm");
-            SunsetText.Text = w.Sunset == default ? "—" : w.Sunset.ToString("HH:mm");
+            SunriseText.Text = w.Sunrise == default ? "—" : Isle.Helpers.TextTools.Time(w.Sunrise);
+            SunsetText.Text = w.Sunset == default ? "—" : Isle.Helpers.TextTools.Time(w.Sunset);
             FitSunRow();
             SunRow.ToolTip = w.UvIndex >= 0 ? "УФ-индекс: " + w.UvText : null;
             if (!ReferenceEquals(w, _listsFor)) // та же погода — строки уже стоят, заново их не создаём

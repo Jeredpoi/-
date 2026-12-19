@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Isle.Services;
 
 namespace Isle.Helpers
 {
@@ -130,6 +131,23 @@ namespace Isle.Helpers
             if (bytes >= 1L << 30) return (bytes / 1073741824.0).ToString("0.0", ru) + " ГБ";
             if (bytes >= 1 << 20) return (bytes / 1048576.0).ToString(bytes < 10 << 20 ? "0.0" : "0", ru) + " МБ";
             return Math.Max(1, bytes >> 10) + " КБ";
+        }
+
+        /// <summary>Время суток по настройке «24 часа»: «14:05» или «2:05 PM». Единый формат для плашек, погоды, напоминаний.</summary>
+        public static string Time(DateTime t) => AppSettings.Current.Use24h
+            ? t.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+            : t.ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
+
+        /// <summary>«сегодня», «завтра», «вчера» или «14 дек» (с годом, если он не текущий).</summary>
+        public static string DayName(DateTime d)
+        {
+            var today = DateTime.Today;
+            int diff = (d.Date - today).Days;
+            if (diff == 0) return "сегодня";
+            if (diff == 1) return "завтра";
+            if (diff == -1) return "вчера";
+            var ru = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
+            return d.ToString(d.Year == today.Year ? "d MMM" : "d MMM yyyy", ru).Replace(".", "");
         }
 
         public static string Plural(int n, string one, string few, string many)

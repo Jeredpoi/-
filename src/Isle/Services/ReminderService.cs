@@ -13,14 +13,14 @@ namespace Isle.Services
         public string Text { get; set; } = "";
         public DateTime When { get; set; }
         public bool Daily { get; set; }
-        public string WhenText => (Daily ? "каждый день в " + When.ToString("HH:mm") : Pretty(When));
+        public string WhenText => (Daily ? "каждый день в " + Isle.Helpers.TextTools.Time(When) : Pretty(When));
 
         private static string Pretty(DateTime t)
         {
             var today = DateTime.Today;
-            if (t.Date == today) return "сегодня в " + t.ToString("HH:mm");
-            if (t.Date == today.AddDays(1)) return "завтра в " + t.ToString("HH:mm");
-            return t.ToString("dd.MM в HH:mm");
+            if (t.Date == today) return "сегодня в " + Isle.Helpers.TextTools.Time(t);
+            if (t.Date == today.AddDays(1)) return "завтра в " + Isle.Helpers.TextTools.Time(t);
+            return t.ToString("dd.MM") + " в " + Isle.Helpers.TextTools.Time(t);
         }
     }
 
