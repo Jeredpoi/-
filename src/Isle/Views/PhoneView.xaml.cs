@@ -623,6 +623,41 @@ namespace Isle.Views
                     else if (File.Exists(it.Path)) CopyFile(it);
                     else ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Файла больше нет", Subtitle = it.Name, Icon = Icons.File, Important = true, Duration = TimeSpan.FromSeconds(2) });
                 };
+                // правый клик: то же, что кнопки, плюс «Копировать»; файл можно вытащить из списка в Проводник или другое окно
+                row.MouseRightButtonUp += (_, e) =>
+                {
+                    var menu = new ContextMenu { PlacementTarget = row };
+                    var copy = new MenuItem { Header = it.Text != null ? "Скопировать текст" : "Скопировать" };
+                    copy.Click += (_, __) =>
+                    {
+                        if (it.Text != null) { ClipboardService.SetText(it.Text); Copied(); }
+                        else if (File.Exists(it.Path)) CopyFile(it);
+                    };
+                    menu.Items.Add(copy);
+                    if (it.Path != null)
+                    {
+                        var open = new MenuItem { Header = "Открыть" }; open.Click += (_, __) => OpenFile(it.Path); menu.Items.Add(open);
+                        var show = new MenuItem { Header = "Показать в папке" }; show.Click += (_, __) => ShowInFolder(it.Path); menu.Items.Add(show);
+                    }
+                    menu.IsOpen = true;
+                    e.Handled = true;
+                };
+                if (it.Path != null)
+                {
+                    Point? down = null;
+                    row.PreviewMouseLeftButtonDown += (_, e) => down = e.GetPosition(row);
+                    row.MouseLeave += (_, __) => down = null;
+                    row.MouseMove += (_, e) =>
+                    {
+                        if (down == null || e.LeftButton != MouseButtonState.Pressed || !File.Exists(it.Path)) return;
+                        var p = e.GetPosition(row);
+                        if (Math.Abs(p.X - down.Value.X) < 8 && Math.Abs(p.Y - down.Value.Y) < 8) return;
+                        down = null;
+                        AppHost.Window.SuppressAutoCollapse = true;
+                        try { DragDrop.DoDragDrop(row, new DataObject(DataFormats.FileDrop, new[] { it.Path }), DragDropEffects.Copy); }
+                        finally { AppHost.Window.SuppressAutoCollapse = false; }
+                    };
+                }
                 InList.Children.Add(row);
             }
             if (fresh && InList.Children.Count > 0) SlideIn((FrameworkElement)InList.Children[0]);
