@@ -34,7 +34,19 @@ namespace Isle.Views
         private void OnDrop(object s, DragEventArgs e)
         {
             OnDragLeave(s, e);
-            if (e.Data.GetData(DataFormats.FileDrop) is string[] files) AppHost.Shelf.Add(files);
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+            {
+                int before = AppHost.Shelf.Items.Count;
+                AppHost.Shelf.Add(files);
+                int added = AppHost.Shelf.Items.Count - before;
+                // подтверждение: человек видит, что бросок сработал (или что такое уже лежит)
+                ToastBus.Show(new Toast
+                {
+                    Kind = added > 0 ? ToastKind.Success : ToastKind.Info,
+                    Title = added > 0 ? (added == 1 ? "Положено на полку" : "На полке: +" + added) : "Уже на полке",
+                    Icon = Icons.Download, Important = true, Duration = System.TimeSpan.FromSeconds(1.4)
+                });
+            }
             e.Handled = true;
         }
 
@@ -123,9 +135,30 @@ namespace Isle.Views
 
         private void OnRemove(object sender, RoutedEventArgs e)
         {
-            if ((sender as FrameworkElement)?.Tag is ShelfItem i) AppHost.Shelf.Remove(i);
+            if ((sender as FrameworkElement)?.Tag is ShelfItem i) RemoveWithUndo(new[] { i }, "Убрано с полки");
         }
 
-        private void OnClear(object sender, RoutedEventArgs e) => AppHost.Shelf.Clear();
+        private void OnClear(object sender, RoutedEventArgs e) => RemoveWithUndo(AppHost.Shelf.Items.ToArray(), "Полка очищена");
+
+        /// <summary>Убирает с полки и на несколько секунд даёт вернуть: клик по плашке возвращает файлы.</summary>
+        private static void RemoveWithUndo(ShelfItem[] items, string title)
+        {
+            if (items.Length == 0) return;
+            var paths = items.Select(x => x.Path).ToArray();
+            foreach (var it in items) AppHost.Shelf.Remove(it);
+            ToastBus.Show(new Toast
+            {
+                Kind = ToastKind.Info, Title = title, Subtitle = "Нажми, чтобы вернуть", Icon = Icons.Info, Important = true,
+                Duration = System.TimeSpan.FromSeconds(5),
+                OnClick = () => AppHost.Shelf.Add(paths)
+            });
+        }
+
+        private void OnMenuCopyPath(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.Tag is not ShelfItem i) return;
+            ClipboardService.SetText(i.Path);
+            ToastBus.Show(new Toast { Kind = ToastKind.Success, Title = "Путь скопирован", Icon = Icons.Copy, Important = true, Duration = System.TimeSpan.FromSeconds(1.2) });
+        }
     }
 }

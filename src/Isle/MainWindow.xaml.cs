@@ -331,7 +331,21 @@ namespace Isle
             KeyDown += (_, e) =>
             {
                 if (e.Key == Key.Escape && AlarmService.Ringing) { AlarmService.Stop(); e.Handled = true; return; }
-                if (MatchesCollapseHotkey(e) && State == IslandState.Expanded) { Collapse(); e.Handled = true; }
+                if (MatchesCollapseHotkey(e) && State == IslandState.Expanded) { Collapse(); e.Handled = true; return; }
+                // Ctrl+1…9 — вкладка по номеру, Ctrl+Tab / Ctrl+Shift+Tab — следующая / предыдущая (только в открытой панели)
+                if (State != IslandState.Expanded || Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) return;
+                bool ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+                if (!ctrl) return;
+                var vis = Helpers.IslandTabs.Visible();
+                int n = e.Key >= Key.D1 && e.Key <= Key.D9 ? e.Key - Key.D1 : -1;
+                if (n >= 0 && n < vis.Count) { SelectTab(vis[n]); e.Handled = true; }
+                else if (e.Key == Key.Tab && vis.Count > 1)
+                {
+                    int i = vis.IndexOf(_currentTab);
+                    int step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1;
+                    SelectTab(vis[((i < 0 ? 0 : i) + step + vis.Count) % vis.Count]);
+                    e.Handled = true;
+                }
             };
             // таймер в свёрнутой чёлке: правый клик — отменить, средний — пауза/продолжить
             TimerRow.MouseRightButtonUp += (_, e) =>
@@ -364,6 +378,13 @@ namespace Isle
             Island.DragLeave += (_, __) => DropHint.Visibility = Visibility.Collapsed;
             Island.Drop += OnDrop;
 
+            // последняя вкладка прошлого запуска (если она существует и не скрыта)
+            try
+            {
+                var last = AppSettings.Current.LastTab;
+                if (!string.IsNullOrEmpty(last) && Array.IndexOf(TabOrder, last) >= 0 && !Helpers.IslandTabs.IsHidden(last)) _currentTab = last;
+            }
+            catch (Exception ex) { Journal.Debug("island", "последняя вкладка: " + ex.GetType().Name); }
             _ready = true;
             Journal.Mark("MainWindow: службы и обработчики готовы");
 
@@ -1755,6 +1776,7 @@ namespace Isle
             int from = Array.IndexOf(TabOrder, _currentTab), to = Array.IndexOf(TabOrder, tab);
             _slideDir = to >= from ? 1 : -1;
             _currentTab = tab;
+            if (_ready && AppSettings.Current.LastTab != tab) { AppSettings.Current.LastTab = tab; AppSettings.Current.SaveSoon(); }
             var rb = TabButton(tab);
             if (rb.IsChecked != true) rb.IsChecked = true; // вызовет OnTab ещё раз — это безопасно
             MoveTabIndicator(rb, State == IslandState.Expanded);

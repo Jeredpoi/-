@@ -32,6 +32,16 @@ namespace Isle.Views
         public ControlsView()
         {
             InitializeComponent();
+            // клавиши: ↑/↓ — громкость на 5 %, M — звук вкл/выкл, пока не печатаем пароль и не стоим на ползунке
+            Focusable = true; FocusVisualStyle = null;
+            MouseLeftButtonDown += (_, __) => { if (!IsKeyboardFocusWithin) Focus(); };
+            PreviewKeyDown += (_, e) =>
+            {
+                if (Keyboard.Modifiers != ModifierKeys.None || Keyboard.FocusedElement is TextBox or PasswordBox or Slider or Button) return;
+                if (e.Key == Key.Up) { Volume.Value = Math.Clamp(Volume.Value + 5, 0, 100); e.Handled = true; }
+                else if (e.Key == Key.Down) { Volume.Value = Math.Clamp(Volume.Value - 5, 0, 100); e.Handled = true; }
+                else if (e.Key == Key.M) { OnMute(null, null); e.Handled = true; }
+            };
             _load.Tick += (_, __) => ShowLoad();
             _barCpu = (ScaleTransform)CpuBar.RenderTransform; _barRam = (ScaleTransform)RamBar.RenderTransform;
             _barGpu = (ScaleTransform)GpuBar.RenderTransform; _barNet = (ScaleTransform)NetBar.RenderTransform;
