@@ -46,7 +46,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <Grid Width="40" Height="28">
-                                        <Border x:Name="t" Width="28" Height="28" CornerRadius="7" Background="{DynamicResource Plate}" HorizontalAlignment="Left">
+                                        <Border x:Name="t" Width="28" Height="28" CornerRadius="8" Background="{DynamicResource Plate}" HorizontalAlignment="Left">
                                             <TextBlock Text="T" FontSize="11" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
                                         <Border x:Name="i" CornerRadius="6" ClipToBounds="True" Visibility="Collapsed">
@@ -103,7 +103,7 @@
                     </Grid.RowDefinitions>
                     <Button x:Name="SourceBtn" Style="{StaticResource Bare}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-4,2,0" Click="OnSources" ToolTip="Источник музыки">
                         <!-- полупрозрачная «стекляшка»: на светлой подкраске обложкой не торчит тёмным пятном -->
-                        <Border Background="#26FFFFFF" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="9" Padding="7,3">
+                        <Border Background="#26FFFFFF" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="10" Padding="7,3">
                             <StackPanel Orientation="Horizontal">
                                 <h:Icon Kind="ListBullet" Width="12" Height="12"/>
                                 <TextBlock x:Name="SourceCount" Text="1" FontSize="11" FontWeight="Bold" Margin="5,0,0,0"/>
@@ -142,7 +142,7 @@
                     <!-- Включено: подложка + яркая иконка + точка снизу; «1» в кружке — повтор одного трека. Выключено: приглушено. -->
                     <Button x:Name="ShuffleBtn" Style="{StaticResource Ghost}" Width="40" Height="40" Padding="0" HorizontalContentAlignment="Center" Margin="0,0,4,0" Grid.Column="0" HorizontalAlignment="Right" Click="OnShuffle" ToolTip="Перемешивать">
                             <Grid Width="30" Height="30">
-                                <Border x:Name="ShuffleBg" CornerRadius="9" Background="{DynamicResource Accent}" Opacity="0.14" Visibility="Collapsed"/>
+                                <Border x:Name="ShuffleBg" CornerRadius="10" Background="{DynamicResource Accent}" Opacity="0.14" Visibility="Collapsed"/>
                                 <h:Icon x:Name="ShuffleIcon" Kind="Shuffle" Width="16" Height="16" StrokeWidth="2" Foreground="{DynamicResource Muted}" Opacity="0.6"/>
                                 <Ellipse x:Name="ShuffleDot" Width="4" Height="4" Fill="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,1" Visibility="Collapsed"/>
                             </Grid>
@@ -162,9 +162,9 @@
                     </StackPanel>
                     <Button x:Name="RepeatBtn" Style="{StaticResource Ghost}" Width="40" Height="40" Padding="0" HorizontalContentAlignment="Center" Margin="4,0,0,0" Grid.Column="2" HorizontalAlignment="Left" Click="OnRepeat" ToolTip="Повторять трек">
                             <Grid Width="30" Height="30">
-                                <Border x:Name="RepeatBg" CornerRadius="9" Background="{DynamicResource Accent}" Opacity="0.14" Visibility="Collapsed"/>
+                                <Border x:Name="RepeatBg" CornerRadius="10" Background="{DynamicResource Accent}" Opacity="0.14" Visibility="Collapsed"/>
                                 <h:Icon x:Name="RepeatIcon" Kind="Repeat" Width="16" Height="16" StrokeWidth="2" Foreground="{DynamicResource Muted}" Opacity="0.6"/>
-                                <Border x:Name="RepeatOne" Width="11" Height="11" CornerRadius="5.5" Background="{DynamicResource Accent}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,1,0" Visibility="Collapsed">
+                                <Border x:Name="RepeatOne" Width="11" Height="11" CornerRadius="6" Background="{DynamicResource Accent}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,1,0" Visibility="Collapsed">
                                     <TextBlock Text="1" FontSize="8" FontWeight="Bold" Foreground="#000000" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/>
                                 </Border>
                                 <Ellipse x:Name="RepeatDot" Width="4" Height="4" Fill="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,1" Visibility="Collapsed"/>

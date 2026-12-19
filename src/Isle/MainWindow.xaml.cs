@@ -2148,12 +2148,12 @@ namespace Isle
             {
                 bool sys = rec.SysOn;
                 RecSysIcon.Kind = sys ? "Volume" : "Mute";
-                RecSysIcon.Foreground = new SolidColorBrush(sys ? Color.FromRgb(0x4A, 0xDE, 0x80) : Color.FromRgb(0xF8, 0x71, 0x71));
+                RecSysIcon.Foreground = (Brush)FindResource(sys ? "Success" : "Danger");
                 RecSys.ToolTip = sys ? "Звук компьютера пишется · клик — заглушить" : "Звук компьютера заглушён · клик — включить";
                 bool on = rec.MicOn;
                 RecMicIcon.Kind = on ? "Mic" : "MicOff";
                 // как на панели записи: зелёный — пишется, красный — выключен
-                RecMicIcon.Foreground = new SolidColorBrush(on ? Color.FromRgb(0x4A, 0xDE, 0x80) : Color.FromRgb(0xF8, 0x71, 0x71));
+                RecMicIcon.Foreground = (Brush)FindResource(on ? "Success" : "Danger");
                 RecMic.ToolTip = on ? "Микрофон пишется · клик — выключить" : "Микрофон выключен · клик — включить";
             }
             if (!own) RecText.Text = ObsService.Streaming ? (ObsService.Recording ? "LIVE · REC" : "LIVE") : "REC";

@@ -131,7 +131,7 @@
                 <!-- список сетей: видимая пилюля «Сети ›» в углу плитки (раньше — шеврон, заметный только при наведении) -->
                 <Button x:Name="WifiListBtn" Style="{StaticResource ListPill}" Margin="0,0,19,37" Click="OnWifiList" ToolTip="Сети Wi-Fi рядом">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="Сети" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock Text="Сети" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         <h:Icon Kind="ChevRight" Width="11" Height="11" StrokeWidth="2.2" Margin="3,0,-2,0" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
@@ -156,7 +156,7 @@
                 <!-- список сопряжённых устройств -->
                 <Button x:Name="BtListBtn" Style="{StaticResource ListPill}" Margin="0,0,19,37" Click="OnBtList" ToolTip="Устройства Bluetooth">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="Список" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock Text="Список" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         <h:Icon Kind="ChevRight" Width="11" Height="11" StrokeWidth="2.2" Margin="3,0,-2,0" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
@@ -354,7 +354,7 @@
                         Click="OnBtSettings" Visibility="Collapsed" Cursor="Hand" ToolTip="Открыть параметры Bluetooth в Windows">
                     <StackPanel Orientation="Horizontal">
                         <h:Icon Kind="Gear" Width="13" Height="13" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
-                        <TextBlock Text="Настройки Bluetooth" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Настройки Bluetooth" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" Margin="6,0,0,0" VerticalAlignment="Center"/>
                         <h:Icon Kind="External" Width="11" Height="11" Foreground="{DynamicResource Muted}" Margin="5,0,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>

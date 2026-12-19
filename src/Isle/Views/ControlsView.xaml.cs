@@ -19,8 +19,8 @@ namespace Isle.Views
         private static readonly Brush On = new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xF1));
         private static readonly Brush Off = Brushes.Black;
         private static readonly Brush OnBorder = new SolidColorBrush(Color.FromRgb(0x4A, 0x4A, 0x52));
-        private static readonly Brush DangerBg = new SolidColorBrush(Color.FromRgb(0x3A, 0x12, 0x14));
-        private static readonly Brush DangerFg = new SolidColorBrush(Color.FromRgb(0xF8, 0x71, 0x71));
+        private Brush DangerBg => (Brush)FindResource("DangerBg");
+        private Brush DangerFg => (Brush)FindResource("Danger");
 
         private string _armed;
         private readonly DispatcherTimer _disarm = new() { Interval = ConfirmTime };
