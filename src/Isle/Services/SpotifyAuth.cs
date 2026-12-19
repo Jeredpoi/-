@@ -126,7 +126,7 @@ namespace Isle.Services
             catch (Exception ex)
             {
                 Journal.Warn("spotify", "привязка: " + ex.GetType().Name);
-                return "Не получилось привязать: " + ex.Message;
+                return "Не получилось привязать: " + Isle.Helpers.ErrorText.Short(ex);
             }
             finally
             {

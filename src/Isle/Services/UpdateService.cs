@@ -100,7 +100,7 @@ namespace Isle.Services
                 throw new Exception(ex is TaskCanceledException or TimeoutException
                     ? "GitHub не ответил за 8 секунд. Проверь интернет/VPN и попробуй ещё раз"
                     : ex is HttpRequestException hre && hre.StatusCode == System.Net.HttpStatusCode.NotFound
-                        ? "релизов пока нет" : ex.Message);
+                        ? "релизов пока нет" : Isle.Helpers.ErrorText.Short(ex));
             }
             finally
             {

@@ -59,7 +59,7 @@ namespace Isle.Services
                 try { _capture?.Dispose(); } catch { }
                 _capture = null;
                 _pcm = null;
-                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Микрофон недоступен", Subtitle = ex.Message, Icon = Icons.Mic, Important = true, Duration = TimeSpan.FromSeconds(4) });
+                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Микрофон недоступен", Subtitle = Isle.Helpers.ErrorText.Sentence(ex), Icon = Icons.Mic, Important = true, Duration = TimeSpan.FromSeconds(4) });
             }
         }
 
@@ -147,7 +147,7 @@ namespace Isle.Services
             try { text = await TranscribeAsync(Wav(pcm), command); }
             catch (Exception ex)
             {
-                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Не удалось распознать", Subtitle = ex.Message, Icon = Icons.Mic, ReplaceKey = "voice", Important = true, Duration = TimeSpan.FromSeconds(6) });
+                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Не удалось распознать", Subtitle = Isle.Helpers.ErrorText.Sentence(ex), Icon = Icons.Mic, ReplaceKey = "voice", Important = true, Duration = TimeSpan.FromSeconds(6) });
                 return;
             }
             if (string.IsNullOrWhiteSpace(text))

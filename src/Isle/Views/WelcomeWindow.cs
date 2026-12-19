@@ -1995,7 +1995,7 @@ namespace Isle.Views
                     catch (Exception ex) { Journal.Warn("welcome", "погода после выбора города: " + ex.Message); }
                     preview.Refresh();
                 }
-                catch (Exception ex) { status.Text = "Нет связи: " + ex.Message; }
+                catch (Exception ex) { status.Text = "Нет связи: " + Isle.Helpers.ErrorText.Short(ex); }
                 finally { busy = false; }
             }
             var findBtn = Pill("Найти", false, Find, small: true);
@@ -2084,7 +2084,7 @@ namespace Isle.Views
                 catch (Exception ex)
                 {
                     try { auto.IsChecked = SystemControls.Autostart; } catch { }
-                    autoSub.Text = "Не получилось: " + ex.Message;
+                    autoSub.Text = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex);
                     autoSub.Foreground = Red;
                 }
             };
@@ -2156,7 +2156,7 @@ namespace Isle.Views
                     var progress = new Progress<string>(t => { stSub.Text = t; Journal.Info("welcome", "Steam: " + t); });
                     bool ok;
                     try { ok = await SteamClientApi.ActivateAsync(progress); }
-                    catch (Exception ex) { ok = false; stSub.Text = "Ошибка: " + ex.Message; }
+                    catch (Exception ex) { ok = false; stSub.Text = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); }
                     if (ok)
                     {
                         s.SteamExactActivated = true;

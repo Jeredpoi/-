@@ -76,7 +76,7 @@ namespace Isle.Services
                     if (killed == 0) return "Не нашёл программу VPN — отключи его в самом клиенте";
                 }
             }
-            catch (Exception ex) { return "Не получилось: " + ex.Message; }
+            catch (Exception ex) { return "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); }
             // отключили сами — пропажу адаптера подтверждать 6 с не нужно; ждём текущую проверку (она прервёт ожидание)
             _confirmFast = true;
             try

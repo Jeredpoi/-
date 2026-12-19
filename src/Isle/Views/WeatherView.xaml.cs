@@ -609,7 +609,7 @@ namespace Isle.Views
             }
             // ошибку показываем только для того города, который сейчас выбран: иначе ошибка одного города
             // появлялась на экране другого, пока он ещё грузится
-            catch (Exception ex) { if (sel == _sel) _loadError = ex.Message; }
+            catch (Exception ex) { if (sel == _sel) _loadError = Isle.Helpers.ErrorText.Short(ex); }
             if (sel == _sel) Render();
         }
 
@@ -710,7 +710,7 @@ namespace Isle.Views
                 _adding = false; _addStatus = null; _addQuery = null;
                 SelectCity(existing);
             }
-            catch (Exception ex) { _addStatus = "Нет связи: " + (ex.Message.Length > 30 ? ex.Message.Substring(0, 30) + "…" : ex.Message); BuildChips(); }
+            catch (Exception ex) { _addStatus = "Нет связи: " + Isle.Helpers.ErrorText.Short(ex); BuildChips(); }
         }
 
         private async void RemoveCity(int index)

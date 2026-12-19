@@ -728,7 +728,7 @@ namespace Isle.Views
                 Status("Перенесено событий: " + n + " — они теперь в «Мой календарь»", false);
                 RenderFeeds();
             }
-            catch (Exception ex) { Status("Файл не прочитался: " + ex.Message, true); }
+            catch (Exception ex) { Status("Файл не прочитался: " + Isle.Helpers.ErrorText.Short(ex), true); }
             finally { if (AppHost.Window != null) AppHost.Window.SuppressAutoCollapse = false; }
         }
 

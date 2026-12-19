@@ -249,7 +249,7 @@ namespace Isle.Services
             }
             catch (Exception ex)
             {
-                f.Error = ex is HttpRequestException ? "нет связи или ссылка закрыта" : ex.Message;
+                f.Error = ex is HttpRequestException ? "нет связи или ссылка закрыта" : Isle.Helpers.ErrorText.Short(ex);
                 // в журнале — только тип ошибки: текст исключения может содержать адрес календаря
                 Journal.Warn("calendar", "подключённый календарь не обновился: " + ex.GetType().Name);
                 if (throwOnError) throw;

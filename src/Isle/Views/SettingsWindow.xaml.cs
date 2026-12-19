@@ -177,7 +177,7 @@ namespace Isle.Views
             UpdCheckBtn.IsEnabled = false;
             UpdStatus.Text = "Проверяю…";
             try { await UpdateService.CheckAsync(false); RenderUpdate(); }
-            catch (Exception ex) { UpdStatus.Text = "Не удалось проверить: " + ex.Message; }
+            catch (Exception ex) { UpdStatus.Text = "Не удалось проверить: " + Isle.Helpers.ErrorText.Short(ex); }
             finally { UpdCheckBtn.IsEnabled = true; }
         }
 
@@ -197,7 +197,7 @@ namespace Isle.Views
             try { await UpdateService.DownloadAndInstallAsync(a, progress); }
             catch (Exception ex)
             {
-                UpdStatus.Text = "Не получилось: " + ex.Message;
+                UpdStatus.Text = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex);
                 UpdInstallBtn.IsEnabled = UpdCheckBtn.IsEnabled = true;
             }
         }
@@ -544,7 +544,7 @@ namespace Isle.Views
             var progress = new Progress<string>(t => SteamExactStatus.Text = t);
             bool ok;
             try { ok = await Services.SteamClientApi.ActivateAsync(progress); }
-            catch (Exception ex) { SteamExactStatus.Text = "Ошибка: " + ex.Message; ok = false; }
+            catch (Exception ex) { SteamExactStatus.Text = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); ok = false; }
             if (ok)
             {
                 S.SteamExactActivated = true;
@@ -628,7 +628,7 @@ namespace Isle.Views
             catch (Exception ex)
             {
                 ReadAutostart();
-                ToastBus.Show(new Toast { Title = "Не удалось изменить автозапуск", Subtitle = ex.Message, Icon = Icons.Info, Important = true });
+                ToastBus.Show(new Toast { Title = "Не удалось изменить автозапуск", Subtitle = Isle.Helpers.ErrorText.Sentence(ex), Icon = Icons.Info, Important = true });
             }
         }
 
@@ -1150,7 +1150,7 @@ namespace Isle.Views
             catch (Exception ex)
             {
                 menu.Items.Clear();
-                menu.Items.Add(new MenuItem { Header = "Ошибка: " + ex.Message, IsEnabled = false });
+                menu.Items.Add(new MenuItem { Header = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex), IsEnabled = false });
             }
         }
 
@@ -1217,7 +1217,7 @@ namespace Isle.Views
             catch (Exception ex)
             {
                 menu.Items.Clear();
-                menu.Items.Add(new MenuItem { Header = "Не удалось загрузить: " + ex.Message, IsEnabled = false });
+                menu.Items.Add(new MenuItem { Header = "Не удалось загрузить: " + Isle.Helpers.ErrorText.Short(ex), IsEnabled = false });
             }
         }
 
@@ -1333,7 +1333,7 @@ namespace Isle.Views
                 SetCityStatus("Готово: " + S.City);
                 await AppHost.Window.RefreshWeather();
             }
-            catch (Exception ex) { SetCityStatus("Нет связи: " + ex.Message); }
+            catch (Exception ex) { SetCityStatus("Нет связи: " + Isle.Helpers.ErrorText.Short(ex)); }
         }
 
         // ---------- Клавиши ----------
