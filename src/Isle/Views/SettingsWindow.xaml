@@ -23,8 +23,8 @@
         <SolidColorBrush x:Key="SNavSel" Color="#1C1C21"/>
         <SolidColorBrush x:Key="SSep" Color="#0FFFFFFF"/>
         <SolidColorBrush x:Key="SNote" Color="#8A8A96"/>
-        <SolidColorBrush x:Key="SRowNote" Color="#7C7C86"/>
-        <SolidColorBrush x:Key="SLabel" Color="#85858F"/>
+        <SolidColorBrush x:Key="SRowNote" Color="#8A8A96"/>
+        <SolidColorBrush x:Key="SLabel" Color="#8F8F9A"/>
         <SolidColorBrush x:Key="STile" Color="#1C1C21"/>
         <SolidColorBrush x:Key="SKeyCap" Color="#1E1E23"/>
         <SolidColorBrush x:Key="SKeyCapEdge" Color="#0E0E11"/>

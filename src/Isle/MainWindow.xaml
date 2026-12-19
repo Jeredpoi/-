@@ -65,23 +65,23 @@
                                     <Border x:Name="RecStop" Visibility="Collapsed" Width="30" Height="26" CornerRadius="13" Background="#5A1A1E" Cursor="Hand" VerticalAlignment="Center">
                                         <Grid>
                                             <StackPanel x:Name="RecPauseGlyph" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                                <Border Width="3.5" Height="11" CornerRadius="1.2" Background="#F87171"/>
-                                                <Border Width="3.5" Height="11" CornerRadius="1.2" Background="#F87171" Margin="3,0,0,0"/>
+                                                <Border Width="3.5" Height="11" CornerRadius="1.2" Background="{DynamicResource Danger}"/>
+                                                <Border Width="3.5" Height="11" CornerRadius="1.2" Background="{DynamicResource Danger}" Margin="3,0,0,0"/>
                                             </StackPanel>
-                                            <Border x:Name="RecStopGlyph" Visibility="Collapsed" Width="10" Height="10" CornerRadius="2" Background="#F87171" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            <Border x:Name="RecStopGlyph" Visibility="Collapsed" Width="10" Height="10" CornerRadius="2" Background="{DynamicResource Danger}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Grid>
                                     </Border>
                                     <Border x:Name="RecResume" Visibility="Collapsed" Margin="4,0,0,0" Width="30" Height="26" CornerRadius="13" Background="#1D3A2A" Cursor="Hand" VerticalAlignment="Center">
                                         <h:Icon Kind="Play" Width="13" Height="13" Foreground="#4ADE80" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
-                                    <Ellipse x:Name="RecDot" Width="6" Height="6" Fill="#F87171" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="RecText" Text="REC" Margin="4,0,0,0" FontSize="10" FontWeight="Bold" Foreground="#F87171" VerticalAlignment="Center"/>
+                                    <Ellipse x:Name="RecDot" Width="6" Height="6" Fill="{DynamicResource Danger}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="RecText" Text="REC" Margin="4,0,0,0" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource Danger}" VerticalAlignment="Center"/>
                                     <!-- зелёный — пишется, красный — заглушён; клик — переключить -->
                                     <Border x:Name="RecSys" Visibility="Collapsed" Margin="6,0,0,0" Width="30" Height="26" CornerRadius="13" Background="#2C2C34" Cursor="Hand" VerticalAlignment="Center">
                                         <h:Icon x:Name="RecSysIcon" Kind="Volume" Width="15" Height="15" StrokeWidth="2" Foreground="#4ADE80" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
                                     <Border x:Name="RecMic" Visibility="Collapsed" Margin="4,0,0,0" Width="30" Height="26" CornerRadius="13" Background="#2C2C34" Cursor="Hand" VerticalAlignment="Center">
-                                        <h:Icon x:Name="RecMicIcon" Kind="Mic" Width="15" Height="15" StrokeWidth="2" Foreground="#F87171" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <h:Icon x:Name="RecMicIcon" Kind="Mic" Width="15" Height="15" StrokeWidth="2" Foreground="{DynamicResource Danger}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
                                 </StackPanel>
                             </Border>
@@ -247,7 +247,7 @@
                                     <!-- диктовка: Клоди слушает и кивает в такт голосу -->
                                     <h:Character x:Name="ToastBuddy" Width="32" Height="24" Mood="Listening" Visibility="Collapsed" IsHitTestVisible="False"/>
                                     <!-- «выключено»: косая черта поверх значка -->
-                                    <Line x:Name="ToastOffSlash" X1="9" Y1="9" X2="25" Y2="25" Stroke="#F87171" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                    <Line x:Name="ToastOffSlash" X1="9" Y1="9" X2="25" Y2="25" Stroke="{DynamicResource Danger}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                           HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed" IsHitTestVisible="False"/>
                                     <TextBlock x:Name="ToastBadge" FontSize="14" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                                     <h:WeatherGlyph x:Name="ToastWeather" Margin="2" Visibility="Collapsed"/>
