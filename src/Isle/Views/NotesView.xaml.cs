@@ -49,6 +49,7 @@ namespace Isle.Views
             PreviewKeyDown += (_, e) =>
             {
                 if (e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control) { OnAddNote(null, null); e.Handled = true; }
+                else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { Search.Focus(); Search.SelectAll(); e.Handled = true; }
             };
             Editor.GotKeyboardFocus += (_, __) => EditorHint.Visibility = Visibility.Collapsed;
             Editor.LostKeyboardFocus += (_, __) => EditorHint.Visibility = PlainText().Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -66,8 +67,11 @@ namespace Isle.Views
         private void BuildTabs()
         {
             NoteTabs.Items.Clear();
+            var q = Search.Text.Trim();
             foreach (var n in _data.Notes)
             {
+                // поиск: показываем только заметки с этим текстом; открытая заметка остаётся вкладкой
+                if (q.Length > 0 && n != _current && (n.Text ?? "").IndexOf(q, StringComparison.CurrentCultureIgnoreCase) < 0) continue;
                 // название — первая непустая строка: заметка, начатая с пустой строки, давала вкладку без подписи
                 var title = string.IsNullOrWhiteSpace(n.Text) ? "Заметка" : n.Text.Split('\n').Select(l => l.Trim()).First(l => l.Length > 0);
                 title = Isle.Helpers.TextTools.Cut(title, 16);
@@ -75,6 +79,21 @@ namespace Isle.Views
                 var note = n;
                 t.Click += (_, __) => { SaveNow(); Open(note); };
                 NoteTabs.Items.Add(t);
+            }
+        }
+
+        private void OnSearchChanged(object s, TextChangedEventArgs e) => BuildTabs();
+
+        private void OnSearchKey(object s, KeyEventArgs e)
+        {
+            if (e.Key == Key.Escape) { Search.Text = ""; Editor.Focus(); e.Handled = true; }
+            else if (e.Key == Key.Enter)
+            {
+                // Enter — открыть первую найденную заметку
+                var q = Search.Text.Trim();
+                var hit = _data.Notes.FirstOrDefault(n => q.Length > 0 && (n.Text ?? "").IndexOf(q, StringComparison.CurrentCultureIgnoreCase) >= 0);
+                if (hit != null) { SaveNow(); Open(hit); Editor.Focus(); }
+                e.Handled = true;
             }
         }
 
