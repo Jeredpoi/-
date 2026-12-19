@@ -24,6 +24,24 @@ namespace Isle.Views
         public WeatherView()
         {
             InitializeComponent();
+            // клавиши: ←/→ — соседний город, F5 или R — обновить; колесо над чипами городов листает города
+            Focusable = true; FocusVisualStyle = null;
+            MouseLeftButtonDown += (_, __) => { if (!IsKeyboardFocusWithin) Focus(); };
+            PreviewKeyDown += (_, e) =>
+            {
+                if (_adding || Keyboard.Modifiers != ModifierKeys.None || Keyboard.FocusedElement is TextBox) return;
+                int n = Saved().Count;
+                if (e.Key == Key.Left && n > 1) { SelectCity((_sel - 1 + n) % n); e.Handled = true; }
+                else if (e.Key == Key.Right && n > 1) { SelectCity((_sel + 1) % n); e.Handled = true; }
+                else if (e.Key == Key.F5 || e.Key == Key.R) { OnRefresh(null, null); e.Handled = true; }
+            };
+            Chips.PreviewMouseWheel += (_, e) =>
+            {
+                int n = Saved().Count;
+                if (_adding || n < 2) return;
+                SelectCity((_sel + (e.Delta < 0 ? 1 : n - 1)) % n);
+                e.Handled = true;
+            };
             _fxRedraw.Tick += (_, __) =>
             {
                 _fxRedraw.Stop();
