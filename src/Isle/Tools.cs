@@ -422,7 +422,7 @@ namespace Isle
                 long size = new FileInfo(file).Length;
                 Journal.Info("record", "сохранено " + (size >> 20) + " МБ");
                 var t = ObsService.SavedToast(file);
-                t.Subtitle = Path.GetFileName(file) + " · " + (size > 1 << 20 ? (size / 1048576.0).ToString("0.0") + " МБ" : (size >> 10) + " КБ");
+                t.Subtitle = Path.GetFileName(file) + " · " + Isle.Helpers.TextTools.FileSize(size);
                 if (RegionRecorder.LastAudioLost) { t.Warning = true; t.Subtitle += " · без звука: не удалось свести"; }
                 t.ReplaceKey = "rec-saved";
                 ToastBus.Show(t);

@@ -205,7 +205,7 @@ namespace Isle.Services
             });
         }
 
-        private static string Mb(long bytes) => (bytes / 1048576.0).ToString(bytes < 10 * 1048576 ? "0.0" : "0") + " МБ";
+        private static string Mb(long bytes) => Isle.Helpers.TextTools.FileSize(bytes);
 
         public static bool Installing { get; private set; }
 

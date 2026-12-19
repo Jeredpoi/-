@@ -123,6 +123,15 @@ namespace Isle.Helpers
         public static string Cut(string s, int max) =>
             s.Length <= max ? s : s.Substring(0, char.IsHighSurrogate(s[max - 1]) ? max - 1 : max) + "…";
 
+        /// <summary>Размер файла по-русски: «0 КБ» не бывает — минимум «1 КБ»; от мегабайта — «2,5 МБ», от гигабайта — «1,2 ГБ».</summary>
+        public static string FileSize(long bytes)
+        {
+            var ru = System.Globalization.CultureInfo.GetCultureInfo("ru-RU");
+            if (bytes >= 1L << 30) return (bytes / 1073741824.0).ToString("0.0", ru) + " ГБ";
+            if (bytes >= 1 << 20) return (bytes / 1048576.0).ToString(bytes < 10 << 20 ? "0.0" : "0", ru) + " МБ";
+            return Math.Max(1, bytes >> 10) + " КБ";
+        }
+
         public static string Plural(int n, string one, string few, string many)
         {
             n = Math.Abs(n) % 100;
