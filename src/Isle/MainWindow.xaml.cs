@@ -181,6 +181,7 @@ namespace Isle
             AppHost.Media.Changed += () => { if (State == IslandState.Collapsed) ShowCollapsedContent(true); UpdateMini(); };
             AppHost.Timer.Changed += () =>
             {
+                Clock(); // таймер стартовал или встал — частота часов подстраивается
                 UpdateTimerPill();
                 if (State == IslandState.Collapsed) ShowCollapsedContent(true);
             };
@@ -571,7 +572,10 @@ namespace Isle
                         bool ctrl = ctrlK || (Win32.GetAsyncKeyState(0x11) & 0x8000) != 0;
                         bool altNow = alt || altK;
                         if ((shift && (altNow || ctrl) && (shiftK || ctrlK || altK)) || (win && v == 0x20))
+                        {
                             Services.SystemWatchers.LayoutKeysAt = DateTime.UtcNow.Ticks;
+                            AppHost.Watchers?.PokeLanguage(); // раскладка вот-вот сменится — несколько секунд читаем её часто
+                        }
                     }
                 }
                 if (k.vkCode == 0x2C && !alt && !win && AppSettings.Current.PrintScreenIsle)  // VK_SNAPSHOT
@@ -903,6 +907,12 @@ namespace Isle
             foreach (var id in _registeredHotkeys) Win32.UnregisterHotKey(_hwnd, id);
             if (_kbHook != IntPtr.Zero) { Win32.UnhookWindowsHookEx(_kbHook); _kbHook = IntPtr.Zero; }
             if (_displaySettingsHandler != null) { Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= _displaySettingsHandler; _displaySettingsHandler = null; }
+            if (_powerPlaceHandler != null) { Microsoft.Win32.SystemEvents.PowerModeChanged -= _powerPlaceHandler; _powerPlaceHandler = null; }
+            if (_unlockHandler != null) { Microsoft.Win32.SystemEvents.SessionSwitch -= _unlockHandler; _unlockHandler = null; }
+            _placeSoon.Stop();
+            if (_snowPowerHandler != null) { Microsoft.Win32.SystemEvents.PowerModeChanged -= _snowPowerHandler; _snowPowerHandler = null; }
+            if (_snowPrefHandler != null) { Microsoft.Win32.SystemEvents.UserPreferenceChanged -= _snowPrefHandler; _snowPrefHandler = null; }
+            _snowSeasonTimer?.Stop();
             StopWeatherNetworkWatch();
             AppHost.Audio?.Dispose();
             AppHost.Spectrum?.Dispose();
@@ -993,15 +1003,34 @@ namespace Isle
         private bool _displayHooked;
         private EventHandler _displaySettingsHandler; // храним, чтобы отписаться при закрытии (событие статическое, живёт дольше окна)
 
+        private readonly DispatcherTimer _placeSoon = new();
+        private Microsoft.Win32.PowerModeChangedEventHandler _powerPlaceHandler;
+        private Microsoft.Win32.SessionSwitchEventHandler _unlockHandler;
+
+        /// <summary>Отложенное PlaceWindow: серия событий (экран, DPI, сон) даёт одно размещение, а не пять подряд.</summary>
+        private void PlaceSoon(int ms)
+        {
+            _placeSoon.Stop();
+            _placeSoon.Interval = TimeSpan.FromMilliseconds(ms);
+            _placeSoon.Start();
+        }
+
         private void PlaceWindow()
         {
             if (!_displayHooked)
             {
                 _displayHooked = true;
                 // сменили разрешение, монитор или масштаб — чёлка должна остаться сверху по центру
-                _displaySettingsHandler = (_, __) => Dispatcher.InvokeAsync(PlaceWindow, DispatcherPriority.Background);
+                // Windows шлёт DisplaySettingsChanged пачкой (смена режима, подключение монитора) — склеиваем в одно размещение
+                _placeSoon.Tick += (_, __) => { _placeSoon.Stop(); if (IsLoaded) PlaceWindow(); };
+                _displaySettingsHandler = (_, __) => Dispatcher.BeginInvoke(new Action(() => PlaceSoon(400)));
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged += _displaySettingsHandler;
-                DpiChanged += (_, __) => Dispatcher.InvokeAsync(PlaceWindow, DispatcherPriority.Background);
+                // после сна и разблокировки мониторы пересчитываются не сразу: остров мог остаться на старом месте/масштабе
+                _powerPlaceHandler = (_, e) => { if (e.Mode == Microsoft.Win32.PowerModes.Resume) Dispatcher.BeginInvoke(new Action(() => PlaceSoon(1500))); };
+                Microsoft.Win32.SystemEvents.PowerModeChanged += _powerPlaceHandler;
+                _unlockHandler = (_, e) => { if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) Dispatcher.BeginInvoke(new Action(() => PlaceSoon(800))); };
+                Microsoft.Win32.SystemEvents.SessionSwitch += _unlockHandler;
+                DpiChanged += (_, __) => PlaceSoon(150);
             }
             // размер окна в DIP не меняется, но физический (и Left) зависит от монитора/DPI — пересчитываем
             // ширина окна постоянная (полная под масштаб), меняется только высота (MainWindow.Fit.cs) — центруем как раньше
@@ -2185,6 +2214,8 @@ namespace Isle
         public void RefreshSnow() => UpdateSnow(_lastWeatherSnow);
 
         private DispatcherTimer _snowSeasonTimer;
+        private Microsoft.Win32.PowerModeChangedEventHandler _snowPowerHandler;
+        private Microsoft.Win32.UserPreferenceChangedEventHandler _snowPrefHandler;
 
         /// <summary>Раз в час и при пробуждении ПК перепроверяем дату сезона (ночь через Новый год, сон на много дней), а также настройку Windows «анимации».</summary>
         private void StartSnowSeasonWatch()
@@ -2192,14 +2223,17 @@ namespace Isle
             _snowSeasonTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(1) };
             _snowSeasonTimer.Tick += (_, __) => RefreshSnow();
             _snowSeasonTimer.Start();
-            Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) =>
+            // события статические и живут дольше окна — держим обработчики в полях, чтобы отписаться при закрытии
+            _snowPowerHandler = (_, e) =>
             {
                 if (e.Mode == Microsoft.Win32.PowerModes.Resume) Dispatcher.BeginInvoke(new Action(RefreshSnow));
             };
-            Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, e) =>
+            _snowPrefHandler = (_, e) =>
             {
                 if (e.Category == Microsoft.Win32.UserPreferenceCategory.General) Dispatcher.BeginInvoke(new Action(RefreshSnow));
             };
+            Microsoft.Win32.SystemEvents.PowerModeChanged += _snowPowerHandler;
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += _snowPrefHandler;
         }
 
         private void UpdateSnow(bool weatherSnow)
@@ -3950,6 +3984,10 @@ namespace Isle
                 UpdateTimerPill();
                 TimerCancel.Visibility = AppHost.Timer.Running || AppHost.Timer.Paused || _benchTimer != null ? Visibility.Visible : Visibility.Collapsed;
             }
+            // без секунд и без таймера секундный тик впустую будит процесс: тикаем раз в 5 с и точно к смене минуты
+            bool fast = cs.ClockSeconds || AppHost.Timer != null && (AppHost.Timer.Running || AppHost.Timer.Paused) || _benchTimer != null;
+            var wantInt = fast ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(Math.Clamp(60 - nowDt.Second + 0.05, 0.25, 5));
+            if (_clock.Interval != wantInt) _clock.Interval = wantInt;
             var w = AppHost.Watchers;
             bool showBattery = w != null && w.HasBattery && w.BatteryPercent >= 0;
             BatteryMini.Visibility = showBattery ? Visibility.Visible : Visibility.Collapsed;

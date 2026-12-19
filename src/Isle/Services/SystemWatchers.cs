@@ -11,7 +11,8 @@ namespace Isle.Services
     /// <summary>Следит за раскладкой, Caps Lock, батареей и полноэкранными приложениями.</summary>
     public class SystemWatchers
     {
-        private readonly DispatcherTimer _fast = new() { Interval = TimeSpan.FromMilliseconds(200) };
+        private readonly DispatcherTimer _fast = new() { Interval = TimeSpan.FromMilliseconds(1000) };
+        private long _burstUntil; // до какого момента (TickCount64) опрашиваем раскладку часто
         private readonly DispatcherTimer _slow = new() { Interval = TimeSpan.FromSeconds(5) };
         private int _lastLang = -1;
         private IntPtr _lastFg;
@@ -102,6 +103,7 @@ namespace Isle.Services
             _fgProc = (_, __, ___, ____, _____, ______, _______) =>
             {
                 _fgChecks = 0;
+                PokeLanguage();
                 _fgSoon.Stop(); _fgSoon.Interval = TimeSpan.FromMilliseconds(400); _fgSoon.Start();
             };
             Win32.SetWinEventHook(Win32.EVENT_SYSTEM_FOREGROUND, Win32.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _fgProc, 0, 0, Win32.WINEVENT_OUTOFCONTEXT);
@@ -161,12 +163,32 @@ namespace Isle.Services
 
         }
 
+        /// <summary>
+        /// Частый опрос раскладки (200 мс) нужен только сразу после смены окна или нажатия сочетания смены раскладки;
+        /// в остальное время хватает раза в секунду (смену из значка в трее тоже увидим). Зовётся из любого потока.
+        /// </summary>
+        public void PokeLanguage()
+        {
+            System.Threading.Interlocked.Exchange(ref _burstUntil, Environment.TickCount64 + BurstMs);
+            _fast.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_fast.Interval != FastInterval) _fast.Interval = FastInterval;
+                if (!_fast.IsEnabled) _fast.Start();
+                ReadLanguage(AppSettings.Current.LayoutToasts);
+            }));
+        }
+
+        private const int BurstMs = 3000;
+        private static readonly TimeSpan FastInterval = TimeSpan.FromMilliseconds(200);
+        private static readonly TimeSpan IdleInterval = TimeSpan.FromMilliseconds(1000);
+
         private void Fast()
         {
             var s = AppSettings.Current;
 
             ReadLanguage(s.LayoutToasts);
-
+            // «причина» кончилась — возвращаемся к редкому опросу
+            if (Environment.TickCount64 > System.Threading.Interlocked.Read(ref _burstUntil) && _fast.Interval != IdleInterval) _fast.Interval = IdleInterval;
         }
 
         // ---------- Caps Lock: настоящее состояние ----------
