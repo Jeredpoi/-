@@ -19,12 +19,8 @@ namespace Isle.Services
         public DateTime StartedAt { get; init; }
         public double? Progress => TotalBytes > 0 ? Math.Clamp((double)ReceivedBytes / TotalBytes, 0, 1) : null;
         public string ProgressText => Progress.HasValue ? (int)Math.Round(Progress.Value * 100) + "\u00A0%" : "Загрузка";
-        public string SpeedText => BytesPerSecond > 0 ? FormatBytes(BytesPerSecond) + "/с" : "";
+        public string SpeedText => BytesPerSecond > 0 ? SystemLoad.FormatSpeed(BytesPerSecond) : "";
         public string EtaText => Remaining.HasValue ? "~" + FormatTime(Remaining.Value) : "";
-
-        private static string FormatBytes(double value) => value >= 1048576
-            ? (value / 1048576).ToString("0.#", CultureInfo.CurrentCulture) + " МБ"
-            : Math.Max(1, value / 1024).ToString("0", CultureInfo.CurrentCulture) + " КБ";
 
         private static string FormatTime(TimeSpan t) => t.TotalHours >= 1
             ? ((int)t.TotalHours) + " ч " + t.Minutes + " мин"

@@ -10,11 +10,8 @@ namespace Isle.Services
     /// <summary>Файл, который браузер сейчас качает (недокачанный .crdownload / .part …).</summary>
     public sealed record PartialDownload(string Path, string Name, string Browser, long Bytes, double BytesPerSecond, string Folder)
     {
-        public string SizeText => FormatBytes(Bytes);
-        public string SpeedText => BytesPerSecond > 0 ? FormatBytes(BytesPerSecond) + "/с" : "";
-
-        public static string FormatBytes(double v) => v >= 1073741824 ? (v / 1073741824).ToString("0.##") + " ГБ"
-            : v >= 1048576 ? (v / 1048576).ToString("0.#") + " МБ" : Math.Max(1, v / 1024).ToString("0") + " КБ";
+        public string SizeText => Isle.Helpers.TextTools.FileSize(Bytes);
+        public string SpeedText => BytesPerSecond > 0 ? SystemLoad.FormatSpeed(BytesPerSecond) : "";
     }
 
     /// <summary>Загрузка браузера завершилась: итоговый файл и папка.</summary>
