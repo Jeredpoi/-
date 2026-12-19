@@ -30,7 +30,7 @@ namespace Isle.Services
         public long Got { get; init; }
         public long Total { get; init; }
         // Steam presents completed percent as an integer floor, so don't round 10.6% up to 11%.
-        public string ProgressText => (int)Math.Floor(Math.Clamp(Progress, 0, 1) * 100) + "%";
+        public string ProgressText => (int)Math.Floor(Math.Clamp(Progress, 0, 1) * 100) + "\u00A0%";
         public string SpeedText => BytesPerSecond > 0 ? (IsEstimatedSpeed ? "~" : "") + FormatBytes(BytesPerSecond) + "/с" : "";
         public string EtaText => Remaining.HasValue ? "~" + FormatTime(Remaining.Value) : "";
 

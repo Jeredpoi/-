@@ -101,7 +101,7 @@ namespace Isle.Services
                 + (string.IsNullOrEmpty(t.Subtitle) ? "" : " · " + "(" + t.Subtitle.Length + " симв. — не пишем)")
                 // ключ чужого уведомления — «notif|приложение|заголовок»: в заголовке имя отправителя или текст, в журнал не пишем
                 + (t.ReplaceKey != null ? " key=(скрыт)" : "")
-                + (t.Progress.HasValue ? " " + (t.Progress.Value * 100).ToString("0") + "%" : "")
+                + (t.Progress.HasValue ? " " + (t.Progress.Value * 100).ToString("0") + "\u00A0%" : "")
                 + (AppSettings.Current.DoNotDisturb && !t.Important ? " — скрыто («Не беспокоить»)" : ""));
             if (AppSettings.Current.DoNotDisturb && !t.Important) return;
             Raised?.Invoke(t);

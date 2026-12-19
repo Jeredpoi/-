@@ -237,7 +237,7 @@ namespace Isle.Views
 
                 WindowsPhoneName.Text = string.IsNullOrWhiteSpace(phone.Name) ? "Телефон" : phone.Name;
                 string connection = phone.Connected ? "Bluetooth подключён" : "Bluetooth не подключён";
-                WindowsPhoneState.Text = phone.Battery is int charge ? connection + " · " + charge + "%" : connection + " · заряд неизвестен";
+                WindowsPhoneState.Text = phone.Battery is int charge ? connection + " · " + charge + "\u00A0%" : connection + " · заряд неизвестен";
                 WindowsPhoneStatus.Visibility = Visibility.Visible;
             }
             catch (Exception ex) { Journal.Debug("phone", "статус Bluetooth-телефона: " + ex.Message); }

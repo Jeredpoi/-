@@ -93,12 +93,12 @@ namespace Isle.Views
             SetNumber(Feels, w.Feels, v => "По ощущениям ≈ " + WeatherService.Deg(v) + "°");
             Feels.ToolTip = "Примерная температура с учётом ветра и влажности";
             PressureText.Text = w.Pressure > 0 ? Math.Round(w.Pressure).ToString("0", CultureInfo.CurrentCulture) + " гПа" : "—";
-            CloudText.Text = w.CloudCover < 0 ? "—" : Math.Clamp((int)Math.Round(w.CloudCover), 0, 100) + "%";
+            CloudText.Text = w.CloudCover < 0 ? "—" : Math.Clamp((int)Math.Round(w.CloudCover), 0, 100) + "\u00A0%";
             GustText.Text = w.WindGust < 0 ? "—" : w.WindGust.ToString("0.#", CultureInfo.CurrentCulture) + " м/с";
             TodayRange.Text = "Сегодня: " + WeatherService.Deg(w.TodayMin) + "° … " + WeatherService.Deg(w.TodayMax) + "°";
             SetNumber(Wind, w.Wind, v => v.ToString("0.#", c) + " м/с");
             WindLabel.Text = "Ветер " + w.WindFrom; // направление — в подписи: рядом с числом не помещалось и обрезалось
-            SetNumber(Hum, w.Humidity, v => Math.Round(v) + "%");
+            SetNumber(Hum, w.Humidity, v => Math.Round(v) + "\u00A0%");
             SetNumber(Prec, w.Precip, v => v.ToString("0.#", c) + " мм");
             _hasSun = w.Sunrise != default || w.Sunset != default;
             SunriseText.Text = w.Sunrise == default ? "—" : w.Sunrise.ToString("HH:mm");
@@ -118,7 +118,7 @@ namespace Isle.Views
                         Name = day.Name,
                         DateText = w.ForecastNow.Date.AddDays(i).ToString("dd.MM", CultureInfo.GetCultureInfo("ru-RU")),
                         Kind = day.Kind, MinText = day.MinText, MaxText = day.MaxText,
-                        PrecipText = day.PrecipText, PrecipProbabilityText = day.PrecipProbability > 0 ? "· " + day.PrecipProbability + "%" : "",
+                        PrecipText = day.PrecipText, PrecipProbabilityText = day.PrecipProbability > 0 ? "· " + day.PrecipProbability + "\u00A0%" : "",
                         BarLeft = day.BarLeft, BarWidth = day.BarWidth
                     });
                 }

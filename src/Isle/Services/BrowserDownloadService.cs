@@ -18,7 +18,7 @@ namespace Isle.Services
         public TimeSpan? Remaining { get; init; }
         public DateTime StartedAt { get; init; }
         public double? Progress => TotalBytes > 0 ? Math.Clamp((double)ReceivedBytes / TotalBytes, 0, 1) : null;
-        public string ProgressText => Progress.HasValue ? (int)Math.Round(Progress.Value * 100) + "%" : "Загрузка";
+        public string ProgressText => Progress.HasValue ? (int)Math.Round(Progress.Value * 100) + "\u00A0%" : "Загрузка";
         public string SpeedText => BytesPerSecond > 0 ? FormatBytes(BytesPerSecond) + "/с" : "";
         public string EtaText => Remaining.HasValue ? "~" + FormatTime(Remaining.Value) : "";
 

@@ -3408,7 +3408,7 @@ namespace Isle
             if (DateTime.Now - _lastShownLog >= TimeSpan.FromSeconds(1))
             {
                 _lastShownLog = DateTime.Now;
-                Diag.Write("показано: «" + state.Name + "» " + (state.Progress is double p ? (int)Math.Floor(p * 100) + "%" : "—")
+                Diag.Write("показано: «" + state.Name + "» " + (state.Progress is double p ? (int)Math.Floor(p * 100) + "\u00A0%" : "—")
                     + " · " + DlSpeed.Text + DlSub.Text);
             }
         }
@@ -3533,7 +3533,7 @@ namespace Isle
                 else if (d.Got > 0) rest.Add(SizeText(d.Got));
                 if (!string.IsNullOrEmpty(d.Eta)) rest.Add("осталось " + d.Eta.TrimStart('~'));
                 DlSub.Text = rest.Count == 0 ? "" : (speed.Length > 0 ? " · " : "") + string.Join(" · ", rest);
-                string pct = d.Progress.HasValue ? (int)Math.Floor(Math.Clamp(d.Progress.Value, 0, 1) * 100) + "%" : "";
+                string pct = d.Progress.HasValue ? (int)Math.Floor(Math.Clamp(d.Progress.Value, 0, 1) * 100) + "\u00A0%" : "";
                 DlPercent.Text = pct;
                 DlPercent.Visibility = pct.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
                 MediaDownload.Text = "↓ " + (pct.Length > 0 ? pct : "…");
@@ -3953,7 +3953,7 @@ namespace Isle
             var w = AppHost.Watchers;
             bool showBattery = w != null && w.HasBattery && w.BatteryPercent >= 0;
             BatteryMini.Visibility = showBattery ? Visibility.Visible : Visibility.Collapsed;
-            if (showBattery) BatteryMini.Text = (w.Charging ? "⚡" : "") + w.BatteryPercent + "%";
+            if (showBattery) BatteryMini.Text = (w.Charging ? "⚡" : "") + w.BatteryPercent + "\u00A0%";
         }
 
         private Color AccentColor()

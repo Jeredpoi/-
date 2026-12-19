@@ -228,7 +228,7 @@ namespace Isle.Services
                 // плашку обновляем не чаще чем на каждый процент
                 if (p < 1 && p - last < 0.01) return;
                 last = p;
-                Show(p, p >= 1 ? "Устанавливаю — Isle перезапустится сам" : "Скачиваю… " + (int)(p * 100) + "%" + (a.Size > 0 ? " · " + Mb((long)(a.Size * p)) + " из " + Mb(a.Size) : ""));
+                Show(p, p >= 1 ? "Устанавливаю — Isle перезапустится сам" : "Скачиваю… " + (int)(p * 100) + "\u00A0%" + (a.Size > 0 ? " · " + Mb((long)(a.Size * p)) + " из " + Mb(a.Size) : ""));
             });
             try { await DownloadAndInstallAsync(a, progress); }
             catch (InvalidOperationException) when (Installing) { } // уже обновляется (кнопкой в настройках) — второй загрузки не будет

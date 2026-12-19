@@ -45,7 +45,7 @@ namespace Isle.Services
             "timer" => "Таймер на " + Arg,
             "remind" => "Напоминание: " + Arg,
             "edit" => "Переписать текст в поле: " + Arg,
-            "volume" => "Громкость " + Arg + "%",
+            "volume" => "Громкость " + Arg + "\u00A0%",
             "media" => Arg switch { "next" => "Следующий трек", "prev" => "Предыдущий трек", _ => "Музыка: пауза / играть" },
             "copy" => "Скопировать в буфер",
             "screenshot" => "Снимок экрана",
@@ -150,7 +150,7 @@ namespace Isle.Services
                     case "volume":
                         if (!int.TryParse(Regex.Match(a.Arg, @"\d+").Value, out var v)) return "✗ Не понял громкость";
                         AppHost.Audio.Volume = Math.Clamp(v, 0, 100) / 100f;
-                        return "✓ Громкость " + Math.Clamp(v, 0, 100) + "%";
+                        return "✓ Громкость " + Math.Clamp(v, 0, 100) + "\u00A0%";
                     case "media":
                         if (a.Arg.StartsWith("next")) AppHost.Media.Next();
                         else if (a.Arg.StartsWith("prev")) AppHost.Media.Previous();
