@@ -1995,7 +1995,7 @@ namespace Isle.Views
                     catch (Exception ex) { Journal.Warn("welcome", "погода после выбора города: " + ex.Message); }
                     preview.Refresh();
                 }
-                catch (Exception ex) { status.Text = "Нет связи: " + Isle.Helpers.ErrorText.Short(ex); }
+                catch (Exception ex) { status.Text = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); }
                 finally { busy = false; }
             }
             var findBtn = Pill("Найти", false, Find, small: true);

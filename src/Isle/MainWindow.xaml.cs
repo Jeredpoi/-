@@ -4391,7 +4391,7 @@ namespace Isle
             }
             catch (Exception ex)
             {
-                WeatherError = ex.Message; App.Log("weather: " + ex.Message);
+                WeatherError = Isle.Helpers.ErrorText.Short(ex); App.Log("weather: " + ex.GetType().Name);
                 // Повтор с нарастающей паузой: 15 с, 30 с, 1, 2, потом каждые 5 минут
                 _weatherFailures++;
                 _weatherRetry.Stop();

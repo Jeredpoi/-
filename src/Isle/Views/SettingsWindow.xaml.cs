@@ -1333,7 +1333,7 @@ namespace Isle.Views
                 SetCityStatus("Готово: " + S.City);
                 await AppHost.Window.RefreshWeather();
             }
-            catch (Exception ex) { SetCityStatus("Нет связи: " + Isle.Helpers.ErrorText.Short(ex)); }
+            catch (Exception ex) { SetCityStatus("Не получилось: " + Isle.Helpers.ErrorText.Short(ex)); }
         }
 
         // ---------- Клавиши ----------

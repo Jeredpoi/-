@@ -710,7 +710,7 @@ namespace Isle.Views
                 _adding = false; _addStatus = null; _addQuery = null;
                 SelectCity(existing);
             }
-            catch (Exception ex) { _addStatus = "Нет связи: " + Isle.Helpers.ErrorText.Short(ex); BuildChips(); }
+            catch (Exception ex) { _addStatus = "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); BuildChips(); }
         }
 
         private async void RemoveCity(int index)
