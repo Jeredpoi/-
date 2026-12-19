@@ -371,7 +371,7 @@ namespace Isle.Services
 
         // ---------- напоминания ----------
         // проверка раз в 5 секунд: плашка и звук в начале события — без заметной задержки
-        private static readonly DispatcherTimer Ticker = new() { Interval = TimeSpan.FromSeconds(5) };
+        private static readonly DispatcherTimer Ticker = new() { Interval = TimeSpan.FromSeconds(15) }; // окна напоминаний — минуты, 15 с хватает
         private static readonly DispatcherTimer FeedTimer = new() { Interval = TimeSpan.FromMinutes(30) };
         /// <summary>Уже показанные напоминания: ключ → начало события (по нему старые записи убираются — Isle работает днями).</summary>
         private static readonly Dictionary<string, DateTime> Fired = new();

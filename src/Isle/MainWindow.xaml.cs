@@ -181,6 +181,7 @@ namespace Isle
             AppHost.Media.Changed += () => { if (State == IslandState.Collapsed) ShowCollapsedContent(true); UpdateMini(); };
             AppHost.Timer.Changed += () =>
             {
+                Clock(); // таймер стартовал или встал — частота часов подстраивается
                 UpdateTimerPill();
                 if (State == IslandState.Collapsed) ShowCollapsedContent(true);
             };
@@ -571,7 +572,10 @@ namespace Isle
                         bool ctrl = ctrlK || (Win32.GetAsyncKeyState(0x11) & 0x8000) != 0;
                         bool altNow = alt || altK;
                         if ((shift && (altNow || ctrl) && (shiftK || ctrlK || altK)) || (win && v == 0x20))
+                        {
                             Services.SystemWatchers.LayoutKeysAt = DateTime.UtcNow.Ticks;
+                            AppHost.Watchers?.PokeLanguage(); // раскладка вот-вот сменится — несколько секунд читаем её часто
+                        }
                     }
                 }
                 if (k.vkCode == 0x2C && !alt && !win && AppSettings.Current.PrintScreenIsle)  // VK_SNAPSHOT
@@ -3980,6 +3984,10 @@ namespace Isle
                 UpdateTimerPill();
                 TimerCancel.Visibility = AppHost.Timer.Running || AppHost.Timer.Paused || _benchTimer != null ? Visibility.Visible : Visibility.Collapsed;
             }
+            // без секунд и без таймера секундный тик впустую будит процесс: тикаем раз в 5 с и точно к смене минуты
+            bool fast = cs.ClockSeconds || AppHost.Timer != null && (AppHost.Timer.Running || AppHost.Timer.Paused) || _benchTimer != null;
+            var wantInt = fast ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(Math.Clamp(60 - nowDt.Second + 0.05, 0.25, 5));
+            if (_clock.Interval != wantInt) _clock.Interval = wantInt;
             var w = AppHost.Watchers;
             bool showBattery = w != null && w.HasBattery && w.BatteryPercent >= 0;
             BatteryMini.Visibility = showBattery ? Visibility.Visible : Visibility.Collapsed;

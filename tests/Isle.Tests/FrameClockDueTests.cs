@@ -39,3 +39,17 @@ namespace Isle.Tests
         }
     }
 }
+
+namespace Isle.Tests
+{
+    public class ReminderDelayTests
+    {
+        private static readonly System.DateTime Now = new(2026, 1, 1, 12, 0, 0);
+
+        [Fact] public void NoRemindersGivesThirtySeconds() => Assert.Equal(System.TimeSpan.FromSeconds(30), Isle.Services.ReminderService.NextDelay(null, Now));
+        [Fact] public void DueSoonIsClampedToHalfSecond() => Assert.Equal(System.TimeSpan.FromMilliseconds(500), Isle.Services.ReminderService.NextDelay(Now.AddMilliseconds(100), Now));
+        [Fact] public void OverdueIsClampedToHalfSecond() => Assert.Equal(System.TimeSpan.FromMilliseconds(500), Isle.Services.ReminderService.NextDelay(Now.AddMinutes(-3), Now));
+        [Fact] public void FarAwayIsClampedToThirtySeconds() => Assert.Equal(System.TimeSpan.FromSeconds(30), Isle.Services.ReminderService.NextDelay(Now.AddHours(2), Now));
+        [Fact] public void MidRangeIsExact() => Assert.Equal(System.TimeSpan.FromSeconds(7), Isle.Services.ReminderService.NextDelay(Now.AddSeconds(7), Now));
+    }
+}
