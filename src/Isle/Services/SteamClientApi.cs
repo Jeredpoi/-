@@ -322,7 +322,7 @@ namespace Isle.Services
                 Log("точная скорость Steam: после запуска с ключом Steam не отвечает ни на порту " + OwnPort + ", ни на 8080");
                 return false;
             }
-            catch (Exception ex) { report.Report("Ошибка: " + ex.Message); return false; }
+            catch (Exception ex) { report.Report("Не получилось: " + Isle.Helpers.ErrorText.Short(ex)); return false; }
             finally { RestartGate.Release(); }
         }
 
@@ -343,7 +343,7 @@ namespace Isle.Services
             var root = SteamDownloadService.SteamRoot();
             if (root == null) return "Steam не найден";
             try { var flag = Path.Combine(root, FlagFile); if (!File.Exists(flag)) File.WriteAllText(flag, ""); }
-            catch (Exception ex) { return "Не удалось записать в папку Steam: " + ex.Message; }
+            catch (Exception ex) { return "Не удалось записать в папку Steam: " + Isle.Helpers.ErrorText.Short(ex); }
             if (await DebuggerUpAsync()) return "Уже работает";
             if (RunningAppId() != 0) return "Сначала закрой игру";
             if (!SteamRunning())

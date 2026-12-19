@@ -967,7 +967,7 @@ namespace Isle.Views
             // ползунок тянут — не двигаем его под рукой: устройства с грубым шагом громкости возвращают округлённое значение
             var v = Volume.IsMouseCaptureWithin ? Volume.Value : AppHost.Audio.Volume * 100;
             Volume.Value = v;
-            VolText.Text = ((int)Math.Round(v)).ToString() + " %";
+            VolText.Text = ((int)Math.Round(v)).ToString() + "\u00A0%";
             bool muted = AppHost.Audio.Muted;
             VolIcon.Kind = muted || v < 0.5 ? "Mute" : "Volume"; // как на «Управлении»: на нуле — перечёркнутый
             MuteBtn.ToolTip = muted ? "Включить звук" : "Выключить звук";
@@ -977,7 +977,7 @@ namespace Isle.Views
         private void OnVolume(object s, RoutedPropertyChangedEventArgs<double> e)
         {
             if (VolText == null) return;
-            VolText.Text = ((int)Math.Round(e.NewValue)).ToString() + " %";
+            VolText.Text = ((int)Math.Round(e.NewValue)).ToString() + "\u00A0%";
             if (_settingVolume) return;
             AppHost.Audio.Volume = (float)(e.NewValue / 100.0);
             if (AppHost.Audio.Muted && e.NewValue > 0) { AppHost.Audio.Muted = false; VolIcon.Kind = "Volume"; }

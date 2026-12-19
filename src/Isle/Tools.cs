@@ -408,7 +408,7 @@ namespace Isle
             {
                 _recFrame?.Close(); _recFrame = null;
                 Journal.Error("record", ex);
-                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Запись не началась", Subtitle = ex.Message, Icon = Icons.Record, Important = true, Duration = TimeSpan.FromSeconds(6) });
+                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Запись не началась", Subtitle = Isle.Helpers.ErrorText.Sentence(ex), Icon = Icons.Record, Important = true, Duration = TimeSpan.FromSeconds(6) });
             }
         }
 
@@ -422,7 +422,7 @@ namespace Isle
                 long size = new FileInfo(file).Length;
                 Journal.Info("record", "сохранено " + (size >> 20) + " МБ");
                 var t = ObsService.SavedToast(file);
-                t.Subtitle = Path.GetFileName(file) + " · " + (size > 1 << 20 ? (size / 1048576.0).ToString("0.0") + " МБ" : (size >> 10) + " КБ");
+                t.Subtitle = Path.GetFileName(file) + " · " + Isle.Helpers.TextTools.FileSize(size);
                 if (RegionRecorder.LastAudioLost) { t.Warning = true; t.Subtitle += " · без звука: не удалось свести"; }
                 t.ReplaceKey = "rec-saved";
                 ToastBus.Show(t);
@@ -430,7 +430,7 @@ namespace Isle
             catch (Exception ex)
             {
                 Journal.Error("record", ex);
-                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Видео не сохранилось", Subtitle = ex.Message, Icon = Icons.Record, Important = true, Duration = TimeSpan.FromSeconds(6) });
+                ToastBus.Show(new Toast { Kind = ToastKind.Error, Title = "Видео не сохранилось", Subtitle = Isle.Helpers.ErrorText.Sentence(ex), Icon = Icons.Record, Important = true, Duration = TimeSpan.FromSeconds(6) });
             }
         }
     }

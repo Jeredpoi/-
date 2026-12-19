@@ -237,7 +237,7 @@ namespace Isle.Views
 
                 WindowsPhoneName.Text = string.IsNullOrWhiteSpace(phone.Name) ? "Телефон" : phone.Name;
                 string connection = phone.Connected ? "Bluetooth подключён" : "Bluetooth не подключён";
-                WindowsPhoneState.Text = phone.Battery is int charge ? connection + " · " + charge + "%" : connection + " · заряд неизвестен";
+                WindowsPhoneState.Text = phone.Battery is int charge ? connection + " · " + charge + "\u00A0%" : connection + " · заряд неизвестен";
                 WindowsPhoneStatus.Visibility = Visibility.Visible;
             }
             catch (Exception ex) { Journal.Debug("phone", "статус Bluetooth-телефона: " + ex.Message); }
@@ -490,7 +490,7 @@ namespace Isle.Views
                 info.Children.Add(new TextBlock { Text = n.Title, FontSize = 13, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
                 if (n.Body.Length > 0) info.Children.Add(new TextBlock { Text = n.Body.Replace('\n', ' '), Style = (Style)FindResource("MutedText"), FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 34, TextWrapping = TextWrapping.Wrap });
                 Grid.SetColumn(info, 1); g.Children.Add(info);
-                var time = new TextBlock { Text = n.Time.ToString("HH:mm"), Style = (Style)FindResource("MutedText"), FontSize = 11, VerticalAlignment = VerticalAlignment.Top };
+                var time = new TextBlock { Text = Isle.Helpers.TextTools.Time(n.Time), Style = (Style)FindResource("MutedText"), FontSize = 11, VerticalAlignment = VerticalAlignment.Top };
                 Grid.SetColumn(time, 2); g.Children.Add(time);
                 row.Child = g;
                 NoticeList.Children.Add(row);
@@ -604,7 +604,7 @@ namespace Isle.Views
                 g.Children.Add(icon);
                 var info = new StackPanel { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
                 info.Children.Add(new TextBlock { Text = it.Text != null ? it.Text.Replace('\n', ' ') : it.Name, FontSize = 13, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis });
-                info.Children.Add(new TextBlock { Text = (it.Text != null ? "текст · в буфере" : Size(it.Size)) + " · " + it.Time.ToString("HH:mm"), Style = (Style)FindResource("MutedText"), FontSize = 11 });
+                info.Children.Add(new TextBlock { Text = (it.Text != null ? "текст · в буфере" : Size(it.Size)) + " · " + Isle.Helpers.TextTools.Time(it.Time), Style = (Style)FindResource("MutedText"), FontSize = 11 });
                 Grid.SetColumn(info, 1); g.Children.Add(info);
                 // справа — кнопки «Открыть» и «Показать в папке»; клик по самой записи только копирует
                 if (it.Path != null)

@@ -56,7 +56,22 @@ namespace Isle.Services
         /// </summary>
         public string Key => (Event.Source == "local" ? Event.Id : Event.Source + "|" + (Event.Uid ?? Event.Title) + "|" + Event.RecurrenceId?.ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture))
             + "|" + Start.ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture);
-        public string TimeText => Event.AllDay ? "Весь день" : Start.ToString("HH:mm") + "–" + End.ToString("HH:mm");
+        // событие через полночь — у конца показываем день: «22:00 – завтра, 02:00»
+        public string TimeText => Event.AllDay ? "Весь день"
+            : Isle.Helpers.TextTools.Time(Start) + (End.Date == Start.Date ? "–" + Isle.Helpers.TextTools.Time(End)
+                : " – " + Isle.Helpers.TextTools.DayName(End) + ", " + Isle.Helpers.TextTools.Time(End));
+        /// <summary>«идёт сейчас» или «через 5 мин» (в пределах часа до начала); иначе пусто.</summary>
+        public string StatusText
+        {
+            get
+            {
+                if (Event.AllDay) return "";
+                var now = DateTime.Now;
+                if (now >= Start && now < End) return "идёт сейчас";
+                if (now < Start && Start - now <= TimeSpan.FromMinutes(60)) return "через " + CalendarService.Minutes((int)Math.Ceiling((Start - now).TotalMinutes));
+                return "";
+            }
+        }
     }
 
     /// <summary>Подключённый календарь: ссылка iCal (Google, Outlook, Apple iCloud) — обновляется сама.</summary>
@@ -249,7 +264,7 @@ namespace Isle.Services
             }
             catch (Exception ex)
             {
-                f.Error = ex is HttpRequestException ? "нет связи или ссылка закрыта" : ex.Message;
+                f.Error = ex is HttpRequestException ? "нет связи или ссылка закрыта" : Isle.Helpers.ErrorText.Short(ex);
                 // в журнале — только тип ошибки: текст исключения может содержать адрес календаря
                 Journal.Warn("calendar", "подключённый календарь не обновился: " + ex.GetType().Name);
                 if (throwOnError) throw;

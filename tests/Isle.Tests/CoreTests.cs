@@ -310,7 +310,7 @@ namespace Isle.Tests
         [Fact]
         public void ProgressTextUsesSteamStyleIntegerPercentage()
         {
-            Assert.Equal("10%", new SteamDownload { Progress = 0.109 }.ProgressText);
+            Assert.Equal("10\u00A0%", new SteamDownload { Progress = 0.109 }.ProgressText);
         }
 
         [Fact]
@@ -350,7 +350,7 @@ namespace Isle.Tests
                 var notification = SteamDownloadService.TakePaused();
                 Assert.NotNull(notification);
                 Assert.True(notification.IsPaused);
-                Assert.Equal("16%", notification.ProgressText);
+                Assert.Equal("16\u00A0%", notification.ProgressText);
                 Assert.Null(SteamDownloadService.TakePaused());
             }
             finally { Directory.Delete(root, true); }
@@ -378,7 +378,7 @@ namespace Isle.Tests
                 var download = SteamDownloadService.ReadCurrent(root, new DateTime(2026, 11, 6, 16, 43, 36, DateTimeKind.Local));
 
                 Assert.NotNull(download);
-                Assert.Equal("16%", download.ProgressText);
+                Assert.Equal("16\u00A0%", download.ProgressText);
                 Assert.NotEmpty(download.SpeedText);
                 Assert.NotNull(download.Remaining);
                 Assert.NotNull(download.Icon);
@@ -399,7 +399,7 @@ namespace Isle.Tests
                 File.WriteAllText(Path.Combine(root, "logs", "content_log.txt"), ActiveLog(appId).Replace("Update Required,Fully Installed,", "Update Required,"));
                 var download = SteamDownloadService.ReadCurrent(root, new DateTime(2026, 11, 6, 16, 43, 36, DateTimeKind.Local));
                 Assert.NotNull(download);
-                Assert.Equal("22%", download.ProgressText);
+                Assert.Equal("22\u00A0%", download.ProgressText);
                 Assert.Equal(1000, download.Total);
             }
             finally { Directory.Delete(root, true); }
@@ -415,7 +415,7 @@ namespace Isle.Tests
                 File.WriteAllText(Path.Combine(root, "logs", "content_log.txt"), ActiveLog(appId));
                 var download = SteamDownloadService.ReadCurrent(root, new DateTime(2026, 11, 6, 17, 0, 0, DateTimeKind.Local));
                 Assert.NotNull(download);
-                Assert.Equal("16%", download.ProgressText);
+                Assert.Equal("16\u00A0%", download.ProgressText);
             }
             finally { Directory.Delete(root, true); }
         }

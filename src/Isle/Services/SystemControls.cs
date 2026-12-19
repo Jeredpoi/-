@@ -163,7 +163,7 @@ namespace Isle.Services
                 nets.Sort((a, b) => b.Signal.CompareTo(a.Signal));
                 return (nets, null);
             }
-            catch (Exception ex) { return (nets, "Не удалось получить список сетей: " + ex.Message); }
+            catch (Exception ex) { return (nets, "Не удалось получить список сетей: " + Isle.Helpers.ErrorText.Short(ex)); }
         });
 
         private static bool NeedsLocation(string text) =>
@@ -260,7 +260,7 @@ namespace Isle.Services
                 if (!hadProfile) RunNetsh("wlan delete profile name=\"" + safe + "\"", out _);
                 return net.Secured ? "Не подключилось — проверь пароль" : "Не удалось подключиться";
             }
-            catch (Exception ex) { return "Ошибка: " + ex.Message; }
+            catch (Exception ex) { return "Не получилось: " + Isle.Helpers.ErrorText.Short(ex); }
             finally { try { if (file != null) System.IO.File.Delete(file); } catch { } }
         });
 

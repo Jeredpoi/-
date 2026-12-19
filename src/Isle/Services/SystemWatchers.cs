@@ -297,7 +297,7 @@ namespace Isle.Services
                         {
                             Kind = ToastKind.Battery,
                             Title = Charging ? "Зарядка" : "От батареи",
-                            Subtitle = BatteryPercent + "%",
+                            Subtitle = BatteryPercent + "\u00A0%",
                             Icon = Charging ? Icons.Bolt : Icons.Battery, On = Charging,
                             Accent = System.Windows.Media.Color.FromRgb(0x4A, 0xDE, 0x80),
                             Progress = BatteryPercent / 100.0
@@ -307,7 +307,7 @@ namespace Isle.Services
                         _warnedLow = true;
                         ToastBus.Show(new Toast
                         {
-                            Kind = ToastKind.Error, Title = "Низкий заряд", Subtitle = BatteryPercent + "% · подключи зарядку",
+                            Kind = ToastKind.Error, Title = "Низкий заряд", Subtitle = BatteryPercent + "\u00A0% · подключи зарядку",
                             Icon = Icons.Battery, Accent = System.Windows.Media.Color.FromRgb(0xF8, 0x71, 0x71),
                             Important = true, Duration = TimeSpan.FromSeconds(4)
                         });
