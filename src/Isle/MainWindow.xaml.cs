@@ -377,6 +377,13 @@ namespace Isle
             Island.DragLeave += (_, __) => DropHint.Visibility = Visibility.Collapsed;
             Island.Drop += OnDrop;
 
+            // последняя вкладка прошлого запуска (если она существует и не скрыта)
+            try
+            {
+                var last = AppSettings.Current.LastTab;
+                if (!string.IsNullOrEmpty(last) && Array.IndexOf(TabOrder, last) >= 0 && !Helpers.IslandTabs.IsHidden(last)) _currentTab = last;
+            }
+            catch (Exception ex) { Journal.Debug("island", "последняя вкладка: " + ex.GetType().Name); }
             _ready = true;
             Journal.Mark("MainWindow: службы и обработчики готовы");
 
@@ -1740,6 +1747,7 @@ namespace Isle
             int from = Array.IndexOf(TabOrder, _currentTab), to = Array.IndexOf(TabOrder, tab);
             _slideDir = to >= from ? 1 : -1;
             _currentTab = tab;
+            if (_ready && AppSettings.Current.LastTab != tab) { AppSettings.Current.LastTab = tab; AppSettings.Current.SaveSoon(); }
             var rb = TabButton(tab);
             if (rb.IsChecked != true) rb.IsChecked = true; // вызовет OnTab ещё раз — это безопасно
             MoveTabIndicator(rb, State == IslandState.Expanded);
