@@ -2,6 +2,7 @@
 //! Размеры — из C#-версии: окно 1010×660 DIP, чёлка 210×34 (углы 18), панель 900×470 (углы 40).
 
 use crate::gfx::{self, Gfx};
+use crate::look::{Frame, Look};
 use crate::panel::Panel;
 use crate::spring::Spring;
 use crate::toast::Toasts;
@@ -37,6 +38,8 @@ pub struct Island {
     pub panel: Panel,
     pub toasts: Toasts,
     pub clock: String,
+    /// тень, обводка, подкраска обложкой, свечение статуса
+    pub look: Look,
 }
 
 impl Island {
@@ -45,6 +48,7 @@ impl Island {
         let clock_fmt = g.text_format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let panel = Panel::new(g)?;
         let toasts = Toasts::new(g)?;
+        let look = Look::new(g)?;
         unsafe {
             clock_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             clock_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -60,6 +64,7 @@ impl Island {
             panel,
             toasts,
             clock: String::new(),
+            look,
         })
     }
 
@@ -68,6 +73,7 @@ impl Island {
             return;
         }
         self.state = State::Expanded;
+        self.look.glow(None); // панель раскрывается — цветная подсветка всплывашки не нужна
         // поверх открытой панели уведомления не показываем — они остаются в центре уведомлений Windows
         self.toasts.clear();
         // раскрытие — мягкая пружина с заметным перелётом
@@ -102,6 +108,7 @@ impl Island {
             return;
         }
         self.toasts.clear();
+        self.look.glow(None);
         self.collapse();
     }
 
@@ -131,7 +138,11 @@ impl Island {
     }
 
     pub fn animating(&self) -> bool {
-        !(self.w.settled() && self.h.settled()) || self.w.x != self.w.target || self.h.x != self.h.target || self.panel.animating()
+        !(self.w.settled() && self.h.settled())
+            || self.w.x != self.w.target
+            || self.h.x != self.h.target
+            || self.panel.animating()
+            || self.look.animating(self.state == State::Collapsed)
     }
 
     /// Левый верхний угол содержимого панели: оно фиксированного размера и стоит по центру острова,
@@ -150,6 +161,7 @@ impl Island {
         self.w.step(dt);
         self.h.step(dt);
         self.panel.step(dt);
+        self.look.step(dt, self.state == State::Collapsed);
         if self.w.settled() && self.h.settled() {
             self.w.snap();
             self.h.snap();
@@ -230,7 +242,18 @@ impl Island {
             g.ctx.BeginDraw();
             g.ctx.Clear(Some(&gfx::clear()));
             self.brush.SetColor(&g.srgb(0.0, 0.0, 0.0, 1.0));
+            self.look.shadow(g, &shape)?;
             g.ctx.FillGeometry(&shape, &self.brush, None);
+            let r = self.radius() as f32;
+            let f = Frame {
+                x: x as f32,
+                y: y as f32,
+                w: w as f32,
+                h: h as f32,
+                r,
+                s: (r * 0.5).min(8.0),
+            };
+            self.look.under(g, &shape, f)?;
 
             // свёрнутое содержимое гаснет, как только остров начал расти, раскрытое — проявляется ближе к концу
             let toast = self.state == State::Toast;
@@ -252,6 +275,7 @@ impl Island {
                 self.panel.draw(g, ox, oy, PANEL.1 as f32, panel_a);
                 g.ctx.PopAxisAlignedClip();
             }
+            self.look.over(g, f)?;
             g.ctx.EndDraw(None, None)?;
         }
         Ok(())

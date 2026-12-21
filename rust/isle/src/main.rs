@@ -11,6 +11,7 @@ mod home;
 mod hotkeys;
 mod island;
 mod journal;
+mod look;
 mod media;
 mod notify;
 mod panel;
@@ -237,6 +238,7 @@ impl App {
             Ev::Media => {
                 if let Some(m) = &self.media {
                     let info = m.info();
+                    self.island.look.set_media(info.playing, info.cover.as_ref());
                     self.island.panel.home.set(&self.gfx, info);
                     self.dirty = true;
                 }
@@ -617,6 +619,8 @@ fn run() -> Result<()> {
         gfx.white = hdr::sdr_white(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY));
         let mut island = Island::new(&gfx)?;
         island.panel.dnd = settings.do_not_disturb;
+        // подкраска чёлки цветом обложки (CoverTint в settings.json, по умолчанию включена)
+        island.look.tint_on = settings.rest.get("CoverTint").and_then(|v| v.as_bool()).unwrap_or(true);
         notify::ONLY_IN_ISLAND.store(settings.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
         island.clock = clock_text();
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
