@@ -273,6 +273,7 @@ impl Island {
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
                 let (ox, oy) = self.panel_origin();
                 self.panel.draw(g, ox, oy, PANEL.1 as f32, panel_a);
+                self.panel.draw_vpn_card(g, ox, oy, panel_a);
                 g.ctx.PopAxisAlignedClip();
             }
             self.look.over(g, f)?;

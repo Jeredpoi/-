@@ -17,6 +17,8 @@ pub struct Settings {
     /// убирать показанное уведомление из центра уведомлений Windows (без дубля справа снизу)
     pub notifications_only_in_island: bool,
     pub do_not_disturb: bool,
+    /// индикатор VPN в раскрытой панели
+    pub vpn_status: bool,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -31,6 +33,7 @@ impl Default for Settings {
             notification_toasts: true,
             notifications_only_in_island: false,
             do_not_disturb: false,
+            vpn_status: true,
             rest: Map::new(),
         }
     }
