@@ -7,6 +7,7 @@ use crate::home::{self, Home};
 use crate::spring::Spring;
 use crate::theme;
 use crate::ui::{self, Kit};
+use crate::weather_view::{self, WeatherView};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
@@ -89,8 +90,12 @@ pub enum Target {
     Tab(usize),
     Chip(Chip),
     Home(home::Hit),
+    Weather(weather_view::Hit),
     Calendar(calendar::Hit),
 }
+
+/// Индекс вкладки «Погода» в `TABS`.
+pub const WEATHER: usize = 8;
 
 /// Отступ содержимого вкладки от верха панели (под полосой вкладок).
 const BODY_T: f32 = PAD_T + ROW_H + 12.0;
@@ -122,6 +127,7 @@ pub struct Panel {
     body_fmt: IDWriteTextFormat,
     kit: Kit,
     pub home: Home,
+    pub weather: WeatherView,
     pub calendar: Calendar,
 }
 
@@ -150,6 +156,7 @@ impl Panel {
         }
         let kit = Kit::new(g)?;
         let home = Home::new(g)?;
+        let weather = WeatherView::new(g)?;
         let calendar = Calendar::new(g)?;
         let mut p = Self {
             current: 0,
@@ -165,6 +172,7 @@ impl Panel {
             body_fmt,
             kit,
             home,
+            weather,
             calendar,
         };
         let (x, w) = p.tab_rect(0);
@@ -244,6 +252,7 @@ impl Panel {
         if y >= ROW_H {
             return match self.current {
                 0 => self.home.hit(px - PAD_L, py - BODY_T).map(Target::Home),
+                WEATHER => self.weather.hit(px - PAD_L, py - BODY_T).map(Target::Weather),
                 CALENDAR => self.calendar.hit(px - PAD_L, py - BODY_T).map(Target::Calendar),
                 _ => None,
             };
@@ -326,6 +335,14 @@ impl Panel {
         };
         if self.current == 0 {
             self.home.draw(g, &self.kit, x0, top, hov, alpha);
+            return;
+        }
+        if self.current == WEATHER {
+            let hov = match self.hover {
+                Some(Target::Weather(h)) => Some(h),
+                _ => None,
+            };
+            self.weather.draw(g, &self.kit, x0, top, hov, alpha);
             return;
         }
         if self.current == CALENDAR {
