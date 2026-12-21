@@ -22,6 +22,7 @@ mod theme;
 mod toast;
 mod tray;
 mod ui;
+mod vpn;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -56,6 +57,10 @@ enum Ev {
     TrayClick,
     TrayMenu,
     Media,
+    /// индикатор VPN: состояние или плашки
+    Vpn,
+    /// правая кнопка мыши над окном
+    Right,
     Key(u16),
     Wheel(i16),
     Notify,
@@ -66,6 +71,8 @@ enum Ev {
 const WM_MEDIA: u32 = WM_APP + 2;
 /// Поток уведомлений сообщает: пришли новые.
 const WM_NOTIFY: u32 = WM_APP + 3;
+/// Поток VPN сообщает: состояние поменялось или есть плашка.
+const WM_VPN: u32 = WM_APP + 0x40;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
@@ -86,6 +93,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
         WM_MEDIA => push(Ev::Media),
         WM_NOTIFY => push(Ev::Notify),
+        WM_VPN => push(Ev::Vpn),
+        WM_RBUTTONUP => push(Ev::Right),
         WM_MBUTTONUP => push(Ev::Middle),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
@@ -126,6 +135,7 @@ struct App {
     last_fps: f64,
     media: Option<media::Media>,
     notify: Option<notify::Notify>,
+    vpn: Option<vpn::Vpn>,
     last_tick_draw: Instant,
 }
 
@@ -257,6 +267,15 @@ impl App {
                 }
             }
             Ev::Notify => self.on_notes(),
+            Ev::Vpn => self.on_vpn(),
+            Ev::Right => {
+                if self.island.state == State::Expanded
+                    && self.panel_target() == Some(panel::Target::Vpn)
+                    && let Some(v) = &self.vpn
+                {
+                    v.recheck();
+                }
+            }
             Ev::Middle => {
                 // средняя кнопка — скрыть плашку, к следующей
                 if self.island.state == State::Toast {
@@ -438,7 +457,46 @@ impl App {
                     m.send(cmd);
                 }
             }
+            Some(Target::Vpn) => {
+                if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 {
+                    // Shift+клик — выключить VPN, итог придёт плашкой
+                    if let Some(v) = &self.vpn {
+                        v.disconnect();
+                    }
+                    self.island.panel.vpn.set_busy(&self.gfx);
+                } else {
+                    self.island.collapse();
+                    self.begin_anim();
+                    if let Some(e) = self.vpn.as_ref().and_then(|v| v.open_client()) {
+                        self.vpn_toast(e.into(), String::new());
+                    }
+                }
+            }
             None => {}
+        }
+        self.dirty = true;
+    }
+
+    /// Поток VPN: новое состояние чипа и плашки «VPN подключён/отключён».
+    fn on_vpn(&mut self) {
+        let Some(v) = &self.vpn else { return };
+        let (info, toasts) = v.take();
+        if self.island.panel.vpn.set(&self.gfx, info) {
+            self.dirty = true;
+        }
+        for (title, body) in toasts {
+            self.vpn_toast(title, body);
+        }
+    }
+
+    fn vpn_toast(&mut self, title: String, body: String) {
+        if self.island.panel.dnd || self.island.state == State::Expanded {
+            journal::debug("vpn", "плашка не показана («Не беспокоить» или открыта панель)");
+            return;
+        }
+        self.wake();
+        if self.island.toasts.push(&self.gfx, vpn::note(title, body)) && self.island.state != State::Toast {
+            self.next_toast();
         }
         self.dirty = true;
     }
@@ -575,6 +633,7 @@ fn run() -> Result<()> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         journal::start();
         let settings = settings::load();
+        vpn::set_enabled(settings.vpn_status);
         journal::info("app", concat!("Isle на Rust ", env!("CARGO_PKG_VERSION"), " запущен"));
 
         let hinst = GetModuleHandleW(None)?;
@@ -640,6 +699,7 @@ fn run() -> Result<()> {
             last_fps: 0.0,
             media: Some(media::Media::start(hwnd, WM_MEDIA)),
             notify: Some(notify::Notify::start(hwnd, WM_NOTIFY)),
+            vpn: Some(vpn::Vpn::start(hwnd, WM_VPN)),
             last_tick_draw: Instant::now(),
         };
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);

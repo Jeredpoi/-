@@ -90,6 +90,8 @@ pub enum Target {
     Chip(Chip),
     Home(home::Hit),
     Calendar(calendar::Hit),
+    /// чип VPN
+    Vpn,
 }
 
 /// Отступ содержимого вкладки от верха панели (под полосой вкладок).
@@ -123,6 +125,7 @@ pub struct Panel {
     kit: Kit,
     pub home: Home,
     pub calendar: Calendar,
+    pub vpn: crate::vpn::View,
 }
 
 /// Индекс вкладки «Календарь» в `TABS`.
@@ -166,6 +169,7 @@ impl Panel {
             kit,
             home,
             calendar,
+            vpn: crate::vpn::View::new(g)?,
         };
         let (x, w) = p.tab_rect(0);
         p.ind_x = Spring::new(x as f64);
@@ -188,6 +192,20 @@ impl Panel {
     fn chip_x(&self, k: usize) -> f32 {
         // справа налево: настройки у самого края
         CONTENT_W - (CHIPS.len() - k) as f32 * CHIP - (CHIPS.len() - 1 - k) as f32 * CHIP_GAP
+    }
+
+    /// Левый верхний угол чипа VPN (слева от круглых кнопок) относительно левого края содержимого.
+    fn vpn_xy(&self) -> (f32, f32) {
+        (self.chip_x(0) - CHIP_GAP - self.vpn.width(), (ROW_H - crate::vpn::H) / 2.0)
+    }
+
+    /// Карточка VPN поверх содержимого вкладки, пока курсор на чипе.
+    pub fn draw_vpn_card(&self, g: &Gfx, ox: f32, oy: f32, alpha: f32) {
+        if self.hover == Some(Target::Vpn) && alpha > 0.01 {
+            let (vx, vy) = self.vpn_xy();
+            let (x0, y0) = (ox + PAD_L, oy + PAD_T);
+            self.vpn.draw_card(g, x0 + vx + self.vpn.width(), y0 + vy + crate::vpn::H, x0, alpha);
+        }
     }
 
     pub fn select(&mut self, i: usize) {
@@ -257,6 +275,12 @@ impl Panel {
                 return Some(Target::Tab(i));
             }
         }
+        if self.vpn.info.active {
+            let (vx, vy) = self.vpn_xy();
+            if x >= vx && x < vx + self.vpn.width() && y >= vy && y < vy + crate::vpn::H {
+                return Some(Target::Vpn);
+            }
+        }
         for (k, c) in CHIPS.iter().enumerate() {
             let cx = self.chip_x(k);
             let cy = (ROW_H - CHIP) / 2.0;
@@ -319,6 +343,8 @@ impl Panel {
             let o = (CHIP - CHIP_ICON) / 2.0;
             self.kit.icon(g, &self.chip_icons[k], cx + o, cy + o, CHIP_ICON, 1.75, fg, alpha);
         }
+        let (vx, vy) = self.vpn_xy();
+        self.vpn.draw_chip(g, x0 + vx, y0 + vy, self.hover == Some(Target::Vpn), alpha);
         let top = oy + BODY_T;
         let hov = match self.hover {
             Some(Target::Home(h)) => Some(h),
