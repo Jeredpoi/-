@@ -1,6 +1,7 @@
 //! Раскрытая панель: полоса вкладок с бегущей подсветкой, круглые кнопки справа, место под содержимое вкладки.
 //! Раскладка — как в `MainWindow.xaml` C#-версии: поля 16/10/16/16, вкладки высотой 32, иконки 18, подписи 12.
 
+use crate::clipview::{self, ClipView};
 use crate::gfx::{self, Gfx};
 use crate::home::{self, Home};
 use crate::spring::Spring;
@@ -88,6 +89,7 @@ pub enum Target {
     Tab(usize),
     Chip(Chip),
     Home(home::Hit),
+    Clip(clipview::Hit),
 }
 
 /// Отступ содержимого вкладки от верха панели (под полосой вкладок).
@@ -120,6 +122,7 @@ pub struct Panel {
     body_fmt: IDWriteTextFormat,
     kit: Kit,
     pub home: Home,
+    pub clip: ClipView,
 }
 
 impl Panel {
@@ -144,6 +147,7 @@ impl Panel {
         }
         let kit = Kit::new(g)?;
         let home = Home::new(g)?;
+        let clip = ClipView::new(g)?;
         let mut p = Self {
             current: 0,
             hover: None,
@@ -158,6 +162,7 @@ impl Panel {
             body_fmt,
             kit,
             home,
+            clip,
         };
         let (x, w) = p.tab_rect(0);
         p.ind_x = Spring::new(x as f64);
@@ -211,6 +216,7 @@ impl Panel {
         if y >= ROW_H {
             return match self.current {
                 0 => self.home.hit(px - PAD_L, py - BODY_T).map(Target::Home),
+                1 => self.clip.hit(px - PAD_L, py - BODY_T).map(Target::Clip),
                 _ => None,
             };
         }
@@ -286,6 +292,14 @@ impl Panel {
             self.kit.icon(g, &self.chip_icons[k], cx + o, cy + o, CHIP_ICON, 1.75, fg, alpha);
         }
         let top = oy + BODY_T;
+        if self.current == 1 {
+            let hov = match self.hover {
+                Some(Target::Clip(h)) => Some(h),
+                _ => None,
+            };
+            self.clip.draw(g, &self.kit, x0, top, hov, alpha);
+            return;
+        }
         let hov = match self.hover {
             Some(Target::Home(h)) => Some(h),
             _ => None,

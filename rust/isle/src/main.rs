@@ -3,6 +3,8 @@
 // рисование естественно принимает много чисел (координаты, размеры, цвет) — не дробим ради правила
 #![allow(clippy::too_many_arguments)]
 
+mod clipboard;
+mod clipview;
 mod gfx;
 mod hdr;
 mod home;
@@ -52,10 +54,14 @@ enum Ev {
     TrayClick,
     TrayMenu,
     Media,
+    Clip,
+    Wheel(i16),
 }
 
 /// Медиа-поток сообщает: состояние плеера изменилось.
 const WM_MEDIA: u32 = WM_APP + 2;
+/// Поток буфера обмена сообщает: история или миниатюры изменились.
+const WM_CLIP: u32 = WM_APP + 7;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
@@ -75,6 +81,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_KEYDOWN if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => push(Ev::CtrlKey(wp.0 as u16)),
         WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
         WM_MEDIA => push(Ev::Media),
+        WM_CLIP => push(Ev::Clip),
+        WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16) as u16 as i16)),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
             WM_RBUTTONUP | WM_CONTEXTMENU => push(Ev::TrayMenu),
@@ -111,6 +119,8 @@ struct App {
     away_since: Option<Instant>, // курсор ушёл с раскрытой панели (для автозакрытия)            // остров только что свернули — новый толчок засчитаем, когда курсор уйдёт от края
     last_fps: f64,
     media: Option<media::Media>,
+    clipboard: clipboard::Clipboard,
+    prev_fg: HWND, // окно, куда вставлять запись буфера
     last_tick_draw: Instant,
 }
 
@@ -224,7 +234,20 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Ev::Clip => {
+                self.island.panel.clip.refresh(&self.gfx, &self.clipboard);
+                self.dirty = true;
+            }
+            Ev::Wheel(d) => {
+                if self.island.state == State::Expanded && self.island.panel.current == 1 && self.island.panel.clip.scroll(d) {
+                    self.dirty = true;
+                    self.update_hit();
+                }
+            }
             Ev::Tick => {
+                if self.island.panel.clip.tick(&self.clipboard) {
+                    self.dirty = true;
+                }
                 // пока играет музыка, полоса и время бегут — 4 кадра в секунду хватает
                 if self.island.state == State::Expanded
                     && self.island.panel.current == 0
@@ -246,6 +269,7 @@ impl App {
                 self.gfx.white = hdr::sdr_white(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY) });
                 journal::debug("display", &format!("белый SDR: {:.2}", self.gfx.white));
                 self.island.panel.home.rebuild(&self.gfx);
+                self.island.panel.clip.rebuild(&self.gfx, &self.clipboard);
                 self.dirty = true;
             }
             Ev::Dpi(dpi) => {
@@ -314,6 +338,18 @@ impl App {
                     m.send(cmd);
                 }
             }
+            Some(Target::Clip(h)) => {
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                match self.island.panel.clip.press(&self.gfx, h, shift, &self.clipboard) {
+                    clipview::Outcome::Use { id, paste } => {
+                        let paste = if paste { self.prev_fg.0 as isize } else { 0 };
+                        self.clipboard.send(clipboard::Cmd::Use { id, paste });
+                        self.handle(Ev::Escape);
+                    }
+                    clipview::Outcome::Collapse => self.handle(Ev::Escape),
+                    clipview::Outcome::Nothing => {}
+                }
+            }
             None => {}
         }
         self.dirty = true;
@@ -375,9 +411,15 @@ impl App {
             }
         }
 
+        // окно, бывшее активным до острова, — туда «Буфер» вставляет запись
+        let fg = unsafe { GetForegroundWindow() };
+        if fg != self.hwnd && !fg.is_invalid() {
+            self.prev_fg = fg;
+        }
+
         // панель открыта наведением (окно не в фокусе): курсор ушёл от неё — сворачиваем, как в C#-версии
         if self.island.state == State::Expanded {
-            let focused = unsafe { GetForegroundWindow() } == self.hwnd;
+            let focused = fg == self.hwnd;
             if focused || self.island.panel.pinned || self.island.hit(dx, dy, 14.0) {
                 self.away_since = None;
             } else {
@@ -491,6 +533,8 @@ fn run() -> Result<()> {
         island.clock = clock_text();
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
         tray::add(hwnd, &settings.hotkey);
+        let clipboard = clipboard::Clipboard::start(hwnd, WM_CLIP, clipboard::Opts::from(&settings));
+        island.panel.clip.refresh(&gfx, &clipboard);
         let mut app = App {
             hwnd,
             settings,
@@ -509,6 +553,8 @@ fn run() -> Result<()> {
             away_since: None,
             last_fps: 0.0,
             media: Some(media::Media::start(hwnd, WM_MEDIA)),
+            clipboard,
+            prev_fg: HWND::default(),
             last_tick_draw: Instant::now(),
         };
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
