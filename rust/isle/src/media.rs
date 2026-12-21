@@ -398,11 +398,16 @@ impl Worker {
 const COVER_PX: u32 = 200;
 
 fn load_cover(r: &windows::Storage::Streams::IRandomAccessStreamReference) -> Result<Cover> {
+    load_image(r, COVER_PX)
+}
+
+/// Картинка из потока WinRT, уменьшенная так, чтобы короткая сторона стала не больше `side` пикселей.
+pub fn load_image(r: &windows::Storage::Streams::IRandomAccessStreamReference, side: u32) -> Result<Cover> {
     let stream = r.OpenReadAsync()?.join()?;
     let dec = BitmapDecoder::CreateAsync(&stream)?.join()?;
     let (w, h) = (dec.OrientedPixelWidth()?.max(1), dec.OrientedPixelHeight()?.max(1));
-    // уменьшаем так, чтобы короткая сторона стала COVER_PX (картинка потом обрезается по квадрату)
-    let k = (COVER_PX as f64 / w.min(h) as f64).min(1.0);
+    // уменьшаем так, чтобы короткая сторона стала side (обложка потом обрезается по квадрату)
+    let k = (side as f64 / w.min(h) as f64).min(1.0);
     let (sw, sh) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
     let t = BitmapTransform::new()?;
     t.SetScaledWidth(sw)?;

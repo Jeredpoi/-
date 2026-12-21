@@ -4,6 +4,7 @@
 use crate::gfx::{self, Gfx};
 use crate::panel::Panel;
 use crate::spring::Spring;
+use crate::toast::Toasts;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -20,6 +21,8 @@ const PANEL_R: f64 = 40.0;
 pub enum State {
     Collapsed,
     Expanded,
+    /// чёлка показывает плашку уведомления
+    Toast,
 }
 
 pub struct Island {
@@ -32,6 +35,7 @@ pub struct Island {
     brush: ID2D1SolidColorBrush,
     clock_fmt: IDWriteTextFormat,
     pub panel: Panel,
+    pub toasts: Toasts,
     pub clock: String,
 }
 
@@ -40,6 +44,7 @@ impl Island {
         let brush = unsafe { g.ctx.CreateSolidColorBrush(&g.srgb(1.0, 1.0, 1.0, 1.0), None)? };
         let clock_fmt = g.text_format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let panel = Panel::new(g)?;
+        let toasts = Toasts::new(g)?;
         unsafe {
             clock_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             clock_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -53,6 +58,7 @@ impl Island {
             brush,
             clock_fmt,
             panel,
+            toasts,
             clock: String::new(),
         })
     }
@@ -62,6 +68,8 @@ impl Island {
             return;
         }
         self.state = State::Expanded;
+        // поверх открытой панели уведомления не показываем — они остаются в центре уведомлений Windows
+        self.toasts.clear();
         // раскрытие — мягкая пружина с заметным перелётом
         self.w.retarget(PANEL.0, 760.0, 0.9, 16.0);
         self.h.retarget(PANEL.1, 760.0, 0.9, 7.0);
@@ -78,6 +86,23 @@ impl Island {
         self.w.retarget(w, 950.0, 0.8, 8.0);
         self.h.retarget(h, 950.0, 0.8, 4.0);
         self.frames = 0;
+    }
+
+    /// Показать плашку уведомления размера `w`×`h` (или сменить на следующую).
+    pub fn show_toast(&mut self, w: f64, h: f64) {
+        self.state = State::Toast;
+        self.w.retarget(w, 700.0, 0.82, 6.0);
+        self.h.retarget(h, 700.0, 0.82, 3.0);
+        self.frames = 0;
+    }
+
+    /// Плашки кончились — обратно в чёлку.
+    pub fn end_toast(&mut self) {
+        if self.state != State::Toast {
+            return;
+        }
+        self.toasts.clear();
+        self.collapse();
     }
 
     fn pill_size(&self) -> (f64, f64) {
@@ -100,7 +125,7 @@ impl Island {
 
     pub fn toggle(&mut self) {
         match self.state {
-            State::Collapsed => self.expand(),
+            State::Collapsed | State::Toast => self.expand(),
             State::Expanded => self.collapse(),
         }
     }
@@ -208,10 +233,18 @@ impl Island {
             g.ctx.FillGeometry(&shape, &self.brush, None);
 
             // свёрнутое содержимое гаснет, как только остров начал расти, раскрытое — проявляется ближе к концу
-            let pill_a = (1.0 - (h - PILL.1) / 50.0).clamp(0.0, 1.0) as f32;
+            let toast = self.state == State::Toast;
+            let pill_a = if toast { 0.0 } else { (1.0 - (h - PILL.1) / 50.0).clamp(0.0, 1.0) as f32 };
             let panel_a = ((h - 220.0) / 200.0).clamp(0.0, 1.0) as f32;
             let (xf, yf, wf, hf) = (x as f32, y as f32, w as f32, h as f32);
             self.text(g, &self.clock, &self.clock_fmt, gfx::rect(xf, yf, xf + wf, yf + PILL.1 as f32), pill_a * 0.92);
+            if toast {
+                // плашка проявляется, пока чёлка дорастает до её размера
+                let a = ((h - PILL.1 - 8.0) / 16.0).clamp(0.0, 1.0) as f32;
+                g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
+                self.toasts.draw(g, xf, yf, wf, hf, a);
+                g.ctx.PopAxisAlignedClip();
+            }
             if panel_a > 0.01 {
                 // содержимое не вылезает за остров, пока он ещё не дорос до панели
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);

@@ -12,12 +12,14 @@ mod hotkeys;
 mod island;
 mod journal;
 mod media;
+mod notify;
 mod panel;
 mod settings;
 mod spring;
 mod storage;
 mod svgpath;
 mod theme;
+mod toast;
 mod tray;
 mod ui;
 
@@ -56,10 +58,14 @@ enum Ev {
     Media,
     Key(u16),
     Wheel(i16),
+    Notify,
+    Middle,
 }
 
 /// Медиа-поток сообщает: состояние плеера изменилось.
 const WM_MEDIA: u32 = WM_APP + 2;
+/// Поток уведомлений сообщает: пришли новые.
+const WM_NOTIFY: u32 = WM_APP + 3;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
@@ -79,6 +85,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_KEYDOWN if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => push(Ev::CtrlKey(wp.0 as u16)),
         WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
         WM_MEDIA => push(Ev::Media),
+        WM_NOTIFY => push(Ev::Notify),
+        WM_MBUTTONUP => push(Ev::Middle),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
             WM_RBUTTONUP | WM_CONTEXTMENU => push(Ev::TrayMenu),
@@ -117,6 +125,7 @@ struct App {
     away_since: Option<Instant>, // курсор ушёл с раскрытой панели (для автозакрытия)            // остров только что свернули — новый толчок засчитаем, когда курсор уйдёт от края
     last_fps: f64,
     media: Option<media::Media>,
+    notify: Option<notify::Notify>,
     last_tick_draw: Instant,
 }
 
@@ -163,7 +172,9 @@ impl App {
     fn handle(&mut self, e: Ev) {
         match e {
             Ev::Press => {
-                if self.island.state == State::Expanded {
+                if self.island.state == State::Toast {
+                    self.toast_click();
+                } else if self.island.state == State::Expanded {
                     let t = self.panel_target();
                     self.press(t);
                 } else {
@@ -245,7 +256,17 @@ impl App {
                     }
                 }
             }
+            Ev::Notify => self.on_notes(),
+            Ev::Middle => {
+                // средняя кнопка — скрыть плашку, к следующей
+                if self.island.state == State::Toast {
+                    self.next_toast();
+                }
+            }
             Ev::Tick => {
+                if self.island.state == State::Toast && self.island.toasts.expired() {
+                    self.next_toast();
+                }
                 if self.island.state == State::Expanded && self.island.panel.tick() {
                     self.dirty = true;
                 }
@@ -270,6 +291,7 @@ impl App {
                 self.gfx.white = hdr::sdr_white(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY) });
                 journal::debug("display", &format!("белый SDR: {:.2}", self.gfx.white));
                 self.island.panel.home.rebuild(&self.gfx);
+                self.island.toasts.rebuild(&self.gfx);
                 self.dirty = true;
             }
             Ev::Dpi(dpi) => {
@@ -285,6 +307,77 @@ impl App {
                 self.dirty = true;
             }
         }
+    }
+
+    /// Пришли уведомления: в очередь плашек (или мимо — «Не беспокоить», открыта панель, показ выключен).
+    fn on_notes(&mut self) {
+        let Some(n) = &self.notify else { return };
+        let notes = n.take();
+        let dnd = self.island.panel.dnd;
+        let only = self.settings.notifications_only_in_island;
+        notify::ONLY_IN_ISLAND.store(only, std::sync::atomic::Ordering::Relaxed);
+        for note in notes {
+            if !self.settings.notification_toasts || dnd || self.island.state == State::Expanded {
+                // не показали — оставляем уведомление Windows, чтобы не потерялось
+                journal::debug("notify", "плашка не показана (выключено, «Не беспокоить» или открыта панель)");
+                continue;
+            }
+            let id = note.id;
+            self.wake();
+            if self.island.toasts.push(&self.gfx, note) && self.island.state != State::Toast {
+                self.next_toast();
+            }
+            if only && let Some(n) = &self.notify {
+                n.send(notify::Cmd::Remove(id));
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Следующая плашка из очереди, а если её нет — обратно в чёлку.
+    fn next_toast(&mut self) {
+        self.wake();
+        match self.island.toasts.next(&self.gfx) {
+            Some((w, h)) => {
+                journal::debug("notify", &format!("плашка, в очереди ещё {}", self.island.toasts.waiting()));
+                self.island.show_toast(w, h);
+            }
+            None => self.island.end_toast(),
+        }
+        self.begin_anim();
+        self.dirty = true;
+    }
+
+    /// Клик по плашке: ссылка из текста или само приложение-источник.
+    fn toast_click(&mut self) {
+        let action = self.island.toasts.cur.as_ref().map(|c| c.action.clone());
+        // код подтверждения — сразу в буфер, его ради этого и открывают
+        if let Some(code) = self.island.toasts.cur.as_ref().and_then(|c| c.code.clone()) {
+            let ok = copy_text(self.hwnd, &code);
+            journal::debug(
+                "notify",
+                if ok {
+                    "клик: код скопирован"
+                } else {
+                    "клик: код не скопировать"
+                },
+            );
+            self.next_toast();
+            return;
+        }
+        match action {
+            Some(toast::Action::Url(u)) => {
+                journal::debug("notify", "клик: открыта ссылка");
+                shell_open(&u, None);
+            }
+            Some(toast::Action::App(id)) => {
+                journal::debug("notify", "клик: открыто приложение");
+                // shell:AppsFolder открывает и пакеты, и обычные программы с AUMID из ярлыка «Пуска»
+                shell_open("explorer.exe", Some(&format!("shell:AppsFolder\\{id}")));
+            }
+            _ => {}
+        }
+        self.next_toast();
     }
 
     fn begin_anim(&mut self) {
@@ -382,6 +475,10 @@ impl App {
         } else {
             None
         };
+        // курсор над плашкой — не гасим её
+        if self.island.state == State::Toast {
+            self.island.toasts.hold(over);
+        }
         if hov != self.island.panel.hover {
             self.island.panel.hover = hov;
             self.dirty = true;
@@ -519,6 +616,8 @@ fn run() -> Result<()> {
         let mut gfx = gfx::Gfx::new(hwnd, w as u32, h as u32, dpi as f32)?;
         gfx.white = hdr::sdr_white(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY));
         let mut island = Island::new(&gfx)?;
+        island.panel.dnd = settings.do_not_disturb;
+        notify::ONLY_IN_ISLAND.store(settings.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
         island.clock = clock_text();
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
         tray::add(hwnd, &settings.hotkey);
@@ -540,6 +639,7 @@ fn run() -> Result<()> {
             away_since: None,
             last_fps: 0.0,
             media: Some(media::Media::start(hwnd, WM_MEDIA)),
+            notify: Some(notify::Notify::start(hwnd, WM_NOTIFY)),
             last_tick_draw: Instant::now(),
         };
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -569,6 +669,51 @@ fn run() -> Result<()> {
                 app.last = Instant::now();
             }
         }
+    }
+}
+
+/// Текст в буфер обмена.
+fn copy_text(hwnd: HWND, text: &str) -> bool {
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return false;
+        }
+        let ok = (|| -> Result<()> {
+            EmptyClipboard()?;
+            let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
+            let p = GlobalLock(mem) as *mut u16;
+            if p.is_null() {
+                return Err(windows::core::Error::from_thread());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+            let _ = GlobalUnlock(mem);
+            // после успеха памятью владеет система
+            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(mem.0)))?;
+            Ok(())
+        })()
+        .is_ok();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// Открыть файл, ссылку или программу через оболочку Windows.
+fn shell_open(file: &str, args: Option<&str>) {
+    let f: Vec<u16> = file.encode_utf16().chain([0]).collect();
+    let a: Option<Vec<u16>> = args.map(|a| a.encode_utf16().chain([0]).collect());
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            w!("open"),
+            windows::core::PCWSTR(f.as_ptr()),
+            a.as_ref().map_or(windows::core::PCWSTR::null(), |a| windows::core::PCWSTR(a.as_ptr())),
+            windows::core::PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
