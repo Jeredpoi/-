@@ -7,6 +7,17 @@ use std::path::PathBuf;
 
 /// `ISLE_DATA_DIR` — своя папка для тестов и проверочных сборок: настоящие данные они трогать не должны.
 pub fn dir() -> PathBuf {
+    // тесты никогда не трогают настоящие данные: раньше тест буфера перезаписал clipboard.json пользователя
+    #[cfg(test)]
+    {
+        std::env::temp_dir().join(format!("isle-test-{}", std::process::id()))
+    }
+    #[cfg(not(test))]
+    real_dir()
+}
+
+#[cfg(not(test))]
+fn real_dir() -> PathBuf {
     if let Ok(own) = std::env::var("ISLE_DATA_DIR")
         && !own.is_empty()
     {
@@ -38,6 +49,10 @@ pub fn save<T: Serialize>(name: &str, value: &T) {
         fs::create_dir_all(dir())?;
         let path = dir().join(name);
         let tmp = dir().join(format!("{name}.tmp"));
+        // прошлая версия файла — рядом, на случай ошибки в записи
+        if path.exists() {
+            let _ = fs::copy(&path, dir().join(format!("{name}.bak")));
+        }
         fs::write(&tmp, serde_json::to_string_pretty(value)?)?;
         fs::rename(&tmp, &path)
     })();
