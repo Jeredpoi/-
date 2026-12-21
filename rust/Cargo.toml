@@ -1,5 +1,5 @@
 [workspace]
-members = ["isle"]
+members = ["isle", "probe"]
 resolver = "3"
 
 [profile.release]
