@@ -435,7 +435,7 @@ fn half(v: f32) -> u16 {
 }
 
 /// Обложка в кадр: sRGB → линейный свет × уровень белого SDR, половинная точность (как весь кадр в HDR).
-fn cover_bitmap(g: &Gfx, c: &Cover) -> Result<ID2D1Bitmap1> {
+pub fn cover_bitmap(g: &Gfx, c: &Cover) -> Result<ID2D1Bitmap1> {
     let lut: Vec<u16> = (0..256).map(|v| half(hdr::linear(v as f32 / 255.0) * g.white)).collect();
     let mut px = Vec::with_capacity((c.w * c.h * 4) as usize);
     for p in c.bgra.as_chunks::<4>().0 {

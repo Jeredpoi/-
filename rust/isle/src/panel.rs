@@ -1,6 +1,7 @@
 //! Раскрытая панель: полоса вкладок с бегущей подсветкой, круглые кнопки справа, место под содержимое вкладки.
 //! Раскладка — как в `MainWindow.xaml` C#-версии: поля 16/10/16/16, вкладки высотой 32, иконки 18, подписи 12.
 
+use crate::calendar::{self, Calendar};
 use crate::gfx::{self, Gfx};
 use crate::home::{self, Home};
 use crate::spring::Spring;
@@ -90,6 +91,7 @@ pub enum Target {
     Chip(Chip),
     Home(home::Hit),
     Weather(weather_view::Hit),
+    Calendar(calendar::Hit),
 }
 
 /// Индекс вкладки «Погода» в `TABS`.
@@ -126,7 +128,11 @@ pub struct Panel {
     kit: Kit,
     pub home: Home,
     pub weather: WeatherView,
+    pub calendar: Calendar,
 }
+
+/// Индекс вкладки «Календарь» в `TABS`.
+const CALENDAR: usize = 7;
 
 impl Panel {
     pub fn new(g: &Gfx) -> Result<Self> {
@@ -151,6 +157,7 @@ impl Panel {
         let kit = Kit::new(g)?;
         let home = Home::new(g)?;
         let weather = WeatherView::new(g)?;
+        let calendar = Calendar::new(g)?;
         let mut p = Self {
             current: 0,
             hover: None,
@@ -166,6 +173,7 @@ impl Panel {
             kit,
             home,
             weather,
+            calendar,
         };
         let (x, w) = p.tab_rect(0);
         p.ind_x = Spring::new(x as f64);
@@ -195,22 +203,47 @@ impl Panel {
             return;
         }
         self.current = i;
+        if i == CALENDAR {
+            self.calendar.shown();
+        }
         let (x, w) = self.tab_rect(i);
         self.ind_x.retarget(x as f64, 700.0, 0.9, 3.0);
         self.ind_w.retarget(w as f64, 700.0, 0.9, 3.0);
     }
 
     pub fn animating(&self) -> bool {
-        !(self.ind_x.settled() && self.ind_w.settled())
+        !(self.ind_x.settled() && self.ind_w.settled()) || self.calendar.animating()
     }
 
     pub fn step(&mut self, dt: f64) {
         self.ind_x.step(dt);
         self.ind_w.step(dt);
-        if !self.animating() {
+        self.calendar.step(dt);
+        if self.ind_x.settled() && self.ind_w.settled() {
             self.ind_x.snap();
             self.ind_w.snap();
         }
+    }
+
+    /// Колёсико над содержимым вкладки. (px, py) — как в `hit`. `true` — надо перерисовать.
+    pub fn wheel(&mut self, px: f32, py: f32, delta: i32) -> bool {
+        match self.current {
+            CALENDAR => self.calendar.wheel(px - PAD_L, py - BODY_T, delta),
+            _ => false,
+        }
+    }
+
+    /// Клавиша без Ctrl. `true` — вкладка её обработала.
+    pub fn key(&mut self, vk: u16) -> bool {
+        match self.current {
+            CALENDAR => self.calendar.key(vk),
+            _ => false,
+        }
+    }
+
+    /// Таймер, пока панель раскрыта. `true` — надо перерисовать.
+    pub fn tick(&mut self) -> bool {
+        self.current == CALENDAR && self.calendar.tick()
     }
 
     /// Что под курсором. (px, py) — DIP относительно левого верхнего угла острова.
@@ -220,6 +253,7 @@ impl Panel {
             return match self.current {
                 0 => self.home.hit(px - PAD_L, py - BODY_T).map(Target::Home),
                 WEATHER => self.weather.hit(px - PAD_L, py - BODY_T).map(Target::Weather),
+                CALENDAR => self.calendar.hit(px - PAD_L, py - BODY_T).map(Target::Calendar),
                 _ => None,
             };
         }
@@ -309,6 +343,14 @@ impl Panel {
                 _ => None,
             };
             self.weather.draw(g, &self.kit, x0, top, hov, alpha);
+            return;
+        }
+        if self.current == CALENDAR {
+            let hov = match self.hover {
+                Some(Target::Calendar(h)) => Some(h),
+                _ => None,
+            };
+            self.calendar.draw(g, &self.kit, x0, top, hov, alpha);
             return;
         }
         // остальные вкладки — пока заглушка: переносятся по одной
