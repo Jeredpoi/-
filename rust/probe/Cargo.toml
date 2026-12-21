@@ -1,0 +1,22 @@
+[package]
+name = "probe"
+version = "0.1.0"
+edition = "2024"
+description = "Отладочная утилита: снимок экрана через DXGI (видит окна DirectComposition) и действия мышью"
+publish = false
+
+[dependencies]
+png = "0.18"
+
+[dependencies.windows]
+version = "0.101"
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+]

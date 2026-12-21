@@ -24,6 +24,8 @@ pub struct Gfx {
     _visual: IDCompositionVisual,
     pub width: u32,
     pub height: u32,
+    /// множитель белого SDR (см. hdr.rs): цвета задаём в sRGB, в кадр пишем линейный scRGB
+    pub white: f32,
 }
 
 impl Gfx {
@@ -66,7 +68,7 @@ impl Gfx {
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width,
                 Height: height,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Format: FORMAT,
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 BufferCount: 2,
@@ -75,18 +77,22 @@ impl Gfx {
                 AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
                 ..Default::default()
             };
-            let swap = dxgi_factory.CreateSwapChainForComposition(&dxgi, &desc, None)?;
+            let swap = at(dxgi_factory.CreateSwapChainForComposition(&dxgi, &desc, None), "цепочка кадров")?;
+            // линейный scRGB: композиция Windows не пересчитывает кадр, и чёрный остаётся настоящим чёрным даже в HDR
+            // (8-битный кадр с прозрачностью в HDR Windows показывает с приподнятым чёрным — серым на OLED)
+            let swap3: IDXGISwapChain3 = swap.cast()?;
+            at(swap3.SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709), "цветовое пространство")?;
 
             let opts = D2D1_FACTORY_OPTIONS::default();
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, Some(&opts))?;
-            let device = factory.CreateDevice(&dxgi)?;
+            let device = at(factory.CreateDevice(&dxgi), "устройство Direct2D")?;
             let ctx = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); // на прозрачном фоне ClearType даёт цветную кайму
 
-            let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            let dcomp: IDCompositionDevice = at(DCompositionCreateDevice(&dxgi), "DirectComposition")?;
             let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
             let visual = dcomp.CreateVisual()?;
-            visual.SetContent(&swap)?;
+            at(visual.SetContent(&swap), "содержимое визуала")?;
             target.SetRoot(&visual)?;
             dcomp.Commit()?;
 
@@ -101,6 +107,7 @@ impl Gfx {
                 _visual: visual,
                 width,
                 height,
+                white: 1.0,
             };
             g.bind(dpi)?;
             Ok(g)
@@ -109,10 +116,10 @@ impl Gfx {
 
     fn bind(&self, dpi: f32) -> Result<()> {
         unsafe {
-            let surface: IDXGISurface = self.swap.GetBuffer(0)?;
+            let surface: IDXGISurface = at(self.swap.GetBuffer(0), "буфер кадра")?;
             let props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    format: FORMAT,
                     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                 },
                 dpiX: dpi,
@@ -120,7 +127,7 @@ impl Gfx {
                 bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
                 ..Default::default()
             };
-            let bmp = self.ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+            let bmp = at(self.ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props)), "цель рисования")?;
             self.ctx.SetTarget(&bmp);
             self.ctx.SetDpi(dpi, dpi); // рисуем в DIP, как в WPF: 125 % масштаба учитывает Direct2D
             Ok(())
@@ -158,8 +165,28 @@ impl Gfx {
     }
 }
 
-pub fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { r, g, b, a }
+const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+
+impl Gfx {
+    /// Цвет в привычном sRGB (как в дизайне) → линейный scRGB с учётом яркости SDR.
+    pub fn srgb(&self, r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
+        let k = self.white;
+        D2D1_COLOR_F {
+            r: crate::hdr::linear(r) * k,
+            g: crate::hdr::linear(g) * k,
+            b: crate::hdr::linear(b) * k,
+            a,
+        }
+    }
+}
+
+pub fn clear() -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 0.0,
+    }
 }
 
 pub fn pt(x: f32, y: f32) -> Vector2 {
@@ -173,4 +200,9 @@ pub fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
         right: r,
         bottom: b,
     }
+}
+
+/// Ошибка с пояснением, на каком шаге она случилась.
+fn at<T>(r: Result<T>, what: &str) -> Result<T> {
+    r.map_err(|e| windows::core::Error::new(e.code(), format!("{what}: {}", e.message())))
 }

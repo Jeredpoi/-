@@ -26,6 +26,8 @@ pub struct Island {
     w: Spring,
     h: Spring,
     frames: u32, // кадров с начала текущей анимации
+    /// чёлка «тянется» к курсору: шире на 16 и выше до 38
+    pub grown: bool,
     brush: ID2D1SolidColorBrush,
     clock_fmt: IDWriteTextFormat,
     title_fmt: IDWriteTextFormat,
@@ -36,7 +38,7 @@ pub struct Island {
 
 impl Island {
     pub fn new(g: &Gfx) -> Result<Self> {
-        let brush = unsafe { g.ctx.CreateSolidColorBrush(&gfx::color(1.0, 1.0, 1.0, 1.0), None)? };
+        let brush = unsafe { g.ctx.CreateSolidColorBrush(&g.srgb(1.0, 1.0, 1.0, 1.0), None)? };
         let clock_fmt = g.text_format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let title_fmt = g.text_format(22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let body_fmt = g.text_format(13.0, DWRITE_FONT_WEIGHT_NORMAL)?;
@@ -49,6 +51,7 @@ impl Island {
             w: Spring::new(PILL.0),
             h: Spring::new(PILL.1),
             frames: 0,
+            grown: false,
             brush,
             clock_fmt,
             title_fmt,
@@ -75,9 +78,28 @@ impl Island {
         }
         self.state = State::Collapsed;
         // сворачивание в чёлку — жёстче и с меньшим перелётом
-        self.w.retarget(PILL.0, 950.0, 0.8, 8.0);
-        self.h.retarget(PILL.1, 950.0, 0.8, 4.0);
+        let (w, h) = self.pill_size();
+        self.w.retarget(w, 950.0, 0.8, 8.0);
+        self.h.retarget(h, 950.0, 0.8, 4.0);
         self.frames = 0;
+    }
+
+    fn pill_size(&self) -> (f64, f64) {
+        if self.grown { (PILL.0 + 16.0, PILL.1.max(38.0)) } else { PILL }
+    }
+
+    /// Курсор пришёл на чёлку или ушёл с неё. Мелкая смена размера — почти без перелёта.
+    pub fn set_grown(&mut self, on: bool) {
+        if self.grown == on {
+            return;
+        }
+        self.grown = on;
+        if self.state == State::Collapsed {
+            let (w, h) = self.pill_size();
+            self.w.retarget(w, 460.0, 0.85, 4.0);
+            self.h.retarget(h, 460.0, 0.85, 2.0);
+            self.frames = 0;
+        }
     }
 
     pub fn toggle(&mut self) {
@@ -167,7 +189,7 @@ impl Island {
         }
         let wide: Vec<u16> = s.encode_utf16().collect();
         unsafe {
-            self.brush.SetColor(&gfx::color(1.0, 1.0, 1.0, alpha));
+            self.brush.SetColor(&g.srgb(1.0, 1.0, 1.0, alpha));
             g.ctx
                 .DrawText(&wide, fmt, &r, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
@@ -178,8 +200,8 @@ impl Island {
         let shape = self.shape(g)?;
         unsafe {
             g.ctx.BeginDraw();
-            g.ctx.Clear(Some(&gfx::color(0.0, 0.0, 0.0, 0.0)));
-            self.brush.SetColor(&gfx::color(0.0, 0.0, 0.0, 1.0));
+            g.ctx.Clear(Some(&gfx::clear()));
+            self.brush.SetColor(&g.srgb(0.0, 0.0, 0.0, 1.0));
             g.ctx.FillGeometry(&shape, &self.brush, None);
 
             // свёрнутое содержимое гаснет, как только остров начал расти, раскрытое — проявляется ближе к концу
@@ -200,10 +222,10 @@ impl Island {
         Ok(())
     }
 
-    /// Курсор над островом? Координаты — DIP внутри окна. С запасом в 2 точки, чтобы край не «мигал».
-    pub fn hit(&self, px: f64, py: f64) -> bool {
+    /// Курсор над островом? Координаты — DIP внутри окна, `m` — запас вокруг края в точках.
+    pub fn hit(&self, px: f64, py: f64, m: f64) -> bool {
         let (x, y, w, h) = self.bounds();
-        if px < x - 2.0 || px > x + w + 2.0 || py < y || py > y + h + 2.0 {
+        if px < x - m || px > x + w + m || py < y - m || py > y + h + m {
             return false;
         }
         let r = self.radius();
@@ -220,6 +242,6 @@ impl Island {
             return true;
         };
         let (dx, dy) = (px - cx, py - cy);
-        dx * dx + dy * dy <= (r + 2.0) * (r + 2.0)
+        dx * dx + dy * dy <= (r + m) * (r + m)
     }
 }
