@@ -16,7 +16,13 @@ windows-numerics = "0.101"
 [dependencies.windows]
 version = "0.101"
 features = [
-  "Win32_Devices_Display",
+  "Foundation",
+    "Graphics_Imaging",
+    "Media",
+    "Media_Control",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Devices_Display",
   "Win32_Foundation",
   "Win32_Graphics_Direct2D",
   "Win32_Graphics_Direct2D_Common",
@@ -29,6 +35,7 @@ features = [
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Security",
+    "Win32_System_Com",
   "Win32_System_LibraryLoader",
   "Win32_System_ProcessStatus",
   "Win32_System_SystemInformation",

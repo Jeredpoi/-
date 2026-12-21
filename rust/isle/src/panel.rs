@@ -2,14 +2,13 @@
 //! Раскладка — как в `MainWindow.xaml` C#-версии: поля 16/10/16/16, вкладки высотой 32, иконки 18, подписи 12.
 
 use crate::gfx::{self, Gfx};
+use crate::home::{self, Home};
 use crate::spring::Spring;
-use crate::svgpath;
-use crate::theme::{self, Rgba};
-use windows::Win32::Graphics::Direct2D::Common::*;
+use crate::theme;
+use crate::ui::{self, Kit};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
-use windows_numerics::Matrix3x2;
 
 pub struct Tab {
     pub id: &'static str,
@@ -88,7 +87,11 @@ const CHIPS: [(Chip, &str); 3] = [(Chip::Dnd, MOON), (Chip::Pin, PIN), (Chip::Se
 pub enum Target {
     Tab(usize),
     Chip(Chip),
+    Home(home::Hit),
 }
+
+/// Отступ содержимого вкладки от верха панели (под полосой вкладок).
+const BODY_T: f32 = PAD_T + ROW_H + 12.0;
 
 // размеры, DIP
 const PAD_L: f32 = 16.0;
@@ -115,8 +118,8 @@ pub struct Panel {
     label_w: Vec<f32>,
     label_fmt: IDWriteTextFormat,
     body_fmt: IDWriteTextFormat,
-    stroke: ID2D1StrokeStyle1,
-    brush: ID2D1SolidColorBrush,
+    kit: Kit,
+    pub home: Home,
 }
 
 impl Panel {
@@ -128,7 +131,7 @@ impl Panel {
             body_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             body_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
         }
-        let geo = |d: &str| svgpath::geometry(&g.factory, &svgpath::parse(d), 1.0, 0.0, 0.0, false);
+        let geo = |d: &str| ui::geo(g, d);
         let tab_icons = TABS.iter().map(|t| geo(t.icon)).collect::<Result<Vec<_>>>()?;
         let chip_icons = CHIPS.iter().map(|c| geo(c.1)).collect::<Result<Vec<_>>>()?;
         let mut label_w = Vec::new();
@@ -139,16 +142,8 @@ impl Panel {
             unsafe { layout.GetMetrics(&mut m)? };
             label_w.push(m.widthIncludingTrailingWhitespace.ceil());
         }
-        let props = D2D1_STROKE_STYLE_PROPERTIES1 {
-            startCap: D2D1_CAP_STYLE_ROUND,
-            endCap: D2D1_CAP_STYLE_ROUND,
-            dashCap: D2D1_CAP_STYLE_ROUND,
-            lineJoin: D2D1_LINE_JOIN_ROUND,
-            miterLimit: 10.0,
-            ..Default::default()
-        };
-        let stroke = unsafe { g.factory.CreateStrokeStyle(&props, None)? };
-        let brush = unsafe { g.ctx.CreateSolidColorBrush(&g.srgb(1.0, 1.0, 1.0, 1.0), None)? };
+        let kit = Kit::new(g)?;
+        let home = Home::new(g)?;
         let mut p = Self {
             current: 0,
             hover: None,
@@ -161,8 +156,8 @@ impl Panel {
             label_w,
             label_fmt,
             body_fmt,
-            stroke,
-            brush,
+            kit,
+            home,
         };
         let (x, w) = p.tab_rect(0);
         p.ind_x = Spring::new(x as f64);
@@ -213,7 +208,13 @@ impl Panel {
     /// Что под курсором. (px, py) — DIP относительно левого верхнего угла острова.
     pub fn hit(&self, px: f32, py: f32) -> Option<Target> {
         let (x, y) = (px - PAD_L, py - PAD_T);
-        if !(0.0..ROW_H).contains(&y) {
+        if y >= ROW_H {
+            return match self.current {
+                0 => self.home.hit(px - PAD_L, py - BODY_T).map(Target::Home),
+                _ => None,
+            };
+        }
+        if y < 0.0 {
             return None;
         }
         for i in 0..TABS.len() {
@@ -232,44 +233,6 @@ impl Panel {
         None
     }
 
-    fn fill_round(&self, g: &Gfx, l: f32, t: f32, w: f32, h: f32, r: f32, c: Rgba, alpha: f32) {
-        unsafe {
-            self.brush.SetColor(&g.srgb(c.0, c.1, c.2, c.3 * alpha));
-            let rr = D2D1_ROUNDED_RECT {
-                rect: gfx::rect(l, t, l + w, t + h),
-                radiusX: r,
-                radiusY: r,
-            };
-            g.ctx.FillRoundedRectangle(&rr, &self.brush);
-        }
-    }
-
-    fn icon(&self, g: &Gfx, geo: &ID2D1PathGeometry, x: f32, y: f32, size: f32, c: Rgba, alpha: f32) {
-        let s = size / 24.0;
-        unsafe {
-            g.ctx.SetTransform(&Matrix3x2 {
-                m11: s,
-                m12: 0.0,
-                m21: 0.0,
-                m22: s,
-                m31: x,
-                m32: y,
-            });
-            self.brush.SetColor(&g.srgb(c.0, c.1, c.2, c.3 * alpha));
-            g.ctx.DrawGeometry(geo, &self.brush, 1.75, &self.stroke);
-            g.ctx.SetTransform(&Matrix3x2::identity());
-        }
-    }
-
-    fn text(&self, g: &Gfx, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, c: Rgba, alpha: f32) {
-        let wide: Vec<u16> = s.encode_utf16().collect();
-        unsafe {
-            self.brush.SetColor(&g.srgb(c.0, c.1, c.2, c.3 * alpha));
-            g.ctx
-                .DrawText(&wide, fmt, &r, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-        }
-    }
-
     /// Нарисовать панель. (ox, oy) — левый верхний угол острова, `alpha` — проявление при раскрытии.
     pub fn draw(&self, g: &Gfx, ox: f32, oy: f32, h: f32, alpha: f32) {
         if alpha <= 0.01 {
@@ -277,20 +240,22 @@ impl Panel {
         }
         let (x0, y0) = (ox + PAD_L, oy + PAD_T);
         // бегущая подсветка выбранной вкладки
-        self.fill_round(g, x0 + self.ind_x.x as f32, y0, self.ind_w.x as f32, ROW_H, 16.0, theme::TAB_INDICATOR, alpha);
+        self.kit
+            .fill_round(g, x0 + self.ind_x.x as f32, y0, self.ind_w.x as f32, ROW_H, 16.0, theme::TAB_INDICATOR, alpha);
         for (i, t) in TABS.iter().enumerate() {
             let (tx, tw) = self.tab_rect(i);
             let sel = i == self.current;
             let hov = self.hover == Some(Target::Tab(i));
             if hov && !sel {
-                self.fill_round(g, x0 + tx, y0, tw, ROW_H, 16.0, theme::TAB_HOVER, alpha);
+                self.kit.fill_round(g, x0 + tx, y0, tw, ROW_H, 16.0, theme::TAB_HOVER, alpha);
             }
             let fg = if sel || hov { theme::FG } else { theme::MUTED };
             let ix = x0 + tx + TAB_PAD;
-            self.icon(g, &self.tab_icons[i], ix, y0 + (ROW_H - TAB_ICON) / 2.0, TAB_ICON, fg, alpha);
+            self.kit
+                .icon(g, &self.tab_icons[i], ix, y0 + (ROW_H - TAB_ICON) / 2.0, TAB_ICON, 1.75, fg, alpha);
             if sel {
                 let lx = ix + TAB_ICON + TAB_GAP;
-                self.text(
+                self.kit.text(
                     g,
                     t.title,
                     &self.label_fmt,
@@ -315,14 +280,23 @@ impl Panel {
             } else {
                 theme::CHIP_BG
             };
-            self.fill_round(g, cx, cy, CHIP, CHIP, 13.0, bg, alpha);
+            self.kit.fill_round(g, cx, cy, CHIP, CHIP, 13.0, bg, alpha);
             let fg = if on { theme::ACCENT } else { theme::CHIP_FG };
             let o = (CHIP - CHIP_ICON) / 2.0;
-            self.icon(g, &self.chip_icons[k], cx + o, cy + o, CHIP_ICON, fg, alpha);
+            self.kit.icon(g, &self.chip_icons[k], cx + o, cy + o, CHIP_ICON, 1.75, fg, alpha);
         }
-        // содержимое вкладки — пока заглушка: вкладки переносятся по одной
-        let top = y0 + ROW_H + 12.0;
+        let top = oy + BODY_T;
+        let hov = match self.hover {
+            Some(Target::Home(h)) => Some(h),
+            _ => None,
+        };
+        if self.current == 0 {
+            self.home.draw(g, &self.kit, x0, top, hov, alpha);
+            return;
+        }
+        // остальные вкладки — пока заглушка: переносятся по одной
         let msg = format!("«{}» переносится на Rust", TABS[self.current].title);
-        self.text(g, &msg, &self.body_fmt, gfx::rect(x0, top, x0 + CONTENT_W, oy + h - 16.0), theme::MUTED, alpha);
+        self.kit
+            .text(g, &msg, &self.body_fmt, gfx::rect(x0, top, x0 + CONTENT_W, oy + h - 16.0), theme::MUTED, alpha);
     }
 }
