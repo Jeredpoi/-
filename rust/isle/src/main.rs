@@ -1,14 +1,19 @@
 //! Isle на Rust — каркас: окно-остров сверху по центру, клик раскрывает панель, Esc или клик мимо — сворачивает.
 #![windows_subsystem = "windows"]
+// рисование естественно принимает много чисел (координаты, размеры, цвет) — не дробим ради правила
+#![allow(clippy::too_many_arguments)]
 
 mod gfx;
 mod hdr;
 mod hotkeys;
 mod island;
 mod journal;
+mod panel;
 mod settings;
 mod spring;
 mod storage;
+mod svgpath;
+mod theme;
 mod tray;
 
 use std::cell::RefCell;
@@ -23,7 +28,7 @@ use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEM
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, INFINITE};
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE, VK_SHIFT, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
@@ -31,6 +36,9 @@ use windows::core::{Result, w};
 /// так нет повторного входа (SetForegroundWindow сам шлёт WM_ACTIVATE).
 enum Ev {
     Click,
+    Press,
+    Mouse,
+    CtrlKey(u16),
     Quit,
     Deactivated,
     Escape,
@@ -55,7 +63,9 @@ const TIMER_HIT: usize = 2;
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_LBUTTONDOWN => push(Ev::Click),
+        WM_LBUTTONDOWN => push(Ev::Press),
+        WM_MOUSEMOVE => push(Ev::Mouse),
+        WM_KEYDOWN if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => push(Ev::CtrlKey(wp.0 as u16)),
         WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
@@ -134,23 +144,35 @@ fn clock_text() -> String {
 }
 
 impl App {
-    fn info_text(&self) -> String {
-        let fps = if self.last_fps > 0.0 {
-            format!("{:.0} кадров/с", self.last_fps)
-        } else {
-            "—".into()
-        };
-        format!(
-            "Каркас на Rust: Direct2D + DirectComposition, без WPF и .NET.\n\n\
-             Память: {:.1} МБ\nПлавность последней анимации: {fps}\nМасштаб: {:.0} %\n\n\
-             Клик по острову или Esc — свернуть. Выход — в меню значка в трее.",
-            memory_mb(),
-            scale(self.dpi) * 100.0
-        )
-    }
-
     fn handle(&mut self, e: Ev) {
         match e {
+            Ev::Press => {
+                if self.island.state == State::Expanded {
+                    let t = self.panel_target();
+                    self.press(t);
+                } else {
+                    self.handle(Ev::Click);
+                }
+            }
+            Ev::Mouse => self.update_hit(),
+            Ev::CtrlKey(k) => {
+                // Ctrl+1…9 — вкладка по номеру, Ctrl+Tab — следующая (Shift — предыдущая)
+                let n = panel::TABS.len();
+                let cur = self.island.panel.current;
+                let next = match k {
+                    k if (b'1' as u16..=b'9' as u16).contains(&k) => Some((k - b'1' as u16) as usize),
+                    k if k == VK_TAB.0 => {
+                        let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                        Some(if back { (cur + n - 1) % n } else { (cur + 1) % n })
+                    }
+                    _ => None,
+                };
+                if let Some(i) = next.filter(|&i| i < n) {
+                    self.wake();
+                    self.island.panel.select(i);
+                    self.dirty = true;
+                }
+            }
             Ev::Click => {
                 if self.island.state == State::Collapsed {
                     unsafe {
@@ -221,12 +243,41 @@ impl App {
         if self.island.state == State::Collapsed {
             self.push_block = true;
         }
-        if self.island.state == State::Expanded {
-            self.island.info = self.info_text();
-        }
     }
 
     /// Пропускать клики сквозь прозрачную часть окна: над островом окно ловит мышь, вне его — нет.
+    /// Элемент панели под курсором.
+    fn panel_target(&self) -> Option<panel::Target> {
+        let (dx, dy) = self.cursor_dip();
+        let (ox, oy) = self.island.panel_origin();
+        self.island.panel.hit(dx as f32 - ox, dy as f32 - oy)
+    }
+
+    fn cursor_dip(&self) -> (f64, f64) {
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        let s = scale(self.dpi);
+        ((p.x - self.origin.0) as f64 / s, (p.y - self.origin.1) as f64 / s)
+    }
+
+    fn press(&mut self, t: Option<panel::Target>) {
+        use panel::{Chip, Target};
+        match t {
+            Some(Target::Tab(i)) => {
+                self.wake();
+                self.island.panel.select(i);
+                journal::debug("panel", &format!("вкладка {}", panel::TABS[i].id));
+            }
+            Some(Target::Chip(Chip::Dnd)) => self.island.panel.dnd = !self.island.panel.dnd,
+            Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
+            Some(Target::Chip(Chip::Settings)) => journal::debug("panel", "настройки — ещё не перенесены"),
+            None => {}
+        }
+        self.dirty = true;
+    }
+
     /// Пружина стартует из покоя — отсчёт времени кадра с этого момента, иначе первый шаг будет огромным.
     fn wake(&mut self) {
         if !self.island.animating() {
@@ -253,6 +304,17 @@ impl App {
             }
         }
 
+        // подсветка элемента панели под курсором
+        let hov = if self.island.state == State::Expanded && over {
+            self.panel_target()
+        } else {
+            None
+        };
+        if hov != self.island.panel.hover {
+            self.island.panel.hover = hov;
+            self.dirty = true;
+        }
+
         let now = Instant::now();
         if self.island.state == State::Collapsed {
             if over {
@@ -275,7 +337,7 @@ impl App {
         // панель открыта наведением (окно не в фокусе): курсор ушёл от неё — сворачиваем, как в C#-версии
         if self.island.state == State::Expanded {
             let focused = unsafe { GetForegroundWindow() } == self.hwnd;
-            if focused || self.island.hit(dx, dy, 14.0) {
+            if focused || self.island.panel.pinned || self.island.hit(dx, dy, 14.0) {
                 self.away_since = None;
             } else {
                 let t0 = *self.away_since.get_or_insert(now);
@@ -317,17 +379,16 @@ impl App {
         }
         self.island.draw(&self.gfx)?;
         self.gfx.present()?;
-        if was && !self.island.animating() {
-            if let Some(t0) = self.anim_start.take() {
+        if was
+            && !self.island.animating()
+            && let Some(t0) = self.anim_start.take()
+        {
+            {
                 let secs = t0.elapsed().as_secs_f64();
                 if secs > 0.0 {
                     self.last_fps = self.anim_frames as f64 / secs;
+                    journal::debug("anim", &format!("{:.0} кадров/с, память {:.0} МБ", self.last_fps, memory_mb()));
                 }
-            }
-            if self.island.state == State::Expanded {
-                self.island.info = self.info_text();
-                self.island.draw(&self.gfx)?;
-                self.gfx.present()?;
             }
         }
         self.update_hit();
