@@ -12,6 +12,11 @@ pub struct Settings {
     pub hotkey: String,
     pub hotkey_collapse: String,
     pub debug_log: bool,
+    /// показывать уведомления других приложений в чёлке
+    pub notification_toasts: bool,
+    /// убирать показанное уведомление из центра уведомлений Windows (без дубля справа снизу)
+    pub notifications_only_in_island: bool,
+    pub do_not_disturb: bool,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -23,6 +28,9 @@ impl Default for Settings {
             hotkey: "Ctrl+Alt+Space".into(),
             hotkey_collapse: "Escape".into(),
             debug_log: true,
+            notification_toasts: true,
+            notifications_only_in_island: false,
+            do_not_disturb: false,
             rest: Map::new(),
         }
     }

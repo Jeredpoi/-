@@ -3,23 +3,30 @@
 // рисование естественно принимает много чисел (координаты, размеры, цвет) — не дробим ради правила
 #![allow(clippy::too_many_arguments)]
 
+mod caldata;
+mod calendar;
 mod clipboard;
 mod clipview;
 mod gfx;
 mod hdr;
 mod home;
 mod hotkeys;
+mod http;
 mod island;
 mod journal;
 mod media;
+mod notify;
 mod panel;
 mod settings;
 mod spring;
 mod storage;
 mod svgpath;
 mod theme;
+mod toast;
 mod tray;
 mod ui;
+mod weather;
+mod weather_view;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -34,6 +41,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, INFINITE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE, VK_SHIFT, VK_TAB};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
@@ -55,13 +63,21 @@ enum Ev {
     TrayMenu,
     Media,
     Clip,
+    Weather,
+    Key(u16),
     Wheel(i16),
+    Notify,
+    Middle,
 }
 
 /// Медиа-поток сообщает: состояние плеера изменилось.
 const WM_MEDIA: u32 = WM_APP + 2;
 /// Поток буфера обмена сообщает: история или миниатюры изменились.
-const WM_CLIP: u32 = WM_APP + 7;
+const WM_CLIP: u32 = WM_APP + 8;
+/// Поток погоды сообщает: прогноз обновился.
+const WM_WEATHER: u32 = WM_APP + 7;
+/// Поток уведомлений сообщает: пришли новые.
+const WM_NOTIFY: u32 = WM_APP + 3;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
@@ -82,13 +98,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
         WM_MEDIA => push(Ev::Media),
         WM_CLIP => push(Ev::Clip),
-        WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16) as u16 as i16)),
+        WM_WEATHER => push(Ev::Weather),
+        WM_NOTIFY => push(Ev::Notify),
+        WM_MBUTTONUP => push(Ev::Middle),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
             WM_RBUTTONUP | WM_CONTEXTMENU => push(Ev::TrayMenu),
             _ => {}
         },
         WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => push(Ev::Escape),
+        WM_KEYDOWN => push(Ev::Key(wp.0 as u16)),
+        WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16) as u16 as i16)),
         WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE => push(Ev::Deactivated),
         WM_TIMER => push(Ev::Tick),
         WM_DPICHANGED => push(Ev::Dpi((wp.0 & 0xFFFF) as u32)),
@@ -121,6 +141,8 @@ struct App {
     media: Option<media::Media>,
     clipboard: clipboard::Clipboard,
     prev_fg: HWND, // окно, куда вставлять запись буфера
+    weather: Option<weather::Weather>,
+    notify: Option<notify::Notify>,
     last_tick_draw: Instant,
 }
 
@@ -167,7 +189,9 @@ impl App {
     fn handle(&mut self, e: Ev) {
         match e {
             Ev::Press => {
-                if self.island.state == State::Expanded {
+                if self.island.state == State::Toast {
+                    self.toast_click();
+                } else if self.island.state == State::Expanded {
                     let t = self.panel_target();
                     self.press(t);
                 } else {
@@ -238,14 +262,51 @@ impl App {
                 self.island.panel.clip.refresh(&self.gfx, &self.clipboard);
                 self.dirty = true;
             }
-            Ev::Wheel(d) => {
-                if self.island.state == State::Expanded && self.island.panel.current == 1 && self.island.panel.clip.scroll(d) {
+            Ev::Weather => {
+                if let Some(w) = &self.weather {
+                    let snap = w.snap();
+                    self.island.panel.weather.set(&self.gfx, snap);
                     self.dirty = true;
-                    self.update_hit();
+                }
+            }
+            Ev::Key(k) => {
+                if self.island.state == State::Expanded && self.island.panel.key(k) {
+                    self.dirty = true;
+                }
+            }
+            Ev::Wheel(d) => {
+                if self.island.state == State::Expanded {
+                    if self.island.panel.current == 1 {
+                        // «Буфер» прокручивает свой список
+                        if self.island.panel.clip.scroll(d) {
+                            self.dirty = true;
+                            self.update_hit();
+                        }
+                    } else {
+                        let (dx, dy) = self.cursor_dip();
+                        let (ox, oy) = self.island.panel_origin();
+                        self.wake();
+                        if self.island.panel.wheel(dx as f32 - ox, dy as f32 - oy, d as i32) {
+                            self.dirty = true;
+                        }
+                    }
+                }
+            }
+            Ev::Notify => self.on_notes(),
+            Ev::Middle => {
+                // средняя кнопка — скрыть плашку, к следующей
+                if self.island.state == State::Toast {
+                    self.next_toast();
                 }
             }
             Ev::Tick => {
+                if self.island.state == State::Toast && self.island.toasts.expired() {
+                    self.next_toast();
+                }
                 if self.island.panel.clip.tick(&self.clipboard) {
+                    self.dirty = true;
+                }
+                if self.island.state == State::Expanded && self.island.panel.tick() {
                     self.dirty = true;
                 }
                 // пока играет музыка, полоса и время бегут — 4 кадра в секунду хватает
@@ -270,6 +331,7 @@ impl App {
                 journal::debug("display", &format!("белый SDR: {:.2}", self.gfx.white));
                 self.island.panel.home.rebuild(&self.gfx);
                 self.island.panel.clip.rebuild(&self.gfx, &self.clipboard);
+                self.island.toasts.rebuild(&self.gfx);
                 self.dirty = true;
             }
             Ev::Dpi(dpi) => {
@@ -285,6 +347,77 @@ impl App {
                 self.dirty = true;
             }
         }
+    }
+
+    /// Пришли уведомления: в очередь плашек (или мимо — «Не беспокоить», открыта панель, показ выключен).
+    fn on_notes(&mut self) {
+        let Some(n) = &self.notify else { return };
+        let notes = n.take();
+        let dnd = self.island.panel.dnd;
+        let only = self.settings.notifications_only_in_island;
+        notify::ONLY_IN_ISLAND.store(only, std::sync::atomic::Ordering::Relaxed);
+        for note in notes {
+            if !self.settings.notification_toasts || dnd || self.island.state == State::Expanded {
+                // не показали — оставляем уведомление Windows, чтобы не потерялось
+                journal::debug("notify", "плашка не показана (выключено, «Не беспокоить» или открыта панель)");
+                continue;
+            }
+            let id = note.id;
+            self.wake();
+            if self.island.toasts.push(&self.gfx, note) && self.island.state != State::Toast {
+                self.next_toast();
+            }
+            if only && let Some(n) = &self.notify {
+                n.send(notify::Cmd::Remove(id));
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Следующая плашка из очереди, а если её нет — обратно в чёлку.
+    fn next_toast(&mut self) {
+        self.wake();
+        match self.island.toasts.next(&self.gfx) {
+            Some((w, h)) => {
+                journal::debug("notify", &format!("плашка, в очереди ещё {}", self.island.toasts.waiting()));
+                self.island.show_toast(w, h);
+            }
+            None => self.island.end_toast(),
+        }
+        self.begin_anim();
+        self.dirty = true;
+    }
+
+    /// Клик по плашке: ссылка из текста или само приложение-источник.
+    fn toast_click(&mut self) {
+        let action = self.island.toasts.cur.as_ref().map(|c| c.action.clone());
+        // код подтверждения — сразу в буфер, его ради этого и открывают
+        if let Some(code) = self.island.toasts.cur.as_ref().and_then(|c| c.code.clone()) {
+            let ok = copy_text(self.hwnd, &code);
+            journal::debug(
+                "notify",
+                if ok {
+                    "клик: код скопирован"
+                } else {
+                    "клик: код не скопировать"
+                },
+            );
+            self.next_toast();
+            return;
+        }
+        match action {
+            Some(toast::Action::Url(u)) => {
+                journal::debug("notify", "клик: открыта ссылка");
+                shell_open(&u, None);
+            }
+            Some(toast::Action::App(id)) => {
+                journal::debug("notify", "клик: открыто приложение");
+                // shell:AppsFolder открывает и пакеты, и обычные программы с AUMID из ярлыка «Пуска»
+                shell_open("explorer.exe", Some(&format!("shell:AppsFolder\\{id}")));
+            }
+            _ => {}
+        }
+        self.next_toast();
     }
 
     fn begin_anim(&mut self) {
@@ -323,6 +456,13 @@ impl App {
             Some(Target::Chip(Chip::Dnd)) => self.island.panel.dnd = !self.island.panel.dnd,
             Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
             Some(Target::Chip(Chip::Settings)) => journal::debug("panel", "настройки — ещё не перенесены"),
+            Some(Target::Calendar(h)) => {
+                self.wake();
+                if self.island.panel.calendar.press(h) {
+                    self.island.collapse();
+                    self.begin_anim();
+                }
+            }
             Some(Target::Home(h)) => {
                 use home::Hit;
                 use media::Cmd;
@@ -348,6 +488,27 @@ impl App {
                     }
                     clipview::Outcome::Collapse => self.handle(Ev::Escape),
                     clipview::Outcome::Nothing => {}
+                }
+            }
+            Some(Target::Weather(h)) => {
+                use weather_view::Hit;
+                match h {
+                    Hit::Refresh | Hit::Retry => {
+                        if let Some(w) = &self.weather {
+                            w.send(weather::Cmd::Refresh);
+                        }
+                    }
+                    Hit::OpenApp => {
+                        // подробный прогноз — в системном приложении «Погода», если оно есть
+                        let r = unsafe { ShellExecuteW(None, w!("open"), w!("bingweather:"), None, None, SW_SHOWNORMAL) };
+                        if r.0 as isize > 32 {
+                            self.island.collapse();
+                            self.begin_anim();
+                        } else {
+                            journal::debug("weather", "приложение «Погода» не открылось");
+                        }
+                    }
+                    Hit::PickCity => journal::debug("weather", "выбор города — настройки ещё не перенесены"),
                 }
             }
             None => {}
@@ -387,6 +548,10 @@ impl App {
         } else {
             None
         };
+        // курсор над плашкой — не гасим её
+        if self.island.state == State::Toast {
+            self.island.toasts.hold(over);
+        }
         if hov != self.island.panel.hover {
             self.island.panel.hover = hov;
             self.dirty = true;
@@ -530,6 +695,8 @@ fn run() -> Result<()> {
         let mut gfx = gfx::Gfx::new(hwnd, w as u32, h as u32, dpi as f32)?;
         gfx.white = hdr::sdr_white(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY));
         let mut island = Island::new(&gfx)?;
+        island.panel.dnd = settings.do_not_disturb;
+        notify::ONLY_IN_ISLAND.store(settings.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
         island.clock = clock_text();
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
         tray::add(hwnd, &settings.hotkey);
@@ -555,6 +722,8 @@ fn run() -> Result<()> {
             media: Some(media::Media::start(hwnd, WM_MEDIA)),
             clipboard,
             prev_fg: HWND::default(),
+            weather: Some(weather::Weather::start(hwnd, WM_WEATHER)),
+            notify: Some(notify::Notify::start(hwnd, WM_NOTIFY)),
             last_tick_draw: Instant::now(),
         };
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -584,6 +753,51 @@ fn run() -> Result<()> {
                 app.last = Instant::now();
             }
         }
+    }
+}
+
+/// Текст в буфер обмена.
+fn copy_text(hwnd: HWND, text: &str) -> bool {
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return false;
+        }
+        let ok = (|| -> Result<()> {
+            EmptyClipboard()?;
+            let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
+            let p = GlobalLock(mem) as *mut u16;
+            if p.is_null() {
+                return Err(windows::core::Error::from_thread());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+            let _ = GlobalUnlock(mem);
+            // после успеха памятью владеет система
+            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(mem.0)))?;
+            Ok(())
+        })()
+        .is_ok();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// Открыть файл, ссылку или программу через оболочку Windows.
+fn shell_open(file: &str, args: Option<&str>) {
+    let f: Vec<u16> = file.encode_utf16().chain([0]).collect();
+    let a: Option<Vec<u16>> = args.map(|a| a.encode_utf16().chain([0]).collect());
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            w!("open"),
+            windows::core::PCWSTR(f.as_ptr()),
+            a.as_ref().map_or(windows::core::PCWSTR::null(), |a| windows::core::PCWSTR(a.as_ptr())),
+            windows::core::PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
