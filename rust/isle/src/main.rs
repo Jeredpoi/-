@@ -15,6 +15,7 @@ mod media;
 mod notify;
 mod panel;
 mod settings;
+mod settings_window;
 mod spring;
 mod storage;
 mod svgpath;
@@ -60,6 +61,7 @@ enum Ev {
     Wheel(i16),
     Notify,
     Middle,
+    Settings,
 }
 
 /// Медиа-поток сообщает: состояние плеера изменилось.
@@ -87,6 +89,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_MEDIA => push(Ev::Media),
         WM_NOTIFY => push(Ev::Notify),
         WM_MBUTTONUP => push(Ev::Middle),
+        settings_window::WM_SETTINGS => push(Ev::Settings),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
             WM_RBUTTONUP | WM_CONTEXTMENU => push(Ev::TrayMenu),
@@ -227,6 +230,7 @@ impl App {
             }
             Ev::TrayMenu => match tray::menu(self.hwnd) {
                 tray::CMD_OPEN => self.handle(Ev::TrayClick),
+                tray::CMD_SETTINGS => settings_window::open(self.hwnd),
                 tray::CMD_EXIT => self.handle(Ev::Quit),
                 _ => {}
             },
@@ -257,6 +261,7 @@ impl App {
                 }
             }
             Ev::Notify => self.on_notes(),
+            Ev::Settings => self.apply_settings(),
             Ev::Middle => {
                 // средняя кнопка — скрыть плашку, к следующей
                 if self.island.state == State::Toast {
@@ -310,6 +315,19 @@ impl App {
     }
 
     /// Пришли уведомления: в очередь плашек (или мимо — «Не беспокоить», открыта панель, показ выключен).
+    /// Окно настроек записало settings.json — перечитать и применить то, что уже перенесено.
+    fn apply_settings(&mut self) {
+        let s = settings::load();
+        self.island.panel.dnd = s.do_not_disturb;
+        notify::ONLY_IN_ISLAND.store(s.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), hotkeys::HK_TOGGLE);
+        }
+        hotkeys::register(self.hwnd, hotkeys::HK_TOGGLE, "остров", &s.hotkey);
+        self.settings = s;
+        self.dirty = true;
+    }
+
     fn on_notes(&mut self) {
         let Some(n) = &self.notify else { return };
         let notes = n.take();
@@ -415,7 +433,7 @@ impl App {
             }
             Some(Target::Chip(Chip::Dnd)) => self.island.panel.dnd = !self.island.panel.dnd,
             Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
-            Some(Target::Chip(Chip::Settings)) => journal::debug("panel", "настройки — ещё не перенесены"),
+            Some(Target::Chip(Chip::Settings)) => settings_window::open(self.hwnd),
             Some(Target::Calendar(h)) => {
                 self.wake();
                 if self.island.panel.calendar.press(h) {
