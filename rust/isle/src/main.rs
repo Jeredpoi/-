@@ -6,6 +6,7 @@
 mod appcatalog;
 mod caldata;
 mod calendar;
+mod capture;
 mod clip;
 mod clipimg;
 mod cliptab;
@@ -23,6 +24,7 @@ mod notify;
 mod panel;
 mod settings;
 mod settings_window;
+mod shots;
 mod spring;
 mod storage;
 mod svgpath;
@@ -78,6 +80,8 @@ enum Ev {
     /// напечатанный символ (поиск в буфере, имя папки)
     Char(char),
     ClipImg,
+    /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
+    Shot(usize),
 }
 
 /// Медиа-поток сообщает: состояние плеера изменилось.
@@ -119,6 +123,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
         }
         settings_window::WM_SETTINGS => push(Ev::Settings),
+        shots::WM_SHOT => push(Ev::Shot(wp.0)),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
             WM_RBUTTONUP | WM_CONTEXTMENU => push(Ev::TrayMenu),
@@ -345,6 +350,19 @@ impl App {
                 }
             }
             Ev::Settings => self.apply_settings(),
+            Ev::Shot(0) => shots::region(),
+            Ev::Shot(_) => {
+                for o in shots::take() {
+                    if self.island.state == State::Expanded {
+                        continue;
+                    }
+                    self.wake();
+                    if self.island.toasts.push(&self.gfx, shots::note(&o)) && self.island.state != State::Toast {
+                        self.next_toast();
+                    }
+                    self.dirty = true;
+                }
+            }
             Ev::Middle => {
                 // средняя кнопка — скрыть плашку, к следующей
                 if self.island.state == State::Toast {
@@ -411,6 +429,7 @@ impl App {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), hotkeys::HK_TOGGLE);
         }
         hotkeys::register(self.hwnd, hotkeys::HK_TOGGLE, "остров", &s.hotkey);
+        shots::apply(&s);
         self.settings = s;
         self.dirty = true;
     }
@@ -831,6 +850,7 @@ fn run() -> Result<()> {
         island.clock = clock_text();
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
         tray::add(hwnd, &settings.hotkey);
+        shots::start(hwnd, &settings);
         launcher::start(&settings);
         let mut app = App {
             hwnd,
