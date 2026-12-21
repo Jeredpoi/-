@@ -7,6 +7,7 @@ mod gfx;
 mod hdr;
 mod home;
 mod hotkeys;
+mod http;
 mod island;
 mod journal;
 mod media;

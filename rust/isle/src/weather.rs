@@ -1,5 +1,5 @@
 //! Погода: прогноз Open-Meteo для города из настроек (`City`, `Latitude`, `Longitude` в `settings.json`, как в C#-версии).
-//! Всё общение с сетью — в отдельном потоке (WinRT `HttpClient`): интерфейс не ждёт. Поток кладёт снимок в общую ячейку
+//! Всё общение с сетью — в отдельном потоке (WinHTTP, см. `http.rs`): интерфейс не ждёт. Поток кладёт снимок в общую ячейку
 //! и будит окно сообщением. Повторы при ошибке — 15 с, 30 с, 1, 2, потом каждые 5 минут; вернулась сеть — пробуем сразу.
 //! Сырой ответ хранится целиком: «сейчас» и почасовой список пересчитываются от текущего времени без нового запроса.
 
@@ -7,15 +7,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::http::Session;
 use crate::journal;
 use serde_json::Value;
-use windows::Foundation::{AsyncStatus, Uri};
 use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
-use windows::Web::Http::HttpClient;
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{Error, HSTRING, Result};
+use windows::core::{Error, Result};
 
 /// Как часто ходить в сеть за свежим прогнозом.
 const FETCH_EVERY: Duration = Duration::from_secs(30 * 60);
@@ -136,7 +135,7 @@ fn place() -> Place {
 }
 
 struct Worker {
-    client: HttpClient,
+    client: Session,
     shared: Arc<Mutex<Snap>>,
     hwnd: isize,
     msg: u32,
@@ -151,12 +150,10 @@ struct Worker {
 
 impl Worker {
     fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, shared: Arc<Mutex<Snap>>, hwnd: isize, msg: u32) -> Result<()> {
-        let client = HttpClient::new()?;
-        client.DefaultRequestHeaders()?.UserAgent()?.TryParseAdd(&HSTRING::from(concat!(
-            "Isle/",
-            env!("CARGO_PKG_VERSION"),
-            " (+https://github.com/Jeredpoi/-)"
-        )))?;
+        let client = Session::new(
+            concat!("Isle/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Jeredpoi/-)"),
+            TIMEOUT.as_millis() as i32,
+        )?;
         // вернулась сеть (или ПК проснулся) — если погода в ошибке, повторяем через несколько секунд: событий обычно пачка
         let net_tx = Mutex::new(tx);
         let token = NetworkInformation::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new(move |_| {
@@ -232,6 +229,7 @@ impl Worker {
             journal::debug("weather", &format!("запрос ({:.3},{:.3})", p.lat, p.lon));
             match fetch(&self.client, p.lat, p.lon) {
                 Ok(v) => {
+                    journal::debug("weather", "прогноз получен");
                     self.json = Some(v);
                     self.fetched = Some(Instant::now());
                     self.due = Some(Instant::now() + FETCH_EVERY);
@@ -276,7 +274,7 @@ fn now_utc() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-fn fetch(client: &HttpClient, lat: f64, lon: f64) -> Result<Value> {
+fn fetch(client: &Session, lat: f64, lon: f64) -> Result<Value> {
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}\
          &current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover,surface_pressure,uv_index\
@@ -284,33 +282,8 @@ fn fetch(client: &HttpClient, lat: f64, lon: f64) -> Result<Value> {
          &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,sunrise,sunset\
          &timezone=auto&wind_speed_unit=ms&forecast_days=7"
     );
-    let text = get(client, &url)?;
+    let text = client.get(&url)?;
     serde_json::from_str(&text).map_err(|_| Error::new(E_FAIL, "неверный JSON"))
-}
-
-/// GET со сроком: у WinRT `HttpClient` нет своего тайм-аута, поэтому ждём сами и отменяем.
-fn get(client: &HttpClient, url: &str) -> Result<String> {
-    let op = client.GetAsync(&Uri::CreateUri(&HSTRING::from(url))?)?;
-    wait(|| op.Status(), || op.Cancel())?;
-    let resp = op.GetResults()?;
-    if !resp.IsSuccessStatusCode()? {
-        return Err(Error::new(E_FAIL, format!("HTTP {}", resp.StatusCode()?.0)));
-    }
-    let read = resp.Content()?.ReadAsStringAsync()?;
-    wait(|| read.Status(), || read.Cancel())?;
-    Ok(read.GetResults()?.to_string_lossy())
-}
-
-fn wait(status: impl Fn() -> Result<AsyncStatus>, cancel: impl Fn() -> Result<()>) -> Result<()> {
-    let start = Instant::now();
-    while status()? == AsyncStatus::Started {
-        if start.elapsed() > TIMEOUT {
-            let _ = cancel();
-            return Err(Error::new(E_FAIL, "тайм-аут"));
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    }
-    Ok(())
 }
 
 // ===================== разбор ответа =====================

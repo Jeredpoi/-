@@ -25,6 +25,7 @@ features = [
     "Storage_Streams",
     "Win32_Devices_Display",
   "Win32_Foundation",
+  "Win32_Networking_WinHttp",
   "Win32_Graphics_Direct2D",
   "Win32_Graphics_Direct2D_Common",
   "Win32_Graphics_Direct3D",
@@ -45,6 +46,4 @@ features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
-  "Web_Http",
-  "Web_Http_Headers",
 ]
