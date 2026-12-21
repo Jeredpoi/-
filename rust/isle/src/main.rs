@@ -3,6 +3,8 @@
 // рисование естественно принимает много чисел (координаты, размеры, цвет) — не дробим ради правила
 #![allow(clippy::too_many_arguments)]
 
+mod caldata;
+mod calendar;
 mod gfx;
 mod hdr;
 mod home;
@@ -52,6 +54,8 @@ enum Ev {
     TrayClick,
     TrayMenu,
     Media,
+    Key(u16),
+    Wheel(i16),
 }
 
 /// Медиа-поток сообщает: состояние плеера изменилось.
@@ -81,6 +85,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             _ => {}
         },
         WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => push(Ev::Escape),
+        WM_KEYDOWN => push(Ev::Key(wp.0 as u16)),
+        WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16) as u16 as i16)),
         WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE => push(Ev::Deactivated),
         WM_TIMER => push(Ev::Tick),
         WM_DPICHANGED => push(Ev::Dpi((wp.0 & 0xFFFF) as u32)),
@@ -224,7 +230,25 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Ev::Key(k) => {
+                if self.island.state == State::Expanded && self.island.panel.key(k) {
+                    self.dirty = true;
+                }
+            }
+            Ev::Wheel(d) => {
+                if self.island.state == State::Expanded {
+                    let (dx, dy) = self.cursor_dip();
+                    let (ox, oy) = self.island.panel_origin();
+                    self.wake();
+                    if self.island.panel.wheel(dx as f32 - ox, dy as f32 - oy, d as i32) {
+                        self.dirty = true;
+                    }
+                }
+            }
             Ev::Tick => {
+                if self.island.state == State::Expanded && self.island.panel.tick() {
+                    self.dirty = true;
+                }
                 // пока играет музыка, полоса и время бегут — 4 кадра в секунду хватает
                 if self.island.state == State::Expanded
                     && self.island.panel.current == 0
@@ -299,6 +323,13 @@ impl App {
             Some(Target::Chip(Chip::Dnd)) => self.island.panel.dnd = !self.island.panel.dnd,
             Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
             Some(Target::Chip(Chip::Settings)) => journal::debug("panel", "настройки — ещё не перенесены"),
+            Some(Target::Calendar(h)) => {
+                self.wake();
+                if self.island.panel.calendar.press(h) {
+                    self.island.collapse();
+                    self.begin_anim();
+                }
+            }
             Some(Target::Home(h)) => {
                 use home::Hit;
                 use media::Cmd;
