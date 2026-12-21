@@ -5,6 +5,8 @@
 
 mod caldata;
 mod calendar;
+mod clip;
+mod cliptab;
 mod gfx;
 mod hdr;
 mod home;
@@ -60,6 +62,7 @@ enum Ev {
     Wheel(i16),
     Notify,
     Middle,
+    Clipboard,
 }
 
 /// Медиа-поток сообщает: состояние плеера изменилось.
@@ -87,6 +90,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_MEDIA => push(Ev::Media),
         WM_NOTIFY => push(Ev::Notify),
         WM_MBUTTONUP => push(Ev::Middle),
+        WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
             WM_RBUTTONUP | WM_CONTEXTMENU => push(Ev::TrayMenu),
@@ -127,6 +131,8 @@ struct App {
     media: Option<media::Media>,
     notify: Option<notify::Notify>,
     last_tick_draw: Instant,
+    /// окно, где работали до острова: туда вставляется запись из буфера
+    prev_fg: HWND,
 }
 
 fn scale(dpi: u32) -> f64 {
@@ -257,6 +263,10 @@ impl App {
                 }
             }
             Ev::Notify => self.on_notes(),
+            Ev::Clipboard => {
+                self.island.panel.clip.history.capture(self.hwnd, &self.settings);
+                self.dirty |= self.island.state == State::Expanded && self.island.panel.current == panel::CLIP;
+            }
             Ev::Middle => {
                 // средняя кнопка — скрыть плашку, к следующей
                 if self.island.state == State::Toast {
@@ -353,7 +363,7 @@ impl App {
         let action = self.island.toasts.cur.as_ref().map(|c| c.action.clone());
         // код подтверждения — сразу в буфер, его ради этого и открывают
         if let Some(code) = self.island.toasts.cur.as_ref().and_then(|c| c.code.clone()) {
-            let ok = copy_text(self.hwnd, &code);
+            let ok = clip::copy_text(self.hwnd, &code);
             journal::debug(
                 "notify",
                 if ok {
@@ -416,6 +426,8 @@ impl App {
             Some(Target::Chip(Chip::Dnd)) => self.island.panel.dnd = !self.island.panel.dnd,
             Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
             Some(Target::Chip(Chip::Settings)) => journal::debug("panel", "настройки — ещё не перенесены"),
+            Some(Target::Clip(cliptab::Hit::Row(i))) => self.paste_clip(i as usize),
+            Some(Target::Clip(h)) => self.island.panel.clip.press(h),
             Some(Target::Calendar(h)) => {
                 self.wake();
                 if self.island.panel.calendar.press(h) {
@@ -443,6 +455,31 @@ impl App {
         self.dirty = true;
     }
 
+    /// Запись истории — в буфер и вставка (Ctrl+V) в окно, где работали до острова, как в C#.
+    fn paste_clip(&mut self, i: usize) {
+        let Some(it) = self.island.panel.clip.history.items.get(i).cloned() else {
+            return;
+        };
+        self.island.collapse();
+        self.begin_anim();
+        if !clip::put(self.hwnd, &it) {
+            journal::debug("clipboard", "запись не легла в буфер");
+            return;
+        }
+        let target = self.prev_fg;
+        if target.is_invalid() {
+            return;
+        }
+        unsafe {
+            let _ = SetForegroundWindow(target);
+        }
+        // окну нужно мгновение, чтобы принять фокус, иначе Ctrl+V уйдёт в никуда
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            clip::send_ctrl_v();
+        });
+    }
+
     /// Пружина стартует из покоя — отсчёт времени кадра с этого момента, иначе первый шаг будет огромным.
     fn wake(&mut self) {
         if !self.island.animating() {
@@ -452,6 +489,10 @@ impl App {
 
     /// Мышь: сквозные клики вне острова, «вытягивание» чёлки под курсором, раскрытие толчком в верхний край.
     fn update_hit(&mut self) {
+        let fg = unsafe { GetForegroundWindow() };
+        if !fg.is_invalid() && fg != self.hwnd {
+            self.prev_fg = fg;
+        }
         let mut p = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut p);
@@ -641,7 +682,9 @@ fn run() -> Result<()> {
             media: Some(media::Media::start(hwnd, WM_MEDIA)),
             notify: Some(notify::Notify::start(hwnd, WM_NOTIFY)),
             last_tick_draw: Instant::now(),
+            prev_fg: HWND::default(),
         };
+        clip::listen(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);
         SetTimer(Some(hwnd), TIMER_HIT, 33, None); // пока клики идут сквозь окно, мышь над островом видна только опросом
@@ -669,35 +712,6 @@ fn run() -> Result<()> {
                 app.last = Instant::now();
             }
         }
-    }
-}
-
-/// Текст в буфер обмена.
-fn copy_text(hwnd: HWND, text: &str) -> bool {
-    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-    use windows::Win32::System::Ole::CF_UNICODETEXT;
-    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    unsafe {
-        if OpenClipboard(Some(hwnd)).is_err() {
-            return false;
-        }
-        let ok = (|| -> Result<()> {
-            EmptyClipboard()?;
-            let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
-            let p = GlobalLock(mem) as *mut u16;
-            if p.is_null() {
-                return Err(windows::core::Error::from_thread());
-            }
-            std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
-            let _ = GlobalUnlock(mem);
-            // после успеха памятью владеет система
-            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(mem.0)))?;
-            Ok(())
-        })()
-        .is_ok();
-        let _ = CloseClipboard();
-        ok
     }
 }
 

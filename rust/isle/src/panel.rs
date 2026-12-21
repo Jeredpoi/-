@@ -2,6 +2,7 @@
 //! Раскладка — как в `MainWindow.xaml` C#-версии: поля 16/10/16/16, вкладки высотой 32, иконки 18, подписи 12.
 
 use crate::calendar::{self, Calendar};
+use crate::cliptab::{self, ClipTab};
 use crate::gfx::{self, Gfx};
 use crate::home::{self, Home};
 use crate::spring::Spring;
@@ -90,6 +91,7 @@ pub enum Target {
     Chip(Chip),
     Home(home::Hit),
     Calendar(calendar::Hit),
+    Clip(cliptab::Hit),
 }
 
 /// Отступ содержимого вкладки от верха панели (под полосой вкладок).
@@ -123,10 +125,13 @@ pub struct Panel {
     kit: Kit,
     pub home: Home,
     pub calendar: Calendar,
+    pub clip: ClipTab,
 }
 
 /// Индекс вкладки «Календарь» в `TABS`.
 const CALENDAR: usize = 7;
+/// Индекс вкладки «Буфер» в `TABS`.
+pub const CLIP: usize = 1;
 
 impl Panel {
     pub fn new(g: &Gfx) -> Result<Self> {
@@ -151,6 +156,7 @@ impl Panel {
         let kit = Kit::new(g)?;
         let home = Home::new(g)?;
         let calendar = Calendar::new(g)?;
+        let clip = ClipTab::new(g)?;
         let mut p = Self {
             current: 0,
             hover: None,
@@ -166,6 +172,7 @@ impl Panel {
             kit,
             home,
             calendar,
+            clip,
         };
         let (x, w) = p.tab_rect(0);
         p.ind_x = Spring::new(x as f64);
@@ -198,19 +205,23 @@ impl Panel {
         if i == CALENDAR {
             self.calendar.shown();
         }
+        if i == CLIP {
+            self.clip.shown();
+        }
         let (x, w) = self.tab_rect(i);
         self.ind_x.retarget(x as f64, 700.0, 0.9, 3.0);
         self.ind_w.retarget(w as f64, 700.0, 0.9, 3.0);
     }
 
     pub fn animating(&self) -> bool {
-        !(self.ind_x.settled() && self.ind_w.settled()) || self.calendar.animating()
+        !(self.ind_x.settled() && self.ind_w.settled()) || self.calendar.animating() || self.clip.animating()
     }
 
     pub fn step(&mut self, dt: f64) {
         self.ind_x.step(dt);
         self.ind_w.step(dt);
         self.calendar.step(dt);
+        self.clip.step(dt);
         if self.ind_x.settled() && self.ind_w.settled() {
             self.ind_x.snap();
             self.ind_w.snap();
@@ -221,6 +232,7 @@ impl Panel {
     pub fn wheel(&mut self, px: f32, py: f32, delta: i32) -> bool {
         match self.current {
             CALENDAR => self.calendar.wheel(px - PAD_L, py - BODY_T, delta),
+            CLIP => self.clip.wheel(px - PAD_L, py - BODY_T, delta),
             _ => false,
         }
     }
@@ -245,6 +257,7 @@ impl Panel {
             return match self.current {
                 0 => self.home.hit(px - PAD_L, py - BODY_T).map(Target::Home),
                 CALENDAR => self.calendar.hit(px - PAD_L, py - BODY_T).map(Target::Calendar),
+                CLIP => self.clip.hit(px - PAD_L, py - BODY_T).map(Target::Clip),
                 _ => None,
             };
         }
@@ -326,6 +339,14 @@ impl Panel {
         };
         if self.current == 0 {
             self.home.draw(g, &self.kit, x0, top, hov, alpha);
+            return;
+        }
+        if self.current == CLIP {
+            let hov = match self.hover {
+                Some(Target::Clip(h)) => Some(h),
+                _ => None,
+            };
+            self.clip.draw(g, &self.kit, x0, top, hov, alpha);
             return;
         }
         if self.current == CALENDAR {
