@@ -4,6 +4,7 @@
 #![allow(clippy::too_many_arguments)]
 
 mod appcatalog;
+mod audio;
 mod caldata;
 mod calendar;
 mod clip;
@@ -15,8 +16,9 @@ mod home;
 mod hotkeys;
 mod island;
 mod journal;
-mod look;
 mod launcher;
+mod look;
+mod lyrics;
 mod media;
 mod notify;
 mod panel;
@@ -479,21 +481,20 @@ impl App {
                     self.begin_anim();
                 }
             }
-            Some(Target::Home(h)) => {
-                use home::Hit;
-                use media::Cmd;
-                let cmd = match h {
-                    Hit::Play => Cmd::Toggle,
-                    Hit::Prev => Cmd::Prev,
-                    Hit::Next => Cmd::Next,
-                    Hit::Shuffle => Cmd::Shuffle,
-                    Hit::Repeat => Cmd::Repeat,
-                    Hit::Progress(f) => Cmd::Seek(self.island.panel.home.info.dur * f as f64 / 1000.0),
-                };
-                if let Some(m) = &self.media {
-                    m.send(cmd);
+            Some(Target::Home(h)) => match self.island.panel.home.press(h) {
+                home::Act::Media(cmd) => {
+                    if let Some(m) = &self.media {
+                        m.send(cmd);
+                    }
                 }
-            }
+                home::Act::Paste(i) => self.paste_clip(i),
+                home::Act::OpenClipboard => {
+                    self.wake();
+                    self.island.panel.select(panel::CLIP);
+                }
+                home::Act::Settings => settings_window::open(self.hwnd),
+                home::Act::None => {}
+            },
             Some(Target::Vpn) => {
                 if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 {
                     // Shift+клик — выключить VPN, итог придёт плашкой

@@ -46,6 +46,8 @@ pub struct Info {
     pub shuffle: Option<bool>, // None — плеер не умеет
     pub repeat: Option<Repeat>,
     pub cover: Option<Arc<Cover>>,
+    /// Сколько всего медиасессий в системе (значок источника на «Главной»).
+    pub sources: u32,
 }
 
 impl Info {
@@ -245,6 +247,7 @@ impl Worker {
         self.attach(s);
         let mut info = Info::default();
         let mut thumb = None;
+        info.sources = self.mgr.GetSessions().and_then(|a| a.Size()).unwrap_or(0);
         if let Some(s) = &self.session {
             info.has_session = true;
             info.source = pretty_app(&s.SourceAppUserModelId().map(|h| h.to_string_lossy()).unwrap_or_default());
