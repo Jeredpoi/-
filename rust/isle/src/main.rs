@@ -3,6 +3,7 @@
 // рисование естественно принимает много чисел (координаты, размеры, цвет) — не дробим ради правила
 #![allow(clippy::too_many_arguments)]
 
+mod appcatalog;
 mod caldata;
 mod calendar;
 mod clip;
@@ -15,6 +16,7 @@ mod hotkeys;
 mod island;
 mod journal;
 mod look;
+mod launcher;
 mod media;
 mod notify;
 mod panel;
@@ -728,6 +730,7 @@ fn run() -> Result<()> {
         island.clock = clock_text();
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
         tray::add(hwnd, &settings.hotkey);
+        launcher::start(&settings);
         let mut app = App {
             hwnd,
             settings,
