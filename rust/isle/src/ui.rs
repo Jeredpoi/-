@@ -1,0 +1,121 @@
+//! Общие кисти и приёмы рисования: скруглённые плашки, иконки-контуры, текст.
+
+use crate::gfx::{self, Gfx};
+use crate::svgpath;
+use crate::theme::Rgba;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::core::Result;
+use windows_numerics::Matrix3x2;
+
+pub struct Kit {
+    pub brush: ID2D1SolidColorBrush,
+    stroke: ID2D1StrokeStyle1,
+}
+
+/// Иконка из SVG-пути в сетке 24×24 (как `Icons` в C#-версии).
+pub fn geo(g: &Gfx, d: &str) -> Result<ID2D1PathGeometry> {
+    svgpath::geometry(&g.factory, &svgpath::parse(d), 1.0, 0.0, 0.0, false)
+}
+
+impl Kit {
+    pub fn new(g: &Gfx) -> Result<Self> {
+        let props = D2D1_STROKE_STYLE_PROPERTIES1 {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 10.0,
+            ..Default::default()
+        };
+        let stroke = unsafe { g.factory.CreateStrokeStyle(&props, None)? };
+        let brush = unsafe { g.ctx.CreateSolidColorBrush(&g.srgb(1.0, 1.0, 1.0, 1.0), None)? };
+        Ok(Self { brush, stroke })
+    }
+
+    pub fn color(&self, g: &Gfx, c: Rgba, alpha: f32) -> &ID2D1SolidColorBrush {
+        unsafe { self.brush.SetColor(&g.srgb(c.0, c.1, c.2, c.3 * alpha)) };
+        &self.brush
+    }
+
+    pub fn fill_round(&self, g: &Gfx, l: f32, t: f32, w: f32, h: f32, r: f32, c: Rgba, alpha: f32) {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: gfx::rect(l, t, l + w, t + h),
+            radiusX: r,
+            radiusY: r,
+        };
+        unsafe { g.ctx.FillRoundedRectangle(&rr, self.color(g, c, alpha)) };
+    }
+
+    pub fn stroke_round(&self, g: &Gfx, l: f32, t: f32, w: f32, h: f32, r: f32, c: Rgba, alpha: f32) {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: gfx::rect(l + 0.5, t + 0.5, l + w - 0.5, t + h - 0.5),
+            radiusX: r,
+            radiusY: r,
+        };
+        unsafe { g.ctx.DrawRoundedRectangle(&rr, self.color(g, c, alpha), 1.0, None) };
+    }
+
+    pub fn circle(&self, g: &Gfx, cx: f32, cy: f32, r: f32, c: Rgba, alpha: f32) {
+        let e = D2D1_ELLIPSE {
+            point: gfx::pt(cx, cy),
+            radiusX: r,
+            radiusY: r,
+        };
+        unsafe { g.ctx.FillEllipse(&e, self.color(g, c, alpha)) };
+    }
+
+    /// Иконка `size`×`size` с левым верхним углом в (x, y). Толщина линии — в DIP, не масштабируется.
+    pub fn icon(&self, g: &Gfx, geo: &ID2D1PathGeometry, x: f32, y: f32, size: f32, width: f32, c: Rgba, alpha: f32) {
+        let s = size / 24.0;
+        unsafe {
+            let mut old = Matrix3x2::default();
+            g.ctx.GetTransform(&mut old);
+            let m = Matrix3x2 {
+                m11: s,
+                m12: 0.0,
+                m21: 0.0,
+                m22: s,
+                m31: x,
+                m32: y,
+            } * old;
+            g.ctx.SetTransform(&m);
+            // в сетке 24×24 линия тоньше в s раз — компенсируем, чтобы на экране была ровно `width`
+            g.ctx.DrawGeometry(geo, self.color(g, c, alpha), width / s, &self.stroke);
+            g.ctx.SetTransform(&old);
+        }
+    }
+
+    pub fn text(&self, g: &Gfx, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, c: Rgba, alpha: f32) {
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            g.ctx.DrawText(
+                &wide,
+                fmt,
+                &r,
+                self.color(g, c, alpha),
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+}
+
+/// Текстовый формат в одну строку с многоточием на конце.
+pub fn one_line(g: &Gfx, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT) -> Result<IDWriteTextFormat> {
+    let f = g.text_format(size, weight)?;
+    unsafe {
+        f.SetTextAlignment(align)?;
+        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        let sign = g.dwrite.CreateEllipsisTrimmingSign(&f)?;
+        let t = DWRITE_TRIMMING {
+            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+            delimiter: 0,
+            delimiterCount: 0,
+        };
+        f.SetTrimming(&t, &sign)?;
+    }
+    Ok(f)
+}

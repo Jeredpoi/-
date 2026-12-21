@@ -5,9 +5,11 @@
 
 mod gfx;
 mod hdr;
+mod home;
 mod hotkeys;
 mod island;
 mod journal;
+mod media;
 mod panel;
 mod settings;
 mod spring;
@@ -15,6 +17,7 @@ mod storage;
 mod svgpath;
 mod theme;
 mod tray;
+mod ui;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -48,7 +51,11 @@ enum Ev {
     Hotkey(i32),
     TrayClick,
     TrayMenu,
+    Media,
 }
+
+/// Медиа-поток сообщает: состояние плеера изменилось.
+const WM_MEDIA: u32 = WM_APP + 2;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
@@ -67,6 +74,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_MOUSEMOVE => push(Ev::Mouse),
         WM_KEYDOWN if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => push(Ev::CtrlKey(wp.0 as u16)),
         WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
+        WM_MEDIA => push(Ev::Media),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
             WM_RBUTTONUP | WM_CONTEXTMENU => push(Ev::TrayMenu),
@@ -102,6 +110,8 @@ struct App {
     push_block: bool,
     away_since: Option<Instant>, // курсор ушёл с раскрытой панели (для автозакрытия)            // остров только что свернули — новый толчок засчитаем, когда курсор уйдёт от края
     last_fps: f64,
+    media: Option<media::Media>,
+    last_tick_draw: Instant,
 }
 
 fn scale(dpi: u32) -> f64 {
@@ -207,7 +217,23 @@ impl App {
                 tray::remove(self.hwnd);
                 let _ = DestroyWindow(self.hwnd);
             },
+            Ev::Media => {
+                if let Some(m) = &self.media {
+                    let info = m.info();
+                    self.island.panel.home.set(&self.gfx, info);
+                    self.dirty = true;
+                }
+            }
             Ev::Tick => {
+                // пока играет музыка, полоса и время бегут — 4 кадра в секунду хватает
+                if self.island.state == State::Expanded
+                    && self.island.panel.current == 0
+                    && self.island.panel.home.ticking()
+                    && self.last_tick_draw.elapsed().as_millis() >= 250
+                {
+                    self.last_tick_draw = Instant::now();
+                    self.dirty = true;
+                }
                 let c = clock_text();
                 if c != self.island.clock {
                     self.island.clock = c;
@@ -219,6 +245,7 @@ impl App {
                 // включили или выключили HDR, сдвинули яркость SDR, переставили мониторы
                 self.gfx.white = hdr::sdr_white(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY) });
                 journal::debug("display", &format!("белый SDR: {:.2}", self.gfx.white));
+                self.island.panel.home.rebuild(&self.gfx);
                 self.dirty = true;
             }
             Ev::Dpi(dpi) => {
@@ -245,7 +272,6 @@ impl App {
         }
     }
 
-    /// Пропускать клики сквозь прозрачную часть окна: над островом окно ловит мышь, вне его — нет.
     /// Элемент панели под курсором.
     fn panel_target(&self) -> Option<panel::Target> {
         let (dx, dy) = self.cursor_dip();
@@ -273,6 +299,21 @@ impl App {
             Some(Target::Chip(Chip::Dnd)) => self.island.panel.dnd = !self.island.panel.dnd,
             Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
             Some(Target::Chip(Chip::Settings)) => journal::debug("panel", "настройки — ещё не перенесены"),
+            Some(Target::Home(h)) => {
+                use home::Hit;
+                use media::Cmd;
+                let cmd = match h {
+                    Hit::Play => Cmd::Toggle,
+                    Hit::Prev => Cmd::Prev,
+                    Hit::Next => Cmd::Next,
+                    Hit::Shuffle => Cmd::Shuffle,
+                    Hit::Repeat => Cmd::Repeat,
+                    Hit::Progress(f) => Cmd::Seek(self.island.panel.home.info.dur * f as f64 / 1000.0),
+                };
+                if let Some(m) = &self.media {
+                    m.send(cmd);
+                }
+            }
             None => {}
         }
         self.dirty = true;
@@ -467,6 +508,8 @@ fn run() -> Result<()> {
             push_block: false,
             away_since: None,
             last_fps: 0.0,
+            media: Some(media::Media::start(hwnd, WM_MEDIA)),
+            last_tick_draw: Instant::now(),
         };
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);
