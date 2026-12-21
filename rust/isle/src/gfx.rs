@@ -1,0 +1,176 @@
+//! Графика: Direct3D 11 → цепочка кадров для композиции → DirectComposition на окне,
+//! рисование через Direct2D, текст через DirectWrite. Окно без собственного битмапа
+//! (WS_EX_NOREDIRECTIONBITMAP): прозрачность и плавность даёт сама композиция Windows.
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::core::{Interface, Result, w};
+use windows_numerics::Vector2;
+
+pub struct Gfx {
+    pub factory: ID2D1Factory1,
+    pub ctx: ID2D1DeviceContext,
+    pub dwrite: IDWriteFactory,
+    swap: IDXGISwapChain1,
+    _dcomp: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    _visual: IDCompositionVisual,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Gfx {
+    pub fn new(hwnd: HWND, width: u32, height: u32, dpi: f32) -> Result<Self> {
+        unsafe {
+            let mut d3d: Option<ID3D11Device> = None;
+            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            // видеокарта; если её нет (удалённый стол, сбой драйвера) — программный WARP
+            if D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                Default::default(),
+                flags,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut d3d),
+                None,
+                None,
+            )
+            .is_err()
+            {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_WARP,
+                    Default::default(),
+                    flags,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d),
+                    None,
+                    None,
+                )?;
+            }
+            let d3d = d3d.unwrap();
+            let dxgi: IDXGIDevice1 = d3d.cast()?;
+            dxgi.SetMaximumFrameLatency(1)?; // кадр не копится в очереди — отклик на клик без задержки
+
+            let adapter = dxgi.GetAdapter()?;
+            let dxgi_factory: IDXGIFactory2 = adapter.GetParent()?;
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: width,
+                Height: height,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let swap = dxgi_factory.CreateSwapChainForComposition(&dxgi, &desc, None)?;
+
+            let opts = D2D1_FACTORY_OPTIONS::default();
+            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, Some(&opts))?;
+            let device = factory.CreateDevice(&dxgi)?;
+            let ctx = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); // на прозрачном фоне ClearType даёт цветную кайму
+
+            let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = dcomp.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            dcomp.Commit()?;
+
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let g = Self {
+                factory,
+                ctx,
+                dwrite,
+                swap,
+                _dcomp: dcomp,
+                _target: target,
+                _visual: visual,
+                width,
+                height,
+            };
+            g.bind(dpi)?;
+            Ok(g)
+        }
+    }
+
+    fn bind(&self, dpi: f32) -> Result<()> {
+        unsafe {
+            let surface: IDXGISurface = self.swap.GetBuffer(0)?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: dpi,
+                dpiY: dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            };
+            let bmp = self.ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+            self.ctx.SetTarget(&bmp);
+            self.ctx.SetDpi(dpi, dpi); // рисуем в DIP, как в WPF: 125 % масштаба учитывает Direct2D
+            Ok(())
+        }
+    }
+
+    /// Новый размер или DPI (окно переехало на другой монитор).
+    pub fn resize(&mut self, width: u32, height: u32, dpi: f32) -> Result<()> {
+        unsafe {
+            self.ctx.SetTarget(None);
+            self.swap.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+        }
+        self.width = width;
+        self.height = height;
+        self.bind(dpi)
+    }
+
+    /// Показать кадр. Ждёт следующего обновления экрана — так кадры идут ровно в такт монитору.
+    pub fn present(&self) -> Result<()> {
+        unsafe { self.swap.Present(1, DXGI_PRESENT(0)).ok() }
+    }
+
+    pub fn text_format(&self, size: f32, weight: DWRITE_FONT_WEIGHT) -> Result<IDWriteTextFormat> {
+        unsafe {
+            self.dwrite.CreateTextFormat(
+                w!("Segoe UI Variable Text"),
+                None,
+                weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("ru-ru"),
+            )
+        }
+    }
+}
+
+pub fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r, g, b, a }
+}
+
+pub fn pt(x: f32, y: f32) -> Vector2 {
+    Vector2 { x, y }
+}
+
+pub fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    }
+}

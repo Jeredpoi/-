@@ -1,0 +1,225 @@
+//! Сам остров: свёрнутая чёлка и раскрытая панель, пружины размера, отрисовка.
+//! Размеры — из C#-версии: окно 1010×660 DIP, чёлка 210×34 (углы 18), панель 900×470 (углы 40).
+
+use crate::gfx::{self, Gfx};
+use crate::spring::Spring;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::core::{Interface, Result};
+
+pub const FULL_W: f64 = 1010.0;
+pub const FULL_H: f64 = 660.0;
+const PILL: (f64, f64) = (210.0, 34.0);
+const PANEL: (f64, f64) = (900.0, 470.0);
+const PILL_R: f64 = 18.0;
+const PANEL_R: f64 = 40.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    Collapsed,
+    Expanded,
+}
+
+pub struct Island {
+    pub state: State,
+    w: Spring,
+    h: Spring,
+    frames: u32, // кадров с начала текущей анимации
+    brush: ID2D1SolidColorBrush,
+    clock_fmt: IDWriteTextFormat,
+    title_fmt: IDWriteTextFormat,
+    body_fmt: IDWriteTextFormat,
+    pub clock: String,
+    pub info: String,
+}
+
+impl Island {
+    pub fn new(g: &Gfx) -> Result<Self> {
+        let brush = unsafe { g.ctx.CreateSolidColorBrush(&gfx::color(1.0, 1.0, 1.0, 1.0), None)? };
+        let clock_fmt = g.text_format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let title_fmt = g.text_format(22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let body_fmt = g.text_format(13.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        unsafe {
+            clock_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            clock_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        }
+        Ok(Self {
+            state: State::Collapsed,
+            w: Spring::new(PILL.0),
+            h: Spring::new(PILL.1),
+            frames: 0,
+            brush,
+            clock_fmt,
+            title_fmt,
+            body_fmt,
+            clock: String::new(),
+            info: String::new(),
+        })
+    }
+
+    pub fn expand(&mut self) {
+        if self.state == State::Expanded {
+            return;
+        }
+        self.state = State::Expanded;
+        // раскрытие — мягкая пружина с заметным перелётом
+        self.w.retarget(PANEL.0, 760.0, 0.9, 16.0);
+        self.h.retarget(PANEL.1, 760.0, 0.9, 7.0);
+        self.frames = 0;
+    }
+
+    pub fn collapse(&mut self) {
+        if self.state == State::Collapsed {
+            return;
+        }
+        self.state = State::Collapsed;
+        // сворачивание в чёлку — жёстче и с меньшим перелётом
+        self.w.retarget(PILL.0, 950.0, 0.8, 8.0);
+        self.h.retarget(PILL.1, 950.0, 0.8, 4.0);
+        self.frames = 0;
+    }
+
+    pub fn toggle(&mut self) {
+        match self.state {
+            State::Collapsed => self.expand(),
+            State::Expanded => self.collapse(),
+        }
+    }
+
+    pub fn animating(&self) -> bool {
+        !(self.w.settled() && self.h.settled()) || self.w.x != self.w.target || self.h.x != self.h.target
+    }
+
+    pub fn step(&mut self, dt: f64) {
+        let mut dt = dt.min(0.05); // после подвисания не «выстреливать» пружиной
+        // первые кадры после простоя бывают долгими (видеокарта просыпается) — начало чуть растягиваем, зато без рывка
+        if self.frames < 4 {
+            dt = dt.min(1.0 / 60.0);
+        }
+        self.frames += 1;
+        self.w.step(dt);
+        self.h.step(dt);
+        if self.w.settled() && self.h.settled() {
+            self.w.snap();
+            self.h.snap();
+        }
+    }
+
+    /// Прямоугольник острова в DIP внутри окна: (x, y, w, h).
+    pub fn bounds(&self) -> (f64, f64, f64, f64) {
+        let w = self.w.x.max(1.0);
+        let h = self.h.x.max(1.0);
+        ((FULL_W - w) / 2.0, 0.0, w, h)
+    }
+
+    fn radius(&self) -> f64 {
+        // углы растут вместе с высотой: от 18 у чёлки до 40 у панели, но не больше половины высоты
+        let k = ((self.h.x - PILL.1) / (PANEL.1 - PILL.1)).clamp(0.0, 1.0);
+        (PILL_R + (PANEL_R - PILL_R) * k).min(self.h.x / 2.0).max(1.0)
+    }
+
+    fn shape(&self, g: &Gfx) -> Result<ID2D1PathGeometry> {
+        let (x, y, w, h) = self.bounds();
+        let r = self.radius();
+        // «плечи»: вогнутые скругления у верхнего края, остров перетекает из рамки экрана
+        let s = (r * 0.5).min(8.0);
+        let (x, y, w, h, r, s) = (x as f32, y as f32, w as f32, h as f32, r as f32, s as f32);
+        unsafe {
+            let path = g.factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(gfx::pt(x - s, y), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(gfx::pt(x + w + s, y));
+            sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                point1: gfx::pt(x + w, y),
+                point2: gfx::pt(x + w, y + s),
+            });
+            sink.AddLine(gfx::pt(x + w, y + h - r));
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: gfx::pt(x + w - r, y + h),
+                size: D2D_SIZE_F { width: r, height: r },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            });
+            sink.AddLine(gfx::pt(x + r, y + h));
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: gfx::pt(x, y + h - r),
+                size: D2D_SIZE_F { width: r, height: r },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            });
+            sink.AddLine(gfx::pt(x, y + s));
+            sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                point1: gfx::pt(x, y),
+                point2: gfx::pt(x - s, y),
+            });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            path.cast()
+        }
+    }
+
+    fn text(&self, g: &Gfx, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, alpha: f32) {
+        if alpha <= 0.01 {
+            return;
+        }
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            self.brush.SetColor(&gfx::color(1.0, 1.0, 1.0, alpha));
+            g.ctx
+                .DrawText(&wide, fmt, &r, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+
+    pub fn draw(&self, g: &Gfx) -> Result<()> {
+        let (x, y, w, h) = self.bounds();
+        let shape = self.shape(g)?;
+        unsafe {
+            g.ctx.BeginDraw();
+            g.ctx.Clear(Some(&gfx::color(0.0, 0.0, 0.0, 0.0)));
+            self.brush.SetColor(&gfx::color(0.0, 0.0, 0.0, 1.0));
+            g.ctx.FillGeometry(&shape, &self.brush, None);
+
+            // свёрнутое содержимое гаснет, как только остров начал расти, раскрытое — проявляется ближе к концу
+            let pill_a = (1.0 - (h - PILL.1) / 50.0).clamp(0.0, 1.0) as f32;
+            let panel_a = ((h - 220.0) / 200.0).clamp(0.0, 1.0) as f32;
+            let (xf, yf, wf, hf) = (x as f32, y as f32, w as f32, h as f32);
+            self.text(g, &self.clock, &self.clock_fmt, gfx::rect(xf, yf, xf + wf, yf + PILL.1 as f32), pill_a * 0.92);
+            self.text(g, "Isle", &self.title_fmt, gfx::rect(xf + 32.0, yf + 22.0, xf + wf - 32.0, yf + 60.0), panel_a);
+            self.text(
+                g,
+                &self.info,
+                &self.body_fmt,
+                gfx::rect(xf + 32.0, yf + 64.0, xf + wf - 32.0, yf + hf - 24.0),
+                panel_a * 0.7,
+            );
+            g.ctx.EndDraw(None, None)?;
+        }
+        Ok(())
+    }
+
+    /// Курсор над островом? Координаты — DIP внутри окна. С запасом в 2 точки, чтобы край не «мигал».
+    pub fn hit(&self, px: f64, py: f64) -> bool {
+        let (x, y, w, h) = self.bounds();
+        if px < x - 2.0 || px > x + w + 2.0 || py < y || py > y + h + 2.0 {
+            return false;
+        }
+        let r = self.radius();
+        // нижние углы скруглены: проверяем попадание в четверть круга
+        let cy = y + h - r;
+        if py <= cy {
+            return true;
+        }
+        let cx = if px < x + r {
+            x + r
+        } else if px > x + w - r {
+            x + w - r
+        } else {
+            return true;
+        };
+        let (dx, dy) = (px - cx, py - cy);
+        dx * dx + dy * dy <= (r + 2.0) * (r + 2.0)
+    }
+}

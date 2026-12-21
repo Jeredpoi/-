@@ -21,6 +21,17 @@ Isle — «динамический остров» (чёлка) для Windows �
   - влить: `gh api -X PUT repos/Jeredpoi/-/pulls/N/merge -f merge_method=squash -f sha=<head sha>`;
   - CI коммита: `gh api repos/Jeredpoi/-/commits/<sha>/check-runs`.
 
+## Переезд на Rust (идёт с 21 декабря 2026)
+
+Isle переписывается целиком на Rust, вместе с интерфейсом: вместо WPF своя отрисовка через Direct2D/DirectWrite поверх DirectComposition. Код лежит в `rust/` (cargo workspace, крейт `isle`, exe `Isle.exe`), CI — `.github/workflows/rust.yml`. C#-версия продолжает выходить, пока Rust-версия не догонит её по возможностям.
+
+- Сборка: `cd rust && cargo build --release`. Нужны Rust (rustup, stable) и Visual Studio Build Tools (C++).
+- Устройство: `gfx.rs` — графика (D3D11 → swap chain для композиции → DComp-визуал на окне `WS_EX_NOREDIRECTIONBITMAP`), `island.rs` — остров и его пружины, `spring.rs` — пружины, как в C# (подшаги ≤ 1/240 с), `main.rs` — окно, цикл кадров, события.
+- Клики сквозь прозрачную часть окна: `WS_EX_LAYERED | WS_EX_TRANSPARENT` включается и выключается по положению курсора (опрос раз в 50 мс в покое и на каждом кадре).
+- В покое процессор спит (`MsgWaitForMultipleObjectsEx`), кадры идут только во время анимации, в такт монитору (`Present(1)`).
+- Порядок переноса: каркас → ядро (настройки в том же формате `%AppData%\Isle`, журнал, трей, хоткеи) → вкладки и сервисы по одной (плеер SMTC, уведомления, буфер, снимки, остальное) → установщик и автообновление.
+- **Финал — версия 0.4**: `VERSION` = 0.4 и `docs/releases/0.4.md` с полным описанием всех изменений; он закреплён в «Настройки → Обновления → Что нового», как сейчас 0.3.
+
 ## Где что лежит (`src/Isle`)
 
 | Путь | Что там |

@@ -1,0 +1,40 @@
+name: Rust
+
+# Isle на Rust (папка rust/): сборка, тесты, clippy. Выпуски пока делает build.yml (C#) — до версии 0.4.
+on:
+  push:
+    branches: ["**"]
+    paths: ["rust/**", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["rust/**", ".github/workflows/rust.yml"]
+  workflow_dispatch:
+
+jobs:
+  rust:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ hashFiles('rust/Cargo.lock') }}
+      - name: Формат
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --release -- -D warnings
+      - name: Тесты
+        run: cargo test --release
+      - name: Сборка
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Isle-rust
+          path: rust/target/release/Isle.exe

@@ -1,0 +1,327 @@
+//! Isle на Rust — каркас: окно-остров сверху по центру, клик раскрывает панель, Esc или клик мимо — сворачивает.
+#![windows_subsystem = "windows"]
+
+mod gfx;
+mod island;
+mod spring;
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::time::Instant;
+
+use island::{FULL_H, FULL_W, Island, State};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, INFINITE};
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{Result, w};
+
+/// Что произошло в оконной процедуре. Обрабатывается в главном цикле, а не внутри неё:
+/// так нет повторного входа (SetForegroundWindow сам шлёт WM_ACTIVATE).
+enum Ev {
+    Click,
+    Quit,
+    Deactivated,
+    Escape,
+    Dpi(u32),
+    Tick,
+}
+
+thread_local! {
+    static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn push(e: Ev) {
+    EVENTS.with(|q| q.borrow_mut().push_back(e));
+}
+
+const TIMER_CLOCK: usize = 1;
+const TIMER_HIT: usize = 2;
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_LBUTTONDOWN => push(Ev::Click),
+        WM_RBUTTONUP => push(Ev::Quit), // пока нет трея: правый клик по острову — выход
+        WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => push(Ev::Escape),
+        WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE => push(Ev::Deactivated),
+        WM_TIMER => push(Ev::Tick),
+        WM_DPICHANGED => push(Ev::Dpi((wp.0 & 0xFFFF) as u32)),
+        WM_DESTROY => unsafe { PostQuitMessage(0) },
+        WM_MOUSEACTIVATE => return LRESULT(MA_ACTIVATE as isize),
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+    LRESULT(0)
+}
+
+struct App {
+    hwnd: HWND,
+    gfx: gfx::Gfx,
+    island: Island,
+    dpi: u32,
+    origin: (i32, i32),
+    click_through: bool,
+    last: Instant,
+    dirty: bool,
+    // замер плавности последней анимации
+    anim_frames: u32,
+    anim_start: Option<Instant>,
+    last_fps: f64,
+}
+
+fn scale(dpi: u32) -> f64 {
+    dpi as f64 / 96.0
+}
+
+/// Место окна: сверху по центру монитора, на котором оно сейчас (или основного).
+fn placement(hwnd: Option<HWND>, dpi: u32) -> (i32, i32, i32, i32) {
+    unsafe {
+        let mon = match hwnd {
+            Some(h) => MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY),
+            None => MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
+        };
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let w = (FULL_W * scale(dpi)).round() as i32;
+        let h = (FULL_H * scale(dpi)).round() as i32;
+        let m = mi.rcMonitor;
+        (m.left + (m.right - m.left - w) / 2, m.top, w, h)
+    }
+}
+
+fn memory_mb() -> f64 {
+    unsafe {
+        let mut c = PROCESS_MEMORY_COUNTERS {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        let _ = K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb);
+        c.WorkingSetSize as f64 / (1024.0 * 1024.0)
+    }
+}
+
+fn clock_text() -> String {
+    let t = unsafe { GetLocalTime() };
+    format!("{:02}:{:02}", t.wHour, t.wMinute)
+}
+
+impl App {
+    fn info_text(&self) -> String {
+        let fps = if self.last_fps > 0.0 {
+            format!("{:.0} кадров/с", self.last_fps)
+        } else {
+            "—".into()
+        };
+        format!(
+            "Каркас на Rust: Direct2D + DirectComposition, без WPF и .NET.\n\n\
+             Память: {:.1} МБ\nПлавность последней анимации: {fps}\nМасштаб: {:.0} %\n\n\
+             Клик по острову или Esc — свернуть. Правый клик — выход (трей будет позже).",
+            memory_mb(),
+            scale(self.dpi) * 100.0
+        )
+    }
+
+    fn handle(&mut self, e: Ev) {
+        match e {
+            Ev::Click => {
+                if self.island.state == State::Collapsed {
+                    unsafe {
+                        let _ = SetForegroundWindow(self.hwnd); // чтобы приходили Esc и потеря фокуса
+                    }
+                }
+                self.island.toggle();
+                self.begin_anim();
+            }
+            Ev::Escape | Ev::Deactivated => {
+                if self.island.state == State::Expanded {
+                    self.island.collapse();
+                    self.begin_anim();
+                }
+            }
+            Ev::Quit => unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            },
+            Ev::Tick => {
+                let c = clock_text();
+                if c != self.island.clock {
+                    self.island.clock = c;
+                    self.dirty = true;
+                }
+                self.update_hit();
+            }
+            Ev::Dpi(dpi) => {
+                self.dpi = dpi;
+                let (x, y, w, h) = placement(Some(self.hwnd), dpi);
+                self.origin = (x, y);
+                unsafe {
+                    let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+                }
+                if let Err(e) = self.gfx.resize(w as u32, h as u32, dpi as f32) {
+                    eprintln!("смена DPI: {e}");
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn begin_anim(&mut self) {
+        self.last = Instant::now();
+        self.anim_start = Some(self.last);
+        self.anim_frames = 0;
+        if self.island.state == State::Expanded {
+            self.island.info = self.info_text();
+        }
+    }
+
+    /// Пропускать клики сквозь прозрачную часть окна: над островом окно ловит мышь, вне его — нет.
+    fn update_hit(&mut self) {
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        let s = scale(self.dpi);
+        let over = self.island.hit((p.x - self.origin.0) as f64 / s, (p.y - self.origin.1) as f64 / s);
+        let through = !over;
+        if through != self.click_through {
+            self.click_through = through;
+            unsafe {
+                let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+                let t = WS_EX_TRANSPARENT.0 as isize;
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if through { ex | t } else { ex & !t });
+            }
+        }
+    }
+
+    fn frame(&mut self) -> Result<()> {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        let was = self.island.animating();
+        if was {
+            self.island.step(dt);
+            self.anim_frames += 1;
+        }
+        self.island.draw(&self.gfx)?;
+        self.gfx.present()?;
+        if was && !self.island.animating() {
+            if let Some(t0) = self.anim_start.take() {
+                let secs = t0.elapsed().as_secs_f64();
+                if secs > 0.0 {
+                    self.last_fps = self.anim_frames as f64 / secs;
+                }
+            }
+            if self.island.state == State::Expanded {
+                self.island.info = self.info_text();
+                self.island.draw(&self.gfx)?;
+                self.gfx.present()?;
+            }
+        }
+        self.update_hit();
+        Ok(())
+    }
+}
+
+fn run() -> Result<()> {
+    unsafe {
+        // единственный экземпляр
+        let _mutex = CreateMutexW(None, true, w!("Local\\IsleRust.SingleInstance"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Ok(());
+        }
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        let hinst = GetModuleHandleW(None)?;
+        let class = w!("IsleRustIsland");
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            lpszClassName: class,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+
+        let dpi0 = {
+            let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            let (mut dx, mut dy) = (96u32, 96u32);
+            let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            dx
+        };
+        let (x, y, w, h) = placement(None, dpi0);
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            class,
+            w!("Isle"),
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )?;
+        // слоистое окно нужно ради сквозных кликов (WS_EX_TRANSPARENT); содержимое рисует композиция
+        SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let gfx = gfx::Gfx::new(hwnd, w as u32, h as u32, dpi as f32)?;
+        let mut island = Island::new(&gfx)?;
+        island.clock = clock_text();
+        let mut app = App {
+            hwnd,
+            gfx,
+            island,
+            dpi,
+            origin: (x, y),
+            click_through: true,
+            last: Instant::now(),
+            dirty: true,
+            anim_frames: 0,
+            anim_start: None,
+            last_fps: 0.0,
+        };
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);
+        SetTimer(Some(hwnd), TIMER_HIT, 50, None); // пока клики идут сквозь окно, мышь над островом видна только опросом
+
+        let mut msg = MSG::default();
+        loop {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    return Ok(());
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
+                app.handle(e);
+            }
+            if app.island.animating() || app.dirty {
+                app.dirty = false;
+                app.frame()?;
+            } else {
+                // покой: процессор спит до сообщения (клик, таймер)
+                MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                app.last = Instant::now();
+            }
+        }
+    }
+}
+
+fn main() {
+    if let Err(e) = run() {
+        let text: Vec<u16> = format!("Isle не запустился: {e}\0").encode_utf16().collect();
+        unsafe {
+            MessageBoxW(None, windows::core::PCWSTR(text.as_ptr()), w!("Isle"), MB_ICONERROR);
+        }
+    }
+}
