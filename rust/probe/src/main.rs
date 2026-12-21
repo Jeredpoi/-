@@ -2,7 +2,7 @@
 //! Снимок экрана — через DXGI Desktop Duplication: видит всё, что показывает монитор, включая окна DirectComposition
 //! (их не видит GDI). Действия мышью — через SendInput. Координаты — физические пиксели основного монитора.
 //!
-//! probe move X Y | click X Y | rclick X Y | key esc | wait MS | shot X Y W H файл.png | px X Y
+//! probe move X Y | click X Y | rclick X Y | key esc|ctrl+alt+space | wait MS | shot X Y W H файл.png | px X Y
 //! Команды выполняются по очереди: `probe move 1920 20 wait 400 shot 1500 0 840 120 a.png`
 
 use std::time::Duration;
@@ -128,8 +128,9 @@ fn mouse(flags: MOUSE_EVENT_FLAGS) {
     }
 }
 
-fn key(vk: VIRTUAL_KEY) {
-    let mk = |up| INPUT {
+/// Нажать сочетание: все клавиши вниз по порядку, потом вверх в обратном порядке.
+fn keys(vks: &[VIRTUAL_KEY]) {
+    let mk = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -139,8 +140,23 @@ fn key(vk: VIRTUAL_KEY) {
             },
         },
     };
+    let mut seq: Vec<INPUT> = vks.iter().map(|&k| mk(k, false)).collect();
+    seq.extend(vks.iter().rev().map(|&k| mk(k, true)));
     unsafe {
-        SendInput(&[mk(false), mk(true)], size_of::<INPUT>() as i32);
+        SendInput(&seq, size_of::<INPUT>() as i32);
+    }
+}
+
+fn vk(name: &str) -> VIRTUAL_KEY {
+    match name {
+        "esc" => VK_ESCAPE,
+        "ctrl" => VK_CONTROL,
+        "alt" => VK_MENU,
+        "shift" => VK_SHIFT,
+        "space" => VK_SPACE,
+        "enter" => VK_RETURN,
+        k if k.len() == 1 => VIRTUAL_KEY(k.to_ascii_uppercase().as_bytes()[0] as u16),
+        k => panic!("неизвестная клавиша {k}"),
     }
 }
 
@@ -170,10 +186,8 @@ fn main() -> Result<()> {
                 i += 3;
             }
             "key" => {
-                key(match args[i + 1].as_str() {
-                    "esc" => VK_ESCAPE,
-                    k => panic!("неизвестная клавиша {k}"),
-                });
+                let vks: Vec<VIRTUAL_KEY> = args[i + 1].split('+').map(vk).collect();
+                keys(&vks);
                 i += 2;
             }
             "wait" => {

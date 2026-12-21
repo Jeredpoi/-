@@ -3,8 +3,13 @@
 
 mod gfx;
 mod hdr;
+mod hotkeys;
 mod island;
+mod journal;
+mod settings;
 mod spring;
+mod storage;
+mod tray;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -32,6 +37,9 @@ enum Ev {
     Dpi(u32),
     Display,
     Tick,
+    Hotkey(i32),
+    TrayClick,
+    TrayMenu,
 }
 
 thread_local! {
@@ -48,7 +56,12 @@ const TIMER_HIT: usize = 2;
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_LBUTTONDOWN => push(Ev::Click),
-        WM_RBUTTONUP => push(Ev::Quit), // пока нет трея: правый клик по острову — выход
+        WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
+        tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
+            WM_LBUTTONUP => push(Ev::TrayClick),
+            WM_RBUTTONUP | WM_CONTEXTMENU => push(Ev::TrayMenu),
+            _ => {}
+        },
         WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => push(Ev::Escape),
         WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE => push(Ev::Deactivated),
         WM_TIMER => push(Ev::Tick),
@@ -63,6 +76,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 
 struct App {
     hwnd: HWND,
+    settings: settings::Settings,
     gfx: gfx::Gfx,
     island: Island,
     dpi: u32,
@@ -129,7 +143,7 @@ impl App {
         format!(
             "Каркас на Rust: Direct2D + DirectComposition, без WPF и .NET.\n\n\
              Память: {:.1} МБ\nПлавность последней анимации: {fps}\nМасштаб: {:.0} %\n\n\
-             Клик по острову или Esc — свернуть. Правый клик — выход (трей будет позже).",
+             Клик по острову или Esc — свернуть. Выход — в меню значка в трее.",
             memory_mb(),
             scale(self.dpi) * 100.0
         )
@@ -152,7 +166,23 @@ impl App {
                     self.begin_anim();
                 }
             }
+            Ev::Hotkey(hotkeys::HK_TOGGLE) => {
+                journal::info("island", "горячая клавиша: открыть/свернуть");
+                self.handle(Ev::Click);
+            }
+            Ev::Hotkey(_) => {}
+            Ev::TrayClick => {
+                if self.island.state == State::Collapsed {
+                    self.handle(Ev::Click);
+                }
+            }
+            Ev::TrayMenu => match tray::menu(self.hwnd) {
+                tray::CMD_OPEN => self.handle(Ev::TrayClick),
+                tray::CMD_EXIT => self.handle(Ev::Quit),
+                _ => {}
+            },
             Ev::Quit => unsafe {
+                tray::remove(self.hwnd);
                 let _ = DestroyWindow(self.hwnd);
             },
             Ev::Tick => {
@@ -166,6 +196,7 @@ impl App {
             Ev::Display => {
                 // включили или выключили HDR, сдвинули яркость SDR, переставили мониторы
                 self.gfx.white = hdr::sdr_white(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY) });
+                journal::debug("display", &format!("белый SDR: {:.2}", self.gfx.white));
                 self.dirty = true;
             }
             Ev::Dpi(dpi) => {
@@ -259,7 +290,7 @@ impl App {
 
         // курсор упёрся в верхний край экрана над островом (чуть шире чёлки) и держится 0,2 с — раскрываем
         let (ix, _, iw, _) = self.island.bounds();
-        let at_top = p.y <= self.origin.1 + 1 && dx >= ix - 12.0 && dx <= ix + iw + 12.0;
+        let at_top = self.settings.expand_on_hover && p.y <= self.origin.1 + 1 && dx >= ix - 12.0 && dx <= ix + iw + 12.0;
         if !at_top {
             self.push_since = None;
             self.push_block = false;
@@ -267,6 +298,7 @@ impl App {
             let t0 = *self.push_since.get_or_insert(now);
             if now.duration_since(t0).as_millis() >= 200 {
                 self.push_since = None;
+                journal::debug("island", "раскрыт: курсор у верхнего края");
                 // раскрываем без фокуса: панель, открытая наведением, сама закроется, когда курсор уйдёт
                 self.island.expand();
                 self.begin_anim();
@@ -311,6 +343,9 @@ fn run() -> Result<()> {
             return Ok(());
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        journal::start();
+        let settings = settings::load();
+        journal::info("app", concat!("Isle на Rust ", env!("CARGO_PKG_VERSION"), " запущен"));
 
         let hinst = GetModuleHandleW(None)?;
         let class = w!("IsleRustIsland");
@@ -352,8 +387,11 @@ fn run() -> Result<()> {
         gfx.white = hdr::sdr_white(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY));
         let mut island = Island::new(&gfx)?;
         island.clock = clock_text();
+        hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
+        tray::add(hwnd, &settings.hotkey);
         let mut app = App {
             hwnd,
+            settings,
             gfx,
             island,
             dpi,
@@ -377,6 +415,8 @@ fn run() -> Result<()> {
         loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
+                    journal::info("app", "выход");
+                    journal::flush();
                     return Ok(());
                 }
                 let _ = TranslateMessage(&msg);
