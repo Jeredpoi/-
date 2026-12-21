@@ -1,0 +1,314 @@
+//! Уведомления других приложений из центра уведомлений Windows (`UserNotificationListener`), как `NotificationService` в C#.
+//! Всё общение с Windows — в своём потоке: чтение уведомлений — межпроцессные вызовы WinRT, в потоке интерфейса они давали фризы.
+//! Новые уведомления складываются в очередь, окно будится сообщением.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::journal;
+use crate::media::{Cover, load_image};
+use windows::Foundation::Size;
+use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
+use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::core::{Interface, Result};
+
+/// Уведомление, прочитанное в фоне: всё, что нужно плашке.
+pub struct Note {
+    pub id: u32,
+    pub app: String,
+    pub app_id: String,
+    pub title: String,
+    pub body: String,
+    /// повтор того же уведомления (обновился текст) — заменяет плашку, а не встаёт в очередь
+    pub updated: bool,
+    pub logo: Option<Arc<Cover>>,
+}
+
+pub enum Cmd {
+    /// убрать уведомление из центра уведомлений Windows («только в острове»)
+    Remove(u32),
+}
+
+pub struct Notify {
+    tx: Sender<Cmd>,
+    queue: Arc<Mutex<VecDeque<Note>>>,
+}
+
+/// «Только в острове»: опрашиваем чаще, чтобы плашка Windows успевала мелькнуть как можно меньше.
+pub static ONLY_IN_ISLAND: AtomicBool = AtomicBool::new(false);
+
+impl Notify {
+    pub fn start(hwnd: HWND, msg: u32) -> Self {
+        let (tx, rx) = channel();
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let (q, h) = (queue.clone(), hwnd.0 as isize);
+        let _ = std::thread::Builder::new().name("notify".into()).spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            if let Err(e) = run(rx, q, h, msg) {
+                journal::warn("notify", &format!("уведомления недоступны: {e}"));
+            }
+        });
+        Self { tx, queue }
+    }
+
+    /// Забрать пришедшие уведомления (по порядку прихода).
+    pub fn take(&self) -> Vec<Note> {
+        self.queue.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
+    }
+
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+}
+
+/// Тексты уведомления: общий шаблон, а если его нет — первый попавшийся (старые и нестандартные тосты).
+fn texts(n: &UserNotification) -> Vec<String> {
+    let read = || -> Result<Vec<String>> {
+        let visual = n.Notification()?.Visual()?;
+        let binding = match visual.GetBinding(&KnownNotificationBindings::ToastGeneric()?) {
+            Ok(b) => b,
+            Err(_) => visual.Bindings()?.GetAt(0)?,
+        };
+        let mut out = Vec::new();
+        for t in binding.GetTextElements()? {
+            let s = t.Text()?.to_string_lossy();
+            if !s.trim().is_empty() {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    };
+    read().unwrap_or_default()
+}
+
+/// Сторона значка приложения, пикселей: плитка 36 DIP, на 4K при 200 % — 72, с запасом.
+const LOGO_PX: u32 = 96;
+
+fn logo(n: &UserNotification) -> Option<Arc<Cover>> {
+    let r = n
+        .AppInfo()
+        .ok()?
+        .DisplayInfo()
+        .ok()?
+        .GetLogo(Size {
+            Width: LOGO_PX as f32,
+            Height: LOGO_PX as f32,
+        })
+        .ok()?;
+    load_image(&r.cast().ok()?, LOGO_PX).ok().map(Arc::new)
+}
+
+fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u32) -> Result<()> {
+    let listener = UserNotificationListener::Current()?;
+    let access = listener.RequestAccessAsync()?.join()?;
+    if access != UserNotificationListenerAccessStatus::Allowed {
+        journal::warn("notify", "Windows не дал доступ к уведомлениям");
+        return Ok(());
+    }
+    // что уже лежит в центре уведомлений до запуска — не показываем
+    let mut seen: HashMap<u32, String> = HashMap::new();
+    for n in listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()? {
+        seen.insert(n.Id()?, texts(&n).join("\n"));
+    }
+    journal::info("notify", &format!("работает, уже в центре уведомлений: {}", seen.len()));
+    // значки приложений грузим один раз на приложение
+    let mut logos: HashMap<String, Option<Arc<Cover>>> = HashMap::new();
+    loop {
+        let wait = Duration::from_millis(if ONLY_IN_ISLAND.load(Ordering::Relaxed) { 400 } else { 1500 });
+        match rx.recv_timeout(wait) {
+            Ok(Cmd::Remove(id)) => {
+                if let Err(e) = listener.RemoveNotification(id) {
+                    journal::debug("notify", &format!("не убрать у Windows: {e}"));
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let list = match listener.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op| op.join()) {
+            Ok(l) => l,
+            Err(e) => {
+                journal::debug("notify", &format!("опрос: {e}"));
+                continue;
+            }
+        };
+        let mut fresh = Vec::new();
+        let mut active = Vec::new();
+        for n in list {
+            let Ok(id) = n.Id() else { continue };
+            active.push(id);
+            let t = texts(&n);
+            let fp = t.join("\n");
+            let updated = match seen.get(&id) {
+                Some(prev) if *prev == fp => continue,
+                Some(_) => true,
+                None => false,
+            };
+            seen.insert(id, fp);
+            let info = n.AppInfo().ok();
+            let app_id = info
+                .as_ref()
+                .and_then(|a| a.AppUserModelId().ok())
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default();
+            let mut app = info
+                .as_ref()
+                .and_then(|a| a.DisplayInfo().ok())
+                .and_then(|d| d.DisplayName().ok())
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default();
+            if app.trim().is_empty() {
+                app = name_from_aumid(&app_id);
+            }
+            let created = n.CreationTime().map(|t| t.universal_time).unwrap_or(0);
+            let logo = logos.entry(app_id.clone()).or_insert_with(|| logo(&n)).clone();
+            let title = t.first().cloned().unwrap_or_else(|| app.clone());
+            let body = t.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
+            fresh.push((
+                created,
+                Note {
+                    id,
+                    app,
+                    app_id,
+                    title,
+                    body,
+                    updated,
+                    logo,
+                },
+            ));
+        }
+        seen.retain(|id, _| active.contains(id));
+        if fresh.is_empty() {
+            continue;
+        }
+        fresh.sort_by_key(|(c, _)| *c);
+        journal::debug("notify", &format!("новых уведомлений: {}", fresh.len()));
+        if let Ok(mut q) = queue.lock() {
+            q.extend(fresh.into_iter().map(|(_, n)| n));
+        }
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Имя приложения из AUMID, когда Windows не дал имени: «Microsoft.WindowsTerminal_8wekyb3d8bbwe!App» → «WindowsTerminal».
+pub fn name_from_aumid(aumid: &str) -> String {
+    let s = aumid.split('!').next().unwrap_or(aumid);
+    let s = s.split('_').next().unwrap_or(s);
+    // путь к exe — имя файла без расширения
+    let s = s.rsplit(['\\', '/']).next().unwrap_or(s);
+    let s = s.strip_suffix(".exe").or_else(|| s.strip_suffix(".EXE")).unwrap_or(s);
+    // «Компания.Продукт» — берём продукт
+    let s = s.rsplit('.').next().unwrap_or(s);
+    s.to_string()
+}
+
+/// Код подтверждения (4–8 цифр) — только если рядом слова про код, чтобы не хватать суммы и номера заказов.
+pub fn find_code(text: &str) -> Option<String> {
+    const WORDS: [&str; 10] = [
+        "код",
+        "code",
+        "пароль",
+        "password",
+        "otp",
+        "подтвержд",
+        "verification",
+        "verify",
+        "pin",
+        "одноразов",
+    ];
+    let low = text.to_lowercase();
+    if !WORDS.iter().any(|w| low.contains(w)) {
+        return None;
+    }
+    let ch: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < ch.len() {
+        if ch[i].is_ascii_digit() {
+            let start = i;
+            while i < ch.len() && ch[i].is_ascii_digit() {
+                i += 1;
+            }
+            let len = i - start;
+            let before = start > 0 && (ch[start - 1].is_ascii_digit() || ch[start - 1] == '-');
+            let after = i < ch.len() && ch[i] == '-';
+            if (4..=8).contains(&len) && !before && !after {
+                return Some(ch[start..i].iter().collect());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Первая ссылка http(s) в тексте, без хвостовой пунктуации.
+pub fn find_url(text: &str) -> Option<String> {
+    let low = text.to_ascii_lowercase();
+    let start = [low.find("https://"), low.find("http://")].into_iter().flatten().min()?;
+    let rest = &text[start..];
+    let end = rest.find(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == '"').unwrap_or(rest.len());
+    Some(rest[..end].trim_end_matches(['.', ',', ')', ';', '!', '?']).to_string())
+}
+
+/// Сообщение-заглушка без текста (стикер, фото) — подпись курсивом.
+pub fn placeholder(body: &str) -> bool {
+    let b = body.trim().to_lowercase();
+    matches!(
+        b.as_str(),
+        "стикер"
+            | "sticker"
+            | "фотография"
+            | "фото"
+            | "photo"
+            | "видео"
+            | "video"
+            | "голосовое сообщение"
+            | "voice message"
+            | "gif"
+            | "файл"
+            | "file"
+    )
+}
+
+/// «новое», «новых» — для «3 новых · Telegram».
+pub fn new_word(n: u32) -> &'static str {
+    let (m10, m100) = (n % 10, n % 100);
+    if m10 == 1 && m100 != 11 { "новое" } else { "новых" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn имя_из_aumid() {
+        assert_eq!(name_from_aumid("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), "WindowsTerminal");
+        assert_eq!(name_from_aumid("C:\\Apps\\Telegram.exe"), "Telegram");
+        assert_eq!(name_from_aumid("Chrome"), "Chrome");
+    }
+
+    #[test]
+    fn код_подтверждения() {
+        assert_eq!(find_code("Ваш код: 482913").as_deref(), Some("482913"));
+        assert_eq!(find_code("Заказ 482913 доставлен"), None);
+        assert_eq!(find_code("code 12-3456"), None);
+        assert_eq!(find_code("Verification code 1234."), Some("1234".into()));
+        assert_eq!(find_code("Проверка Isle Ваш код подтверждения: 482913.").as_deref(), Some("482913"));
+    }
+
+    #[test]
+    fn ссылка() {
+        assert_eq!(find_url("смотри https://example.com/a?b=1.").as_deref(), Some("https://example.com/a?b=1"));
+        assert_eq!(find_url("нет ссылки"), None);
+    }
+}
