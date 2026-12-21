@@ -5,6 +5,7 @@
 
 mod caldata;
 mod calendar;
+mod dnd;
 mod gfx;
 mod hdr;
 mod home;
@@ -413,7 +414,7 @@ impl App {
                 self.island.panel.select(i);
                 journal::debug("panel", &format!("вкладка {}", panel::TABS[i].id));
             }
-            Some(Target::Chip(Chip::Dnd)) => self.island.panel.dnd = !self.island.panel.dnd,
+            Some(Target::Chip(Chip::Dnd)) => dnd::toggle(&mut self.island.panel.dnd, &mut self.settings),
             Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
             Some(Target::Chip(Chip::Settings)) => journal::debug("panel", "настройки — ещё не перенесены"),
             Some(Target::Calendar(h)) => {
