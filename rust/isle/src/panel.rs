@@ -232,7 +232,7 @@ impl Panel {
     }
 
     pub fn animating(&self) -> bool {
-        !(self.ind_x.settled() && self.ind_w.settled()) || self.calendar.animating() || self.clip.animating()
+        !(self.ind_x.settled() && self.ind_w.settled()) || self.calendar.animating() || self.clip.animating() || (self.current == 0 && self.home.animating())
     }
 
     pub fn step(&mut self, dt: f64) {
@@ -240,6 +240,7 @@ impl Panel {
         self.ind_w.step(dt);
         self.calendar.step(dt);
         self.clip.step(dt);
+        self.home.step(dt);
         if self.ind_x.settled() && self.ind_w.settled() {
             self.ind_x.snap();
             self.ind_w.snap();
@@ -251,6 +252,7 @@ impl Panel {
         match self.current {
             CALENDAR => self.calendar.wheel(px - PAD_L, py - BODY_T, delta),
             CLIP => self.clip.wheel(px - PAD_L, py - BODY_T, delta),
+            0 => self.home.wheel(px - PAD_L, py - BODY_T, delta),
             _ => false,
         }
     }
@@ -265,7 +267,11 @@ impl Panel {
 
     /// Таймер, пока панель раскрыта. `true` — надо перерисовать.
     pub fn tick(&mut self) -> bool {
-        self.current == CALENDAR && self.calendar.tick()
+        match self.current {
+            0 => self.home.tick(),
+            CALENDAR => self.calendar.tick(),
+            _ => false,
+        }
     }
 
     /// Что под курсором. (px, py) — DIP относительно левого верхнего угла острова.
@@ -273,7 +279,7 @@ impl Panel {
         let (x, y) = (px - PAD_L, py - PAD_T);
         if y >= ROW_H {
             return match self.current {
-                0 => self.home.hit(px - PAD_L, py - BODY_T).map(Target::Home),
+                0 => self.home.hit(px - PAD_L, py - BODY_T, self.clip.history.items.len()).map(Target::Home),
                 CALENDAR => self.calendar.hit(px - PAD_L, py - BODY_T).map(Target::Calendar),
                 CLIP => self.clip.hit(px - PAD_L, py - BODY_T).map(Target::Clip),
                 _ => None,
@@ -364,7 +370,7 @@ impl Panel {
             _ => None,
         };
         if self.current == 0 {
-            self.home.draw(g, &self.kit, x0, top, hov, alpha);
+            self.home.draw(g, &self.kit, x0, top, hov, alpha, &self.clip.history);
             return;
         }
         if self.current == CLIP {

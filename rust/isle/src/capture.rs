@@ -20,7 +20,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
-
 const TIMER_ESC: usize = 1;
 /// Сколько пикселей экрана видно в лупе (нечётное — центр ровно под курсором).
 const ZOOM_PX: i32 = 15;
@@ -46,15 +45,30 @@ impl R {
     }
     /// Пересечение; пустое — None.
     pub fn clip(&self, o: &R) -> Option<R> {
-        let c = R { l: self.l.max(o.l), t: self.t.max(o.t), r: self.r.min(o.r), b: self.b.min(o.b) };
+        let c = R {
+            l: self.l.max(o.l),
+            t: self.t.max(o.t),
+            r: self.r.min(o.r),
+            b: self.b.min(o.b),
+        };
         (c.w() > 0 && c.h() > 0).then_some(c)
     }
     /// Прямоугольник по двум углам в любом порядке (второй угол включительно — край под курсором попадает в снимок).
     pub fn span(a: (i32, i32), b: (i32, i32)) -> R {
-        R { l: a.0.min(b.0), t: a.1.min(b.1), r: a.0.max(b.0) + 1, b: a.1.max(b.1) + 1 }
+        R {
+            l: a.0.min(b.0),
+            t: a.1.min(b.1),
+            r: a.0.max(b.0) + 1,
+            b: a.1.max(b.1) + 1,
+        }
     }
     fn f(&self) -> D2D_RECT_F {
-        D2D_RECT_F { left: self.l as f32, top: self.t as f32, right: self.r as f32, bottom: self.b as f32 }
+        D2D_RECT_F {
+            left: self.l as f32,
+            top: self.t as f32,
+            right: self.r as f32,
+            bottom: self.b as f32,
+        }
     }
 }
 
@@ -118,10 +132,20 @@ pub fn run() -> Option<Shot> {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
         let mon = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
             let m = mi.rcMonitor;
-            R { l: m.left - vx, t: m.top - vy, r: m.right - vx, b: m.bottom - vy }.clip(&full).unwrap_or(full)
+            R {
+                l: m.left - vx,
+                t: m.top - vy,
+                r: m.right - vx,
+                b: m.bottom - vy,
+            }
+            .clip(&full)
+            .unwrap_or(full)
         } else {
             full
         };
@@ -172,7 +196,10 @@ pub fn run() -> Option<Shot> {
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), vx, vy, vw, vh, SWP_SHOWWINDOW);
         force_foreground(hwnd);
         SetTimer(Some(hwnd), TIMER_ESC, 30, None);
-        crate::journal::info("capture", &format!("слой открыт: экран {vw}×{vh}, масштаб {scale}, за {} мс", t.elapsed().as_millis()));
+        crate::journal::info(
+            "capture",
+            &format!("слой открыт: экран {vw}×{vh}, масштаб {scale}, за {} мс", t.elapsed().as_millis()),
+        );
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -215,7 +242,11 @@ fn grab(x: i32, y: i32, w: i32, h: i32) -> Result<Shot> {
                 for px in bgra.as_chunks_mut::<4>().0 {
                     px[3] = 255;
                 }
-                Shot { w: w as u32, h: h as u32, bgra }
+                Shot {
+                    w: w as u32,
+                    h: h as u32,
+                    bgra,
+                }
             });
             SelectObject(mem, old);
             let _ = DeleteObject(hb.into());
@@ -261,7 +292,12 @@ fn windows_at_shot(vx: i32, vy: i32, full: &R) -> Vec<R> {
             {
                 continue;
             }
-            let r = R { l: rc.left - vx, t: rc.top - vy, r: rc.right - vx, b: rc.bottom - vy };
+            let r = R {
+                l: rc.left - vx,
+                t: rc.top - vy,
+                r: rc.right - vx,
+                b: rc.bottom - vy,
+            };
             if let Some(c) = r.clip(full)
                 && c.w() > 8
                 && c.h() > 8
@@ -334,11 +370,22 @@ impl Overlay {
     fn new(hwnd: HWND, shot: Shot, full: R, mon: R, wins: Vec<R>, scale: f32) -> Result<Self> {
         unsafe {
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let pf = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE };
-            let props = D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: pf, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            let pf = D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+            };
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                pixelFormat: pf,
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
             let hp = D2D1_HWND_RENDER_TARGET_PROPERTIES {
                 hwnd,
-                pixelSize: D2D_SIZE_U { width: full.w() as u32, height: full.h() as u32 },
+                pixelSize: D2D_SIZE_U {
+                    width: full.w() as u32,
+                    height: full.h() as u32,
+                },
                 presentOptions: D2D1_PRESENT_OPTIONS_NONE,
             };
             let rt = factory.CreateHwndRenderTarget(&props, &hp)?;
@@ -348,8 +395,17 @@ impl Overlay {
                 crate::journal::warn("capture", &format!("экран {}×{} больше предела видеокарты {max}", shot.w, shot.h));
                 return Err(E_INVALIDARG.into());
             }
-            let bp = D2D1_BITMAP_PROPERTIES { pixelFormat: pf, dpiX: 96.0, dpiY: 96.0 };
-            let bmp = rt.CreateBitmap(D2D_SIZE_U { width: shot.w, height: shot.h }, Some(shot.bgra.as_ptr() as *const _), shot.w * 4, &bp)?;
+            let bp = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: pf,
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let bmp = rt.CreateBitmap(
+                D2D_SIZE_U { width: shot.w, height: shot.h },
+                Some(shot.bgra.as_ptr() as *const _),
+                shot.w * 4,
+                &bp,
+            )?;
             let brush = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 1.0), None)?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let tf = |size: f32| {
@@ -498,7 +554,12 @@ impl Overlay {
         unsafe {
             self.brush.SetColor(&c);
             let h = width / 2.0;
-            let r = D2D_RECT_F { left: r.left + h, top: r.top + h, right: r.right - h, bottom: r.bottom - h };
+            let r = D2D_RECT_F {
+                left: r.left + h,
+                top: r.top + h,
+                right: r.right - h,
+                bottom: r.bottom - h,
+            };
             self.rt.DrawRectangle(&r, &self.brush, width, None);
         }
     }
@@ -506,7 +567,14 @@ impl Overlay {
     fn round(&self, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
         unsafe {
             self.brush.SetColor(&c);
-            self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &self.brush);
+            self.rt.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: r,
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &self.brush,
+            );
         }
     }
 
@@ -523,12 +591,24 @@ impl Overlay {
     /// Плашка с текстом; (x, y) — левый верхний угол, вернёт размер плашки.
     fn pill(&self, text: &str, fmt: &IDWriteTextFormat, x: f32, y: f32, bg: D2D1_COLOR_F) -> (f32, f32) {
         let s = self.scale;
-        let Some((lay, tw, th)) = self.measure(&wide(text), fmt) else { return (0.0, 0.0) };
+        let Some((lay, tw, th)) = self.measure(&wide(text), fmt) else {
+            return (0.0, 0.0);
+        };
         let (pw, ph) = (tw + 20.0 * s, th + 10.0 * s);
-        self.round(D2D_RECT_F { left: x, top: y, right: x + pw, bottom: y + ph }, ph / 2.0, bg);
+        self.round(
+            D2D_RECT_F {
+                left: x,
+                top: y,
+                right: x + pw,
+                bottom: y + ph,
+            },
+            ph / 2.0,
+            bg,
+        );
         unsafe {
             self.brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
-            self.rt.DrawTextLayout(crate::gfx::pt(x + 10.0 * s, y + 5.0 * s), &lay, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            self.rt
+                .DrawTextLayout(crate::gfx::pt(x + 10.0 * s, y + 5.0 * s), &lay, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
         }
         (pw, ph)
     }
@@ -556,10 +636,30 @@ impl Overlay {
                 // затемнение — четыре полосы вокруг выделения
                 self.fill(D2D_RECT_F { bottom: a.top, ..f }, dim);
                 self.fill(D2D_RECT_F { top: a.bottom, ..f }, dim);
-                self.fill(D2D_RECT_F { left: f.left, top: a.top, right: a.left, bottom: a.bottom }, dim);
-                self.fill(D2D_RECT_F { left: a.right, top: a.top, right: f.right, bottom: a.bottom }, dim);
+                self.fill(
+                    D2D_RECT_F {
+                        left: f.left,
+                        top: a.top,
+                        right: a.left,
+                        bottom: a.bottom,
+                    },
+                    dim,
+                );
+                self.fill(
+                    D2D_RECT_F {
+                        left: a.right,
+                        top: a.top,
+                        right: f.right,
+                        bottom: a.bottom,
+                    },
+                    dim,
+                );
                 let stroke = if self.sel.is_some() { 1.5 } else { 2.0 };
-                self.frame(a, color(1.0, 1.0, 1.0, if self.sel.is_some() { 1.0 } else { 0.85 }), (stroke * s).round().max(1.0));
+                self.frame(
+                    a,
+                    color(1.0, 1.0, 1.0, if self.sel.is_some() { 1.0 } else { 0.85 }),
+                    (stroke * s).round().max(1.0),
+                );
             }
             None => self.fill(f, dim),
         }
@@ -583,10 +683,20 @@ impl Overlay {
                 let x = (self.mon.l + self.mon.r) as f32 / 2.0 - pw / 2.0;
                 let y = self.mon.t as f32;
                 let r = 16.0 * s;
-                self.round(D2D_RECT_F { left: x, top: y - r, right: x + pw, bottom: y + ph }, r, color(8.0 / 255.0, 8.0 / 255.0, 10.0 / 255.0, 1.0));
+                self.round(
+                    D2D_RECT_F {
+                        left: x,
+                        top: y - r,
+                        right: x + pw,
+                        bottom: y + ph,
+                    },
+                    r,
+                    color(8.0 / 255.0, 8.0 / 255.0, 10.0 / 255.0, 1.0),
+                );
                 unsafe {
                     self.brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
-                    self.rt.DrawTextLayout(crate::gfx::pt(x + 18.0 * s, y + 10.0 * s), &lay, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    self.rt
+                        .DrawTextLayout(crate::gfx::pt(x + 18.0 * s, y + 10.0 * s), &lay, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 }
             }
         }
@@ -618,12 +728,22 @@ impl Overlay {
         if y + size + label_h > m.b as f32 {
             y = cy as f32 - gap - size - label_h;
         }
-        let bx = D2D_RECT_F { left: x, top: y, right: x + size, bottom: y + size };
+        let bx = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + size,
+            bottom: y + size,
+        };
         self.fill(bx, color(0.0, 0.0, 0.0, 1.0));
         // видимая часть экрана в лупе (у краёв экрана — только то, что есть)
         let half = ZOOM_PX / 2;
         let (sx0, sy0) = (cx - half, cy - half);
-        let src = R { l: sx0, t: sy0, r: sx0 + ZOOM_PX, b: sy0 + ZOOM_PX };
+        let src = R {
+            l: sx0,
+            t: sy0,
+            r: sx0 + ZOOM_PX,
+            b: sy0 + ZOOM_PX,
+        };
         if let Some(v) = src.clip(&self.full) {
             let dst = D2D_RECT_F {
                 left: x + (v.l - sx0) as f32 * cell,
@@ -632,12 +752,22 @@ impl Overlay {
                 bottom: y + (v.b - sy0) as f32 * cell,
             };
             unsafe {
-                self.rt.DrawBitmap(&self.bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&v.f()));
+                self.rt
+                    .DrawBitmap(&self.bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&v.f()));
             }
         }
         let c0 = x + half as f32 * cell;
         let r0 = y + half as f32 * cell;
-        self.frame(D2D_RECT_F { left: c0, top: r0, right: c0 + cell, bottom: r0 + cell }, color(1.0, 1.0, 1.0, 1.0), (1.5 * s).max(1.0));
+        self.frame(
+            D2D_RECT_F {
+                left: c0,
+                top: r0,
+                right: c0 + cell,
+                bottom: r0 + cell,
+            },
+            color(1.0, 1.0, 1.0, 1.0),
+            (1.5 * s).max(1.0),
+        );
         self.frame(bx, color(1.0, 1.0, 1.0, 0.9), (1.5 * s).max(1.0));
         let (b, g, r) = self.pixel(cx, cy);
         let text = format!("      {}   {}, {}", hex(b, g, r), cx, cy);
@@ -646,7 +776,12 @@ impl Overlay {
         let (pw, ph) = self.pill(&text, &self.small, x, top, color(8.0 / 255.0, 8.0 / 255.0, 10.0 / 255.0, 0.92));
         // квадратик цвета в начале плашки (место под него — пробелы в тексте)
         let ly = top + (ph - sw) / 2.0;
-        let sq = D2D_RECT_F { left: x + 10.0 * s, top: ly, right: x + 10.0 * s + sw, bottom: ly + sw };
+        let sq = D2D_RECT_F {
+            left: x + 10.0 * s,
+            top: ly,
+            right: x + 10.0 * s + sw,
+            bottom: ly + sw,
+        };
         if pw > 0.0 {
             self.fill(sq, color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0));
             self.frame(sq, color(1.0, 1.0, 1.0, 0.8), 1.0);

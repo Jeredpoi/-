@@ -135,7 +135,11 @@ pub fn take() -> Vec<Outcome> {
 
 /// Плашка для чёлки по итогу.
 pub fn note(o: &Outcome) -> Note {
-    let title = if o.copied { "Снимок скопирован" } else { "Буфер обмена занят" };
+    let title = if o.copied {
+        "Снимок скопирован"
+    } else {
+        "Буфер обмена занят"
+    };
     let body = match (o.copied, o.saved.is_some(), o.save_failed) {
         (true, true, _) => "Сохранён в Изображения\\Isle".to_string(),
         (true, false, true) => "В буфере обмена · в файл сохранить не вышло".to_string(),
@@ -186,9 +190,22 @@ fn done(shot: Shot) {
     }
     crate::journal::info(
         "capture",
-        &format!("снимок {}×{}: буфер {} за {copy_ms} мс, файл {}", shot.w, shot.h, if copied { "да" } else { "нет" }, if saved.is_some() { "да" } else { "нет" }),
+        &format!(
+            "снимок {}×{}: буфер {} за {copy_ms} мс, файл {}",
+            shot.w,
+            shot.h,
+            if copied { "да" } else { "нет" },
+            if saved.is_some() { "да" } else { "нет" }
+        ),
     );
-    let o = Outcome { w: shot.w, h: shot.h, copied, saved, save_failed, thumb: Some(Arc::new(thumb(&shot, 96))) };
+    let o = Outcome {
+        w: shot.w,
+        h: shot.h,
+        copied,
+        saved,
+        save_failed,
+        thumb: Some(Arc::new(thumb(&shot, 96))),
+    };
     if let Ok(mut q) = DONE.lock() {
         q.push_back(o);
     }
