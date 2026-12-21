@@ -83,7 +83,9 @@ unsafe fn scan() -> Vec<Entry> {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let mut links = Vec::new();
         for id in [&FOLDERID_CommonPrograms, &FOLDERID_Programs] {
-            let Ok(p) = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None) else { continue };
+            let Ok(p) = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None) else {
+                continue;
+            };
             let dir = p.to_string().unwrap_or_default();
             CoTaskMemFree(Some(p.0 as _));
             if !dir.is_empty() {
@@ -198,7 +200,17 @@ fn has_phrase(hay: &str, p: &str) -> bool {
 fn looks_not_app(name: &str) -> bool {
     let n = name.to_lowercase();
     const WORDS: [&str; 11] = [
-        "uninstall", "help", "manual", "manuals", "documentation", "readme", "read me", "release notes", "faq", "faqs", "website",
+        "uninstall",
+        "help",
+        "manual",
+        "manuals",
+        "documentation",
+        "readme",
+        "read me",
+        "release notes",
+        "faq",
+        "faqs",
+        "website",
     ];
     const PARTS: [&str; 7] = ["удалить", "удаление", "деинсталл", "справка", "документация", "руководство", "веб-сайт"];
     n.starts_with("uninstaller") || WORDS.iter().any(|w| has_phrase(&n, w)) || PARTS.iter().any(|p| n.contains(p))
@@ -207,8 +219,12 @@ fn looks_not_app(name: &str) -> bool {
 /// Файл удаления вида `unins000.exe`, `uninstall.exe`.
 fn is_remover(id: &str) -> bool {
     let l = id.to_lowercase();
-    let Some(file) = l.rsplit('\\').next().filter(|_| l.contains('\\')) else { return false };
-    let Some(mid) = file.strip_prefix("unins").and_then(|f| f.strip_suffix(".exe")) else { return false };
+    let Some(file) = l.rsplit('\\').next().filter(|_| l.contains('\\')) else {
+        return false;
+    };
+    let Some(mid) = file.strip_prefix("unins").and_then(|f| f.strip_suffix(".exe")) else {
+        return false;
+    };
     mid.is_empty() || mid == "t" || mid == "tall" || mid.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -269,7 +285,11 @@ pub fn merge(links: &[(String, String)], store: &[(String, String)], explorer: O
     if let Some(ex) = explorer
         && !list.iter().any(|e| e.names.iter().any(|n| n == "проводник"))
     {
-        list.push(Entry { name: "Проводник".into(), path: ex.into(), names: names_for("Проводник", ex, None) });
+        list.push(Entry {
+            name: "Проводник".into(),
+            path: ex.into(),
+            names: names_for("Проводник", ex, None),
+        });
     }
     list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.path.cmp(&b.path)));
     list
@@ -283,9 +303,15 @@ const KNOWN: &[Known] = &[
     (&["windowscalculator", "\\calc.exe"], &["калькулятор", "calculator", "calc"]),
     (&["windowsnotepad", "\\notepad.exe"], &["блокнот", "notepad"]),
     (&["\\explorer.exe", "microsoft.windows.explorer"], &["проводник", "explorer", "file explorer"]),
-    (&["immersivecontrolpanel"], &["параметры windows", "настройки windows", "settings", "windows settings"]),
+    (
+        &["immersivecontrolpanel"],
+        &["параметры windows", "настройки windows", "settings", "windows settings"],
+    ),
     (&["\\taskmgr.exe"], &["диспетчер задач", "task manager", "taskmgr"]),
-    (&["microsoft.screensketch", "\\snippingtool.exe"], &["ножницы", "snipping tool", "snip & sketch"]),
+    (
+        &["microsoft.screensketch", "\\snippingtool.exe"],
+        &["ножницы", "snipping tool", "snip & sketch"],
+    ),
     (&["microsoft.windowscamera"], &["камера", "camera"]),
     (&["microsoft.windowsalarms"], &["часы", "clock", "будильник", "alarms & clock"]),
     (&["microsoft.windows.photos"], &["фото", "фотографии", "photos"]),
@@ -300,7 +326,11 @@ const KNOWN: &[Known] = &[
 pub fn names_for(name: &str, path: &str, id: Option<&str>) -> Vec<String> {
     let n = norm(name);
     let lp = path.to_lowercase();
-    let file = if lp.ends_with(".lnk") { Path::new(path).file_stem().map(|s| norm(&s.to_string_lossy())) } else { None };
+    let file = if lp.ends_with(".lnk") {
+        Path::new(path).file_stem().map(|s| norm(&s.to_string_lossy()))
+    } else {
+        None
+    };
     let lid = id.map(str::to_lowercase);
     for (ids, names) in KNOWN {
         let hit = names.contains(&n.as_str())
@@ -328,7 +358,9 @@ pub fn switch_layout(s: &str) -> String {
     let cyr = s.chars().filter(|c| ('\u{400}'..='\u{4FF}').contains(c)).count();
     let (from, to) = if lat >= cyr { (EN, RU) } else { (RU, EN) };
     let to: Vec<char> = to.chars().collect();
-    s.chars().map(|c| from.chars().position(|f| f == c).and_then(|i| to.get(i).copied()).unwrap_or(c)).collect()
+    s.chars()
+        .map(|c| from.chars().position(|f| f == c).and_then(|i| to.get(i).copied()).unwrap_or(c))
+        .collect()
 }
 
 /// Запрос в другой раскладке («rfkmr» → «кальк»); None — переключать нечего.
@@ -398,7 +430,11 @@ fn one(hay: &str, q: &str) -> i32 {
         return 0; // «2+2*3» — не «PyCharm 2025.3.3»
     }
     if parts.len() > 1 {
-        return if parts.iter().all(|p| ws.iter().any(|w| w.starts_with(p.as_str()))) { 70 } else { 0 }; // «code studio»
+        return if parts.iter().all(|p| ws.iter().any(|w| w.starts_with(p.as_str()))) {
+            70
+        } else {
+            0
+        }; // «code studio»
     }
     if ws.len() > 1 && qlen <= ws.len() && q.chars().zip(&ws).all(|(c, w)| w.starts_with(c)) {
         return 50; // «vsc» — первые буквы слов
@@ -449,12 +485,18 @@ pub fn boost(count: i32, last_ticks: i64, now_ticks: i64) -> i32 {
 
 /// Порядок для пустого запроса: частота и недавность вместе.
 pub fn frecency(count: i32, last_ticks: i64, now_ticks: i64) -> i32 {
-    if count <= 0 { 0 } else { boost(count, last_ticks, now_ticks) * 100 + count.min(99) }
+    if count <= 0 {
+        0
+    } else {
+        boost(count, last_ticks, now_ticks) * 100 + count.min(99)
+    }
 }
 
 /// Сейчас в тиках .NET (100 нс от 0001-01-01, UTC).
 pub fn now_ticks() -> i64 {
-    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() / 100);
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() / 100);
     621_355_968_000_000_000 + unix as i64
 }
 
@@ -506,7 +548,10 @@ mod tests {
         let links = vec![("Calculator".to_string(), "C:\\s\\Calculator.lnk".to_string())];
         let store = vec![
             ("Calculator".to_string(), "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_string()),
-            ("Settings".to_string(), "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".to_string()),
+            (
+                "Settings".to_string(),
+                "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".to_string(),
+            ),
         ];
         let l = merge(&links, &store, Some("C:\\Windows\\explorer.exe"));
         assert_eq!(l.len(), 3);

@@ -192,7 +192,11 @@ impl Launcher {
             let fg = GetForegroundWindow();
             let mut pid = 0u32;
             let tid = GetWindowThreadProcessId(fg, Some(&mut pid));
-            let hkl = if !fg.is_invalid() && pid != GetCurrentProcessId() { Some(GetKeyboardLayout(tid)) } else { None };
+            let hkl = if !fg.is_invalid() && pid != GetCurrentProcessId() {
+                Some(GetKeyboardLayout(tid))
+            } else {
+                None
+            };
 
             self.text.clear();
             self.sel = 0;
@@ -420,7 +424,11 @@ impl Launcher {
 
     /// Высота окна в DIP под текущее число строк.
     fn height(&self) -> f32 {
-        if self.items.is_empty() { FIELD_H } else { FIELD_H + 1.0 + LIST_PAD * 2.0 + ROW_H * self.items.len() as f32 }
+        if self.items.is_empty() {
+            FIELD_H
+        } else {
+            FIELD_H + 1.0 + LIST_PAD * 2.0 + ROW_H * self.items.len() as f32
+        }
     }
 
     /// По центру рабочей области монитора с курсором, чуть ниже верхнего края; размер — под строки.
@@ -429,7 +437,10 @@ impl Launcher {
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
-            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
             if !GetMonitorInfoW(mon, &mut mi).as_bool() {
                 return;
             }
@@ -483,7 +494,11 @@ impl Launcher {
             // значок поиска: лупа из круга и ручки
             let (cx, cy) = (ICON_X + CHIP / 2.0 - 1.5, FIELD_H / 2.0 - 1.5);
             let brush = k.color(g, theme::MUTED, 1.0);
-            let el = D2D1_ELLIPSE { point: gfx::pt(cx, cy), radiusX: 6.5, radiusY: 6.5 };
+            let el = D2D1_ELLIPSE {
+                point: gfx::pt(cx, cy),
+                radiusX: 6.5,
+                radiusY: 6.5,
+            };
             g.ctx.DrawEllipse(&el, brush, 2.0, None);
             g.ctx.DrawLine(gfx::pt(cx + 4.8, cy + 4.8), gfx::pt(cx + 9.0, cy + 9.0), brush, 2.0, None);
 
@@ -497,16 +512,25 @@ impl Launcher {
             layout.GetMetrics(&mut m)?;
             let tw = m.widthIncludingTrailingWhitespace;
             let shift = (tw - avail + 2.0).max(0.0); // длинный запрос уезжает влево, конец виден
-            g.ctx.PushAxisAlignedClip(&gfx::rect(TEXT_X - 1.0, 0.0, W - 14.0, FIELD_H), D2D1_ANTIALIAS_MODE_ALIASED);
-            g.ctx.DrawTextLayout(gfx::pt(TEXT_X - shift, 0.0), &layout, k.color(g, theme::FG, 1.0), D2D1_DRAW_TEXT_OPTIONS_NONE);
+            g.ctx
+                .PushAxisAlignedClip(&gfx::rect(TEXT_X - 1.0, 0.0, W - 14.0, FIELD_H), D2D1_ANTIALIAS_MODE_ALIASED);
+            g.ctx
+                .DrawTextLayout(gfx::pt(TEXT_X - shift, 0.0), &layout, k.color(g, theme::FG, 1.0), D2D1_DRAW_TEXT_OPTIONS_NONE);
             if self.caret_on {
                 let x = (TEXT_X + tw - shift).round() + 0.5;
-                g.ctx.DrawLine(gfx::pt(x, FIELD_H / 2.0 - 10.0), gfx::pt(x, FIELD_H / 2.0 + 10.0), k.color(g, theme::FG, 1.0), 1.5, None);
+                g.ctx.DrawLine(
+                    gfx::pt(x, FIELD_H / 2.0 - 10.0),
+                    gfx::pt(x, FIELD_H / 2.0 + 10.0),
+                    k.color(g, theme::FG, 1.0),
+                    1.5,
+                    None,
+                );
             }
             g.ctx.PopAxisAlignedClip();
 
             if !self.items.is_empty() {
-                g.ctx.FillRectangle(&gfx::rect(0.0, FIELD_H, W, FIELD_H + 1.0), k.color(g, theme::CARD_BORDER, 1.0));
+                g.ctx
+                    .FillRectangle(&gfx::rect(0.0, FIELD_H, W, FIELD_H + 1.0), k.color(g, theme::CARD_BORDER, 1.0));
                 let mut y = FIELD_H + 1.0 + LIST_PAD;
                 for (i, e) in self.items.iter().enumerate() {
                     if i == self.sel {
@@ -515,7 +539,12 @@ impl Launcher {
                     // плашка с первой буквой вместо значка
                     let (cx, cy) = (ICON_X + CHIP / 2.0, y + ROW_H / 2.0);
                     k.circle(g, cx, cy, CHIP / 2.0, theme::PLATE, 1.0);
-                    let letter: String = e.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                    let letter: String = e
+                        .name
+                        .chars()
+                        .find(|c| c.is_alphanumeric())
+                        .map(|c| c.to_uppercase().collect())
+                        .unwrap_or_default();
                     k.text(g, &letter, &r.letter, gfx::rect(cx - CHIP / 2.0, y, cx + CHIP / 2.0, y + ROW_H), theme::FG, 1.0);
                     k.text(g, &e.name, &r.title, gfx::rect(TEXT_X, y, W - 110.0, y + ROW_H), theme::FG, 1.0);
                     let tag = if i == self.sel { "Enter — открыть" } else { "Приложение" };
@@ -542,7 +571,14 @@ impl Res {
         let title = ui::one_line(&gfx, 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
         let letter = ui::one_line(&gfx, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
         let small = ui::one_line(&gfx, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
-        Ok(Self { gfx, kit, field, title, letter, small })
+        Ok(Self {
+            gfx,
+            kit,
+            field,
+            title,
+            letter,
+            small,
+        })
     }
 }
 

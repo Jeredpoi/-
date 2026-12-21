@@ -65,7 +65,10 @@ enum Item {
     Tab(usize),
     Hotkey,
     Autostart,
-    Note { title: &'static str, hint: &'static str },
+    Note {
+        title: &'static str,
+        hint: &'static str,
+    },
 }
 
 struct Section {
@@ -82,7 +85,13 @@ fn sections() -> Vec<Section> {
         Section {
             title: "Общие",
             items: vec![
-                flag("ExpandOnHover", true, "Раскрывать при наведении", "Остров открывается, если задержать курсор на чёлке", None),
+                flag(
+                    "ExpandOnHover",
+                    true,
+                    "Раскрывать при наведении",
+                    "Остров открывается, если задержать курсор на чёлке",
+                    None,
+                ),
                 Item::Hotkey,
                 Item::Autostart,
                 flag("DebugLog", true, "Подробный журнал", "Больше технических записей для диагностики", None),
@@ -96,7 +105,13 @@ fn sections() -> Vec<Section> {
         Section {
             title: "Уведомления",
             items: vec![
-                flag("NotificationToasts", true, "Уведомления приложений в чёлке", "Мессенджеры, почта и другие программы", None),
+                flag(
+                    "NotificationToasts",
+                    true,
+                    "Уведомления приложений в чёлке",
+                    "Мессенджеры, почта и другие программы",
+                    None,
+                ),
                 flag(
                     "NotificationsOnlyInIsland",
                     false,
@@ -111,13 +126,25 @@ fn sections() -> Vec<Section> {
             title: "Плеер",
             items: vec![
                 flag("MediaEnabled", true, "Плеер", "Музыка и видео из системных медиа-сессий", None),
-                flag("CoverTint", true, "Свечение от обложки", "Подсветка плеера цветом обложки", Some("MediaEnabled")),
+                flag(
+                    "CoverTint",
+                    true,
+                    "Свечение от обложки",
+                    "Подсветка плеера цветом обложки",
+                    Some("MediaEnabled"),
+                ),
             ],
         },
         Section {
             title: "Календарь",
             items: vec![
-                flag("CalendarReminders", true, "Напоминания о событиях", "Плашка в чёлке перед началом события", None),
+                flag(
+                    "CalendarReminders",
+                    true,
+                    "Напоминания о событиях",
+                    "Плашка в чёлке перед началом события",
+                    None,
+                ),
                 flag("CalendarSound", true, "Звук напоминаний", "", Some("CalendarReminders")),
             ],
         },
@@ -317,7 +344,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     let mut res = None;
     let after = WIN.with(|cell| {
         let Ok(mut guard) = cell.try_borrow_mut() else { return After::Nothing };
-        let Some(w) = guard.as_mut().filter(|w| w.hwnd == hwnd) else { return After::Nothing };
+        let Some(w) = guard.as_mut().filter(|w| w.hwnd == hwnd) else {
+            return After::Nothing;
+        };
         let (r, a) = w.on(msg, wp, lp);
         res = r;
         a
@@ -392,7 +421,11 @@ impl Win {
                 }
                 let (x, y) = (p.x as f32 / self.scale(), p.y as f32 / self.scale());
                 // верхняя полоса — за неё окно тянут мышью
-                let r = if y < TITLE_H && self.hit(x, y) != Some(Hit::Close) { HTCAPTION } else { HTCLIENT };
+                let r = if y < TITLE_H && self.hit(x, y) != Some(Hit::Close) {
+                    HTCAPTION
+                } else {
+                    HTCLIENT
+                };
                 (Some(LRESULT(r as isize)), After::Nothing)
             }
             WM_MOUSEMOVE => {
@@ -594,7 +627,19 @@ impl Win {
 
     fn record_key(&mut self, vk: u16) {
         let k = VIRTUAL_KEY(vk);
-        let mods = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU, VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN];
+        let mods = [
+            VK_CONTROL,
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_MENU,
+            VK_LMENU,
+            VK_RMENU,
+            VK_SHIFT,
+            VK_LSHIFT,
+            VK_RSHIFT,
+            VK_LWIN,
+            VK_RWIN,
+        ];
         if mods.contains(&k) {
             return; // ждём основную клавишу
         }
@@ -669,7 +714,14 @@ impl Win {
 
         // содержимое раздела
         let sec = &self.sections[self.current];
-        k.text(g, sec.title, &f.head, gfx::rect(CONTENT_X + 4.0, TITLE_H, CONTENT_R, TITLE_H + HEAD_H), theme::FG, 1.0);
+        k.text(
+            g,
+            sec.title,
+            &f.head,
+            gfx::rect(CONTENT_X + 4.0, TITLE_H, CONTENT_R, TITLE_H + HEAD_H),
+            theme::FG,
+            1.0,
+        );
         let top = self.rows_top();
         unsafe {
             g.ctx.PushAxisAlignedClip(&gfx::rect(CONTENT_X, top, CONTENT_R, H), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -704,7 +756,11 @@ impl Win {
             Item::Tab(t) => (panel::TABS[t].title, "Показывать вкладку в острове"),
             Item::Hotkey => (
                 "Горячая клавиша острова",
-                if self.recording { "Нажмите сочетание. Esc — отмена, Backspace — выключить" } else { "Открыть или свернуть остров" },
+                if self.recording {
+                    "Нажмите сочетание. Esc — отмена, Backspace — выключить"
+                } else {
+                    "Открыть или свернуть остров"
+                },
             ),
             Item::Autostart => ("Запускать вместе с Windows", "Isle стартует при входе в систему"),
         };

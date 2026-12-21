@@ -1,100 +1,315 @@
-//! Вкладка «Буфер»: история копий списком. Клик — вставить в окно, где работали до острова;
-//! справа — закрепить и удалить. Закреплённые сверху. Поиск, папки и просмотр картинок пока в C#-версии.
+//! Вкладка «Буфер» — как `ClipboardView.xaml` C#-версии: слева папки (вся история, закреплённые, свои),
+//! справа поиск и «Ещё», фильтр по типам, полосы «сохраняется в папку» и «снимки из приложений», список
+//! с разделителями по дням, внизу подсказка или «Отменить». Картинки — миниатюры и просмотр поверх вкладки.
+//! Не перенесено: перетаскивание записей мышью и выбор приложений для папки (они пока в C#-версии).
 
 use crate::caldata::{self, Dt};
-use crate::clip::{History, Item, Kind};
+use crate::clip::{Cat, FolderUndo, History, Item, Kind};
+use crate::clipimg::{Out, Worker};
 use crate::gfx::{self, Gfx};
+use crate::home::cover_bitmap;
+use crate::media::Cover;
 use crate::panel::CONTENT_W;
 use crate::spring::Spring;
-use crate::theme::{self, Rgba};
+use crate::theme::{self, Rgba, hex};
 use crate::ui::{self, Kit};
-use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
-use windows::Win32::Graphics::Direct2D::ID2D1PathGeometry;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_GRADIENT_STOP};
+use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::core::Result;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows_numerics::Matrix3x2;
 
-const LINK: &str = "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1";
-const CODE: &str = "M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5";
-const IMAGE: &str = "M5.5 4.5h13a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1zM4.5 16l4.5-4.5 4 4 2.5-2.5 4 4";
-const FOLDER: &str = "M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z";
-const PIN: &str = "M12 16.5V21M8.5 3.5h7l-1 6 3 3.5h-11l3-3.5z";
-const TRASH: &str = "M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12";
+// иконки — `Icons` C#-версии, порядок как в `Ic`
+const ICONS: [&str; 18] = [
+    "M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9M4.5 4.5V9H9M12 8v4l2.5 1.5",
+    "M9 4h6l-1 5 3 3v1.5H7V12l3-3zM12 13.5V20",
+    "M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2h8A1.5 1.5 0 0 1 20.5 9v9a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z",
+    "M12 5v14M5 12h14",
+    "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M15.5 15.5L20 20",
+    "M5.5 12h.01M12 12h.01M18.5 12h.01",
+    "M6.5 6.5l11 11M17.5 6.5l-11 11",
+    "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+    "M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.5 5l-3 14",
+    "M5 7.5V5h14v2.5M12 5v14M9.5 19h5",
+    "M5 4.5h14A1.5 1.5 0 0 1 20.5 6v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18V6A1.5 1.5 0 0 1 5 4.5zM3.5 16l5-5 4 4 2.5-2.5 5.5 5.5M15.5 8.5h.01",
+    "M5 4.5h14A1.5 1.5 0 0 1 20.5 6v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18V6A1.5 1.5 0 0 1 5 4.5zM7.5 4.5v15M16.5 4.5v15M3.5 9h4M3.5 15h4M16.5 9h4M16.5 15h4",
+    "M6.5 3.5h7l4 4v12a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1zM13.5 3.5v4h4",
+    "M16.5 3.5a2.1 2.1 0 0 1 3 3L17 9l-3-3zM14 6l4 4M13.5 7.5L5 16v3h3l8.5-8.5",
+    "M14 4.5h5.5V10M19.5 4.5L11 13M17 14v4.5a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1H10",
+    "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14",
+    "M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15M9.5 12h5M12 9.5v5",
+    "M9.5 8.5h9A1.5 1.5 0 0 1 20 10v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 8 19v-9a1.5 1.5 0 0 1 1.5-1.5zM16 8.5v-3A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8",
+];
+#[derive(Clone, Copy)]
+enum Ic {
+    History,
+    Pin,
+    Folder,
+    Plus,
+    Search,
+    More,
+    Close,
+    Link,
+    Code,
+    Text,
+    Image,
+    Film,
+    File,
+    Pipette,
+    External,
+    Download,
+    Crop,
+    Copy,
+}
 
-const HEAD_H: f32 = 38.0;
-const LIST_T: f32 = HEAD_H + 6.0;
-const LIST_B: f32 = 400.0;
-const ROW_H: f32 = 40.0;
-const ROW_GAP: f32 = 4.0;
-const BTN: f32 = 28.0;
+// цвета `Styles.xaml`
+const PANE: Rgba = hex(0x0B0B0D, 1.0);
+const PANE_BORDER: Rgba = hex(0xFFFFFF, 0x0D as f32 / 255.0);
+const CARD_HOVER: Rgba = hex(0x1B1B20, 1.0);
+const SEL_BORDER: Rgba = hex(0xFFFFFF, 0x1A as f32 / 255.0);
+const FOCUS_BORDER: Rgba = hex(0x4A4A55, 1.0);
+const DANGER: Rgba = hex(0xF87171, 1.0);
+const REC_DOT: Rgba = hex(0xFF5A5F, 1.0);
+const SEP: Rgba = hex(0x222228, 1.0);
+const SWATCH_BORDER: Rgba = hex(0x3A3A42, 1.0);
+const LINE: Rgba = hex(0x2A2A33, 1.0);
+const VIEW_BACK: Rgba = hex(0x050507, 0xF2 as f32 / 255.0);
+const VIEW_FRAME: Rgba = hex(0x0E0E10, 1.0);
+const VIEW_BAR: Rgba = hex(0x141418, 0xE6 as f32 / 255.0);
 
-const ROW_HOVER: Rgba = (0x1B as f32 / 255.0, 0x1B as f32 / 255.0, 0x20 as f32 / 255.0, 1.0);
+// раскладка, DIP от левого верхнего угла содержимого вкладки
+const H: f32 = 400.0;
+const PAD: f32 = 8.0;
+const COL_W: f32 = 168.0;
+const RX: f32 = PAD + COL_W + 14.0; // левый край правой колонки
+const RR: f32 = CONTENT_W - PAD; // правый край
+const FOLDER_T: f32 = PAD + 2.0 + 13.0 + 8.0;
+const FOLDER_H: f32 = 31.0;
+const FOLDER_STEP: f32 = FOLDER_H + 2.0;
+const NEW_H: f32 = 30.0;
+const SEARCH_H: f32 = 34.0;
+const CHIP_H: f32 = 28.0;
+const BAR_H: f32 = 30.0;
+const HEAD_H: f32 = 36.0;
+const ROW_GAP: f32 = 6.0;
+
+const TYPES: [(Cat, &str, Ic); 7] = [
+    (Cat::Text, "Текст", Ic::Text),
+    (Cat::Link, "Ссылки", Ic::Link),
+    (Cat::Image, "Фото", Ic::Image),
+    (Cat::Video, "Видео", Ic::Film),
+    (Cat::Files, "Файлы", Ic::File),
+    (Cat::Code, "Код", Ic::Code),
+    (Cat::Color, "Цвета", Ic::Pipette),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
-    /// Строка: индекс в `History::items`.
+    /// 0 — вся история, 1 — закреплённые, 2+ — свои папки
+    Folder(u16),
+    NewFolder,
+    NameBox,
+    Search,
+    More,
+    /// 0 — «Все», 1… — `TYPES`
+    Chip(u8),
+    StopRecord,
     Row(u16),
+    Thumb(u16),
+    Act(u16),
+    ToFolder(u16),
     Pin(u16),
     Del(u16),
+    Undo,
+    EmptyBtn,
+    /// просмотр: 0 — фон, 1 — копировать, 2 — сохранить, 3 — открыть, 4 — закрыть, 5 — картинка
+    View(u8),
 }
+
+/// Что сделать снаружи после нажатия.
+pub enum Act {
+    None,
+    /// вставить запись (true — только скопировать)
+    Use(usize, bool),
+    Collapse,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Sel {
+    All,
+    Pinned,
+    User(String),
+}
+
+enum Undo {
+    Items(Vec<(usize, Item)>),
+    Folder(FolderUndo),
+}
+
+/// Строка списка: разделитель дня или запись (индекс в истории) и её высота с отступом.
+#[derive(Clone, Copy)]
+enum Line {
+    Head(Dt, f32),
+    Item(usize, f32),
+}
+
+type Bmp = (ID2D1Bitmap1, u32, u32);
+/// Просмотр: рамка картинки, кнопки (код, x, ширина), левый край панели.
+type ViewRects = (D2D_RECT_F, Vec<(u8, f32, f32)>, f32);
 
 pub struct ClipTab {
     pub history: History,
+    sel: Sel,
+    cat: Option<Cat>,
+    query: String,
+    /// Some(None) — новая папка, Some(Some(имя)) — переименование
+    naming: Option<Option<String>>,
+    name_buf: String,
+    cursor: Option<usize>,
+    undo: Option<(Undo, String, Instant)>,
+    viewer: Option<usize>,
+    view_bmp: Option<(String, Bmp)>,
     scroll: Spring,
-    icons: [ID2D1PathGeometry; 6],
-    title: IDWriteTextFormat,
-    body: IDWriteTextFormat,
-    meta: IDWriteTextFormat,
-    badge: IDWriteTextFormat,
-    empty: IDWriteTextFormat,
+    thumbs: HashMap<String, Option<Bmp>>,
+    asked: RefCell<HashSet<String>>,
+    /// «Запоминать историю» — обновляет main при смене настроек
+    pub history_on: bool,
+    /// картинка для вставки грузится в фоне: (ключ, только скопировать)
+    pending_put: Option<(String, bool)>,
+    worker: Option<Worker>,
+    icons: Vec<ID2D1PathGeometry>,
+    f_caps: IDWriteTextFormat,
+    f_folder: IDWriteTextFormat,
+    f_folder_b: IDWriteTextFormat,
+    f_small: IDWriteTextFormat,
+    f_small_r: IDWriteTextFormat,
+    f_12: IDWriteTextFormat,
+    f_12b: IDWriteTextFormat,
+    f_13: IDWriteTextFormat,
+    f_13m: IDWriteTextFormat,
+    f_chip: IDWriteTextFormat,
+    f_head: IDWriteTextFormat,
+    f_empty: IDWriteTextFormat,
+    f_letter: IDWriteTextFormat,
 }
 
-/// Порядок показа: закреплённые сверху, дальше — как в истории (новые первыми).
-fn order(items: &[Item]) -> Vec<usize> {
-    let mut v: Vec<usize> = (0..items.len()).filter(|&i| items[i].pinned()).collect();
-    v.extend((0..items.len()).filter(|&i| !items[i].pinned()));
-    v
+/// Ширина строки текста в DIP.
+fn measure(g: &Gfx, s: &str, f: &IDWriteTextFormat) -> f32 {
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    unsafe {
+        let Ok(l) = g.dwrite.CreateTextLayout(&wide, f, 4000.0, 100.0) else {
+            return 0.0;
+        };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        let _ = l.GetMetrics(&mut m);
+        m.widthIncludingTrailingWhitespace
+    }
 }
 
 fn secs(t: Dt) -> i64 {
     t.days() * 86_400 + t.secs_of_day()
 }
 
-/// «сейчас», «5 мин», «3 ч», «вчера», «14 дек».
-fn ago(t: Option<Dt>) -> String {
-    let Some(t) = t else { return String::new() };
-    let now = caldata::now();
-    let d = secs(now) - secs(t);
-    const MONTHS: [&str; 12] = ["янв", "февр", "мар", "апр", "мая", "июн", "июл", "авг", "сент", "окт", "нояб", "дек"];
+/// «сейчас», «5 мин», «3 ч», «21.12 14:05» — `ClipItem.Ago`.
+fn ago(t: Dt) -> String {
+    let d = secs(caldata::now()) - secs(t);
+    let (h, m) = t.hm();
     match d {
-        ..60 => "сейчас".into(),
-        60..3600 => format!("{} мин", d / 60),
-        _ if now.days() == t.days() => format!("{} ч", d / 3600),
-        _ if now.days() - t.days() == 1 => "вчера".into(),
-        _ => format!("{} {}", t.day(), MONTHS[t.month() as usize - 1]),
+        ..45 => "сейчас".into(),
+        45..3600 => format!("{} мин", d / 60),
+        3600..86400 => format!("{} ч", d / 3600),
+        _ => format!("{:02}.{:02} {h:02}:{m:02}", t.day(), t.month()),
     }
 }
 
-/// Одна строка для списка: пробелы и переводы строк схлопнуты, у файлов — имена.
+const MONTHS_GEN: [&str; 12] = [
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+];
+const WEEKDAYS: [&str; 7] = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
+
+/// Подпись разделителя дня — `DayTitleConverter`.
+fn day_title(d: Dt) -> String {
+    let today = caldata::today();
+    let dm = format!("{} {}", d.day(), MONTHS_GEN[d.month() as usize - 1]);
+    match today.days() - d.days() {
+        0 => "Сегодня".into(),
+        1 => "Вчера".into(),
+        2..7 => format!("{}, {dm}", WEEKDAYS[d.mon0() as usize]),
+        _ if d.year() == today.year() => dm,
+        _ => format!("{dm} {}", d.year()),
+    }
+}
+
+fn file_name(p: &str) -> String {
+    std::path::Path::new(p)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.into())
+}
+
+/// Первая строка — `ClipItem.Preview`.
 fn preview(it: &Item) -> String {
-    match it.kind() {
-        Kind::Files => {
-            let f = it.files();
-            let names: Vec<String> = f
-                .iter()
-                .map(|p| {
-                    std::path::Path::new(p)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| p.clone())
-                })
-                .collect();
-            names.join(", ")
-        }
-        _ => it.text().split_whitespace().take(60).collect::<Vec<_>>().join(" "),
+    if it.kind() == Kind::Files {
+        let f = it.files();
+        let names = f.iter().take(3).map(|p| file_name(p)).collect::<Vec<_>>().join(", ");
+        return if f.len() > 3 { format!("{names} и ещё {}", f.len() - 3) } else { names };
     }
+    let t: String = it.text().chars().take(140).collect();
+    let more = it.text().chars().count() > 140;
+    format!("{}{}", t.replace(['\r', '\n'], " "), if more { "…" } else { "" })
 }
 
-/// Цвет записи «#rrggbb» / «rgb(…)» для образца.
+/// Вторая строка — `ClipItem.Meta`: тип, откуда, когда, закреплено, папка.
+fn meta(it: &Item) -> String {
+    let n = it.files().len();
+    let kind = match it.kind() {
+        Kind::Link => Some("ссылка".to_string()),
+        Kind::Code => Some("код".into()),
+        Kind::Color => Some("цвет".into()),
+        Kind::Email => Some("почта".into()),
+        Kind::Phone => Some("телефон".into()),
+        Kind::Files => {
+            let w = match it.cat() {
+                Cat::Video => "видео",
+                Cat::Image => "фото",
+                _ => "файлы",
+            };
+            Some(if n > 1 { format!("{w} · {n} шт.") } else { w.into() })
+        }
+        _ => None,
+    };
+    let when = it.time().map(|t| {
+        if t.days() == caldata::today().days() || secs(caldata::now()) - secs(t) < 86400 {
+            ago(t)
+        } else {
+            let (h, m) = t.hm();
+            format!("{h:02}:{m:02}")
+        }
+    });
+    let src = (!it.source().is_empty()).then(|| it.source().to_string());
+    let pin = it.pinned().then(|| "закреплено".to_string());
+    let fold = it.folder().map(|f| format!("в «{f}»"));
+    [kind, src, when, pin, fold].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// Цвет записи «#rgb», «#rrggbb», «#aarrggbb», «rgb(…)».
 fn swatch(s: &str) -> Option<Rgba> {
     let s = s.trim();
     if let Some(h) = s.strip_prefix('#') {
@@ -103,7 +318,7 @@ fn swatch(s: &str) -> Option<Rgba> {
         let c = |sh: u32| (v >> sh & 0xff) as f32 / 255.0;
         return match h.len() {
             6 => Some((c(16), c(8), c(0), 1.0)),
-            8 => Some((c(24), c(16), c(8), c(0))),
+            8 => Some((c(16), c(8), c(0), c(24))),
             _ => None,
         };
     }
@@ -112,29 +327,244 @@ fn swatch(s: &str) -> Option<Rgba> {
     (n.len() >= 3).then(|| (n[0] / 255.0, n[1] / 255.0, n[2] / 255.0, n.get(3).copied().unwrap_or(1.0)))
 }
 
+/// Откуда брать миниатюру (картинка или все файлы — фото).
+fn thumb_src(it: &Item) -> Option<std::path::PathBuf> {
+    match it.kind() {
+        Kind::Image => it.thumb_path().or_else(|| it.image_path()),
+        Kind::Files if it.cat() == Cat::Image => it.files().first().map(std::path::PathBuf::from),
+        _ => None,
+    }
+}
+
+/// Всплывающее меню Windows у курсора. Пункт: (id, текст, флаги); id 0 — разделитель. Возвращает выбранный id.
+fn popup(hwnd: HWND, items: &[(u32, String, MENU_ITEM_FLAGS)]) -> u32 {
+    unsafe {
+        let Ok(m) = CreatePopupMenu() else { return 0 };
+        for (id, text, fl) in items {
+            if *id == 0 {
+                let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
+            } else {
+                let _ = AppendMenuW(m, MF_STRING | *fl, *id as usize, &HSTRING::from(text.as_str()));
+            }
+        }
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, hwnd, None);
+        let _ = DestroyMenu(m);
+        r.0 as u32
+    }
+}
+
+fn shell(file: &str, args: Option<&str>) -> bool {
+    let a = args.map(HSTRING::from);
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(file),
+            a.as_ref().map(|a| PCWSTR(a.as_ptr())).unwrap_or(PCWSTR::null()),
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    r.0 as isize > 32
+}
+
+/// «Сохранить как…» для картинки: системный диалог, копия PNG.
+fn save_as(hwnd: HWND, src: &std::path::Path) {
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let mut buf = [0u16; 520];
+    for (i, c) in "Снимок.png".encode_utf16().enumerate() {
+        buf[i] = c;
+    }
+    let filter: Vec<u16> = "PNG\0*.png\0\0".encode_utf16().collect();
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrDefExt: w!("png"),
+        Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
+        ..Default::default()
+    };
+    if unsafe { GetSaveFileNameW(&mut ofn) }.as_bool() {
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        if let Err(e) = std::fs::copy(src, String::from_utf16_lossy(&buf[..n])) {
+            crate::journal::error("clipboard", &format!("картинка не сохранилась: {e}"));
+        }
+    }
+}
+
+fn limit_of(s: &crate::settings::Settings) -> usize {
+    s.rest.get("ClipboardLimit").and_then(serde_json::Value::as_u64).unwrap_or(50) as usize
+}
+
 impl ClipTab {
     pub fn new(g: &Gfx) -> Result<Self> {
-        let geo = |d| ui::geo(g, d);
+        let l = DWRITE_TEXT_ALIGNMENT_LEADING;
+        let f = |s, wt, a| ui::one_line(g, s, wt, a);
+        let empty = g.text_format(13.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        unsafe {
+            empty.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            empty.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        }
         Ok(Self {
             history: History::load(),
+            sel: Sel::All,
+            cat: None,
+            query: String::new(),
+            naming: None,
+            name_buf: String::new(),
+            cursor: None,
+            undo: None,
+            viewer: None,
+            view_bmp: None,
             scroll: Spring::new(0.0),
-            icons: [geo(LINK)?, geo(CODE)?, geo(IMAGE)?, geo(FOLDER)?, geo(PIN)?, geo(TRASH)?],
-            title: ui::one_line(g, 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-            body: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-            meta: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
-            badge: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-            empty: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            thumbs: HashMap::new(),
+            asked: RefCell::new(HashSet::new()),
+            history_on: true,
+            pending_put: None,
+            worker: None,
+            icons: ICONS.iter().map(|d| ui::geo(g, d)).collect::<Result<_>>()?,
+            f_caps: f(10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, l)?,
+            f_folder: f(12.5, DWRITE_FONT_WEIGHT_NORMAL, l)?,
+            f_folder_b: f(12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, l)?,
+            f_small: f(11.0, DWRITE_FONT_WEIGHT_NORMAL, l)?,
+            f_small_r: f(11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+            f_12: f(12.0, DWRITE_FONT_WEIGHT_NORMAL, l)?,
+            f_12b: f(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, l)?,
+            f_13: f(13.0, DWRITE_FONT_WEIGHT_NORMAL, l)?,
+            f_13m: f(13.0, DWRITE_FONT_WEIGHT_MEDIUM, l)?,
+            f_chip: f(11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, l)?,
+            f_head: f(11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            f_empty: empty,
+            f_letter: f(12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?,
         })
     }
 
-    fn max_scroll(&self) -> f32 {
-        let n = self.history.items.len() as f32;
-        (n * (ROW_H + ROW_GAP) - ROW_GAP - (LIST_B - LIST_T)).max(0.0)
+    /// Фоновый поток картинок; `msg` — сообщение окну «готово».
+    pub fn attach(&mut self, hwnd: HWND, msg: u32) {
+        self.worker = Some(Worker::start(hwnd, msg));
     }
 
-    /// Вкладку открыли — к началу списка.
+    pub fn worker(&self) -> Option<&Worker> {
+        self.worker.as_ref()
+    }
+
+    fn icon(&self, i: Ic) -> &ID2D1PathGeometry {
+        &self.icons[i as usize]
+    }
+
+    // ---------- что показывать ----------
+
+    fn in_folder(&self, it: &Item) -> bool {
+        match &self.sel {
+            Sel::All => true,
+            Sel::Pinned => it.pinned(),
+            Sel::User(f) => it.folder() == Some(f.as_str()),
+        }
+    }
+
+    fn matches(&self, it: &Item) -> bool {
+        let q = self.query.trim().to_lowercase();
+        q.is_empty() || it.text().to_lowercase().contains(&q) || it.source().to_lowercase().contains(&q)
+    }
+
+    fn visible(&self) -> Vec<usize> {
+        let h = &self.history.items;
+        (0..h.len())
+            .filter(|&i| self.in_folder(&h[i]) && self.cat.is_none_or(|c| h[i].cat() == c) && self.matches(&h[i]))
+            .collect()
+    }
+
+    /// Фильтры: (0 — «Все» или номер в TYPES + 1, число). Пусто — полоса не показывается.
+    fn chips(&self) -> Vec<(u8, usize)> {
+        let inf: Vec<&Item> = self.history.items.iter().filter(|x| self.in_folder(x)).collect();
+        let mut out = vec![(0u8, inf.len())];
+        let mut kinds = 0;
+        for (k, (c, _, _)) in TYPES.iter().enumerate() {
+            let n = inf.iter().filter(|x| x.cat() == *c).count();
+            kinds += (n > 0) as usize;
+            if n > 0 || self.cat == Some(*c) {
+                out.push((k as u8 + 1, n));
+            }
+        }
+        if kinds < 2 && self.cat.is_none() { Vec::new() } else { out }
+    }
+
+    fn folder_keys(&self) -> Vec<Sel> {
+        let mut v = vec![Sel::All, Sel::Pinned];
+        v.extend(self.history.folders().into_iter().map(Sel::User));
+        v
+    }
+
+    fn row_h(it: &Item) -> f32 {
+        if thumb_src(it).is_some() { 54.0 } else { 52.0 }
+    }
+
+    /// Список строк: разделитель перед первой записью каждого дня.
+    fn lines(&self) -> Vec<Line> {
+        let mut out = Vec::new();
+        let mut day = None;
+        for i in self.visible() {
+            let it = &self.history.items[i];
+            let d = it.time().map(|t| t.date());
+            if d != day {
+                day = d;
+                if let Some(d) = d {
+                    out.push(Line::Head(d, HEAD_H));
+                }
+            }
+            out.push(Line::Item(i, Self::row_h(it) + ROW_GAP));
+        }
+        out
+    }
+
+    fn apps_bar(&self) -> Option<String> {
+        let Sel::User(f) = &self.sel else { return None };
+        let apps = self.history.apps_of(f);
+        (!apps.is_empty()).then(|| format!("Снимки из {} сами попадают сюда", apps.join(", ")))
+    }
+
+    /// Верх списка (под поиском, типами и полосами) и низ (над подсказкой).
+    fn list_box(&self) -> (f32, f32) {
+        let mut t = PAD + SEARCH_H + 8.0;
+        if !self.chips().is_empty() {
+            t += CHIP_H + 8.0;
+        }
+        if self.history.active_folder().is_some() {
+            t += BAR_H + 8.0;
+        }
+        if self.apps_bar().is_some() {
+            t += BAR_H + 8.0;
+        }
+        (t, H - PAD - if self.undo.is_some() { 28.0 } else { 15.0 } - 8.0)
+    }
+
+    fn max_scroll(&self) -> f32 {
+        let (t, b) = self.list_box();
+        let total: f32 = self
+            .lines()
+            .iter()
+            .map(|l| match l {
+                Line::Head(_, h) | Line::Item(_, h) => *h,
+            })
+            .sum();
+        (total - (b - t)).max(0.0)
+    }
+
+    fn clamp_scroll(&mut self) {
+        let max = self.max_scroll() as f64;
+        if self.scroll.target > max {
+            self.scroll = Spring::new(max);
+        }
+    }
+
+    // ---------- жизнь вкладки ----------
+
     pub fn shown(&mut self) {
-        self.scroll = Spring::new(0.0);
+        self.clamp_scroll();
     }
 
     pub fn animating(&self) -> bool {
@@ -148,12 +578,160 @@ impl ClipTab {
         }
     }
 
-    pub fn wheel(&mut self, _x: f32, y: f32, delta: i32) -> bool {
-        let max = self.max_scroll() as f64;
-        if !(LIST_T..LIST_B).contains(&y) || max <= 0.0 {
+    /// Раз в секунду: время на отмену вышло — удаляем окончательно. `true` — перерисовать.
+    pub fn tick(&mut self, settings: &crate::settings::Settings) -> bool {
+        if self.undo.as_ref().is_some_and(|u| u.2.elapsed().as_secs() >= 6) {
+            self.finish_undo(limit_of(settings));
+            return true;
+        }
+        false
+    }
+
+    fn finish_undo(&mut self, limit: usize) {
+        if let Some((u, _, _)) = self.undo.take() {
+            match u {
+                Undo::Items(r) => self.history.purge(&r),
+                Undo::Folder(_) => {
+                    // записи из удалённой папки снова подчиняются лимиту
+                    self.history.trim(limit);
+                    self.history.save();
+                }
+            }
+        }
+    }
+
+    fn delete_with_undo(&mut self, idx: Vec<usize>, verb: &str, limit: usize) {
+        self.finish_undo(limit);
+        let r = self.history.soft_remove(idx);
+        if r.is_empty() {
+            return;
+        }
+        let text = if r.len() > 1 { format!("{verb}: {}", r.len()) } else { verb.into() };
+        self.undo = Some((Undo::Items(r), text, Instant::now()));
+        self.cursor = None;
+        self.clamp_scroll();
+    }
+
+    // ---------- клавиатура ----------
+
+    /// Буква с клавиатуры: в имя папки или в поиск.
+    pub fn char(&mut self, c: char) -> bool {
+        if c.is_control() || self.viewer.is_some() {
             return false;
         }
-        let to = (self.scroll.target - delta as f64 / 120.0 * 3.0 * (ROW_H + ROW_GAP) as f64).clamp(0.0, max);
+        if self.naming.is_some() {
+            self.name_buf.push(c);
+        } else {
+            self.query.push(c);
+            self.after_query();
+        }
+        true
+    }
+
+    fn after_query(&mut self) {
+        self.cursor = None;
+        self.scroll = Spring::new(0.0);
+    }
+
+    /// Esc: закрыть просмотр, отменить имя папки, очистить поиск. `false` — пусть остров свернётся.
+    pub fn escape(&mut self) -> bool {
+        if self.viewer.take().is_some() || self.naming.take().is_some() {
+            return true;
+        }
+        if !self.query.is_empty() {
+            self.query.clear();
+            self.after_query();
+            return true;
+        }
+        false
+    }
+
+    /// Клавиши без Ctrl. (обработано, что сделать снаружи)
+    pub fn key(&mut self, vk: u16, shift: bool, settings: &crate::settings::Settings) -> (bool, Act) {
+        const BACK: u16 = 0x08;
+        const ENTER: u16 = 0x0D;
+        const UP: u16 = 0x26;
+        const DOWN: u16 = 0x28;
+        const DEL: u16 = 0x2E;
+        if self.naming.is_some() {
+            match vk {
+                BACK => {
+                    self.name_buf.pop();
+                }
+                ENTER => self.end_naming(true),
+                _ => return (false, Act::None),
+            }
+            return (true, Act::None);
+        }
+        let vis = self.visible();
+        match vk {
+            BACK => {
+                if self.query.pop().is_none() {
+                    return (false, Act::None);
+                }
+                self.after_query();
+            }
+            DOWN | UP if !vis.is_empty() => {
+                let c = self.cursor.and_then(|i| vis.iter().position(|&x| x == i));
+                let k = match (c, vk) {
+                    (None, _) => 0,
+                    (Some(k), DOWN) => (k + 1).min(vis.len() - 1),
+                    (Some(k), _) => k.saturating_sub(1),
+                };
+                self.cursor = Some(vis[k]);
+                self.scroll_into_view(vis[k]);
+            }
+            ENTER if !vis.is_empty() => {
+                let i = self.cursor.filter(|i| vis.contains(i)).unwrap_or(vis[0]);
+                return (true, Act::Use(i, shift));
+            }
+            DEL if self.query.is_empty() => {
+                let Some(i) = self.cursor else { return (false, Act::None) };
+                let k = vis.iter().position(|&x| x == i);
+                self.delete_with_undo(vec![i], "Удалено", limit_of(settings));
+                let vis = self.visible();
+                self.cursor = k.and_then(|k| vis.get(k.min(vis.len().saturating_sub(1))).copied());
+            }
+            _ => return (false, Act::None),
+        }
+        (true, Act::None)
+    }
+
+    fn scroll_into_view(&mut self, i: usize) {
+        let (t, b) = self.list_box();
+        let mut y = 0.0;
+        for l in self.lines() {
+            match l {
+                Line::Head(_, h) => y += h,
+                Line::Item(j, h) => {
+                    if j == i {
+                        let s = self.scroll.target as f32;
+                        let to = if y < s {
+                            y
+                        } else if y + h > s + (b - t) {
+                            y + h - (b - t)
+                        } else {
+                            s
+                        };
+                        self.scroll.retarget(to.clamp(0.0, self.max_scroll()) as f64, 600.0, 1.0, 1.0);
+                        return;
+                    }
+                    y += h;
+                }
+            }
+        }
+    }
+
+    pub fn wheel(&mut self, x: f32, y: f32, delta: i32) -> bool {
+        if self.viewer.is_some() {
+            return false;
+        }
+        let (t, b) = self.list_box();
+        let max = self.max_scroll() as f64;
+        if x < RX || !(t..b).contains(&y) || max <= 0.0 {
+            return false;
+        }
+        let to = (self.scroll.target - delta as f64).clamp(0.0, max);
         if to == self.scroll.target {
             return false;
         }
@@ -161,138 +739,948 @@ impl ClipTab {
         true
     }
 
-    pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
-        if !(LIST_T..LIST_B).contains(&y) || !(0.0..CONTENT_W).contains(&x) {
-            return None;
+    fn end_naming(&mut self, commit: bool) {
+        let Some(old) = self.naming.take() else { return };
+        let name = std::mem::take(&mut self.name_buf);
+        if !commit || name.trim().is_empty() {
+            return;
         }
-        let cy = y - LIST_T + self.scroll.x as f32;
-        let k = (cy / (ROW_H + ROW_GAP)) as usize;
-        if cy - k as f32 * (ROW_H + ROW_GAP) > ROW_H {
-            return None;
+        let ok = match &old {
+            None => self.history.add_folder(&name),
+            Some(o) => self.history.rename_folder(o, &name),
+        };
+        if ok && (old.is_none() || old.as_ref().is_some_and(|o| self.sel == Sel::User(o.clone()))) {
+            self.sel = Sel::User(name.trim().into());
         }
-        let i = *order(&self.history.items).get(k)? as u16;
-        let (pin_x, del_x) = (CONTENT_W - 2.0 * BTN - 10.0, CONTENT_W - BTN - 6.0);
-        if (del_x..del_x + BTN).contains(&x) {
-            return Some(Hit::Del(i));
-        }
-        if (pin_x..pin_x + BTN).contains(&x) {
-            return Some(Hit::Pin(i));
-        }
-        Some(Hit::Row(i))
     }
 
-    /// Закрепить/удалить. Строку (вставку) обрабатывает `main.rs` — ему нужно окно и сворачивание острова.
-    pub fn press(&mut self, h: Hit) {
-        match h {
-            Hit::Pin(i) => self.history.toggle_pin(i as usize),
-            Hit::Del(i) => {
-                self.history.remove(i as usize);
-                let max = self.max_scroll() as f64;
-                if self.scroll.target > max {
-                    self.scroll.retarget(max, 600.0, 1.0, 1.0);
+    // ---------- попадания ----------
+
+    fn new_folder_y(&self) -> f32 {
+        H - PAD - NEW_H
+    }
+
+    /// Просмотр: рамка картинки, кнопки (код, x, ширина), левый край панели.
+    fn view_rects(&self) -> Option<ViewRects> {
+        let (_, bmp) = self.view_bmp.as_ref()?;
+        let (iw, ih) = (bmp.1 as f32, bmp.2 as f32);
+        let (aw, ah) = ((CONTENT_W - 24.0).max(50.0), (H - 24.0 - 58.0).max(50.0));
+        let k = (aw / iw).min(ah / ih).min(2.0);
+        let (w, h) = (iw * k, ih * k);
+        let img = gfx::rect((CONTENT_W - w) / 2.0, 12.0 + (ah - h) / 2.0, (CONTENT_W + w) / 2.0, 12.0 + (ah + h) / 2.0);
+        let widths = [(1u8, 112.0), (2, 106.0), (3, 98.0), (4, 30.0)];
+        let info_w = 110.0;
+        let bar_w = 6.0 + info_w + widths.iter().map(|w| w.1).sum::<f32>() + 4.0 + 6.0;
+        let bx = (CONTENT_W - bar_w) / 2.0;
+        let mut x = bx + 6.0 + info_w;
+        let mut btns = Vec::new();
+        for (c, w) in widths {
+            if c == 4 {
+                x += 4.0;
+            }
+            btns.push((c, x, w));
+            x += w;
+        }
+        Some((img, btns, bx))
+    }
+
+    pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        if !(0.0..CONTENT_W).contains(&x) || !(0.0..H).contains(&y) {
+            return None;
+        }
+        if self.viewer.is_some() {
+            if let Some((img, btns, _)) = self.view_rects() {
+                let bt = H - 10.0 - 42.0;
+                if (bt + 6.0..bt + 36.0).contains(&y) {
+                    for (c, bx, w) in btns {
+                        if (bx..bx + w).contains(&x) {
+                            return Some(Hit::View(c));
+                        }
+                    }
+                }
+                if (img.left..img.right).contains(&x) && (img.top..img.bottom).contains(&y) {
+                    return Some(Hit::View(5));
                 }
             }
-            Hit::Row(_) => {}
+            return Some(Hit::View(0));
+        }
+        // колонка папок
+        if x < PAD + COL_W {
+            if y >= self.new_folder_y() {
+                return Some(if self.naming.is_some() { Hit::NameBox } else { Hit::NewFolder });
+            }
+            let mut fy = FOLDER_T;
+            for k in 0..self.folder_keys().len() {
+                if k == 2 {
+                    fy += 13.0;
+                }
+                if (fy..fy + FOLDER_H).contains(&y) {
+                    return Some(Hit::Folder(k as u16));
+                }
+                fy += FOLDER_STEP;
+            }
+            return None;
+        }
+        if x < RX {
+            return None;
+        }
+        if (PAD..PAD + SEARCH_H).contains(&y) {
+            return Some(if x >= RR - SEARCH_H { Hit::More } else { Hit::Search });
+        }
+        let mut t = PAD + SEARCH_H + 8.0;
+        let chips = self.chips();
+        if !chips.is_empty() {
+            if (t..t + CHIP_H).contains(&y) {
+                let mut cx = RX;
+                for (k, n) in &chips {
+                    let w = Self::chip_w(*k, *n);
+                    if (cx..cx + w).contains(&x) {
+                        return Some(Hit::Chip(*k));
+                    }
+                    cx += w + 6.0;
+                }
+                return None;
+            }
+            t += CHIP_H + 8.0;
+        }
+        if self.history.active_folder().is_some() {
+            if (t..t + BAR_H).contains(&y) {
+                return (x >= RR - 80.0).then_some(Hit::StopRecord);
+            }
+            t += BAR_H + 8.0;
+        }
+        let _ = t;
+        let (lt, lb) = self.list_box();
+        if y >= lb + 8.0 {
+            return self.undo.as_ref().and_then(|u| {
+                let ux = RX + 14.0 + u.1.chars().count() as f32 * 6.6 + 10.0;
+                (ux..ux + 80.0).contains(&x).then_some(Hit::Undo)
+            });
+        }
+        if !(lt..lb).contains(&y) {
+            return None;
+        }
+        if self.visible().is_empty() {
+            return self.empty_btn().is_some().then_some(Hit::EmptyBtn);
+        }
+        let cy = y - lt + self.scroll.x as f32;
+        let mut ly = 0.0;
+        for l in self.lines() {
+            match l {
+                Line::Head(_, h) => ly += h,
+                Line::Item(i, h) => {
+                    let rh = h - ROW_GAP;
+                    if (ly..ly + rh).contains(&cy) {
+                        let it = &self.history.items[i];
+                        let n = i as u16;
+                        let by = ly + (rh - 28.0) / 2.0;
+                        if (by..by + 28.0).contains(&cy) {
+                            let mut bx = RR - 12.0 - 28.0;
+                            for b in [Hit::Del(n), Hit::Pin(n), Hit::ToFolder(n)] {
+                                if (bx..bx + 28.0).contains(&x) {
+                                    return Some(b);
+                                }
+                                bx -= 28.0;
+                            }
+                            if matches!(it.kind(), Kind::Link | Kind::Image | Kind::Files) && (bx..bx + 28.0).contains(&x) {
+                                return Some(Hit::Act(n));
+                            }
+                        }
+                        if thumb_src(it).is_some() && (RX + 12.0..RX + 68.0).contains(&x) {
+                            return Some(Hit::Thumb(n));
+                        }
+                        return Some(Hit::Row(n));
+                    }
+                    ly += h;
+                }
+            }
+        }
+        None
+    }
+
+    fn chip_label(k: u8) -> (&'static str, Option<Ic>) {
+        if k == 0 {
+            ("Все", None)
+        } else {
+            (TYPES[k as usize - 1].1, Some(TYPES[k as usize - 1].2))
+        }
+    }
+
+    /// Ширина чипа: оценка по числу знаков (11 SemiBold ≈ 6.6 DIP на букву).
+    fn chip_w(k: u8, n: usize) -> f32 {
+        let (name, ic) = Self::chip_label(k);
+        let mut w = 22.0 + name.chars().count() as f32 * 6.6;
+        if ic.is_some() {
+            w += 18.0;
+        }
+        if n > 0 {
+            w += 6.0 + n.to_string().len() as f32 * 6.6;
+        }
+        w
+    }
+
+    fn empty_text(&self, history_on: bool) -> String {
+        let q = self.query.trim();
+        if !history_on {
+            "История буфера выключена".into()
+        } else if !q.is_empty() {
+            format!("Ничего не найдено по «{q}»")
+        } else if let Some(c) = self.cat {
+            format!(
+                "Здесь пока нет: {}",
+                TYPES.iter().find(|t| t.0 == c).map(|t| t.1.to_lowercase()).unwrap_or_default()
+            )
+        } else {
+            match &self.sel {
+                Sel::Pinned => "Закреплённых пока нет — наведи на запись и нажми булавку".into(),
+                Sel::User(f) => {
+                    format!("Папка «{f}» пустая.\nПеренеси сюда записи кнопкой с папкой или включи сохранение — тогда всё скопированное попадёт сюда.")
+                }
+                Sel::All => "Пока пусто — скопируй что-нибудь (Ctrl+C)".into(),
+            }
+        }
+    }
+
+    fn empty_btn(&self) -> Option<&'static str> {
+        match &self.sel {
+            Sel::User(f) if self.query.is_empty() && self.cat.is_none() && self.history.active_folder().as_deref() != Some(f) => {
+                Some("Сохранять сюда новые копии")
+            }
+            _ => None,
+        }
+    }
+
+    // ---------- нажатия ----------
+
+    pub fn press(&mut self, h: Hit, hwnd: HWND, shift: bool, settings: &mut crate::settings::Settings) -> Act {
+        let limit = limit_of(settings);
+        if self.naming.is_some() && h != Hit::NameBox {
+            self.end_naming(true);
+        }
+        match h {
+            Hit::Folder(k) => {
+                if let Some(s) = self.folder_keys().get(k as usize)
+                    && *s != self.sel
+                {
+                    self.sel = s.clone();
+                    self.cat = None;
+                    self.cursor = None;
+                    self.scroll = Spring::new(0.0);
+                }
+            }
+            Hit::NewFolder => {
+                self.naming = Some(None);
+                self.name_buf.clear();
+            }
+            Hit::NameBox | Hit::Search => {}
+            Hit::More => self.more_menu(hwnd, settings, limit),
+            Hit::Chip(k) => {
+                let c = if k == 0 { None } else { Some(TYPES[k as usize - 1].0) };
+                self.cat = if self.cat == c { None } else { c };
+                self.cursor = None;
+                self.scroll = Spring::new(0.0);
+            }
+            Hit::StopRecord => self.history.set_active(None),
+            Hit::Row(i) => return Act::Use(i as usize, shift),
+            Hit::Thumb(i) => self.open_viewer(i as usize),
+            Hit::Act(i) => return self.action(i as usize, hwnd),
+            Hit::ToFolder(i) => self.folder_menu(i as usize, hwnd),
+            Hit::Pin(i) => self.history.toggle_pin(i as usize),
+            Hit::Del(i) => self.delete_with_undo(vec![i as usize], "Удалено", limit),
+            Hit::Undo => {
+                if let Some((u, _, _)) = self.undo.take() {
+                    match u {
+                        Undo::Items(r) => self.history.restore(r),
+                        Undo::Folder(f) => self.history.undo_delete_folder(f),
+                    }
+                }
+            }
+            Hit::EmptyBtn => {
+                if let Sel::User(f) = self.sel.clone() {
+                    self.history.set_active(Some(&f));
+                }
+            }
+            Hit::View(c) => return self.viewer_press(c, hwnd),
+        }
+        self.clamp_scroll();
+        Act::None
+    }
+
+    /// Правый клик: у своей папки — её меню.
+    pub fn right(&mut self, h: Hit, hwnd: HWND, settings: &crate::settings::Settings) {
+        let Hit::Folder(k) = h else { return };
+        let Some(Sel::User(f)) = self.folder_keys().get(k as usize).cloned() else {
+            return;
+        };
+        let rec = self.history.active_folder().as_deref() == Some(f.as_str());
+        let n = self.history.items.iter().filter(|x| x.folder() == Some(f.as_str())).count();
+        let items = [
+            (
+                1,
+                if rec {
+                    "Перестать сохранять сюда"
+                } else {
+                    "Сохранять сюда новые копии"
+                }
+                .to_string(),
+                MF_ENABLED,
+            ),
+            (2, "Переименовать".into(), MF_ENABLED),
+            (0, String::new(), MF_ENABLED),
+            (
+                3,
+                if n > 0 {
+                    "Удалить папку (записи останутся в истории)"
+                } else {
+                    "Удалить папку"
+                }
+                .into(),
+                MF_ENABLED,
+            ),
+        ];
+        match popup(hwnd, &items) {
+            1 => self.history.set_active(if rec { None } else { Some(&f) }),
+            2 => {
+                self.name_buf = f.clone();
+                self.naming = Some(Some(f));
+            }
+            3 => {
+                self.finish_undo(limit_of(settings));
+                if let Some(u) = self.history.delete_folder(&f) {
+                    if self.sel == Sel::User(f.clone()) {
+                        self.sel = Sel::All;
+                    }
+                    self.undo = Some((Undo::Folder(u), format!("Папка «{f}» удалена"), Instant::now()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn folder_menu(&mut self, i: usize, hwnd: HWND) {
+        let Some(it) = self.history.items.get(i) else { return };
+        let cur = it.folder().map(String::from);
+        let folders = self.history.folders();
+        let mut items: Vec<(u32, String, MENU_ITEM_FLAGS)> = folders
+            .iter()
+            .enumerate()
+            .map(|(k, f)| {
+                (
+                    10 + k as u32,
+                    f.clone(),
+                    if cur.as_deref() == Some(f.as_str()) { MF_CHECKED } else { MF_UNCHECKED },
+                )
+            })
+            .collect();
+        if !folders.is_empty() {
+            items.push((0, String::new(), MF_ENABLED));
+        }
+        if cur.is_some() {
+            items.push((1, "Убрать из папки".into(), MF_ENABLED));
+        }
+        items.push((2, "Новая папка…".into(), MF_ENABLED));
+        match popup(hwnd, &items) {
+            1 => self.history.move_to_folder(i, None),
+            2 => {
+                self.naming = Some(None);
+                self.name_buf.clear();
+            }
+            id @ 10.. => {
+                if let Some(f) = folders.get((id - 10) as usize) {
+                    let to = if cur.as_deref() == Some(f.as_str()) { None } else { Some(f.as_str()) };
+                    self.history.move_to_folder(i, to);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn more_menu(&mut self, hwnd: HWND, settings: &mut crate::settings::Settings, limit: usize) {
+        let user = matches!(self.sel, Sel::User(_));
+        let victims: Vec<usize> = self
+            .visible()
+            .into_iter()
+            .filter(|&i| {
+                let it = &self.history.items[i];
+                !it.pinned() && (user || it.folder().is_none())
+            })
+            .collect();
+        let what = match &self.sel {
+            Sel::User(f) => format!("папку «{f}»"),
+            _ if self.cat.is_some() || !self.query.trim().is_empty() => "найденное".into(),
+            _ => "историю".into(),
+        };
+        let images: Vec<usize> = (0..self.history.items.len())
+            .filter(|&i| {
+                let it = &self.history.items[i];
+                it.kind() == Kind::Image && !it.pinned() && it.folder().is_none()
+            })
+            .collect();
+        let on = crate::clip::history_on(settings);
+        let count = if victims.is_empty() { String::new() } else { format!(" ({})", victims.len()) };
+        let mut items = vec![(1, format!("Очистить {what}{count}"), if victims.is_empty() { MF_GRAYED } else { MF_ENABLED })];
+        if !images.is_empty() && !user {
+            items.push((2, format!("Удалить только картинки ({})", images.len()), MF_ENABLED));
+        }
+        if self.sel == Sel::All {
+            items.push((9, "Закреплённые и папки не трогаются".into(), MF_GRAYED));
+        }
+        items.push((0, String::new(), MF_ENABLED));
+        items.push((3, "Запоминать историю".into(), if on { MF_CHECKED } else { MF_UNCHECKED }));
+        match popup(hwnd, &items) {
+            1 => self.delete_with_undo(victims, "Очищено", limit),
+            2 => self.delete_with_undo(images, "Удалены картинки", limit),
+            3 => {
+                crate::clip::set_history_on(settings, !on);
+                self.history_on = !on;
+            }
+            _ => {}
+        }
+    }
+
+    /// Быстрое действие: ссылка — открыть, файлы — показать в Проводнике, картинка — сохранить как.
+    fn action(&mut self, i: usize, hwnd: HWND) -> Act {
+        let Some(it) = self.history.items.get(i).cloned() else { return Act::None };
+        match it.kind() {
+            Kind::Link => {
+                let mut url = it.text().trim().to_string();
+                if !url.to_ascii_lowercase().starts_with("http") {
+                    url = format!("https://{url}");
+                }
+                if shell(&url, None) {
+                    return Act::Collapse;
+                }
+                crate::journal::debug("clipboard", "ссылка не открылась");
+            }
+            Kind::Files => {
+                if let Some(f) = it.files().into_iter().find(|f| std::path::Path::new(f).exists()) {
+                    shell("explorer.exe", Some(&format!("/select,\"{f}\"")));
+                    return Act::Collapse;
+                }
+            }
+            Kind::Image => {
+                if let Some(p) = it.image_path() {
+                    save_as(hwnd, &p);
+                }
+            }
+            _ => {}
+        }
+        Act::None
+    }
+
+    // ---------- просмотр картинки ----------
+
+    fn view_path(&self, i: usize) -> Option<std::path::PathBuf> {
+        let it = self.history.items.get(i)?;
+        it.image_path().or_else(|| it.files().first().map(std::path::PathBuf::from))
+    }
+
+    fn open_viewer(&mut self, i: usize) {
+        let Some(path) = self.view_path(i) else { return };
+        self.viewer = Some(i);
+        let key = format!("view:{}", path.display());
+        if self.view_bmp.as_ref().is_none_or(|v| v.0 != key)
+            && let Some(w) = &self.worker
+        {
+            self.view_bmp = None;
+            w.load(key, path, 2400, 1600, false);
+        }
+    }
+
+    fn viewer_press(&mut self, c: u8, hwnd: HWND) -> Act {
+        let Some(i) = self.viewer else { return Act::None };
+        let path = self.view_path(i);
+        match c {
+            0 | 4 => self.viewer = None,
+            1 => return Act::Use(i, true),
+            2 => {
+                if let Some(p) = path {
+                    save_as(hwnd, &p);
+                }
+            }
+            3 => {
+                if let Some(p) = path
+                    && shell(&p.to_string_lossy(), None)
+                {
+                    self.viewer = None;
+                    return Act::Collapse;
+                }
+            }
+            _ => {}
+        }
+        Act::None
+    }
+
+    /// Запись-картинку положить в буфер: пиксели грузятся в фоне, итог — в `on_worker`.
+    pub fn put_image(&mut self, i: usize, copy_only: bool) -> bool {
+        let Some(p) = self.history.items.get(i).and_then(Item::image_path) else {
+            return false;
+        };
+        let Some(w) = &self.worker else { return false };
+        let key = format!("put:{}", p.display());
+        w.load(key.clone(), p, 0, 0, true);
+        self.pending_put = Some((key, copy_only));
+        true
+    }
+
+    /// Фон что-то закончил. Возвращает картинку для вставки: (пиксели, PNG-файл, только скопировать).
+    pub fn on_worker(&mut self, g: &Gfx, settings: &crate::settings::Settings) -> Option<(Cover, std::path::PathBuf, bool)> {
+        let outs = self.worker.as_ref()?.take();
+        let mut put = None;
+        for o in outs {
+            match o {
+                Out::Saved(Some(s)) => self.history.add_image(s, limit_of(settings)),
+                Out::Saved(None) => {}
+                Out::Loaded(d) => {
+                    if let Some(path) = d.key.strip_prefix("put:") {
+                        if self.pending_put.as_ref().is_some_and(|p| p.0 == d.key) {
+                            let only = self.pending_put.take().is_some_and(|p| p.1);
+                            if let Some(c) = d.cover {
+                                put = Some((c, std::path::PathBuf::from(path), only));
+                            }
+                        }
+                    } else {
+                        let b = d.cover.as_ref().and_then(|c| cover_bitmap(g, c).ok().map(|b| (b, c.w, c.h)));
+                        if d.key.starts_with("view:") {
+                            if let Some(b) = b {
+                                self.view_bmp = Some((d.key, b));
+                            }
+                        } else {
+                            self.thumbs.insert(d.key, b);
+                        }
+                    }
+                }
+            }
+        }
+        put
+    }
+
+    /// Белый SDR поменялся — картинки пересоздать.
+    pub fn rebuild(&mut self) {
+        self.thumbs.clear();
+        self.asked.borrow_mut().clear();
+        self.view_bmp = None;
+    }
+
+    // ---------- отрисовка ----------
+
+    /// Картинка «заполнить и обрезать» со скруглением — через кисть.
+    fn img(&self, g: &Gfx, b: &Bmp, r: D2D_RECT_F, radius: f32, alpha: f32) {
+        let (bw, bh) = (b.1 as f32, b.2 as f32);
+        let (rw, rh) = (r.right - r.left, r.bottom - r.top);
+        let k = (rw / bw).max(rh / bh);
+        let (dx, dy) = (r.left + (rw - bw * k) / 2.0, r.top + (rh - bh * k) / 2.0);
+        unsafe {
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            };
+            let Ok(brush) = g.ctx.CreateBitmapBrush(&b.0, Some(&props), None) else {
+                return;
+            };
+            brush.SetTransform(&Matrix3x2 {
+                m11: k,
+                m12: 0.0,
+                m21: 0.0,
+                m22: k,
+                m31: dx,
+                m32: dy,
+            });
+            brush.SetOpacity(alpha);
+            let rr = D2D1_ROUNDED_RECT {
+                rect: r,
+                radiusX: radius,
+                radiusY: radius,
+            };
+            g.ctx.FillRoundedRectangle(&rr, &brush);
+        }
+    }
+
+    /// Тонкая линия разделителя дня, тающая к краю.
+    fn line_grad(&self, g: &Gfx, x0: f32, x1: f32, y: f32, to_right: bool, alpha: f32) {
+        let c0 = g.srgb(0x22 as f32 / 255.0, 0x22 as f32 / 255.0, 0x2A as f32 / 255.0, 0.0);
+        let c1 = g.srgb(LINE.0, LINE.1, LINE.2, alpha);
+        let (s0, s1) = if to_right { (c0, c1) } else { (c1, c0) };
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: s0 }, D2D1_GRADIENT_STOP { position: 1.0, color: s1 }];
+        unsafe {
+            let Ok(col) = g.ctx.CreateGradientStopCollection(
+                &stops,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                D2D1_EXTEND_MODE_CLAMP,
+                D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+            ) else {
+                return;
+            };
+            let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: gfx::pt(x0, y),
+                endPoint: gfx::pt(x1, y),
+            };
+            if let Ok(b) = g.ctx.CreateLinearGradientBrush(&p, None, &col) {
+                g.ctx.FillRectangle(&gfx::rect(x0, y, x1, y + 1.0), &b);
+            }
         }
     }
 
     pub fn draw(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32) {
         let a = alpha;
-        let items = &self.history.items;
-        k.text(g, "Буфер обмена", &self.title, gfx::rect(ox, oy, ox + 300.0, oy + HEAD_H), theme::FG, a);
-        if !items.is_empty() {
-            let n = format!("{} {}", items.len(), plural(items.len()));
-            k.text(
-                g,
-                &n,
-                &self.meta,
-                gfx::rect(ox + CONTENT_W - 200.0, oy, ox + CONTENT_W - 6.0, oy + HEAD_H),
-                theme::MUTED,
-                a,
-            );
-        } else {
-            let r = gfx::rect(ox, oy + LIST_T, ox + CONTENT_W, oy + LIST_B);
-            k.text(g, "Скопируйте что-нибудь — оно появится здесь", &self.empty, r, theme::MUTED, a);
-            return;
-        }
+        let r = |l: f32, t: f32, rr: f32, b: f32| gfx::rect(ox + l, oy + t, ox + rr, oy + b);
+        k.fill_round(g, ox, oy, CONTENT_W, H, 16.0, PANE, a);
+        k.stroke_round(g, ox, oy, CONTENT_W, H, 16.0, PANE_BORDER, a);
 
-        let clip = gfx::rect(ox, oy + LIST_T, ox + CONTENT_W, oy + LIST_B);
-        unsafe { g.ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-        let top = oy + LIST_T - self.scroll.x as f32;
-        for (k_row, &i) in order(items).iter().enumerate() {
-            let y = top + k_row as f32 * (ROW_H + ROW_GAP);
-            if y + ROW_H < oy + LIST_T || y > oy + LIST_B {
-                continue;
+        // ----- папки -----
+        k.text(g, "ПАПКИ", &self.f_caps, r(PAD + 10.0, PAD + 2.0, PAD + COL_W, PAD + 15.0), theme::MUTED, a);
+        let active = self.history.active_folder();
+        let mut fy = FOLDER_T;
+        for (i, key) in self.folder_keys().iter().enumerate() {
+            if i == 2 {
+                k.fill_round(g, ox + PAD + 10.0, oy + fy + 6.0, COL_W - 20.0, 1.0, 0.0, SEP, a);
+                fy += 13.0;
             }
-            self.row(g, k, &items[i], i as u16, ox, y, hover, a);
+            let (title, ic, count) = match key {
+                Sel::All => ("Вся история".to_string(), Ic::History, self.history.items.len()),
+                Sel::Pinned => ("Закреплённые".into(), Ic::Pin, self.history.items.iter().filter(|x| x.pinned()).count()),
+                Sel::User(f) => (
+                    f.clone(),
+                    Ic::Folder,
+                    self.history.items.iter().filter(|x| x.folder() == Some(f.as_str())).count(),
+                ),
+            };
+            let sel = *key == self.sel;
+            if sel {
+                k.fill_round(g, ox + PAD, oy + fy, COL_W, FOLDER_H, 9.0, theme::SEL_BG, a);
+            } else if hover == Some(Hit::Folder(i as u16)) {
+                k.fill_round(g, ox + PAD, oy + fy, COL_W, FOLDER_H, 9.0, theme::CHIP_HOVER, a);
+            }
+            let fg = if sel { theme::FG } else { theme::MUTED };
+            k.icon(g, self.icon(ic), ox + PAD + 10.0, oy + fy + 8.5, 14.0, 1.75, fg, a);
+            let f = if sel { &self.f_folder_b } else { &self.f_folder };
+            k.text(g, &title, f, r(PAD + 33.0, fy, PAD + COL_W - 44.0, fy + FOLDER_H), fg, a);
+            let user = matches!(key, Sel::User(_));
+            if user && active.as_deref() == Some(title.as_str()) {
+                k.circle(g, ox + PAD + COL_W - 13.5, oy + fy + FOLDER_H / 2.0, 3.5, REC_DOT, a);
+            } else {
+                let cs = if count > 0 { count.to_string() } else { String::new() };
+                k.text(
+                    g,
+                    &cs,
+                    &self.f_small_r,
+                    r(PAD + COL_W - 44.0, fy, PAD + COL_W - 10.0, fy + FOLDER_H),
+                    theme::MUTED,
+                    a,
+                );
+                if user && !self.history.apps_of(&title).is_empty() {
+                    let cx = PAD + COL_W - 10.0 - measure(g, &cs, &self.f_small_r) - if count > 0 { 6.0 } else { 0.0 } - 11.0;
+                    k.icon(g, self.icon(Ic::Crop), ox + cx, oy + fy + 10.0, 11.0, 1.6, theme::MUTED, a);
+                }
+            }
+            fy += FOLDER_STEP;
         }
-        unsafe { g.ctx.PopAxisAlignedClip() };
-    }
+        let ny = self.new_folder_y();
+        if self.naming.is_some() {
+            k.fill_round(g, ox + PAD, oy + ny - 1.0, COL_W, 32.0, 12.0, theme::CARD, a);
+            k.stroke_round(g, ox + PAD, oy + ny - 1.0, COL_W, 32.0, 12.0, FOCUS_BORDER, a);
+            let tr = r(PAD + 10.0, ny - 1.0, PAD + COL_W - 10.0, ny + 31.0);
+            if self.name_buf.is_empty() {
+                k.text(g, "Название и Enter", &self.f_12, tr, theme::MUTED, a * 0.8);
+            } else {
+                k.text(g, &self.name_buf, &self.f_12, tr, theme::FG, a);
+            }
+            let cx = (PAD + 10.0 + measure(g, &self.name_buf, &self.f_12)).min(PAD + COL_W - 10.0);
+            k.fill_round(g, ox + cx + 1.0, oy + ny + 8.0, 1.0, 14.0, 0.0, theme::FG, a);
+        } else {
+            if hover == Some(Hit::NewFolder) {
+                k.fill_round(g, ox + PAD, oy + ny, COL_W, NEW_H, 12.0, CARD_HOVER, a);
+            }
+            k.icon(g, self.icon(Ic::Plus), ox + PAD + 10.0, oy + ny + 8.5, 13.0, 1.75, theme::MUTED, a);
+            k.text(g, "Новая папка", &self.f_12, r(PAD + 31.0, ny, PAD + COL_W, ny + NEW_H), theme::MUTED, a);
+        }
 
-    #[allow(clippy::too_many_arguments)]
-    fn row(&self, g: &Gfx, k: &Kit, it: &Item, i: u16, ox: f32, y: f32, hover: Option<Hit>, a: f32) {
-        let over = matches!(hover, Some(Hit::Row(j) | Hit::Pin(j) | Hit::Del(j)) if j == i);
-        k.fill_round(g, ox, y, CONTENT_W, ROW_H, 12.0, if over { ROW_HOVER } else { theme::CARD }, a);
+        // ----- поиск и «Ещё» -----
+        let sw = RR - SEARCH_H - 6.0 - RX;
+        k.fill_round(g, ox + RX, oy + PAD, sw, SEARCH_H, 12.0, theme::CARD, a);
+        let focus = self.naming.is_none() && self.viewer.is_none();
+        k.stroke_round(
+            g,
+            ox + RX,
+            oy + PAD,
+            sw,
+            SEARCH_H,
+            12.0,
+            if focus { FOCUS_BORDER } else { theme::CARD_BORDER },
+            a,
+        );
+        k.icon(g, self.icon(Ic::Search), ox + RX + 12.0, oy + PAD + 10.0, 14.0, 1.75, theme::MUTED, a);
+        let tr = r(RX + 34.0, PAD, RX + sw - 10.0, PAD + SEARCH_H);
+        if self.query.is_empty() {
+            k.text(g, "Поиск по истории", &self.f_13, tr, theme::MUTED, a * 0.8);
+        } else {
+            k.text(g, &self.query, &self.f_13, tr, theme::FG, a);
+        }
+        if focus {
+            let cx = (RX + 34.0 + measure(g, &self.query, &self.f_13)).min(RX + sw - 10.0);
+            k.fill_round(g, ox + cx + 1.0, oy + PAD + 9.0, 1.0, 16.0, 0.0, theme::FG, a);
+        }
+        if hover == Some(Hit::More) {
+            k.fill_round(g, ox + RR - SEARCH_H, oy + PAD, SEARCH_H, SEARCH_H, 12.0, CARD_HOVER, a);
+        }
+        k.icon(g, self.icon(Ic::More), ox + RR - SEARCH_H + 9.0, oy + PAD + 9.0, 16.0, 2.6, theme::FG, a);
 
-        // значок типа
-        let (bx, by) = (ox + 8.0, y + 6.0);
-        k.fill_round(g, bx, by, 28.0, 28.0, 9.0, theme::PLATE, a);
-        let kind = it.kind();
-        let icon = match kind {
-            Kind::Link => Some(0),
-            Kind::Code => Some(1),
-            Kind::Image => Some(2),
-            Kind::Files => Some(3),
-            _ => None,
-        };
-        match (kind, icon) {
-            (_, Some(ic)) => k.icon(g, &self.icons[ic], bx + 6.0, by + 6.0, 16.0, 1.6, theme::CHIP_FG, a),
-            (Kind::Color, _) => k.circle(g, bx + 14.0, by + 14.0, 8.0, swatch(it.text()).unwrap_or(theme::MUTED), a),
-            _ => {
-                let l = match kind {
-                    Kind::Email => "@",
-                    Kind::Phone => "☏",
-                    _ => "T",
+        // ----- типы -----
+        let mut t = PAD + SEARCH_H + 8.0;
+        let chips = self.chips();
+        if !chips.is_empty() {
+            let mut cx = RX;
+            for (kk, n) in &chips {
+                let w = Self::chip_w(*kk, *n);
+                let (name, ic) = Self::chip_label(*kk);
+                let on = if *kk == 0 {
+                    self.cat.is_none()
+                } else {
+                    self.cat == Some(TYPES[*kk as usize - 1].0)
                 };
-                k.text(g, l, &self.badge, gfx::rect(bx, by, bx + 28.0, by + 28.0), theme::CHIP_FG, a);
+                let bg = if on {
+                    theme::SEL_BG
+                } else if hover == Some(Hit::Chip(*kk)) {
+                    theme::CHIP_HOVER
+                } else {
+                    theme::CHIP_BG
+                };
+                k.fill_round(g, ox + cx, oy + t, w, CHIP_H, 13.0, bg, a);
+                let fg = if on { theme::ACCENT } else { theme::CHIP_FG };
+                let mut tx = cx + 11.0;
+                if let Some(ic) = ic {
+                    k.icon(g, self.icon(ic), ox + tx, oy + t + 8.0, 12.0, 1.75, fg, a);
+                    tx += 18.0;
+                }
+                let nw = measure(g, name, &self.f_chip);
+                k.text(g, name, &self.f_chip, r(tx, t, tx + nw + 2.0, t + CHIP_H), fg, a);
+                if *n > 0 {
+                    k.text(g, &n.to_string(), &self.f_chip, r(tx + nw + 6.0, t, cx + w, t + CHIP_H), fg, a * 0.55);
+                }
+                cx += w + 6.0;
             }
+            t += CHIP_H + 8.0;
         }
 
-        // справа: откуда и когда; при наведении — кнопки
-        let right = CONTENT_W - 2.0 * BTN - 18.0;
-        let src = it.source();
-        let meta = if src.is_empty() {
-            ago(it.time())
-        } else {
-            format!("{src} · {}", ago(it.time()))
+        // ----- «сохраняется в папку» и «снимки из приложений» -----
+        let bar = |t: f32| {
+            k.fill_round(g, ox + RX, oy + t, RR - RX, BAR_H, 10.0, theme::CHIP_BG, a);
+            k.stroke_round(g, ox + RX, oy + t, RR - RX, BAR_H, 10.0, theme::CARD_BORDER, a);
         };
-        k.text(g, &meta, &self.meta, gfx::rect(ox + right - 170.0, y, ox + right, y + ROW_H), theme::MUTED, a);
-        let text_r = gfx::rect(ox + 46.0, y, ox + right - 180.0, y + ROW_H);
-        k.text(g, &preview(it), &self.body, text_r, theme::FG, a);
-
-        let (pin_x, del_x) = (ox + CONTENT_W - 2.0 * BTN - 10.0, ox + CONTENT_W - BTN - 6.0);
-        let by = y + (ROW_H - BTN) / 2.0;
-        if over || it.pinned() {
-            if hover == Some(Hit::Pin(i)) {
-                k.fill_round(g, pin_x, by, BTN, BTN, 9.0, theme::CHIP_HOVER, a);
+        if let Some(f) = &active {
+            bar(t);
+            k.circle(g, ox + RX + 14.0, oy + t + BAR_H / 2.0, 4.0, DANGER, a);
+            let s = format!("Всё, что копируешь, сохраняется в «{f}»");
+            k.text(g, &s, &self.f_12, r(RX + 26.0, t, RR - 90.0, t + BAR_H), theme::FG, a);
+            if hover == Some(Hit::StopRecord) {
+                k.fill_round(g, ox + RR - 78.0, oy + t + 4.0, 70.0, BAR_H - 8.0, 8.0, CARD_HOVER, a);
             }
-            let c = if it.pinned() { theme::ACCENT } else { theme::MUTED };
-            k.icon(g, &self.icons[4], pin_x + 7.0, by + 7.0, 14.0, 1.6, c, a);
+            k.text(g, "Выключить", &self.f_small, r(RR - 70.0, t, RR - 8.0, t + BAR_H), theme::FG, a);
+            t += BAR_H + 8.0;
         }
-        if over {
-            if hover == Some(Hit::Del(i)) {
-                k.fill_round(g, del_x, by, BTN, BTN, 9.0, theme::CHIP_HOVER, a);
+        if let Some(s) = self.apps_bar() {
+            bar(t);
+            k.icon(g, self.icon(Ic::Crop), ox + RX + 10.0, oy + t + 8.5, 13.0, 1.75, theme::MUTED, a);
+            k.text(g, &s, &self.f_12, r(RX + 31.0, t, RR - 10.0, t + BAR_H), theme::FG, a);
+        }
+
+        // ----- низ: подсказка или «Отменить» -----
+        let (lt, lb) = self.list_box();
+        let by = lb + 8.0;
+        if let Some((_, text, _)) = &self.undo {
+            let tw = measure(g, text, &self.f_12);
+            k.fill_round(g, ox + RX + 2.0, oy + by, 12.0 + tw + 10.0 + 80.0 + 12.0, 28.0, 10.0, theme::CHIP_HOVER, a);
+            k.text(g, text, &self.f_12, r(RX + 14.0, by, RX + 14.0 + tw + 2.0, by + 28.0), theme::FG, a);
+            let ux = RX + 14.0 + tw + 10.0;
+            if hover == Some(Hit::Undo) {
+                k.fill_round(g, ox + ux, oy + by + 3.0, 80.0, 22.0, 8.0, CARD_HOVER, a);
             }
-            k.icon(g, &self.icons[5], del_x + 7.0, by + 7.0, 14.0, 1.6, theme::MUTED, a);
+            k.text(g, "Отменить", &self.f_12b, r(ux + 8.0, by, ux + 80.0, by + 28.0), theme::FG, a);
+        } else {
+            let hint = "Клик — вставить · Shift+клик — только скопировать · кнопка с папкой — разложить по папкам";
+            k.text(g, hint, &self.f_small, r(RX + 2.0, by, RR, by + 15.0), theme::MUTED, a);
+        }
+
+        // ----- список -----
+        if self.visible().is_empty() {
+            let msg = self.empty_text(self.history_on);
+            let btn = self.empty_btn();
+            let cy = (lt + lb) / 2.0 - if btn.is_some() { 22.0 } else { 0.0 };
+            let half = 210.0;
+            let mid = (RX + RR) / 2.0;
+            k.text(g, &msg, &self.f_empty, r(mid - half, cy - 30.0, mid + half, cy + 30.0), theme::MUTED, a);
+            if let Some(b) = btn {
+                let w = measure(g, b, &self.f_12) + 28.0;
+                let x = mid - w / 2.0;
+                let bg = if hover == Some(Hit::EmptyBtn) { CARD_HOVER } else { theme::CARD };
+                k.fill_round(g, ox + x, oy + cy + 34.0, w, 30.0, 12.0, bg, a);
+                k.stroke_round(g, ox + x, oy + cy + 34.0, w, 30.0, 12.0, theme::CARD_BORDER, a);
+                k.text(g, b, &self.f_12, r(x + 14.0, cy + 34.0, x + w, cy + 64.0), theme::FG, a);
+            }
+        } else {
+            unsafe { g.ctx.PushAxisAlignedClip(&r(RX - 1.0, lt, RR + 1.0, lb), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            let mut y = lt - self.scroll.x as f32;
+            let mut want = Vec::new();
+            for l in self.lines() {
+                let h = match l {
+                    Line::Head(_, h) | Line::Item(_, h) => h,
+                };
+                if y + h >= lt && y <= lb {
+                    match l {
+                        Line::Head(d, _) => {
+                            let s = day_title(d);
+                            let cw = measure(g, &s, &self.f_head) + 24.0;
+                            let cx = RX + (RR - RX - cw) / 2.0;
+                            let cy = y + 6.0;
+                            self.line_grad(g, ox + RX + 4.0, ox + cx - 10.0, oy + cy + 11.0, true, a);
+                            self.line_grad(g, ox + cx + cw + 10.0, ox + RR - 4.0, oy + cy + 11.0, false, a);
+                            k.fill_round(g, ox + cx, oy + cy, cw, 22.0, 10.0, theme::CHIP_BG, a);
+                            k.stroke_round(g, ox + cx, oy + cy, cw, 22.0, 10.0, theme::CARD_BORDER, a);
+                            k.text(g, &s, &self.f_head, r(cx, cy, cx + cw, cy + 22.0), theme::MUTED, a);
+                        }
+                        Line::Item(i, h) => {
+                            if let Some(w) = self.row(g, k, i, ox, oy + y, h - ROW_GAP, hover, a) {
+                                want.push(w);
+                            }
+                        }
+                    }
+                }
+                y += h;
+            }
+            unsafe { g.ctx.PopAxisAlignedClip() };
+            // миниатюр, которых ещё нет, просим у фона
+            if let Some(w) = &self.worker {
+                for (key, p) in want {
+                    if self.asked.borrow_mut().insert(key.clone()) {
+                        w.load(key, p, 168, 108, false);
+                    }
+                }
+            }
+        }
+
+        // ----- просмотр -----
+        if self.viewer.is_some() {
+            k.fill_round(g, ox - 6.0, oy - 6.0, CONTENT_W + 12.0, H + 12.0, 14.0, VIEW_BACK, a);
+            if let Some((img, btns, bx)) = self.view_rects() {
+                let ir = gfx::rect(ox + img.left, oy + img.top, ox + img.right, oy + img.bottom);
+                k.fill_round(g, ir.left, ir.top, ir.right - ir.left, ir.bottom - ir.top, 12.0, VIEW_FRAME, a);
+                if let Some((_, b)) = &self.view_bmp {
+                    self.img(g, b, ir, 12.0, a);
+                }
+                let barw = btns.last().map(|b| b.1 + b.2 + 6.0 - bx).unwrap_or(0.0);
+                let bt = H - 10.0 - 42.0;
+                k.fill_round(g, ox + bx, oy + bt, barw, 42.0, 16.0, VIEW_BAR, a);
+                k.stroke_round(g, ox + bx, oy + bt, barw, 42.0, 16.0, LINE, a);
+                if let Some((_, b)) = &self.view_bmp {
+                    k.text(
+                        g,
+                        &format!("{}×{}", b.1, b.2),
+                        &self.f_small,
+                        r(bx + 16.0, bt, bx + 110.0, bt + 42.0),
+                        theme::MUTED,
+                        a,
+                    );
+                }
+                for (c, x, w) in btns {
+                    if hover == Some(Hit::View(c)) {
+                        k.fill_round(g, ox + x, oy + bt + 6.0, w, 30.0, 12.0, CARD_HOVER, a);
+                    }
+                    let (ic, label) = match c {
+                        1 => (Ic::Copy, "Копировать"),
+                        2 => (Ic::Download, "Сохранить"),
+                        3 => (Ic::External, "Открыть"),
+                        _ => (Ic::Close, ""),
+                    };
+                    let ix = if label.is_empty() { x + 8.0 } else { x + 10.0 };
+                    k.icon(g, self.icon(ic), ox + ix, oy + bt + 14.0, 14.0, 1.75, theme::FG, a);
+                    if !label.is_empty() {
+                        k.text(g, label, &self.f_12, r(ix + 21.0, bt, x + w, bt + 42.0), theme::FG, a);
+                    }
+                }
+            }
         }
     }
-}
 
-fn plural(n: usize) -> &'static str {
-    match (n % 10, n % 100) {
-        (1, r) if r != 11 => "запись",
-        (2..=4, r) if !(12..=14).contains(&r) => "записи",
-        _ => "записей",
+    /// Одна запись. Возвращает миниатюру, которую надо загрузить.
+    fn row(&self, g: &Gfx, k: &Kit, i: usize, ox: f32, y: f32, h: f32, hover: Option<Hit>, a: f32) -> Option<(String, std::path::PathBuf)> {
+        let it = &self.history.items[i];
+        let n = i as u16;
+        let over = matches!(hover, Some(Hit::Row(j) | Hit::Thumb(j) | Hit::Act(j) | Hit::ToFolder(j) | Hit::Pin(j) | Hit::Del(j)) if j == n);
+        let sel = self.cursor == Some(i);
+        let (x, w) = (ox + RX, RR - RX);
+        k.fill_round(g, x, y, w, h, 12.0, if over || sel { CARD_HOVER } else { theme::CARD }, a);
+        if sel {
+            k.stroke_round(g, x, y, w, h, 12.0, SEL_BORDER, a);
+        }
+        let mut need = None;
+        let (lx, ly) = (x + 12.0, y + 9.0);
+        let text_x;
+        if let Some(src) = thumb_src(it) {
+            let key = src.to_string_lossy().into_owned();
+            k.fill_round(g, lx, ly, 56.0, 36.0, 8.0, theme::PLATE, a);
+            match self.thumbs.get(&key) {
+                Some(Some(b)) => self.img(g, b, gfx::rect(lx, ly, lx + 56.0, ly + 36.0), 8.0, a),
+                Some(None) => {}
+                None => need = Some((key, src)),
+            }
+            text_x = lx + 56.0 + 12.0;
+        } else {
+            k.fill_round(g, lx, ly, 28.0, 28.0, 8.0, theme::PLATE, a);
+            match (it.kind(), swatch(it.text())) {
+                (Kind::Color, Some(c)) => {
+                    k.fill_round(g, lx, ly, 28.0, 28.0, 8.0, c, a);
+                    k.stroke_round(g, lx, ly, 28.0, 28.0, 8.0, SWATCH_BORDER, a);
+                }
+                (Kind::Text | Kind::Email | Kind::Phone, _) => {
+                    let l = match it.kind() {
+                        Kind::Email => "@",
+                        Kind::Phone => "☏",
+                        _ => "T",
+                    };
+                    k.text(g, l, &self.f_letter, gfx::rect(lx, ly, lx + 28.0, ly + 28.0), theme::MUTED, a);
+                }
+                (kind, _) => {
+                    let ic = match (kind, it.cat()) {
+                        (Kind::Link, _) => Ic::Link,
+                        (Kind::Code, _) => Ic::Code,
+                        (Kind::Color, _) => Ic::Pipette,
+                        (Kind::Files, Cat::Video) => Ic::Film,
+                        (Kind::Files, Cat::Image) => Ic::Image,
+                        (Kind::Files, _) => Ic::File,
+                        _ => Ic::Text,
+                    };
+                    k.icon(g, self.icon(ic), lx + 6.5, ly + 6.5, 15.0, 1.75, theme::MUTED, a);
+                }
+            }
+            text_x = lx + 28.0 + 12.0;
+        }
+        let right = if over { RR - 12.0 - 28.0 * 4.0 - 8.0 } else { RR - 12.0 - 8.0 };
+        k.text(g, &preview(it), &self.f_13m, gfx::rect(text_x, y + 9.0, ox + right, y + 27.0), theme::FG, a);
+        k.text(g, &meta(it), &self.f_small, gfx::rect(text_x, y + 28.0, ox + right, y + 43.0), theme::MUTED, a);
+
+        if over {
+            let by = y + (h - 28.0) / 2.0;
+            let btn = |hit: Hit, ic: Ic, bx: f32| {
+                if hover == Some(hit) {
+                    k.fill_round(g, bx, by, 28.0, 28.0, 12.0, CARD_HOVER, a);
+                }
+                k.icon(g, self.icon(ic), bx + 7.0, by + 7.0, 14.0, 1.75, theme::FG, a);
+            };
+            let bx = ox + RR - 12.0 - 28.0;
+            btn(Hit::Del(n), Ic::Close, bx);
+            btn(Hit::Pin(n), Ic::Pin, bx - 28.0);
+            btn(Hit::ToFolder(n), Ic::Folder, bx - 56.0);
+            match it.kind() {
+                Kind::Link => btn(Hit::Act(n), Ic::External, bx - 84.0),
+                Kind::Image => btn(Hit::Act(n), Ic::Download, bx - 84.0),
+                Kind::Files => btn(Hit::Act(n), Ic::Folder, bx - 84.0),
+                _ => {}
+            }
+        }
+        need
     }
 }
 
@@ -301,12 +1689,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn слова_и_цвета() {
-        assert_eq!(plural(1), "запись");
-        assert_eq!(plural(3), "записи");
-        assert_eq!(plural(11), "записей");
-        assert_eq!(plural(22), "записи");
+    fn подписи() {
         assert_eq!(swatch("#fff"), Some((1.0, 1.0, 1.0, 1.0)));
         assert!(swatch("rgb(255, 0, 0)").is_some_and(|c| c.0 == 1.0 && c.1 == 0.0));
+        assert_eq!(day_title(caldata::today()), "Сегодня");
+        assert_eq!(day_title(caldata::today().add_days(-1)), "Вчера");
     }
 }

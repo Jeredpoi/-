@@ -7,6 +7,7 @@ mod appcatalog;
 mod caldata;
 mod calendar;
 mod clip;
+mod clipimg;
 mod cliptab;
 mod dnd;
 mod gfx;
@@ -15,8 +16,8 @@ mod home;
 mod hotkeys;
 mod island;
 mod journal;
-mod look;
 mod launcher;
+mod look;
 mod media;
 mod notify;
 mod panel;
@@ -74,6 +75,9 @@ enum Ev {
     Middle,
     Clipboard,
     Settings,
+    /// напечатанный символ (поиск в буфере, имя папки)
+    Char(char),
+    ClipImg,
 }
 
 /// Медиа-поток сообщает: состояние плеера изменилось.
@@ -82,6 +86,8 @@ const WM_MEDIA: u32 = WM_APP + 2;
 const WM_NOTIFY: u32 = WM_APP + 3;
 /// Поток VPN сообщает: состояние поменялось или есть плашка.
 const WM_VPN: u32 = WM_APP + 0x40;
+/// фоновый поток картинок буфера закончил работу
+const WM_CLIPIMG: u32 = WM_APP + 0x60;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
@@ -106,6 +112,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_RBUTTONUP => push(Ev::Right),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
+        WM_CLIPIMG => push(Ev::ClipImg),
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(wp.0 as u32) {
+                push(Ev::Char(c));
+            }
+        }
         settings_window::WM_SETTINGS => push(Ev::Settings),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
@@ -232,6 +244,9 @@ impl App {
                 self.island.toggle();
                 self.begin_anim();
             }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP && self.island.panel.clip.escape() => {
+                self.dirty = true;
+            }
             Ev::Escape | Ev::Deactivated => {
                 // закреплённую панель потеря фокуса не сворачивает, Esc — сворачивает (как в C#-версии)
                 let pinned_skip = matches!(e, Ev::Deactivated) && self.island.panel.pinned;
@@ -268,6 +283,28 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Ev::Key(k) if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP => {
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let (done, act) = self.island.panel.clip.key(k, shift, &self.settings);
+                self.dirty |= done;
+                self.clip_act(act);
+            }
+            Ev::Char(c) => {
+                if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP && self.island.panel.clip.char(c) {
+                    self.dirty = true;
+                }
+            }
+            Ev::ClipImg => {
+                if let Some((c, path, only)) = self.island.panel.clip.on_worker(&self.gfx, &self.settings) {
+                    let png = std::fs::read(&path).ok();
+                    if clip::copy_image(self.hwnd, &c.bgra, c.w, c.h, png.as_deref()) {
+                        self.after_put(only);
+                    } else {
+                        journal::debug("clipboard", "картинка не легла в буфер");
+                    }
+                }
+                self.dirty |= self.island.state == State::Expanded && self.island.panel.current == panel::CLIP;
+            }
             Ev::Key(k) => {
                 if self.island.state == State::Expanded && self.island.panel.key(k) {
                     self.dirty = true;
@@ -285,10 +322,20 @@ impl App {
             }
             Ev::Notify => self.on_notes(),
             Ev::Clipboard => {
-                self.island.panel.clip.history.capture(self.hwnd, &self.settings);
+                if let Some(p) = self.island.panel.clip.history.capture(self.hwnd, &self.settings)
+                    && let Some(w) = self.island.panel.clip.worker()
+                {
+                    w.save(p.bgra, p.w, p.h, clip::images_dir(), p.source);
+                }
                 self.dirty |= self.island.state == State::Expanded && self.island.panel.current == panel::CLIP;
             }
             Ev::Vpn => self.on_vpn(),
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Clip(_))) => {
+                if let Some(panel::Target::Clip(h)) = self.panel_target() {
+                    self.island.panel.clip.right(h, self.hwnd, &self.settings);
+                    self.dirty = true;
+                }
+            }
             Ev::Right => {
                 if self.island.state == State::Expanded
                     && self.panel_target() == Some(panel::Target::Vpn)
@@ -307,6 +354,9 @@ impl App {
             Ev::Tick => {
                 if self.island.state == State::Toast && self.island.toasts.expired() {
                     self.next_toast();
+                }
+                if self.island.panel.clip.tick(&self.settings) {
+                    self.dirty |= self.island.state == State::Expanded;
                 }
                 if self.island.state == State::Expanded && self.island.panel.tick() {
                     self.dirty = true;
@@ -333,6 +383,7 @@ impl App {
                 journal::debug("display", &format!("белый SDR: {:.2}", self.gfx.white));
                 self.island.panel.home.rebuild(&self.gfx);
                 self.island.toasts.rebuild(&self.gfx);
+                self.island.panel.clip.rebuild();
                 self.dirty = true;
             }
             Ev::Dpi(dpi) => {
@@ -469,8 +520,11 @@ impl App {
             }
             Some(Target::Chip(Chip::Dnd)) => dnd::toggle(&mut self.island.panel.dnd, &mut self.settings),
             Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
-            Some(Target::Clip(cliptab::Hit::Row(i))) => self.paste_clip(i as usize),
-            Some(Target::Clip(h)) => self.island.panel.clip.press(h),
+            Some(Target::Clip(h)) => {
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let act = self.island.panel.clip.press(h, self.hwnd, shift, &mut self.settings);
+                self.clip_act(act);
+            }
             Some(Target::Chip(Chip::Settings)) => settings_window::open(self.hwnd),
             Some(Target::Calendar(h)) => {
                 self.wake();
@@ -514,15 +568,44 @@ impl App {
         self.dirty = true;
     }
 
+    fn clip_act(&mut self, act: cliptab::Act) {
+        match act {
+            cliptab::Act::None => {}
+            cliptab::Act::Use(i, only) => self.paste_clip(i, only),
+            cliptab::Act::Collapse => {
+                self.island.collapse();
+                self.begin_anim();
+            }
+        }
+    }
+
     /// Запись истории — в буфер и вставка (Ctrl+V) в окно, где работали до острова, как в C#.
-    fn paste_clip(&mut self, i: usize) {
+    /// `only` — только скопировать (Shift+клик).
+    fn paste_clip(&mut self, i: usize, only: bool) {
         let Some(it) = self.island.panel.clip.history.items.get(i).cloned() else {
             return;
         };
+        let ok = match it.kind() {
+            clip::Kind::Image => {
+                // пиксели читаются в фоне, вставка — когда придут
+                self.island.panel.clip.put_image(i, only);
+                return;
+            }
+            clip::Kind::Files => clip::copy_files(self.hwnd, &it.files()),
+            _ => clip::copy_text(self.hwnd, it.text()),
+        };
+        if !ok {
+            journal::debug("clipboard", "запись не легла в буфер");
+            return;
+        }
+        self.after_put(only);
+    }
+
+    /// Запись легла в буфер: свернуться и вставить в прежнее окно (или только скопировать).
+    fn after_put(&mut self, only: bool) {
         self.island.collapse();
         self.begin_anim();
-        if !clip::put(self.hwnd, &it) {
-            journal::debug("clipboard", "запись не легла в буфер");
+        if only {
             return;
         }
         let target = self.prev_fg;
@@ -773,6 +856,8 @@ fn run() -> Result<()> {
             prev_fg: HWND::default(),
         };
         clip::listen(hwnd);
+        app.island.panel.clip.attach(hwnd, WM_CLIPIMG);
+        app.island.panel.clip.history_on = clip::history_on(&app.settings);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);
         SetTimer(Some(hwnd), TIMER_HIT, 33, None); // пока клики идут сквозь окно, мышь над островом видна только опросом
