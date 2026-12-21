@@ -1,17 +1,19 @@
 //! История буфера обмена — тот же `clipboard.json`, что у C#-версии (`ClipboardService`).
-//! Записи хранятся как JSON-объекты целиком: поля, которых Rust-версия ещё не знает (папки, хэши картинок),
-//! записываются обратно без потерь. Пока ловятся текст и файлы; картинки из буфера — следующим шагом.
+//! Записи и остальные поля файла хранятся как JSON целиком: то, чего Rust-версия не знает, записывается обратно без потерь.
+//! Ловятся файлы, текст и картинки (картинка — PNG в `clips`, кодируется в фоне `clipimg`).
 
 use crate::caldata::{self, Dt};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
-use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP};
-use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::{PWSTR, Result};
 
 const FILE: &str = "clipboard.json";
@@ -58,6 +60,28 @@ impl Kind {
     }
 }
 
+/// Фильтр по типу во вкладке — как `ClipCategory` в C#.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cat {
+    Text,
+    Link,
+    Image,
+    Video,
+    Files,
+    Code,
+    Color,
+}
+
+const PHOTO_EXT: [&str; 10] = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "ico", "heic"];
+const VIDEO_EXT: [&str; 9] = ["mp4", "mov", "mkv", "avi", "webm", "wmv", "m4v", "flv", "mpg"];
+
+fn ext_of(p: &str) -> String {
+    std::path::Path::new(p)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
 /// Запись истории: JSON-объект в формате C# (`ClipItem`) и удобные чтения.
 #[derive(Clone, Debug)]
 pub struct Item(pub Map<String, Value>);
@@ -75,6 +99,9 @@ impl Item {
     pub fn image_file(&self) -> Option<&str> {
         self.str("ImageFile")
     }
+    fn hash(&self) -> Option<&str> {
+        self.str("ImageHash")
+    }
     pub fn files(&self) -> Vec<String> {
         match self.0.get("Files") {
             Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
@@ -91,14 +118,36 @@ impl Item {
             None => Kind::Text,
         }
     }
+    pub fn cat(&self) -> Cat {
+        match self.kind() {
+            Kind::Link => Cat::Link,
+            Kind::Code => Cat::Code,
+            Kind::Color => Cat::Color,
+            Kind::Image => Cat::Image,
+            Kind::Files => {
+                let f = self.files();
+                if f.iter().all(|p| PHOTO_EXT.contains(&ext_of(p).as_str())) {
+                    Cat::Image
+                } else if f.iter().all(|p| VIDEO_EXT.contains(&ext_of(p).as_str())) {
+                    Cat::Video
+                } else {
+                    Cat::Files
+                }
+            }
+            _ => Cat::Text,
+        }
+    }
     pub fn pinned(&self) -> bool {
         self.0.get("Pinned").and_then(Value::as_bool).unwrap_or(false)
     }
     pub fn set_pinned(&mut self, on: bool) {
         self.0.insert("Pinned".into(), Value::Bool(on));
     }
-    fn folder(&self) -> Option<&str> {
+    pub fn folder(&self) -> Option<&str> {
         self.str("Folder")
+    }
+    fn set_folder(&mut self, f: Option<&str>) {
+        self.0.insert("Folder".into(), f.map(|s| Value::String(s.into())).unwrap_or(Value::Null));
     }
     pub fn time(&self) -> Option<Dt> {
         self.str("Time").and_then(caldata::parse_json_dt)
@@ -113,6 +162,12 @@ impl Item {
     pub fn image_path(&self) -> Option<PathBuf> {
         self.image_file().map(|f| images_dir().join(f))
     }
+    /// Готовая миниатюра C#-версии (`clips\thumbs\<имя>.jpg`), если есть.
+    pub fn thumb_path(&self) -> Option<PathBuf> {
+        let p = self.image_path()?;
+        let t = images_dir().join("thumbs").join(p.file_stem()?).with_extension("jpg");
+        t.exists().then_some(t)
+    }
 }
 
 /// Время в том виде, как его пишет C# для местного `DateTime` без зоны.
@@ -124,6 +179,23 @@ fn stamp(t: Dt) -> String {
 
 pub fn images_dir() -> PathBuf {
     crate::storage::dir().join("clips")
+}
+
+/// Отмена удаления папки: где стояла, чьи записи в ней лежали, была ли активной, её приложения.
+pub struct FolderUndo {
+    pub name: String,
+    pos: usize,
+    members: Vec<usize>,
+    active: bool,
+    apps: Option<Value>,
+}
+
+/// Картинка из буфера, ждущая записи в PNG.
+pub struct PendingImage {
+    pub bgra: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    pub source: String,
 }
 
 pub struct History {
@@ -154,7 +226,20 @@ impl History {
         crate::storage::save(FILE, &all);
     }
 
-    fn active_folder(&self) -> Option<String> {
+    // ---------- папки ----------
+
+    pub fn folders(&self) -> Vec<String> {
+        match self.rest.get("Folders") {
+            Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn set_folders(&mut self, f: &[String]) {
+        self.rest.insert("Folders".into(), json!(f));
+    }
+
+    pub fn active_folder(&self) -> Option<String> {
         self.rest
             .get("ActiveFolder")
             .and_then(Value::as_str)
@@ -162,39 +247,155 @@ impl History {
             .map(String::from)
     }
 
-    /// Новая запись наверх; такая же уже есть — поднимается (как `Insert` в C#).
-    fn insert(&mut self, fresh: Item, limit: usize) {
-        let same = match fresh.kind() {
-            Kind::Files => {
-                let f = fresh.files();
-                self.items.iter().position(|x| x.kind() == Kind::Files && eq_files(&x.files(), &f))
+    pub fn set_active(&mut self, f: Option<&str>) {
+        self.rest
+            .insert("ActiveFolder".into(), f.map(|s| Value::String(s.into())).unwrap_or(Value::Null));
+        self.save();
+    }
+
+    /// Приложения, снимки из которых сами попадают в папку.
+    pub fn apps_of(&self, folder: &str) -> Vec<String> {
+        match self.rest.get("FolderApps").and_then(|m| m.get(folder)) {
+            Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn folder_apps_mut(&mut self) -> &mut Map<String, Value> {
+        let e = self.rest.entry("FolderApps").or_insert_with(|| Value::Object(Map::new()));
+        if !e.is_object() {
+            *e = Value::Object(Map::new());
+        }
+        e.as_object_mut().expect("только что стал объектом")
+    }
+
+    /// Новая папка. false — пустое имя или такая уже есть.
+    pub fn add_folder(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        let mut f = self.folders();
+        if name.is_empty() || f.iter().any(|x| x.eq_ignore_ascii_case(name)) {
+            return false;
+        }
+        f.push(name.into());
+        self.set_folders(&f);
+        self.save();
+        true
+    }
+
+    pub fn rename_folder(&mut self, old: &str, new: &str) -> bool {
+        let new = new.trim();
+        let mut f = self.folders();
+        if new.is_empty() || new == old || f.iter().any(|x| x != old && x.eq_ignore_ascii_case(new)) {
+            return false;
+        }
+        let Some(i) = f.iter().position(|x| x == old) else { return false };
+        f[i] = new.into();
+        self.set_folders(&f);
+        for it in self.items.iter_mut().filter(|x| x.folder() == Some(old)) {
+            it.set_folder(Some(new));
+        }
+        if self.active_folder().as_deref() == Some(old) {
+            self.rest.insert("ActiveFolder".into(), Value::String(new.into()));
+        }
+        let apps = self.folder_apps_mut();
+        if let Some(v) = apps.remove(old) {
+            apps.insert(new.into(), v);
+        }
+        self.save();
+        true
+    }
+
+    /// Удалить папку: записи остаются в истории (без папки). Лимит применяется, когда истечёт время на отмену.
+    pub fn delete_folder(&mut self, name: &str) -> Option<FolderUndo> {
+        let mut f = self.folders();
+        let pos = f.iter().position(|x| x == name)?;
+        f.remove(pos);
+        self.set_folders(&f);
+        let members: Vec<usize> = (0..self.items.len()).filter(|&i| self.items[i].folder() == Some(name)).collect();
+        for &i in &members {
+            self.items[i].set_folder(None);
+        }
+        let active = self.active_folder().as_deref() == Some(name);
+        if active {
+            self.rest.insert("ActiveFolder".into(), Value::Null);
+        }
+        let apps = self.folder_apps_mut().remove(name);
+        self.save();
+        Some(FolderUndo {
+            name: name.into(),
+            pos,
+            members,
+            active,
+            apps,
+        })
+    }
+
+    pub fn undo_delete_folder(&mut self, u: FolderUndo) {
+        let mut f = self.folders();
+        if !f.contains(&u.name) {
+            f.insert(u.pos.min(f.len()), u.name.clone());
+            self.set_folders(&f);
+        }
+        for i in u.members {
+            if let Some(it) = self.items.get_mut(i) {
+                it.set_folder(Some(&u.name));
             }
-            _ => self
-                .items
-                .iter()
-                .position(|x| !matches!(x.kind(), Kind::Image | Kind::Files) && x.text() == fresh.text()),
-        };
+        }
+        if u.active {
+            self.rest.insert("ActiveFolder".into(), Value::String(u.name.clone()));
+        }
+        if let Some(a) = u.apps {
+            self.folder_apps_mut().insert(u.name, a);
+        }
+        self.save();
+    }
+
+    pub fn move_to_folder(&mut self, i: usize, f: Option<&str>) {
+        if let Some(it) = self.items.get_mut(i) {
+            it.set_folder(f);
+            self.save();
+        }
+    }
+
+    // ---------- записи ----------
+
+    /// Новая запись наверх; такая же уже есть — поднимается (как `Insert` в C#).
+    fn insert(&mut self, existing: Option<usize>, fresh: Option<Item>, limit: usize) {
         let folder = self.active_folder();
-        let mut it = match same {
-            Some(i) => {
+        let mut it = match (existing, fresh) {
+            (Some(i), _) => {
                 let mut old = self.items.remove(i);
                 old.touch();
                 old
             }
-            None => fresh,
+            (None, Some(f)) => f,
+            (None, None) => return,
         };
-        if it.folder().is_none()
-            && let Some(f) = folder
-        {
-            it.0.insert("Folder".into(), Value::String(f));
+        if it.folder().is_none() {
+            // снимок из приложения, привязанного к папке, — в эту папку (точнее, чем общая «запись в папку»)
+            let by_app = (it.kind() == Kind::Image && existing.is_none())
+                .then(|| {
+                    self.folders()
+                        .into_iter()
+                        .find(|f| self.apps_of(f).iter().any(|a| a.eq_ignore_ascii_case(it.source())))
+                })
+                .flatten();
+            if let Some(f) = by_app.or(folder) {
+                it.set_folder(Some(&f));
+            }
         }
+        // содержимое в журнал не пишем (там бывают пароли) — только что это было
         crate::journal::info(
             "clipboard",
-            if same.is_some() {
-                "повтор — поднят наверх"
-            } else {
-                "новое"
-            },
+            &format!(
+                "{}: {:?}",
+                if existing.is_some() {
+                    "повтор — поднят наверх"
+                } else {
+                    "новое"
+                },
+                it.kind()
+            ),
         );
         self.items.insert(0, it);
         self.trim(limit);
@@ -202,7 +403,7 @@ impl History {
     }
 
     /// Лимит истории и картинок; лишнее — с конца, файлы картинок удаляются.
-    fn trim(&mut self, limit: usize) {
+    pub fn trim(&mut self, limit: usize) {
         let limit = limit.max(5);
         loop {
             let loose = self.items.iter().filter(|x| !x.kept()).count();
@@ -219,14 +420,6 @@ impl History {
         }
     }
 
-    pub fn remove(&mut self, i: usize) {
-        if i < self.items.len() {
-            let gone = self.items.remove(i);
-            delete_image_files(&gone);
-            self.save();
-        }
-    }
-
     pub fn toggle_pin(&mut self, i: usize) {
         if let Some(it) = self.items.get_mut(i) {
             let on = !it.pinned();
@@ -235,27 +428,80 @@ impl History {
         }
     }
 
-    /// Буфер изменился (WM_CLIPBOARDUPDATE): забрать текст или файлы.
-    pub fn capture(&mut self, hwnd: HWND, settings: &crate::settings::Settings) {
-        let on = settings.rest.get("ClipboardHistory").and_then(Value::as_bool).unwrap_or(true);
-        if !on {
+    /// «Мягкое» удаление: записи уходят из списка, файлы картинок остаются до `purge` — чтобы «Отменить» могло вернуть.
+    pub fn soft_remove(&mut self, mut idx: Vec<usize>) -> Vec<(usize, Item)> {
+        idx.sort_unstable();
+        idx.dedup();
+        let mut out = Vec::new();
+        for &i in idx.iter().rev() {
+            if i < self.items.len() {
+                out.push((i, self.items.remove(i)));
+            }
+        }
+        out.reverse();
+        self.save();
+        out
+    }
+
+    pub fn restore(&mut self, removed: Vec<(usize, Item)>) {
+        for (i, it) in removed {
+            let at = i.min(self.items.len());
+            self.items.insert(at, it);
+        }
+        self.save();
+    }
+
+    /// Время на отмену вышло — файлы картинок удаляются окончательно.
+    pub fn purge(&self, removed: &[(usize, Item)]) {
+        for (_, it) in removed {
+            let still = it.image_file().is_some_and(|f| self.items.iter().any(|x| x.image_file() == Some(f)));
+            if !still {
+                delete_image_files(it);
+            }
+        }
+    }
+
+    /// Картинку записали в PNG: в историю (или поднять такую же).
+    pub fn add_image(&mut self, s: crate::clipimg::Saved, limit: usize) {
+        if let Some(i) = self.items.iter().position(|x| x.hash() == Some(s.hash.as_str())) {
+            let _ = std::fs::remove_file(images_dir().join(&s.file));
+            self.insert(Some(i), None, limit);
             return;
+        }
+        let text = format!("Изображение {}×{}", s.w, s.h);
+        let item = json!({"Text": text, "Source": s.source, "Time": stamp(caldata::now()), "Pinned": false, "Folder": null,
+            "ImageFile": s.file, "ImageHash": s.hash, "Kind": "Image"});
+        if let Value::Object(m) = item {
+            self.insert(None, Some(Item(m)), limit);
+        }
+    }
+
+    /// Буфер изменился (WM_CLIPBOARDUPDATE): забрать файлы, текст или картинку (как `HandleChangeAsync` в C#).
+    /// Картинку отдаёт наружу — её кодирует фоновый поток.
+    pub fn capture(&mut self, hwnd: HWND, settings: &crate::settings::Settings) -> Option<PendingImage> {
+        if !history_on(settings) {
+            return None;
         }
         let limit = settings.rest.get("ClipboardLimit").and_then(Value::as_u64).unwrap_or(50) as usize;
         if secret() {
             crate::journal::debug("clipboard", "пропущено: помечено как секретное");
-            return;
+            return None;
         }
         let source = owner_app();
-        let Some(got) = read(hwnd) else { return };
+        let images_on = settings.rest.get("ClipboardImages").and_then(Value::as_bool).unwrap_or(true);
+        let got = read(hwnd, images_on)?;
         let item = match got {
             Got::Files(f) => {
+                let same = self.items.iter().position(|x| x.kind() == Kind::Files && eq_files(&x.files(), &f));
                 let text = f.join("\n");
                 json!({"Text": text, "Source": source, "Time": stamp(caldata::now()), "Pinned": false, "Folder": null, "Files": f, "Kind": "Files"})
+                    .as_object()
+                    .cloned()
+                    .map(|m| (same, m))
             }
             Got::Text(mut t) => {
                 if t.trim().is_empty() {
-                    return;
+                    return None;
                 }
                 if t.len() > MAX_TEXT {
                     let mut cut = MAX_TEXT;
@@ -264,14 +510,48 @@ impl History {
                     }
                     t.truncate(cut);
                 }
+                let same = self.items.iter().position(|x| !matches!(x.kind(), Kind::Image | Kind::Files) && x.text() == t);
                 let kind = classify(&t, &source);
                 json!({"Text": t, "Source": source, "Time": stamp(caldata::now()), "Pinned": false, "Folder": null, "Kind": kind.name()})
+                    .as_object()
+                    .cloned()
+                    .map(|m| (same, m))
+            }
+            Got::Image(bgra, w, h) => {
+                // свою же картинку (вставка из истории) заново не сохраняем
+                if unsafe { GetTickCount64() } < IGNORE_IMAGE_UNTIL.load(Ordering::Relaxed) {
+                    return None;
+                }
+                // та же картинка вторым событием в другом формате — не дублируем
+                let text = format!("Изображение {w}×{h}");
+                let recent = self
+                    .items
+                    .first()
+                    .is_some_and(|x| x.kind() == Kind::Image && x.text() == text && x.time().is_some_and(|t| secs(caldata::now()) - secs(t) < 2));
+                return (!recent).then_some(PendingImage { bgra, w, h, source });
             }
         };
-        if let Value::Object(m) = item {
-            self.insert(Item(m), limit);
+        if let Some((same, m)) = item {
+            self.insert(same, Some(Item(m)), limit);
         }
+        None
     }
+}
+
+fn secs(t: Dt) -> i64 {
+    t.days() * 86_400 + t.secs_of_day()
+}
+
+pub fn history_on(settings: &crate::settings::Settings) -> bool {
+    settings.rest.get("ClipboardHistory").and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// Включить/выключить «Запоминать историю»: меняем одно поле поверх свежего settings.json (он общий с C#-версией).
+pub fn set_history_on(settings: &mut crate::settings::Settings, on: bool) {
+    settings.rest.insert("ClipboardHistory".into(), Value::Bool(on));
+    let mut map: Map<String, Value> = crate::storage::load("settings.json");
+    map.insert("ClipboardHistory".into(), Value::Bool(on));
+    crate::storage::save("settings.json", &map);
 }
 
 fn eq_files(a: &[String], b: &[String]) -> bool {
@@ -292,6 +572,8 @@ fn delete_image_files(it: &Item) {
 enum Got {
     Text(String),
     Files(Vec<String>),
+    /// BGRA сверху вниз
+    Image(Vec<u8>, u32, u32),
 }
 
 fn fmt(name: &str) -> u32 {
@@ -338,7 +620,7 @@ fn with_clipboard<T>(hwnd: Option<HWND>, f: impl FnOnce() -> T) -> Option<T> {
     None
 }
 
-fn read(hwnd: HWND) -> Option<Got> {
+fn read(hwnd: HWND, images: bool) -> Option<Got> {
     with_clipboard(Some(hwnd), || unsafe {
         if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok()
             && let Ok(h) = GetClipboardData(CF_HDROP.0 as u32)
@@ -373,15 +655,77 @@ fn read(hwnd: HWND) -> Option<Got> {
             let _ = GlobalUnlock(g);
             return Some(Got::Text(s));
         }
+        if images {
+            for f in [CF_DIBV5.0 as u32, CF_DIB.0 as u32] {
+                if IsClipboardFormatAvailable(f).is_ok()
+                    && let Ok(h) = GetClipboardData(f)
+                {
+                    let g = HGLOBAL(h.0);
+                    let p = GlobalLock(g) as *const u8;
+                    if p.is_null() {
+                        continue;
+                    }
+                    let img = parse_dib(std::slice::from_raw_parts(p, GlobalSize(g)));
+                    let _ = GlobalUnlock(g);
+                    if let Some((px, w, h)) = img {
+                        return Some(Got::Image(px, w, h));
+                    }
+                }
+            }
+        }
         None
     })
     .flatten()
 }
 
-/// Имя программы-владельца буфера («Telegram», «chrome») — для подписи и для распознавания кода.
+fn u32_at(b: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
+}
+
+/// DIB (BITMAPINFOHEADER / V5) → BGRA сверху вниз. 24 и 32 бита; альфа вся нулевая — значит непрозрачная.
+fn parse_dib(b: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let size = u32_at(b, 0)? as usize;
+    let w = u32_at(b, 4)? as i32;
+    let hh = u32_at(b, 8)? as i32;
+    let bits = u16::from_le_bytes(b.get(14..16)?.try_into().ok()?);
+    let comp = u32_at(b, 16)?;
+    if w <= 0 || hh == 0 || !(bits == 32 || bits == 24) || !(comp == 0 || comp == 3) {
+        return None;
+    }
+    let (w, h) = (w as usize, hh.unsigned_abs() as usize);
+    if w > 16384 || h > 16384 {
+        return None;
+    }
+    let masks = if comp == 3 && size == 40 { 12 } else { 0 };
+    let off = size + masks;
+    let stride = (w * bits as usize / 8).div_ceil(4) * 4;
+    let data = b.get(off..off + stride * h)?;
+    let mut px = vec![0u8; w * h * 4];
+    let mut any_alpha = false;
+    for y in 0..h {
+        let src_y = if hh > 0 { h - 1 - y } else { y };
+        let row = &data[src_y * stride..];
+        for x in 0..w {
+            let d = &mut px[(y * w + x) * 4..][..4];
+            if bits == 32 {
+                d.copy_from_slice(&row[x * 4..x * 4 + 4]);
+                any_alpha |= d[3] != 0;
+            } else {
+                d[..3].copy_from_slice(&row[x * 3..x * 3 + 3]);
+                d[3] = 255;
+            }
+        }
+    }
+    if bits == 32 && !any_alpha {
+        px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+    }
+    Some((px, w as u32, h as u32))
+}
+
+/// Имя программы-владельца буфера («Telegram», «chrome»); нет владельца — активное окно, как в C#.
 fn owner_app() -> String {
     unsafe {
-        let Ok(owner) = GetClipboardOwner() else { return String::new() };
+        let owner = GetClipboardOwner().ok().filter(|h| !h.is_invalid()).unwrap_or_else(|| GetForegroundWindow());
         let mut pid = 0u32;
         GetWindowThreadProcessId(owner, Some(&mut pid));
         if pid == 0 || pid == std::process::id() {
@@ -458,14 +802,30 @@ pub fn copy_files(hwnd: HWND, files: &[String]) -> bool {
     .unwrap_or(false)
 }
 
-/// Запись истории — обратно в буфер. Картинка пока кладётся файлом PNG (вставляется в мессенджеры и Проводник).
-pub fn put(hwnd: HWND, it: &Item) -> bool {
-    match it.kind() {
-        Kind::Files => copy_files(hwnd, &it.files()),
-        // shortcut: картинка уходит файлом, не пикселями — в Paint/Word не вставится; пиксели — вместе с захватом картинок
-        Kind::Image => it.image_path().is_some_and(|p| copy_files(hwnd, &[p.to_string_lossy().into_owned()])),
-        _ => copy_text(hwnd, it.text()),
+static IGNORE_IMAGE_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// Картинку в буфер: пиксели (CF_DIB, 32 бита) и сам PNG (формат «PNG» — с прозрачностью для браузеров и мессенджеров).
+/// `bgra` — непрозрачные или с прямой альфой, сверху вниз.
+pub fn copy_image(hwnd: HWND, bgra: &[u8], w: u32, h: u32, png: Option<&[u8]>) -> bool {
+    let mut dib = Vec::with_capacity(40 + bgra.len());
+    for v in [40u32, w, (-(h as i32)) as u32] {
+        dib.extend(v.to_le_bytes());
     }
+    dib.extend(1u16.to_le_bytes());
+    dib.extend(32u16.to_le_bytes());
+    dib.extend([0u8; 24]); // BI_RGB, размер, разрешение, палитра — нули
+    dib.extend_from_slice(bgra);
+    IGNORE_IMAGE_UNTIL.store(unsafe { GetTickCount64() } + 1500, Ordering::Relaxed);
+    let png_fmt = fmt("PNG");
+    with_clipboard(Some(hwnd), || unsafe {
+        let _ = EmptyClipboard();
+        let ok = global_of(&dib).and_then(|m| SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(m.0)))).is_ok();
+        if ok && let Some(p) = png {
+            let _ = global_of(p).and_then(|m| SetClipboardData(png_fmt, Some(HANDLE(m.0))));
+        }
+        ok
+    })
+    .unwrap_or(false)
 }
 
 /// Нажать Ctrl+V в активном окне.
@@ -601,6 +961,13 @@ fn is_phone(s: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn mk(t: &str) -> Item {
+        match json!({"Text": t, "Kind": "Text"}) {
+            Value::Object(m) => Item(m),
+            _ => unreachable!(),
+        }
+    }
+
     #[test]
     fn типы_записей() {
         assert_eq!(classify("https://example.com/a?b=1", ""), Kind::Link);
@@ -618,16 +985,11 @@ mod tests {
     }
 
     #[test]
-    fn повтор_поднимается_и_лимит() {
+    fn лимит_и_чужие_поля() {
         let mut h = History {
             items: Vec::new(),
             rest: Map::new(),
         };
-        let mk = |t: &str| match json!({"Text": t, "Kind": "Text"}) {
-            Value::Object(m) => Item(m),
-            _ => unreachable!(),
-        };
-        // без save: проверяем только порядок и лимит
         for i in 0..8 {
             h.items.insert(0, mk(&i.to_string()));
         }
@@ -635,8 +997,44 @@ mod tests {
         h.trim(5);
         assert_eq!(h.items.len(), 6, "5 свободных + закреплённая");
         assert!(h.items.iter().any(|x| x.text() == "0" && x.pinned()));
-        // неизвестные поля C# не теряются
         h.items[0].0.insert("ImageHash".into(), json!("abc"));
         assert_eq!(h.items[0].0["ImageHash"], "abc");
+    }
+
+    #[test]
+    fn удаление_с_отменой() {
+        let mut h = History {
+            items: (0..5).map(|i| mk(&i.to_string())).collect(),
+            rest: Map::new(),
+        };
+        let r = h.soft_remove(vec![3, 1]);
+        assert_eq!(h.items.iter().map(Item::text).collect::<String>(), "024");
+        h.restore(r);
+        assert_eq!(h.items.iter().map(Item::text).collect::<String>(), "01234");
+    }
+
+    #[test]
+    fn картинка_из_dib() {
+        // 2×1, 32 бита, снизу вверх, альфа нулевая
+        let mut b = Vec::new();
+        for v in [40u32, 2, 1] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(1u16.to_le_bytes());
+        b.extend(32u16.to_le_bytes());
+        b.extend([0u8; 24]);
+        b.extend([1, 2, 3, 0, 4, 5, 6, 0]);
+        let (px, w, h) = parse_dib(&b).unwrap();
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(px, vec![1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    #[test]
+    fn фото_как_категория() {
+        let it = match json!({"Text": "a", "Kind": "Files", "Files": ["C:\\a.PNG", "C:\\b.jpg"]}) {
+            Value::Object(m) => Item(m),
+            _ => unreachable!(),
+        };
+        assert_eq!(it.cat(), Cat::Image);
     }
 }

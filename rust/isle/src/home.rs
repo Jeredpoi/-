@@ -1,13 +1,20 @@
-//! Вкладка «Главная»: карточка плеера — обложка со свечением, название, прогресс, кнопки.
-//! Раскладка — как в `HomeView.xaml` C#-версии (колонка плеера 556 DIP, поля карточки 14).
+//! Вкладка «Главная» — раскладка один в один с `HomeView.xaml` C#-версии:
+//! слева карточка плеера (или «Недавно скопировано»), под ней громкость и устройство,
+//! справа сетка инструментов 2×4, внизу ярлыки с отсчётом до Нового года и кнопкой «Голос».
+//! Все размеры — DIP от левого верхнего угла содержимого вкладки (868×400).
 
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
+use std::time::Instant;
 
+use crate::audio::Audio;
+use crate::caldata::{self, Dt};
+use crate::clip::{History, Item, Kind};
 use crate::gfx::{self, Gfx};
 use crate::hdr;
-use crate::media::{Cover, Info, Repeat};
-use crate::theme;
+use crate::lyrics::{Lines, Lyrics};
+use crate::media::{Cmd, Cover, Info, Repeat};
+use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -16,16 +23,132 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
-const PREV: &str = "M18 6v12l-8.5-6zM6 6v12";
-const NEXT: &str = "M6 6v12l8.5-6zM18 6v12";
-const PLAY: &str = "M8 5.5v13l10-6.5z";
-const PAUSE: &str = "M8.5 5.5v13M15.5 5.5v13";
-const SHUFFLE: &str =
-    "M17 3l3 3-3 3M3 6h3.5c1.3 0 2.5.6 3.2 1.7l4.6 8.6c.7 1.1 1.9 1.7 3.2 1.7H20M17 15l3 3-3 3M3 18h3.5c1 0 1.9-.4 2.6-1M20 6h-3.5c-1 0-1.9.4-2.6 1";
-const REPEAT: &str = "M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4";
-const WAVE: &str = "M4 10v4M8 7v10M12 4.5v15M16 8v8M20 10.5v3";
+// ---------- иконки (`Icons` в Services/Toasts.cs) ----------
 
-/// Кнопки и зоны карточки плеера.
+const ICONS: [&str; 22] = [
+    "M18 6v12l-8.5-6zM6 6v12", // Prev
+    "M6 6v12l8.5-6zM18 6v12",  // Next
+    "M8 5.5v13l10-6.5z",       // Play
+    "M8.5 5.5v13M15.5 5.5v13", // Pause
+    "M17 3l3 3-3 3M3 6h3.5c1.3 0 2.5.6 3.2 1.7l4.6 8.6c.7 1.1 1.9 1.7 3.2 1.7H20M17 15l3 3-3 3M3 18h3.5c1 0 1.9-.4 2.6-1M20 6h-3.5c-1 0-1.9.4-2.6 1", // Shuffle
+    "M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4", // Repeat
+    "M4 10v4M8 7v10M12 4.5v15M16 8v8M20 10.5v3", // Wave
+    "M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01", // ListBullet
+    "M4 9.5h3l4.5-4v13L7 14.5H4zM15 9a4 4 0 0 1 0 6M17.8 6.5a7.5 7.5 0 0 1 0 11", // Volume
+    "M4 9.5h3l4.5-4v13L7 14.5H4zM16 10l4 4M20 10l-4 4", // Mute
+    "M4.5 7h8.5M17 7h2.5M4.5 17h2.5M11 17h8.5M15 4.5v5M9 14.5v5", // Sliders
+    "M12 5v14M5 12h14",        // Plus
+    "M12 3.5a3 3 0 0 0-3 3V12a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3M18 11.5a6 6 0 0 1-12 0M12 17.5v3", // Mic
+    "M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M8.5 5l3.5 3 3.5-3M8.5 19l3.5-3 3.5 3M3.5 11l4.5-.5-.5-4.5M20.5 13l-4.5.5.5 4.5M3.5 13l4.5.5-.5 4.5M20.5 11l-4.5-.5.5-4.5", // Snow
+    "M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15M9.5 12h5M12 9.5v5", // Crop
+    "M4.5 4.5h15A1.5 1.5 0 0 1 21 6v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 15V6a1.5 1.5 0 0 1 1.5-1.5zM9 20h6M12 16.5V20", // Monitor
+    "M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8.5 9h7M12 9v7", // Scan
+    "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.5v2.5H14zM17.5 17.5H20V20h-2.5zM7 7h.01M17 7h.01M7 17h.01",                   // Qr
+    "M16.5 3.5a2.1 2.1 0 0 1 3 3L17 9l-3-3zM14 6l4 4M13.5 7.5L5 16v3h3l8.5-8.5",                                                // Pipette
+    "M9 19.5h10.5M5 13.5l8-8a1.5 1.5 0 0 1 2.1 0l3.4 3.4a1.5 1.5 0 0 1 0 2.1L11 19.5H9l-4-4a1.4 1.4 0 0 1 0-2zM9 9.5l5 5",      // Eraser
+    "M4.5 6.5h9A1.5 1.5 0 0 1 15 8v8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 3 16V8a1.5 1.5 0 0 1 1.5-1.5zM15 10.5l6-3.5v10l-6-3.5", // Record
+    "M4.5 4.5h15A1.5 1.5 0 0 1 21 6v12a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V6a1.5 1.5 0 0 1 1.5-1.5zM7 9.5l2.5 2.5L7 14.5M12 15h5", // Terminal
+];
+const I_PREV: usize = 0;
+const I_NEXT: usize = 1;
+const I_PLAY: usize = 2;
+const I_PAUSE: usize = 3;
+const I_SHUFFLE: usize = 4;
+const I_REPEAT: usize = 5;
+const I_WAVE: usize = 6;
+const I_LIST: usize = 7;
+const I_VOLUME: usize = 8;
+const I_MUTE: usize = 9;
+const I_SLIDERS: usize = 10;
+const I_PLUS: usize = 11;
+const I_MIC: usize = 12;
+const I_SNOW: usize = 13;
+/// Первая иконка инструментов: дальше по порядку сетки.
+const I_TOOLS: usize = 14;
+
+/// Инструменты справа — порядок и подписи как в UniformGrid C#-версии.
+const TOOLS: [&str; 8] = [
+    "Область",
+    "Весь экран",
+    "Текст с экрана",
+    "QR-код",
+    "Пипетка",
+    "Чистый текст",
+    "Запись экрана",
+    "Команда",
+];
+
+// ---------- цвета из Styles.xaml, которых нет в theme ----------
+
+const fn rgb(v: u32, a: f32) -> Rgba {
+    (
+        ((v >> 16) & 0xff) as f32 / 255.0,
+        ((v >> 8) & 0xff) as f32 / 255.0,
+        (v & 0xff) as f32 / 255.0,
+        a,
+    )
+}
+const CARD_HOVER: Rgba = rgb(0x1B1B20, 1.0);
+const HINT: Rgba = rgb(0xA4A4AF, 1.0);
+const COMBO_FG: Rgba = rgb(0xECECF1, 1.0);
+const SNOW: Rgba = rgb(0x9FD3FF, 1.0);
+const BLACK: Rgba = rgb(0x000000, 1.0);
+const WHITE: Rgba = rgb(0xFFFFFF, 1.0);
+
+// ---------- раскладка ----------
+
+/// Высота строки текста WPF для Segoe UI: кегль × 1,33.
+const LH: f32 = 1.33;
+const CARD_W: f32 = 556.0;
+/// 400 − ярлыки 56 − громкость 52 − два зазора по 10.
+const CARD_H: f32 = 272.0;
+/// Рамка 1 + поле карточки 14.
+const IN: f32 = 15.0;
+const INNER_W: f32 = CARD_W - 2.0 * IN;
+const INNER_B: f32 = CARD_H - IN;
+const LYR_COL: f32 = 210.0;
+// ряды плеера снизу вверх: кнопки 46, время 3 + 13,3, ползунок 8 + 30
+const BTN_Y: f32 = INNER_B - 23.0;
+const TIME_T: f32 = INNER_B - 46.0 - 10.0 * LH;
+const TRACK_Y: f32 = TIME_T - 3.0 - 15.0;
+const HEAD_B: f32 = TRACK_Y - 15.0 - 8.0;
+// громкость
+const VOL_T: f32 = CARD_H + 10.0;
+const VOL_H: f32 = 52.0;
+const VOL_IN_T: f32 = VOL_T + 9.0;
+const VOL_CY: f32 = VOL_IN_T + 17.0;
+const MUTE_X: f32 = 13.0;
+const SLIDER_L: f32 = MUTE_X + 28.0 + 8.0;
+const COMBO_X: f32 = CARD_W - 13.0 - 190.0;
+const MIXER_X: f32 = COMBO_X - 10.0 - 28.0;
+const VOLTXT_X: f32 = MIXER_X - 6.0 - 38.0;
+const SLIDER_R: f32 = VOLTXT_X - 8.0;
+// инструменты
+const TOOLS_X: f32 = CARD_W + 12.0;
+const TOOLS_H: f32 = CARD_H + 10.0 + VOL_H;
+// ярлыки
+const LAUNCH_T: f32 = TOOLS_H + 10.0;
+const LAUNCH_W: f32 = 868.0;
+const LAUNCH_IN_T: f32 = LAUNCH_T + 9.0;
+const LAUNCH_R: f32 = LAUNCH_W - 9.0;
+// текст песни: колонка от края карточки (поля 14, 10), подпись источника внизу
+const LYR_X: f32 = CARD_W - 1.0 - LYR_COL + 1.0 + 14.0;
+const LYR_W: f32 = LYR_COL - 1.0 - 28.0;
+const LYR_T: f32 = 1.0 + 10.0;
+const LYR_VIEW_H: f32 = CARD_H - 2.0 - 20.0 - 4.0 - 9.0 * LH;
+const LYR_FONT: f32 = 16.0;
+const LYR_ANCHOR: f32 = 0.3;
+const LYR_DIM: f32 = 0.9;
+const LYR_GAP_ROW: f32 = 30.0;
+// «Недавно скопировано»
+const RECENT_T: f32 = IN + 28.0 + 8.0;
+const RECENT_ROW: f32 = 40.0;
+/// Плеер на паузе дольше — вместо него «Недавно скопировано».
+const IDLE_SECS: u64 = 180;
+/// Колонка текста на «Главной» (LyricsEnabled && LyricsOnHome в C#; настройки пока не перенесены).
+const LYRICS_ON: bool = true;
+
+/// Кнопки и зоны вкладки.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
     Shuffle,
@@ -33,56 +156,134 @@ pub enum Hit {
     Play,
     Next,
     Repeat,
-    /// Полоса прогресса; доля — где именно щёлкнули.
+    /// Полоса прогресса; доля ×1000 — где щёлкнули.
     Progress(u16),
+    Source,
+    /// Строка текста песни.
+    Lyric(u16),
+    Recent(u8),
+    AllHistory,
+    MusicSettings,
+    Mute,
+    /// Ползунок громкости; доля ×1000.
+    Volume(u16),
+    Mixer,
+    Devices,
+    Tool(u8),
+    LauncherAdd,
+    Voice,
 }
 
-// раскладка, DIP от левого верхнего угла содержимого вкладки
-const CARD_W: f32 = 556.0;
-const CARD_H: f32 = 276.0;
-const PAD: f32 = 14.0;
-const CX: f32 = PAD + (CARD_W - 2.0 * PAD) / 2.0; // ось карточки
-const COVER: f32 = 84.0;
-const COVER_T: f32 = 15.0;
-const TRACK_L: f32 = PAD;
-const TRACK_R: f32 = CARD_W - PAD;
-const TRACK_Y: f32 = 185.0;
-const BTN_Y: f32 = 239.0; // центр ряда кнопок
+/// Что сделать снаружи вкладки после щелчка.
+pub enum Act {
+    None,
+    Media(Cmd),
+    Paste(usize),
+    OpenClipboard,
+    Settings,
+}
 
-/// (центр x, полуширина) кнопок ряда управления.
-fn button(h: Hit) -> (f32, f32) {
-    match h {
-        Hit::Shuffle => (CX - 97.0, 20.0),
-        Hit::Prev => (CX - 53.0, 20.0),
-        Hit::Play => (CX, 23.0),
-        Hit::Next => (CX + 53.0, 20.0),
-        Hit::Repeat => (CX + 97.0, 20.0),
-        Hit::Progress(_) => (0.0, 0.0),
-    }
+/// Строка текста в колонке (или проигрыш — без раскладки).
+struct LyrItem {
+    start: f64,
+    layout: Option<IDWriteTextLayout>,
+    /// Высота строки с полями и отступом снизу.
+    h: f32,
+    op: f32,
+    sc: f32,
+    /// Текущая высота проигрыша (виден, только пока идёт).
+    gh: f32,
+}
+
+struct Fmts {
+    title: IDWriteTextFormat,
+    artist: IDWriteTextFormat,
+    source: IDWriteTextFormat,
+    time_l: IDWriteTextFormat,
+    time_r: IDWriteTextFormat,
+    badge: IDWriteTextFormat,
+    count: IDWriteTextFormat,
+    lyr: IDWriteTextFormat,
+    lyr_src: IDWriteTextFormat,
+    lyr_status: IDWriteTextFormat,
+    head: IDWriteTextFormat,
+    item: IDWriteTextFormat,
+    ago: IDWriteTextFormat,
+    t11: IDWriteTextFormat,
+    muted: IDWriteTextFormat,
+    semi12: IDWriteTextFormat,
+    vol: IDWriteTextFormat,
+    body12: IDWriteTextFormat,
+    small10: IDWriteTextFormat,
 }
 
 pub struct Home {
     pub info: Info,
-    icons: [ID2D1PathGeometry; 7],
-    title_fmt: IDWriteTextFormat,
-    artist_fmt: IDWriteTextFormat,
-    source_fmt: IDWriteTextFormat,
-    time_fmt: IDWriteTextFormat,
-    badge_fmt: IDWriteTextFormat,
+    pub audio: Audio,
+    dwrite: IDWriteFactory,
+    icons: Vec<ID2D1PathGeometry>,
+    f: Fmts,
     blur: ID2D1Effect,
-    glow_mask: ID2D1RadialGradientBrush,
+    edge: ID2D1LinearGradientBrush,
     cover_src: Option<Arc<Cover>>,
     cover: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
+    lyrics: Lyrics,
+    /// У текущей песни есть текст (или он ещё ищется после песни, у которой текст был).
+    lyr_shown: bool,
+    lyr_lines: Option<Lines>,
+    items: Vec<LyrItem>,
+    cur: i32,
+    y: f32,
+    vy: f32,
+    snap: bool,
+    anim: bool,
+    browsing: bool,
+    browse_y: f32,
+    browse_at: Instant,
+    content_h: f32,
+    paused_since: Option<Instant>,
+    shown_idle: bool,
+    audio_at: Option<Instant>,
+    ny: Option<(String, String)>,
+    voice_w: f32,
 }
 
 impl Home {
     pub fn new(g: &Gfx) -> Result<Self> {
-        let icons = [PREV, NEXT, PLAY, PAUSE, SHUFFLE, REPEAT, WAVE].map(|d| ui::geo(g, d));
-        let icons = {
-            let [a, b, c, d, e, f, h] = icons;
-            [a?, b?, c?, d?, e?, f?, h?]
-        };
+        let icons = ICONS.iter().map(|d| ui::geo(g, d)).collect::<Result<Vec<_>>>()?;
         let center = DWRITE_TEXT_ALIGNMENT_CENTER;
+        let lead = DWRITE_TEXT_ALIGNMENT_LEADING;
+        let trail = DWRITE_TEXT_ALIGNMENT_TRAILING;
+        let (n, sb, b) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_WEIGHT_BOLD);
+        let wrap = |size: f32, w: DWRITE_FONT_WEIGHT, a: DWRITE_TEXT_ALIGNMENT, p: DWRITE_PARAGRAPH_ALIGNMENT| -> Result<IDWriteTextFormat> {
+            let f = g.text_format(size, w)?;
+            unsafe {
+                f.SetTextAlignment(a)?;
+                f.SetParagraphAlignment(p)?;
+            }
+            Ok(f)
+        };
+        let f = Fmts {
+            title: ui::one_line(g, 15.0, sb, center)?,
+            artist: ui::one_line(g, 12.0, n, center)?,
+            source: ui::one_line(g, 9.0, sb, center)?,
+            time_l: ui::one_line(g, 10.0, n, lead)?,
+            time_r: ui::one_line(g, 10.0, n, trail)?,
+            badge: ui::one_line(g, 8.0, b, center)?,
+            count: ui::one_line(g, 11.0, b, lead)?,
+            lyr: wrap(LYR_FONT, b, lead, DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?,
+            lyr_src: ui::one_line(g, 9.0, n, trail)?,
+            lyr_status: wrap(13.0, n, lead, DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?,
+            head: ui::one_line(g, 10.0, sb, lead)?,
+            item: ui::one_line(g, 13.0, n, lead)?,
+            ago: ui::one_line(g, 11.0, n, trail)?,
+            t11: ui::one_line(g, 11.0, n, center)?,
+            muted: wrap(12.0, n, lead, DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?,
+            semi12: ui::one_line(g, 12.0, sb, lead)?,
+            vol: ui::one_line(g, 12.0, n, trail)?,
+            body12: ui::one_line(g, 12.0, n, lead)?,
+            small10: ui::one_line(g, 10.0, n, lead)?,
+        };
         let blur = unsafe { g.ctx.CreateEffect(&CLSID_D2D1GaussianBlur)? };
         unsafe {
             // жёсткий край: размытие не «съедает» картинку к краям прозрачностью
@@ -97,28 +298,13 @@ impl Home {
                 &D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED.0.to_le_bytes(),
             )?;
         }
-        // маска свечения: непрозрачно в центре, к краям сходит на нет
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                },
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.0,
-                },
-            },
-        ];
-        let glow_mask = unsafe {
+        // края колонки текста уходят в прозрачность: 0 → 14 % → 78 % → 100 % высоты окна
+        let stop = |p: f32, a: f32| D2D1_GRADIENT_STOP {
+            position: p,
+            color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a },
+        };
+        let stops = [stop(0.0, 0.0), stop(0.14, 1.0), stop(0.78, 1.0), stop(1.0, 0.0)];
+        let edge = unsafe {
             let coll = g.ctx.CreateGradientStopCollection(
                 &stops,
                 D2D1_COLOR_SPACE_SRGB,
@@ -127,21 +313,38 @@ impl Home {
                 D2D1_EXTEND_MODE_CLAMP,
                 D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
             )?;
-            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES::default();
-            g.ctx.CreateRadialGradientBrush(&props, None, &coll)?
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default();
+            g.ctx.CreateLinearGradientBrush(&props, None, &coll)?
         };
+        let voice_w = 2.0 + 24.0 + 15.0 + 8.0 + measure(&g.dwrite, "Голос", &f.semi12) + 8.0 + measure(&g.dwrite, "Ctrl+Alt+D", &f.small10);
         Ok(Self {
             info: Info::default(),
+            audio: Audio::default(),
+            dwrite: g.dwrite.clone(),
             icons,
-            title_fmt: ui::one_line(g, 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, center)?,
-            artist_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, center)?,
-            source_fmt: ui::one_line(g, 9.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, center)?,
-            time_fmt: ui::one_line(g, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-            badge_fmt: ui::one_line(g, 8.0, DWRITE_FONT_WEIGHT_BOLD, center)?,
+            f,
             blur,
-            glow_mask,
+            edge,
             cover_src: None,
             cover: None,
+            lyrics: Lyrics::default(),
+            lyr_shown: true,
+            lyr_lines: None,
+            items: Vec::new(),
+            cur: -2,
+            y: 0.0,
+            vy: 0.0,
+            snap: true,
+            anim: false,
+            browsing: false,
+            browse_y: 0.0,
+            browse_at: Instant::now(),
+            content_h: 0.0,
+            paused_since: Some(Instant::now()),
+            shown_idle: false,
+            audio_at: None,
+            ny: None,
+            voice_w,
         })
     }
 
@@ -153,9 +356,22 @@ impl Home {
             _ => false,
         };
         self.cover_src = info.cover.clone();
+        if info.has_session && info.playing {
+            self.paused_since = None;
+        } else if self.paused_since.is_none() {
+            self.paused_since = Some(Instant::now());
+        }
         self.info = info;
         if !same {
             self.rebuild(g);
+        }
+        self.shown_idle = self.idle();
+        if self.nothing() {
+            // колонку очистили: при возвращении трека текст построится заново
+            self.set_lines(None);
+            self.lyr_shown = false;
+        } else if self.lyrics.want(&self.info.artist, &self.info.title, self.info.dur) {
+            self.apply_lyrics();
         }
     }
 
@@ -187,201 +403,602 @@ impl Home {
         self.info.has_session && self.info.playing
     }
 
-    pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
-        if !self.info.has_session {
+    fn idle(&self) -> bool {
+        self.paused_since.is_some_and(|t| t.elapsed().as_secs() >= IDLE_SECS)
+    }
+
+    /// Ничего не играет (или пауза затянулась) — вместо плеера «Недавно скопировано».
+    fn nothing(&self) -> bool {
+        !self.info.has_session || self.info.title.is_empty() || self.shown_idle
+    }
+
+    fn lyr_col(&self) -> bool {
+        LYRICS_ON && self.lyr_shown
+    }
+
+    /// Ширина колонки плеера: без текста песни — вся карточка.
+    fn col_w(&self) -> f32 {
+        if self.lyr_col() { INNER_W - LYR_COL } else { INNER_W }
+    }
+
+    /// Такт панели (пока «Главная» на экране). `true` — надо перерисовать.
+    pub fn tick(&mut self) -> bool {
+        let mut dirty = false;
+        if self.lyrics.poll() {
+            self.apply_lyrics();
+            dirty = true;
+        }
+        let idle = self.idle();
+        if idle != self.shown_idle {
+            self.shown_idle = idle;
+            if self.nothing() {
+                self.set_lines(None);
+                self.lyr_shown = false;
+            }
+            dirty = true;
+        }
+        if !self.items.is_empty() && !self.nothing() {
+            let c = self.item_at(self.info.live_pos());
+            if c != self.cur {
+                self.cur = c;
+                self.anim = true;
+                dirty = true;
+            }
+            if self.browsing && self.browse_at.elapsed().as_secs_f32() >= 3.0 {
+                self.browsing = false;
+                self.anim = true;
+            }
+        }
+        if self.audio_at.is_none_or(|t| t.elapsed().as_millis() >= 250) {
+            self.audio_at = Some(Instant::now());
+            dirty |= self.audio.refresh();
+        }
+        let ny = new_year(caldata::now());
+        if ny != self.ny {
+            self.ny = ny;
+            dirty = true;
+        }
+        dirty
+    }
+
+    /// Текст из состояния поиска — в колонку.
+    fn apply_lyrics(&mut self) {
+        if self.lyrics.loading {
+            self.set_lines(None);
+            return;
+        }
+        let lines = self.lyrics.lines.clone();
+        let has = lines.as_ref().is_some_and(|l| !l.is_empty());
+        self.lyr_shown = has;
+        self.set_lines(lines);
+    }
+
+    fn set_lines(&mut self, lines: Option<Lines>) {
+        let same = match (&self.lyr_lines, &lines) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.lyr_lines = lines;
+        self.items.clear();
+        self.cur = -2;
+        self.y = 0.0;
+        self.vy = 0.0;
+        self.browsing = false;
+        self.snap = true;
+        self.anim = true;
+        let Some(lines) = self.lyr_lines.clone() else { return };
+        let gap = |start: f64| LyrItem {
+            start,
+            layout: None,
+            h: 0.0,
+            op: 0.0,
+            sc: 1.0,
+            gh: 0.0,
+        };
+        // длинное вступление — сверху точки, как у Spotify перед первой строкой
+        if lines.first().is_some_and(|l| l.at >= 3.0) {
+            self.items.push(gap(0.0));
+        }
+        // текст: ширина колонки − поля строки 6+6 − запас справа 4
+        let tw = LYR_W - 16.0;
+        for l in lines.iter() {
+            if l.text.trim().is_empty() {
+                self.items.push(gap(l.at));
+                continue;
+            }
+            let wide: Vec<u16> = l.text.encode_utf16().collect();
+            let layout = unsafe { self.dwrite.CreateTextLayout(&wide, &self.f.lyr, tw, 10_000.0).ok() };
+            let th = layout
+                .as_ref()
+                .and_then(|lay| {
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    unsafe { lay.GetMetrics(&mut m).ok().map(|_| m.height) }
+                })
+                .unwrap_or(LYR_FONT * LH);
+            self.items.push(LyrItem {
+                start: l.at,
+                layout,
+                h: th + 3.0 + 4.0 + 5.0,
+                op: 0.3,
+                sc: LYR_DIM,
+                gh: 0.0,
+            });
+        }
+        // текущая строка — сразу, чтобы первый кадр поставил список на место без «въезда»
+        self.cur = self.item_at(self.info.live_pos());
+    }
+
+    /// Какая строка поётся: последняя начавшаяся (−1 — ещё ни одна).
+    fn item_at(&self, pos: f64) -> i32 {
+        self.items.iter().rposition(|it| it.start <= pos).map_or(-1, |i| i as i32)
+    }
+
+    fn item_h(it: &LyrItem) -> f32 {
+        if it.layout.is_some() { it.h } else { it.gh }
+    }
+
+    /// Целевые прозрачность и масштаб строки.
+    fn target(&self, i: usize) -> (f32, f32) {
+        let d = if self.cur < 0 { i as i32 + 1 } else { (i as i32 - self.cur).abs() };
+        let mut op: f32 = match d {
+            0 => 1.0,
+            1 => 0.5,
+            2 => 0.38,
+            _ => 0.3,
+        };
+        // пока листают — дальние строки читаемее
+        if self.browsing && d != 0 {
+            op = op.max(if d == 1 { 0.62 } else { 0.52 });
+        }
+        (op, if d == 0 { 1.0 } else { LYR_DIM })
+    }
+
+    fn scroll_target(&self) -> f32 {
+        if self.browsing {
+            return self.clamp_scroll(self.browse_y);
+        }
+        let cur_top: f32 = self.items.iter().take(self.cur.max(0) as usize).map(Self::item_h).sum();
+        LYR_VIEW_H * LYR_ANCHOR - if self.cur >= 0 { cur_top } else { 0.0 }
+    }
+
+    /// Пределы сдвига: сверху первая строка не ниже места текущей, снизу конец списка — до 70 % окна.
+    fn clamp_scroll(&self, y: f32) -> f32 {
+        let max = LYR_VIEW_H * LYR_ANCHOR;
+        let min = max.min(LYR_VIEW_H * 0.7 - self.content_h);
+        y.clamp(min, max)
+    }
+
+    pub fn animating(&self) -> bool {
+        self.anim
+    }
+
+    /// Шаг анимации текста: прозрачность, масштаб, проигрыши, прокрутка пружиной.
+    pub fn step(&mut self, dt: f64) {
+        if !self.anim {
+            return;
+        }
+        let dt = (dt as f32).clamp(0.0, 0.1);
+        let snap = self.snap;
+        // «x += (цель − x)·k», одинаково на любой частоте; 0,27 за 1/30 с ≈ 250 мс на смену
+        let k = if snap { 1.0 } else { 1.0 - (1.0f32 - 0.27).powf(dt * 30.0) };
+        let kf = if snap { 1.0 } else { 1.0 - (1.0f32 - 0.3).powf(dt * 30.0) };
+        let mut moving = false;
+        for i in 0..self.items.len() {
+            let (op_t, sc_t) = self.target(i);
+            let cur = i as i32 == self.cur;
+            let it = &mut self.items[i];
+            if it.layout.is_none() {
+                let ht = if cur { LYR_GAP_ROW } else { 0.0 };
+                it.gh += (ht - it.gh) * kf;
+                if (it.gh - ht).abs() < 0.3 {
+                    it.gh = ht;
+                } else {
+                    moving = true;
+                }
+                continue;
+            }
+            it.op += (op_t - it.op) * k;
+            it.sc += (sc_t - it.sc) * k;
+            if (it.op - op_t).abs() < 0.003 {
+                it.op = op_t;
+            } else {
+                moving = true;
+            }
+            if (it.sc - sc_t).abs() < 0.0005 {
+                it.sc = sc_t;
+            } else {
+                moving = true;
+            }
+        }
+        self.content_h = self.items.iter().map(Self::item_h).sum();
+        let target = self.scroll_target();
+        if snap {
+            self.y = target;
+            self.vy = 0.0;
+        } else {
+            // пружина с критическим затуханием мелкими шагами: без рывка в начале и перелёта в конце
+            let w = if self.browsing { 9.0 } else { 7.5 };
+            let mut rest = dt;
+            while rest > 0.0 {
+                let h = rest.min(1.0 / 120.0);
+                self.vy += (w * w * (target - self.y) - 2.0 * w * self.vy) * h;
+                self.y += self.vy * h;
+                rest -= h;
+            }
+            if (self.y - target).abs() < 0.15 && self.vy.abs() < 2.0 {
+                self.y = target;
+                self.vy = 0.0;
+            } else {
+                moving = true;
+            }
+        }
+        self.snap = false;
+        self.anim = moving;
+    }
+
+    /// Колесо над текстом песни — листать; через 3 с тишины список вернётся к текущей строке.
+    pub fn wheel(&mut self, x: f32, y: f32, delta: i32) -> bool {
+        if self.nothing() || !self.lyr_col() || self.items.is_empty() {
+            return false;
+        }
+        if !(LYR_X..LYR_X + LYR_W).contains(&x) || !(LYR_T..LYR_T + LYR_VIEW_H).contains(&y) {
+            return false;
+        }
+        if !self.browsing {
+            self.browsing = true;
+            self.browse_y = self.y;
+        }
+        self.browse_at = Instant::now();
+        self.browse_y = self.clamp_scroll(self.browse_y + delta as f32 / 120.0 * 56.0);
+        self.anim = true;
+        true
+    }
+
+    // ---------- щелчки ----------
+
+    pub fn hit(&self, x: f32, y: f32, recent: usize) -> Option<Hit> {
+        let inr = |l: f32, t: f32, w: f32, h: f32| x >= l && x < l + w && y >= t && y < t + h;
+        for i in 0..8 {
+            let (l, t, w, h) = tool_rect(i);
+            if inr(l, t, w, h) {
+                return Some(Hit::Tool(i as u8));
+            }
+        }
+        if inr(MUTE_X, VOL_IN_T, 28.0, 34.0) {
+            return Some(Hit::Mute);
+        }
+        if inr(SLIDER_L - 4.0, VOL_CY - 15.0, SLIDER_R - SLIDER_L + 8.0, 30.0) {
+            let f = ((x - SLIDER_L) / (SLIDER_R - SLIDER_L)).clamp(0.0, 1.0);
+            return Some(Hit::Volume((f * 1000.0) as u16));
+        }
+        if inr(MIXER_X, VOL_IN_T, 28.0, 34.0) {
+            return Some(Hit::Mixer);
+        }
+        if inr(COMBO_X, VOL_IN_T, 190.0, 34.0) {
+            return Some(Hit::Devices);
+        }
+        if inr(9.0, LAUNCH_IN_T, 38.0, 38.0) {
+            return Some(Hit::LauncherAdd);
+        }
+        let vw = self.voice_w();
+        if inr(LAUNCH_R - vw, LAUNCH_IN_T, vw, 38.0) {
+            return Some(Hit::Voice);
+        }
+        if !(0.0..CARD_W).contains(&x) || !(0.0..CARD_H).contains(&y) {
             return None;
         }
-        if (TRACK_Y - 15.0..TRACK_Y + 15.0).contains(&y) && (TRACK_L - 4.0..TRACK_R + 4.0).contains(&x) && self.info.dur > 0.0 {
-            let f = ((x - TRACK_L) / (TRACK_R - TRACK_L)).clamp(0.0, 1.0);
+        if self.nothing() {
+            if inr(IN + INNER_W - 28.0, IN, 28.0, 28.0) {
+                return Some(Hit::AllHistory);
+            }
+            if recent == 0 {
+                let (l, t, w, h) = self.settings_btn();
+                if inr(l, t, w, h) {
+                    return Some(Hit::MusicSettings);
+                }
+            }
+            for i in 0..recent.min(4) {
+                if inr(IN, RECENT_T + i as f32 * RECENT_ROW, INNER_W, RECENT_ROW) {
+                    return Some(Hit::Recent(i as u8));
+                }
+            }
+            return None;
+        }
+        let cw = self.col_w();
+        let cx = IN + cw / 2.0;
+        let (sl, st, sw, sh) = self.source_rect();
+        if inr(sl, st, sw, sh) {
+            return Some(Hit::Source);
+        }
+        if inr(IN, TRACK_Y - 15.0, cw, 30.0) && self.info.dur > 0.0 {
+            let f = ((x - IN) / cw).clamp(0.0, 1.0);
             return Some(Hit::Progress((f * 1000.0) as u16));
         }
         if (BTN_Y - 20.0..BTN_Y + 20.0).contains(&y) {
             for h in [Hit::Shuffle, Hit::Prev, Hit::Play, Hit::Next, Hit::Repeat] {
-                let (cx, r) = button(h);
-                if (x - cx).abs() < r {
+                let (dx, r) = button(h);
+                if (x - cx - dx).abs() < r {
                     return Some(h);
                 }
+            }
+        }
+        if self.lyr_col() && inr(LYR_X, LYR_T, LYR_W, LYR_VIEW_H) {
+            let mut top = LYR_T + self.y;
+            for (i, it) in self.items.iter().enumerate() {
+                let h = Self::item_h(it);
+                if it.layout.is_some() && y >= top && y < top + h - 5.0 && x < LYR_X + LYR_W - 4.0 {
+                    return Some(Hit::Lyric(i as u16));
+                }
+                top += h;
             }
         }
         None
     }
 
-    pub fn draw(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32) {
-        let i = &self.info;
+    /// Щелчок по вкладке: своё делаем сами, остальное — наружу.
+    pub fn press(&mut self, h: Hit) -> Act {
+        let stub = |what: &str| crate::journal::debug("home", &format!("{what}: пока не перенесено"));
+        match h {
+            Hit::Play => Act::Media(Cmd::Toggle),
+            Hit::Prev => Act::Media(Cmd::Prev),
+            Hit::Next => Act::Media(Cmd::Next),
+            Hit::Shuffle => Act::Media(Cmd::Shuffle),
+            Hit::Repeat => Act::Media(Cmd::Repeat),
+            Hit::Progress(f) => Act::Media(Cmd::Seek(self.info.dur * f as f64 / 1000.0)),
+            Hit::Lyric(i) => {
+                // перемотка на начало строки; список снова следит за песней
+                self.browsing = false;
+                self.anim = true;
+                let at = self.items.get(i as usize).map_or(0.0f64, |it| it.start);
+                Act::Media(Cmd::Seek(at.max(0.0)))
+            }
+            Hit::Recent(i) => Act::Paste(i as usize),
+            Hit::AllHistory => Act::OpenClipboard,
+            Hit::MusicSettings => Act::Settings,
+            Hit::Mute => {
+                self.audio.toggle_mute();
+                Act::None
+            }
+            Hit::Volume(f) => {
+                self.audio.set_level(f as f32 / 1000.0);
+                Act::None
+            }
+            Hit::Source => {
+                stub("выбор источника музыки");
+                Act::None
+            }
+            Hit::Mixer => {
+                stub("микшер громкости программ");
+                Act::None
+            }
+            Hit::Devices => {
+                stub("список устройств вывода");
+                Act::None
+            }
+            Hit::LauncherAdd => {
+                stub("ярлыки");
+                Act::None
+            }
+            Hit::Voice => {
+                stub("голос в текст");
+                Act::None
+            }
+            Hit::Tool(i) => {
+                // снимки и запись делает отдельный модуль; здесь только кнопки
+                stub(&format!("инструмент {i}"));
+                Act::None
+            }
+        }
+    }
+
+    // ---------- рисование ----------
+
+    pub fn draw(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32, hist: &History) {
+        // карточка плеера
         let card = D2D1_ROUNDED_RECT {
             rect: gfx::rect(ox, oy, ox + CARD_W, oy + CARD_H),
             radiusX: 16.0,
             radiusY: 16.0,
         };
         unsafe { g.ctx.FillRoundedRectangle(&card, k.color(g, theme::CARD, alpha)) };
-        if let Err(e) = self.glow(g, &card, ox, oy, alpha) {
-            crate::journal::debug("media", &format!("свечение: {e}"));
+        if self.nothing() {
+            k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
+            self.draw_recent(g, k, ox, oy, hover, alpha, hist);
+        } else {
+            if let Err(e) = self.backdrop(g, k, ox, oy, alpha) {
+                crate::journal::debug("media", &format!("фон плеера: {e}"));
+            }
+            k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
+            self.draw_player(g, k, ox, oy, hover, alpha);
+            if self.lyr_col() {
+                self.draw_lyrics(g, k, ox, oy, hover, alpha);
+            }
         }
-        k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
+        self.draw_volume(g, k, ox, oy, hover, alpha);
+        self.draw_tools(g, k, ox, oy, hover, alpha);
+        self.draw_launcher(g, k, ox, oy, hover, alpha);
+    }
 
-        // обложка
-        let (cl, ct) = (ox + CX - COVER / 2.0, oy + COVER_T);
+    fn icon(&self, g: &Gfx, k: &Kit, i: usize, x: f32, y: f32, size: f32, width: f32, c: Rgba, alpha: f32) {
+        k.icon(g, &self.icons[i], x, y, size, width, c, alpha);
+    }
+
+    /// Кнопка источника: «стекляшка» со списком и числом сессий, в правом верхнем углу колонки плеера.
+    fn source_rect(&self) -> (f32, f32, f32, f32) {
+        let tw = measure(&self.dwrite, &self.sources_text(), &self.f.count);
+        let w = 2.0 + 14.0 + 12.0 + 5.0 + tw;
+        let h = 2.0 + 6.0 + 11.0 * LH;
+        (IN + self.col_w() - 2.0 - w, IN - 4.0, w, h)
+    }
+
+    fn sources_text(&self) -> String {
+        self.info.sources.max(1).to_string()
+    }
+
+    fn draw_player(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32) {
+        let i = &self.info;
+        let cw = self.col_w();
+        let cx = ox + IN + cw / 2.0;
+
+        // источник
+        let (sl, st, sw, sh) = self.source_rect();
+        let sa = alpha * if hover == Some(Hit::Source) { 0.88 } else { 1.0 };
+        k.fill_round(g, ox + sl, oy + st, sw, sh, 10.0, rgb(0xFFFFFF, 0x26 as f32 / 255.0), sa);
+        k.stroke_round(g, ox + sl, oy + st, sw, sh, 10.0, rgb(0xFFFFFF, 0x33 as f32 / 255.0), sa);
+        self.icon(g, k, I_LIST, ox + sl + 8.0, oy + st + (sh - 12.0) / 2.0, 12.0, 1.75, theme::FG, sa);
+        let tr = gfx::rect(ox + sl + 25.0, oy + st + 1.0, ox + sl + sw, oy + st + sh - 1.0);
+        k.text(g, &self.sources_text(), &self.f.count, tr, theme::FG, sa);
+
+        // обложка и подписи: столбик по центру верхнего ряда; не влез — обрезается по ряду, как в WPF
+        let head_h: f32 = 84.0 + 10.0 + 15.0 * LH + 2.0 + 12.0 * LH + 3.0 + 9.0 * LH;
+        let top = oy + IN + (HEAD_B - IN - head_h) / 2.0;
+        unsafe {
+            g.ctx
+                .PushAxisAlignedClip(&gfx::rect(ox + IN, oy + IN, ox + IN + cw, oy + HEAD_B), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE)
+        };
+        let (cl, ct) = (cx - 42.0, top);
+        // тень: размытие 24, сдвиг 6 вниз, 50 %
+        for s in 1..=8 {
+            let e = s as f32 * 1.5;
+            k.fill_round(g, cl - e, ct + 6.0 - e, 84.0 + 2.0 * e, 84.0 + 2.0 * e, 14.0 + e, BLACK, alpha * 0.05);
+        }
         let rr = D2D1_ROUNDED_RECT {
-            rect: gfx::rect(cl, ct, cl + COVER, ct + COVER),
+            rect: gfx::rect(cl, ct, cl + 84.0, ct + 84.0),
             radiusX: 14.0,
             radiusY: 14.0,
         };
+        unsafe { g.ctx.FillRoundedRectangle(&rr, k.color(g, theme::PLATE, alpha)) };
         match &self.cover {
             Some((b, br)) => unsafe {
                 // как UniformToFill: короткая сторона во всю обложку, лишнее обрезается по центру
                 let sz = b.GetSize();
-                let s = COVER / sz.width.min(sz.height);
+                let s = 84.0 / sz.width.min(sz.height);
                 let m = Matrix3x2 {
                     m11: s,
                     m12: 0.0,
                     m21: 0.0,
                     m22: s,
-                    m31: cl + (COVER - sz.width * s) / 2.0,
-                    m32: ct + (COVER - sz.height * s) / 2.0,
+                    m31: cl + (84.0 - sz.width * s) / 2.0,
+                    m32: ct + (84.0 - sz.height * s) / 2.0,
                 };
                 br.SetTransform(&m);
                 br.SetOpacity(alpha);
                 g.ctx.FillRoundedRectangle(&rr, br);
             },
-            None => {
-                unsafe { g.ctx.FillRoundedRectangle(&rr, k.color(g, theme::PLATE, alpha)) };
-                k.icon(
-                    g,
-                    &self.icons[6],
-                    cl + (COVER - 26.0) / 2.0,
-                    ct + (COVER - 26.0) / 2.0,
-                    26.0,
-                    1.75,
-                    theme::MUTED,
-                    alpha,
-                );
-            }
+            None => self.icon(g, k, I_WAVE, cl + 29.0, ct + 29.0, 26.0, 1.75, theme::MUTED, alpha),
         }
+        let tw = cw.min(330.0) / 2.0;
+        let mut y = ct + 84.0 + 10.0;
+        k.text(g, &i.title, &self.f.title, gfx::rect(cx - tw, y, cx + tw, y + 15.0 * LH), theme::FG, alpha);
+        y += 15.0 * LH + 2.0;
+        k.text(g, &i.artist, &self.f.artist, gfx::rect(cx - tw, y, cx + tw, y + 12.0 * LH), theme::MUTED, alpha);
+        y += 12.0 * LH + 3.0;
+        k.text(
+            g,
+            &i.source.to_uppercase(),
+            &self.f.source,
+            gfx::rect(cx - cw / 2.0, y, cx + cw / 2.0, y + 9.0 * LH),
+            theme::MUTED,
+            alpha,
+        );
+        unsafe { g.ctx.PopAxisAlignedClip() };
 
-        // название, исполнитель, плеер
-        let (title, artist) = if i.has_session && !i.title.is_empty() {
-            (i.title.as_str(), i.artist.as_str())
-        } else {
-            ("Включи музыку в любом плеере", "Spotify, браузер, Яндекс Музыка…")
-        };
-        let (tl, tr) = (ox + CX - 165.0, ox + CX + 165.0);
-        k.text(g, title, &self.title_fmt, gfx::rect(tl, oy + 109.0, tr, oy + 129.0), theme::FG, alpha);
-        k.text(g, artist, &self.artist_fmt, gfx::rect(tl, oy + 131.0, tr, oy + 147.0), theme::MUTED, alpha);
-        if i.has_session && !i.source.is_empty() {
-            k.text(
-                g,
-                &i.source.to_uppercase(),
-                &self.source_fmt,
-                gfx::rect(tl, oy + 150.0, tr, oy + 162.0),
-                theme::MUTED,
-                alpha,
-            );
-        }
-
-        // прогресс
+        // прогресс: тонкая полоска 4, без ручки
         let pos = i.live_pos();
         let frac = if i.dur > 0.0 { (pos / i.dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        let (l, r, y) = (ox + TRACK_L, ox + TRACK_R, oy + TRACK_Y);
-        let hov_track = matches!(hover, Some(Hit::Progress(_)));
-        let th = if hov_track { 6.0 } else { 4.0 };
-        k.fill_round(g, l, y - th / 2.0, r - l, th, th / 2.0, theme::TRACK, alpha);
+        let (l, r, ty) = (ox + IN, ox + IN + cw, oy + TRACK_Y);
+        k.fill_round(g, l, ty - 2.0, r - l, 4.0, 2.0, theme::TRACK, alpha);
         if frac > 0.0 {
-            k.fill_round(g, l, y - th / 2.0, ((r - l) * frac).max(th), th, th / 2.0, theme::ACCENT, alpha);
+            k.fill_round(g, l, ty - 2.0, (r - l) * frac, 4.0, 2.0, theme::ACCENT, alpha);
         }
-        if hov_track {
-            k.circle(g, l + (r - l) * frac, y, 6.0, theme::FG, alpha);
-        }
-        let t = gfx::rect(l, oy + 203.0, r, oy + 216.0);
-        k.text(g, &clock(pos), &self.time_fmt, t, theme::TIME, alpha);
-        let rest = clock(i.dur);
-        let wide: Vec<u16> = rest.encode_utf16().collect();
-        unsafe {
-            if let Ok(lay) = g.dwrite.CreateTextLayout(&wide, &self.time_fmt, r - l, 13.0) {
-                let _ = lay.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-                g.ctx
-                    .DrawTextLayout(gfx::pt(l, oy + 203.0), &lay, k.color(g, theme::TIME, alpha), D2D1_DRAW_TEXT_OPTIONS_NONE);
-            }
-        }
+        let t = gfx::rect(l, oy + TIME_T, r, oy + TIME_T + 10.0 * LH);
+        k.text(g, &clock(pos), &self.f.time_l, t, theme::TIME, alpha);
+        k.text(g, &clock(i.dur), &self.f.time_r, t, theme::TIME, alpha);
 
         // кнопки
         let by = oy + BTN_Y;
         for h in [Hit::Shuffle, Hit::Prev, Hit::Next, Hit::Repeat] {
-            let (cx, _) = button(h);
-            let cx = ox + cx;
-            let on = match h {
-                Hit::Shuffle => i.shuffle == Some(true),
-                Hit::Repeat => matches!(i.repeat, Some(Repeat::All | Repeat::One)),
-                _ => false,
-            };
+            let bx = cx + button(h).0;
             if hover == Some(h) {
-                k.fill_round(g, cx - 16.0, by - 16.0, 32.0, 32.0, 10.0, theme::TAB_HOVER, alpha);
+                k.fill_round(g, bx - 20.0, by - 20.0, 40.0, 40.0, 12.0, CARD_HOVER, alpha);
             }
             match h {
                 Hit::Prev | Hit::Next => {
-                    let ic = if h == Hit::Prev { &self.icons[0] } else { &self.icons[1] };
-                    k.icon(g, ic, cx - 8.5, by - 8.5, 17.0, 1.75, theme::FG, alpha);
+                    let ic = if h == Hit::Prev { I_PREV } else { I_NEXT };
+                    self.icon(g, k, ic, bx - 8.5, by - 8.5, 17.0, 1.75, theme::FG, alpha);
                 }
                 _ => {
-                    // включено — подложка, яркая иконка и точка снизу; выключено — приглушено
+                    // включено — подложка, яркая иконка и точка снизу; выключено — приглушено; не умеет — еле видно
+                    let (on, supported) = match h {
+                        Hit::Shuffle => (i.shuffle == Some(true), i.shuffle.is_some()),
+                        _ => (matches!(i.repeat, Some(Repeat::All | Repeat::One)), i.repeat.is_some()),
+                    };
                     if on {
-                        k.fill_round(g, cx - 15.0, by - 15.0, 30.0, 30.0, 10.0, theme::ACCENT, alpha * 0.14);
-                        k.circle(g, cx, by + 13.0, 2.0, theme::ACCENT, alpha);
+                        k.fill_round(g, bx - 15.0, by - 15.0, 30.0, 30.0, 10.0, theme::ACCENT, alpha * 0.14);
+                        k.circle(g, bx, by + 12.0, 2.0, theme::ACCENT, alpha);
                     }
-                    let (fg, a) = if on { (theme::ACCENT, 1.0) } else { (theme::MUTED, 0.6) };
-                    let ic = if h == Hit::Shuffle { &self.icons[4] } else { &self.icons[5] };
-                    k.icon(g, ic, cx - 8.0, by - 8.0, 16.0, 2.0, fg, alpha * a);
+                    let (fg, a) = if on {
+                        (theme::ACCENT, 1.0)
+                    } else if supported {
+                        (theme::MUTED, 0.6)
+                    } else {
+                        (theme::MUTED, 0.35)
+                    };
+                    let ic = if h == Hit::Shuffle { I_SHUFFLE } else { I_REPEAT };
+                    self.icon(g, k, ic, bx - 8.0, by - 8.0, 16.0, 2.0, fg, alpha * a);
                     if h == Hit::Repeat && i.repeat == Some(Repeat::One) {
                         // «1» в кружке — повтор одного трека
-                        k.circle(g, cx + 9.5, by - 9.5, 5.5, theme::ACCENT, alpha);
-                        let r = gfx::rect(cx + 4.0, by - 15.5, cx + 15.0, by - 3.5);
-                        k.text(g, "1", &self.badge_fmt, r, theme::BG, alpha);
+                        k.circle(g, bx + 8.5, by - 8.5, 5.5, theme::ACCENT, alpha);
+                        let r = gfx::rect(bx + 3.0, by - 15.0, bx + 14.0, by - 3.0);
+                        k.text(g, "1", &self.f.badge, r, BLACK, alpha);
                     }
                 }
             }
         }
-        // «играть / пауза» — белый круг
-        let pa = if hover == Some(Hit::Play) { 0.88 } else { 1.0 };
-        k.circle(g, ox + CX, by, 21.0, theme::FG, alpha * pa);
-        let ic = if i.playing { &self.icons[3] } else { &self.icons[2] };
-        k.icon(g, ic, ox + CX - 8.0, by - 8.0, 16.0, 2.4, theme::BG, alpha);
+        // «играть / пауза» — светлый круг 42; при наведении всё содержимое 88 %
+        let pa = alpha * if hover == Some(Hit::Play) { 0.88 } else { 1.0 };
+        k.circle(g, cx, by, 21.0, theme::FG, pa);
+        let ic = if i.playing { I_PAUSE } else { I_PLAY };
+        self.icon(g, k, ic, cx - 8.0, by - 8.0, 16.0, 2.4, BLACK, pa);
     }
 
-    /// Размытая обложка за карточкой: цветное свечение, к краям гаснет.
-    fn glow(&self, g: &Gfx, card: &D2D1_ROUNDED_RECT, ox: f32, oy: f32, alpha: f32) -> Result<()> {
+    /// Фон карточки («живое свечение»): обложка, сильно размытая на всю карточку, и лёгкая тень сверху.
+    /// В C# фон ещё медленно переливается; здесь — неподвижный кадр, процессор в покое спит.
+    fn backdrop(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, alpha: f32) -> Result<()> {
         let Some((b, _)) = &self.cover else { return Ok(()) };
-        // поле свечения: внутренняя область карточки, раздвинутая на 30 слева, 40 сверху и снизу, 10 справа
-        let (gl, gt, gr, gb) = (ox + PAD - 30.0, oy + PAD - 40.0, ox + CARD_W - PAD + 10.0, oy + CARD_H - PAD + 40.0);
-        let (gw, gh) = (gr - gl, gb - gt);
+        // обрезка по скруглению карточки внутри рамки (отступ 2, радиус 15)
+        let clip = D2D1_ROUNDED_RECT {
+            rect: gfx::rect(ox + 2.0, oy + 2.0, ox + CARD_W - 2.0, oy + CARD_H - 2.0),
+            radiusX: 15.0,
+            radiusY: 15.0,
+        };
+        let (gl, gt, gw, gh) = (ox + 1.0, oy + 1.0, CARD_W - 2.0, CARD_H - 2.0);
         unsafe {
             let sz = b.GetSize();
             let s0 = (gw / sz.width).max(gh / sz.height);
-            // радиус 70 в WPF ≈ стандартное отклонение 23; размываем до увеличения — в точках картинки
             self.blur.SetValue(
                 D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
                 D2D1_PROPERTY_TYPE_FLOAT,
-                &(23.0 / s0).to_le_bytes(),
+                &(14.0 / s0).to_le_bytes(),
             )?;
-            self.glow_mask.SetCenter(Vector2 {
-                x: gl + gw * 0.5,
-                y: gt + gh * 0.45,
-            });
-            self.glow_mask.SetGradientOriginOffset(Vector2 { x: 0.0, y: 0.0 });
-            self.glow_mask.SetRadiusX(gw * 0.55);
-            self.glow_mask.SetRadiusY(gh * 0.6);
-            let mask = g.factory.CreateRoundedRectangleGeometry(card)?;
+            let mask = g.factory.CreateRoundedRectangleGeometry(&clip)?;
             let params = D2D1_LAYER_PARAMETERS1 {
                 contentBounds: gfx::rect(-1e6, -1e6, 1e6, 1e6),
                 geometricMask: ManuallyDrop::new(Some(mask.cast()?)),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2::identity(),
-                opacity: 0.55 * alpha,
-                opacityBrush: ManuallyDrop::new(Some(self.glow_mask.cast()?)),
+                opacity: alpha,
+                opacityBrush: ManuallyDrop::new(None),
                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
             };
             g.ctx.PushLayer(&params, None);
             let mut old = Matrix3x2::default();
             g.ctx.GetTransform(&mut old);
-            // настоящие границы результата размытия (в DIP) — по ним и растягиваем на всё поле
+            // настоящие границы результата размытия — по ним и растягиваем на всё поле
             let img = self.blur.GetOutput()?;
             g.ctx.SetTransform(&Matrix3x2::identity());
             let bb = g.ctx.GetImageLocalBounds(&img)?;
@@ -399,11 +1016,385 @@ impl Home {
             g.ctx
                 .DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             g.ctx.SetTransform(&old);
+            // FillShade #30000000
+            let shade = gfx::rect(gl, gt, gl + gw, gt + gh);
+            g.ctx.FillRectangle(&shade, k.color(g, rgb(0x000000, 0x30 as f32 / 255.0), 1.0));
             g.ctx.PopLayer();
             drop(ManuallyDrop::into_inner(params.geometricMask));
-            drop(ManuallyDrop::into_inner(params.opacityBrush));
         }
         Ok(())
+    }
+
+    fn draw_lyrics(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32) {
+        // граница слева от колонки
+        let bx = ox + LYR_X - 15.0;
+        unsafe {
+            g.ctx
+                .FillRectangle(&gfx::rect(bx, oy + 1.0, bx + 1.0, oy + CARD_H - 1.0), k.color(g, theme::CARD_BORDER, alpha))
+        };
+        let (vx, vt) = (ox + LYR_X, oy + LYR_T);
+        if self.lyrics.loading && self.items.is_empty() {
+            let r = gfx::rect(vx, vt, vx + LYR_W, vt + LYR_VIEW_H);
+            k.text(g, "Ищу текст песни…", &self.f.lyr_status, r, theme::MUTED, alpha);
+            return;
+        }
+        if self.items.is_empty() {
+            return;
+        }
+        let src_t = oy + CARD_H - 1.0 - 10.0 - 9.0 * LH;
+        k.text(
+            g,
+            "LRCLIB",
+            &self.f.lyr_src,
+            gfx::rect(vx, src_t, vx + LYR_W, src_t + 9.0 * LH),
+            theme::MUTED,
+            alpha * 0.6,
+        );
+        unsafe {
+            self.edge.SetStartPoint(Vector2 { x: 0.0, y: vt });
+            self.edge.SetEndPoint(Vector2 { x: 0.0, y: vt + LYR_VIEW_H });
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: gfx::rect(vx, vt, vx + LYR_W, vt + LYR_VIEW_H),
+                geometricMask: ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: alpha,
+                opacityBrush: ManuallyDrop::new(self.edge.cast().ok()),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            g.ctx.PushLayer(&params, None);
+            let mut old = Matrix3x2::default();
+            g.ctx.GetTransform(&mut old);
+            let mut top = vt + self.y;
+            for (i, it) in self.items.iter().enumerate() {
+                let h = Self::item_h(it);
+                if top + h < vt - 40.0 || top > vt + LYR_VIEW_H + 40.0 {
+                    top += h;
+                    continue;
+                }
+                match &it.layout {
+                    None if h > 0.5 => {
+                        // проигрыш: три точки
+                        let a = (h / LYR_GAP_ROW).clamp(0.0, 1.0) * 0.7;
+                        for d in 0..3 {
+                            k.circle(g, vx + 12.0 + d as f32 * 12.0, top + h / 2.0, 3.0, theme::FG, a);
+                        }
+                    }
+                    None => {}
+                    Some(lay) => {
+                        let hov = hover == Some(Hit::Lyric(i as u16));
+                        let ph = h - 5.0;
+                        // масштаб от левого края по середине строки
+                        let (px, py) = (vx, top + ph / 2.0);
+                        let m = Matrix3x2 {
+                            m11: it.sc,
+                            m12: 0.0,
+                            m21: 0.0,
+                            m22: it.sc,
+                            m31: px - px * it.sc,
+                            m32: py - py * it.sc,
+                        };
+                        g.ctx.SetTransform(&(m * old));
+                        if hov {
+                            k.fill_round(g, vx, top, LYR_W - 4.0, ph, 10.0, rgb(0xFFFFFF, 0x22 as f32 / 255.0), 1.0);
+                        }
+                        let mut op = it.op;
+                        if hov && i as i32 != self.cur {
+                            op = (op + 0.22).min(1.0);
+                        }
+                        g.ctx
+                            .DrawTextLayout(gfx::pt(vx + 6.0, top + 3.0), lay, k.color(g, theme::FG, op), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        g.ctx.SetTransform(&old);
+                    }
+                }
+                top += h;
+            }
+            g.ctx.PopLayer();
+            drop(ManuallyDrop::into_inner(params.opacityBrush));
+        }
+    }
+
+    /// «Недавно скопировано» — пока ничего не играет.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_recent(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32, hist: &History) {
+        let (l, t) = (ox + IN, oy + IN);
+        let r = l + INNER_W;
+        k.text(
+            g,
+            "НЕДАВНО СКОПИРОВАНО",
+            &self.f.head,
+            gfx::rect(l + 2.0, t, r - 28.0, t + 28.0),
+            theme::MUTED,
+            alpha,
+        );
+        if hover == Some(Hit::AllHistory) {
+            k.fill_round(g, r - 28.0, t, 28.0, 28.0, 12.0, CARD_HOVER, alpha);
+        }
+        self.icon(g, k, I_NEXT, r - 19.5, t + 8.5, 11.0, 1.75, theme::MUTED, alpha);
+        let items: Vec<&Item> = hist.items.iter().take(4).collect();
+        if items.is_empty() {
+            let et = t + 28.0 + 8.0 + 20.0;
+            let msg = "Включи музыку или скопируй что-нибудь — появится здесь";
+            k.text(g, msg, &self.f.muted, gfx::rect(l + 2.0, et, r, et + 40.0), theme::MUTED, alpha);
+            let (bl, bt, bw, bh) = self.settings_btn();
+            if hover == Some(Hit::MusicSettings) {
+                k.fill_round(g, ox + bl, oy + bt, bw, bh, 12.0, CARD_HOVER, alpha);
+            }
+            let tr = gfx::rect(ox + bl + 10.0, oy + bt, ox + bl + bw, oy + bt + bh);
+            k.text(g, "Настроить музыку", &self.f.semi12, tr, theme::ACCENT, alpha);
+            return;
+        }
+        for (i, it) in items.iter().enumerate() {
+            let rt = oy + RECENT_T + i as f32 * RECENT_ROW;
+            if hover == Some(Hit::Recent(i as u8)) {
+                k.fill_round(g, l, rt, INNER_W, RECENT_ROW, 10.0, CARD_HOVER, alpha);
+            }
+            // значок: «T» на плашке (картинки — та же плашка, миниатюры пока не перенесены)
+            k.fill_round(g, l + 8.0, rt + 6.0, 28.0, 28.0, 8.0, theme::PLATE, alpha);
+            if it.kind() != Kind::Image {
+                k.text(g, "T", &self.f.t11, gfx::rect(l + 8.0, rt + 6.0, l + 36.0, rt + 34.0), theme::MUTED, alpha);
+            }
+            let ago = ago(it.time());
+            let aw = measure(&self.dwrite, &ago, &self.f.ago);
+            let row = gfx::rect(l + 8.0, rt + 6.0, r - 8.0, rt + 34.0);
+            k.text(g, &ago, &self.f.ago, row, theme::MUTED, alpha);
+            let pr = gfx::rect(l + 8.0 + 40.0 + 10.0, rt + 6.0, r - 8.0 - aw - 10.0, rt + 34.0);
+            k.text(g, &preview(it), &self.f.item, pr, theme::FG, alpha);
+        }
+    }
+
+    /// Кнопка «Настроить музыку» в пустом состоянии: (x, y, ш, в) от начала вкладки.
+    fn settings_btn(&self) -> (f32, f32, f32, f32) {
+        let w = 20.0 + measure(&self.dwrite, "Настроить музыку", &self.f.semi12);
+        (IN, IN + 28.0 + 8.0 + 20.0 + 12.0 * LH + 8.0, w, 28.0)
+    }
+
+    fn draw_volume(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32) {
+        let t = oy + VOL_T;
+        k.fill_round(g, ox, t, CARD_W, VOL_H, 16.0, theme::CARD, alpha);
+        k.stroke_round(g, ox, t, CARD_W, VOL_H, 16.0, theme::CARD_BORDER, alpha);
+        let (it, cy) = (oy + VOL_IN_T, oy + VOL_CY);
+        let a = &self.audio;
+        if hover == Some(Hit::Mute) {
+            k.fill_round(g, ox + MUTE_X, it, 28.0, 34.0, 12.0, CARD_HOVER, alpha);
+        }
+        // как на «Управлении»: на нуле — перечёркнутый
+        let ic = if a.muted || a.level < 0.005 { I_MUTE } else { I_VOLUME };
+        self.icon(g, k, ic, ox + MUTE_X + 6.0, cy - 8.0, 16.0, 1.75, theme::FG, alpha);
+        let (sl, sr) = (ox + SLIDER_L, ox + SLIDER_R);
+        k.fill_round(g, sl, cy - 2.0, sr - sl, 4.0, 2.0, theme::TRACK, alpha);
+        if a.level > 0.0 {
+            k.fill_round(g, sl, cy - 2.0, (sr - sl) * a.level, 4.0, 2.0, theme::ACCENT, alpha);
+        }
+        let txt = format!("{}\u{a0}%", (a.level * 100.0).round() as i32);
+        k.text(
+            g,
+            &txt,
+            &self.f.vol,
+            gfx::rect(ox + VOLTXT_X, it, ox + VOLTXT_X + 38.0, it + 34.0),
+            theme::MUTED,
+            alpha,
+        );
+        if hover == Some(Hit::Mixer) {
+            k.fill_round(g, ox + MIXER_X, it, 28.0, 34.0, 12.0, CARD_HOVER, alpha);
+        }
+        self.icon(g, k, I_SLIDERS, ox + MIXER_X + 6.0, cy - 8.0, 16.0, 1.75, theme::FG, alpha);
+        // выпадающий список устройств
+        let bg = if hover == Some(Hit::Devices) { theme::CHIP_HOVER } else { theme::CHIP_BG };
+        k.fill_round(g, ox + COMBO_X, it, 190.0, 34.0, 10.0, bg, alpha);
+        k.stroke_round(g, ox + COMBO_X, it, 190.0, 34.0, 10.0, theme::CARD_BORDER, alpha);
+        if a.name.is_empty() {
+            let r = gfx::rect(ox + COMBO_X + 20.0, it, ox + COMBO_X + 170.0, it + 34.0);
+            k.text(g, "Устройство вывода", &self.f.body12, r, HINT, alpha);
+        } else {
+            let r = gfx::rect(ox + COMBO_X + 12.0, it, ox + COMBO_X + 190.0 - 28.0, it + 34.0);
+            k.text(g, &a.name, &self.f.body12, r, COMBO_FG, alpha);
+        }
+        // галочка «M0 0L4 4L8 0», справа с отступом 10
+        let (vx, vy) = (ox + COMBO_X + 190.0 - 10.0 - 8.0, cy - 2.0);
+        let br = k.color(g, theme::MUTED, alpha);
+        unsafe {
+            g.ctx.DrawLine(gfx::pt(vx, vy), gfx::pt(vx + 4.0, vy + 4.0), br, 1.5, None);
+            g.ctx.DrawLine(gfx::pt(vx + 4.0, vy + 4.0), gfx::pt(vx + 8.0, vy), br, 1.5, None);
+        }
+    }
+
+    fn draw_tools(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32) {
+        for (i, name) in TOOLS.iter().enumerate() {
+            let (l, t, w, h) = tool_rect(i);
+            let (l, t) = (ox + l, oy + t);
+            let bg = if hover == Some(Hit::Tool(i as u8)) { CARD_HOVER } else { theme::CARD };
+            k.fill_round(g, l, t, w, h, 12.0, bg, alpha);
+            k.stroke_round(g, l, t, w, h, 12.0, theme::CARD_BORDER, alpha);
+            let (cl, ct) = (l + 11.0, t + (h - 28.0) / 2.0);
+            k.fill_round(g, cl, ct, 28.0, 28.0, 9.0, theme::PLATE, alpha);
+            self.icon(g, k, I_TOOLS + i, cl + 6.5, ct + 6.5, 15.0, 2.0, WHITE, alpha);
+            let r = gfx::rect(cl + 38.0, t, l + w - 11.0, t + h);
+            k.text(g, name, &self.f.semi12, r, theme::FG, alpha);
+        }
+    }
+
+    /// Ширина кнопки «Голос»: поля 12, иконка 15, «Голос», «Ctrl+Alt+D».
+    fn voice_w(&self) -> f32 {
+        self.voice_w
+    }
+
+    fn draw_launcher(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32) {
+        let t = oy + LAUNCH_T;
+        k.fill_round(g, ox, t, LAUNCH_W, 56.0, 16.0, theme::CARD, alpha);
+        k.stroke_round(g, ox, t, LAUNCH_W, 56.0, 16.0, theme::CARD_BORDER, alpha);
+        let (it, cy) = (oy + LAUNCH_IN_T, oy + LAUNCH_IN_T + 19.0);
+        // «+» слева
+        let bg = if hover == Some(Hit::LauncherAdd) { CARD_HOVER } else { theme::CARD };
+        k.fill_round(g, ox + 9.0, it, 38.0, 38.0, 12.0, bg, alpha);
+        k.stroke_round(g, ox + 9.0, it, 38.0, 38.0, 12.0, theme::CARD_BORDER, alpha);
+        self.icon(g, k, I_PLUS, ox + 9.0 + 12.0, cy - 7.0, 14.0, 1.75, theme::MUTED, alpha);
+        // «Голос» справа
+        let vw = self.voice_w();
+        let vl = ox + LAUNCH_R - vw;
+        let bg = if hover == Some(Hit::Voice) { CARD_HOVER } else { theme::CARD };
+        k.fill_round(g, vl, it, vw, 38.0, 12.0, bg, alpha);
+        k.stroke_round(g, vl, it, vw, 38.0, 12.0, theme::CARD_BORDER, alpha);
+        let mut x = vl + 13.0;
+        self.icon(g, k, I_MIC, x, cy - 7.5, 15.0, 1.75, theme::FG, alpha);
+        x += 15.0 + 8.0;
+        let w1 = measure(&self.dwrite, "Голос", &self.f.semi12);
+        k.text(g, "Голос", &self.f.semi12, gfx::rect(x, it, x + w1 + 1.0, it + 38.0), theme::FG, alpha);
+        x += w1 + 8.0;
+        k.text(g, "Ctrl+Alt+D", &self.f.small10, gfx::rect(x, it, vl + vw, it + 38.0), theme::MUTED, alpha);
+        // отсчёт до Нового года (с 1 декабря)
+        let mut fill_r = vl - 10.0;
+        if let Some((main, clk)) = &self.ny {
+            let mw = measure(&self.dwrite, main, &self.f.semi12);
+            let cw = if clk.is_empty() {
+                0.0
+            } else {
+                8.0 + measure(&self.dwrite, clk, &self.f.body12)
+            };
+            let pw = 24.0 + 15.0 + 8.0 + mw + cw;
+            let pl = vl - 10.0 - pw;
+            k.fill_round(g, pl, it, pw, 38.0, 10.0, theme::PLATE, alpha);
+            let mut x = pl + 12.0;
+            self.icon(g, k, I_SNOW, x, cy - 7.5, 15.0, 1.75, SNOW, alpha);
+            x += 15.0 + 8.0;
+            k.text(g, main, &self.f.semi12, gfx::rect(x, it, x + mw + 1.0, it + 38.0), theme::FG, alpha);
+            if !clk.is_empty() {
+                x += mw + 8.0;
+                k.text(g, clk, &self.f.body12, gfx::rect(x, it, pl + pw, it + 38.0), theme::MUTED, alpha);
+            }
+            fill_r = pl - 10.0;
+        }
+        let hint = "Нажми + или перетащи сюда ярлыки программ, папки и файлы · правый клик по значку — убрать";
+        let r = gfx::rect(ox + 9.0 + 38.0 + 10.0, it, fill_r, it + 38.0);
+        k.text(g, hint, &self.f.body12, r, theme::MUTED, alpha);
+    }
+}
+
+/// (сдвиг центра от оси колонки, полуширина) кнопок ряда управления:
+/// по центру «назад 40 · 10 · пауза 46 · 10 · вперёд 40», по бокам на 4 дальше — перемешать и повтор.
+fn button(h: Hit) -> (f32, f32) {
+    match h {
+        Hit::Shuffle => (-97.0, 20.0),
+        Hit::Prev => (-53.0, 20.0),
+        Hit::Play => (0.0, 23.0),
+        Hit::Next => (53.0, 20.0),
+        Hit::Repeat => (97.0, 20.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Кнопка инструмента i в сетке 2×4 (ячейка 150 × 83,5, зазоры по 4 внутрь).
+fn tool_rect(i: usize) -> (f32, f32, f32, f32) {
+    let (col, row) = ((i % 2) as f32, (i / 2) as f32);
+    let (cw, ch) = (300.0 / 2.0, TOOLS_H / 4.0);
+    let ml = if col == 1.0 { 4.0 } else { 0.0 };
+    let mr = if col == 0.0 { 4.0 } else { 0.0 };
+    let mt = if row == 0.0 { 0.0 } else { 4.0 };
+    let mb = if row == 3.0 { 0.0 } else { 4.0 };
+    (TOOLS_X + col * cw + ml, row * ch + mt, cw - ml - mr, ch - mt - mb)
+}
+
+/// Ширина строки в формате (без переносов).
+fn measure(dw: &IDWriteFactory, s: &str, f: &IDWriteTextFormat) -> f32 {
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    unsafe {
+        let Ok(lay) = dw.CreateTextLayout(&wide, f, 10_000.0, 100.0) else {
+            return 0.0;
+        };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        if lay.GetMetrics(&mut m).is_err() {
+            return 0.0;
+        }
+        m.widthIncludingTrailingWhitespace.ceil()
+    }
+}
+
+/// Отсчёт до Нового года: (крупно, часы:минуты:секунды); None — не декабрь и не 1 января.
+fn new_year(now: Dt) -> Option<(String, String)> {
+    let (y, m, d) = now.ymd_parts();
+    if m == 1 && d == 1 {
+        return Some(("С Новым годом!".into(), String::new()));
+    }
+    if m != 12 {
+        return None;
+    }
+    let left = Dt::ymd(y + 1, 1, 1).0 - now.0;
+    if left <= 0 {
+        return Some(("С Новым годом!".into(), String::new()));
+    }
+    let clock = format!("{:02}:{:02}:{:02}", left / 3600 % 24, left / 60 % 60, left % 60);
+    let days = left / 86_400;
+    Some(if days == 0 {
+        ("Сегодня!".into(), clock)
+    } else {
+        (format!("{days} {}", days_word(days)), clock)
+    })
+}
+
+/// 1 день, 2 дня, 5 дней, 11 дней, 21 день.
+fn days_word(n: i64) -> &'static str {
+    let (m100, m10) = (n % 100, n % 10);
+    if (11..=14).contains(&m100) {
+        "дней"
+    } else if m10 == 1 {
+        "день"
+    } else if (2..=4).contains(&m10) {
+        "дня"
+    } else {
+        "дней"
+    }
+}
+
+/// «сейчас», «5 мин», «3 ч», «вчера», «14 дек».
+fn ago(t: Option<Dt>) -> String {
+    let Some(t) = t else { return String::new() };
+    let now = caldata::now();
+    let d = now.0 - t.0;
+    const MONTHS: [&str; 12] = ["янв", "февр", "мар", "апр", "мая", "июн", "июл", "авг", "сент", "окт", "нояб", "дек"];
+    match d {
+        ..60 => "сейчас".into(),
+        60..3600 => format!("{} мин", d / 60),
+        _ if now.days() == t.days() => format!("{} ч", d / 3600),
+        _ if now.days() - t.days() == 1 => "вчера".into(),
+        _ => format!("{} {}", t.day(), MONTHS[t.month() as usize - 1]),
+    }
+}
+
+/// Одна строка для списка: пробелы схлопнуты, у файлов — имена.
+fn preview(it: &Item) -> String {
+    match it.kind() {
+        Kind::Files => it
+            .files()
+            .iter()
+            .map(|p| {
+                std::path::Path::new(p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.clone())
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => it.text().split_whitespace().take(60).collect::<Vec<_>>().join(" "),
     }
 }
 
@@ -486,5 +1477,29 @@ mod tests {
         assert_eq!(clock(187.4), "3:07");
         assert_eq!(clock(3753.0), "1:02:33");
         assert_eq!(clock(-1.0), "0:00");
+    }
+
+    #[test]
+    fn новый_год() {
+        assert_eq!(new_year(Dt::new(2026, 11, 30, 12, 0, 0)), None);
+        assert_eq!(new_year(Dt::new(2026, 12, 21, 10, 0, 0)), Some(("10 дней".into(), "14:00:00".into())));
+        assert_eq!(new_year(Dt::new(2026, 12, 31, 23, 59, 30)), Some(("Сегодня!".into(), "00:00:30".into())));
+        assert_eq!(new_year(Dt::new(2027, 1, 1, 0, 0, 5)), Some(("С Новым годом!".into(), String::new())));
+        assert_eq!(days_word(1), "день");
+        assert_eq!(days_word(3), "дня");
+        assert_eq!(days_word(11), "дней");
+        assert_eq!(days_word(21), "день");
+    }
+
+    #[test]
+    fn раскладка_как_в_xaml() {
+        // карточка плеера + громкость + ярлыки с зазорами — ровно высота содержимого
+        assert_eq!(CARD_H + 10.0 + VOL_H + 10.0 + 56.0, 400.0);
+        // инструменты: две колонки, последняя кнопка упирается в правый край
+        let (l, _, w, h) = tool_rect(7);
+        assert_eq!(l + w, 868.0);
+        assert_eq!(tool_rect(7).1 + h, TOOLS_H);
+        // ползунок громкости между кнопкой звука и подписью
+        assert!(SLIDER_L < SLIDER_R);
     }
 }

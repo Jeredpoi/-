@@ -3,20 +3,30 @@
 // рисование естественно принимает много чисел (координаты, размеры, цвет) — не дробим ради правила
 #![allow(clippy::too_many_arguments)]
 
+mod appcatalog;
+mod audio;
 mod caldata;
 mod calendar;
+mod capture;
 mod clip;
+mod clipimg;
 mod cliptab;
+mod dnd;
 mod gfx;
 mod hdr;
 mod home;
 mod hotkeys;
 mod island;
 mod journal;
+mod launcher;
+mod look;
+mod lyrics;
 mod media;
 mod notify;
 mod panel;
 mod settings;
+mod settings_window;
+mod shots;
 mod spring;
 mod storage;
 mod svgpath;
@@ -24,6 +34,7 @@ mod theme;
 mod toast;
 mod tray;
 mod ui;
+mod vpn;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -58,17 +69,31 @@ enum Ev {
     TrayClick,
     TrayMenu,
     Media,
+    /// индикатор VPN: состояние или плашки
+    Vpn,
+    /// правая кнопка мыши над окном
+    Right,
     Key(u16),
     Wheel(i16),
     Notify,
     Middle,
     Clipboard,
+    Settings,
+    /// напечатанный символ (поиск в буфере, имя папки)
+    Char(char),
+    ClipImg,
+    /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
+    Shot(usize),
 }
 
 /// Медиа-поток сообщает: состояние плеера изменилось.
 const WM_MEDIA: u32 = WM_APP + 2;
 /// Поток уведомлений сообщает: пришли новые.
 const WM_NOTIFY: u32 = WM_APP + 3;
+/// Поток VPN сообщает: состояние поменялось или есть плашка.
+const WM_VPN: u32 = WM_APP + 0x40;
+/// фоновый поток картинок буфера закончил работу
+const WM_CLIPIMG: u32 = WM_APP + 0x60;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
@@ -89,8 +114,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
         WM_MEDIA => push(Ev::Media),
         WM_NOTIFY => push(Ev::Notify),
+        WM_VPN => push(Ev::Vpn),
+        WM_RBUTTONUP => push(Ev::Right),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
+        WM_CLIPIMG => push(Ev::ClipImg),
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(wp.0 as u32) {
+                push(Ev::Char(c));
+            }
+        }
+        settings_window::WM_SETTINGS => push(Ev::Settings),
+        shots::WM_SHOT => push(Ev::Shot(wp.0)),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
             WM_RBUTTONUP | WM_CONTEXTMENU => push(Ev::TrayMenu),
@@ -130,6 +165,7 @@ struct App {
     last_fps: f64,
     media: Option<media::Media>,
     notify: Option<notify::Notify>,
+    vpn: Option<vpn::Vpn>,
     last_tick_draw: Instant,
     /// окно, где работали до острова: туда вставляется запись из буфера
     prev_fg: HWND,
@@ -215,8 +251,13 @@ impl App {
                 self.island.toggle();
                 self.begin_anim();
             }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP && self.island.panel.clip.escape() => {
+                self.dirty = true;
+            }
             Ev::Escape | Ev::Deactivated => {
-                if self.island.state == State::Expanded {
+                // закреплённую панель потеря фокуса не сворачивает, Esc — сворачивает (как в C#-версии)
+                let pinned_skip = matches!(e, Ev::Deactivated) && self.island.panel.pinned;
+                if self.island.state == State::Expanded && !pinned_skip {
                     self.island.collapse();
                     self.begin_anim();
                 }
@@ -233,6 +274,7 @@ impl App {
             }
             Ev::TrayMenu => match tray::menu(self.hwnd) {
                 tray::CMD_OPEN => self.handle(Ev::TrayClick),
+                tray::CMD_SETTINGS => settings_window::open(self.hwnd),
                 tray::CMD_EXIT => self.handle(Ev::Quit),
                 _ => {}
             },
@@ -243,9 +285,32 @@ impl App {
             Ev::Media => {
                 if let Some(m) = &self.media {
                     let info = m.info();
+                    self.island.look.set_media(info.playing, info.cover.as_ref());
                     self.island.panel.home.set(&self.gfx, info);
                     self.dirty = true;
                 }
+            }
+            Ev::Key(k) if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP => {
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let (done, act) = self.island.panel.clip.key(k, shift, &self.settings);
+                self.dirty |= done;
+                self.clip_act(act);
+            }
+            Ev::Char(c) => {
+                if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP && self.island.panel.clip.char(c) {
+                    self.dirty = true;
+                }
+            }
+            Ev::ClipImg => {
+                if let Some((c, path, only)) = self.island.panel.clip.on_worker(&self.gfx, &self.settings) {
+                    let png = std::fs::read(&path).ok();
+                    if clip::copy_image(self.hwnd, &c.bgra, c.w, c.h, png.as_deref()) {
+                        self.after_put(only);
+                    } else {
+                        journal::debug("clipboard", "картинка не легла в буфер");
+                    }
+                }
+                self.dirty |= self.island.state == State::Expanded && self.island.panel.current == panel::CLIP;
             }
             Ev::Key(k) => {
                 if self.island.state == State::Expanded && self.island.panel.key(k) {
@@ -264,8 +329,41 @@ impl App {
             }
             Ev::Notify => self.on_notes(),
             Ev::Clipboard => {
-                self.island.panel.clip.history.capture(self.hwnd, &self.settings);
+                if let Some(p) = self.island.panel.clip.history.capture(self.hwnd, &self.settings)
+                    && let Some(w) = self.island.panel.clip.worker()
+                {
+                    w.save(p.bgra, p.w, p.h, clip::images_dir(), p.source);
+                }
                 self.dirty |= self.island.state == State::Expanded && self.island.panel.current == panel::CLIP;
+            }
+            Ev::Vpn => self.on_vpn(),
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Clip(_))) => {
+                if let Some(panel::Target::Clip(h)) = self.panel_target() {
+                    self.island.panel.clip.right(h, self.hwnd, &self.settings);
+                    self.dirty = true;
+                }
+            }
+            Ev::Right => {
+                if self.island.state == State::Expanded
+                    && self.panel_target() == Some(panel::Target::Vpn)
+                    && let Some(v) = &self.vpn
+                {
+                    v.recheck();
+                }
+            }
+            Ev::Settings => self.apply_settings(),
+            Ev::Shot(0) => shots::region(),
+            Ev::Shot(_) => {
+                for o in shots::take() {
+                    if self.island.state == State::Expanded {
+                        continue;
+                    }
+                    self.wake();
+                    if self.island.toasts.push(&self.gfx, shots::note(&o)) && self.island.state != State::Toast {
+                        self.next_toast();
+                    }
+                    self.dirty = true;
+                }
             }
             Ev::Middle => {
                 // средняя кнопка — скрыть плашку, к следующей
@@ -276,6 +374,9 @@ impl App {
             Ev::Tick => {
                 if self.island.state == State::Toast && self.island.toasts.expired() {
                     self.next_toast();
+                }
+                if self.island.panel.clip.tick(&self.settings) {
+                    self.dirty |= self.island.state == State::Expanded;
                 }
                 if self.island.state == State::Expanded && self.island.panel.tick() {
                     self.dirty = true;
@@ -302,6 +403,7 @@ impl App {
                 journal::debug("display", &format!("белый SDR: {:.2}", self.gfx.white));
                 self.island.panel.home.rebuild(&self.gfx);
                 self.island.toasts.rebuild(&self.gfx);
+                self.island.panel.clip.rebuild();
                 self.dirty = true;
             }
             Ev::Dpi(dpi) => {
@@ -320,6 +422,20 @@ impl App {
     }
 
     /// Пришли уведомления: в очередь плашек (или мимо — «Не беспокоить», открыта панель, показ выключен).
+    /// Окно настроек записало settings.json — перечитать и применить то, что уже перенесено.
+    fn apply_settings(&mut self) {
+        let s = settings::load();
+        self.island.panel.dnd = s.do_not_disturb;
+        notify::ONLY_IN_ISLAND.store(s.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), hotkeys::HK_TOGGLE);
+        }
+        hotkeys::register(self.hwnd, hotkeys::HK_TOGGLE, "остров", &s.hotkey);
+        shots::apply(&s);
+        self.settings = s;
+        self.dirty = true;
+    }
+
     fn on_notes(&mut self) {
         let Some(n) = &self.notify else { return };
         let notes = n.take();
@@ -423,11 +539,14 @@ impl App {
                 self.island.panel.select(i);
                 journal::debug("panel", &format!("вкладка {}", panel::TABS[i].id));
             }
-            Some(Target::Chip(Chip::Dnd)) => self.island.panel.dnd = !self.island.panel.dnd,
+            Some(Target::Chip(Chip::Dnd)) => dnd::toggle(&mut self.island.panel.dnd, &mut self.settings),
             Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
-            Some(Target::Chip(Chip::Settings)) => journal::debug("panel", "настройки — ещё не перенесены"),
-            Some(Target::Clip(cliptab::Hit::Row(i))) => self.paste_clip(i as usize),
-            Some(Target::Clip(h)) => self.island.panel.clip.press(h),
+            Some(Target::Clip(h)) => {
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let act = self.island.panel.clip.press(h, self.hwnd, shift, &mut self.settings);
+                self.clip_act(act);
+            }
+            Some(Target::Chip(Chip::Settings)) => settings_window::open(self.hwnd),
             Some(Target::Calendar(h)) => {
                 self.wake();
                 if self.island.panel.calendar.press(h) {
@@ -435,19 +554,33 @@ impl App {
                     self.begin_anim();
                 }
             }
-            Some(Target::Home(h)) => {
-                use home::Hit;
-                use media::Cmd;
-                let cmd = match h {
-                    Hit::Play => Cmd::Toggle,
-                    Hit::Prev => Cmd::Prev,
-                    Hit::Next => Cmd::Next,
-                    Hit::Shuffle => Cmd::Shuffle,
-                    Hit::Repeat => Cmd::Repeat,
-                    Hit::Progress(f) => Cmd::Seek(self.island.panel.home.info.dur * f as f64 / 1000.0),
-                };
-                if let Some(m) = &self.media {
-                    m.send(cmd);
+            Some(Target::Home(h)) => match self.island.panel.home.press(h) {
+                home::Act::Media(cmd) => {
+                    if let Some(m) = &self.media {
+                        m.send(cmd);
+                    }
+                }
+                home::Act::Paste(i) => self.paste_clip(i, false),
+                home::Act::OpenClipboard => {
+                    self.wake();
+                    self.island.panel.select(panel::CLIP);
+                }
+                home::Act::Settings => settings_window::open(self.hwnd),
+                home::Act::None => {}
+            },
+            Some(Target::Vpn) => {
+                if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 {
+                    // Shift+клик — выключить VPN, итог придёт плашкой
+                    if let Some(v) = &self.vpn {
+                        v.disconnect();
+                    }
+                    self.island.panel.vpn.set_busy(&self.gfx);
+                } else {
+                    self.island.collapse();
+                    self.begin_anim();
+                    if let Some(e) = self.vpn.as_ref().and_then(|v| v.open_client()) {
+                        self.vpn_toast(e.into(), String::new());
+                    }
                 }
             }
             None => {}
@@ -455,15 +588,44 @@ impl App {
         self.dirty = true;
     }
 
+    fn clip_act(&mut self, act: cliptab::Act) {
+        match act {
+            cliptab::Act::None => {}
+            cliptab::Act::Use(i, only) => self.paste_clip(i, only),
+            cliptab::Act::Collapse => {
+                self.island.collapse();
+                self.begin_anim();
+            }
+        }
+    }
+
     /// Запись истории — в буфер и вставка (Ctrl+V) в окно, где работали до острова, как в C#.
-    fn paste_clip(&mut self, i: usize) {
+    /// `only` — только скопировать (Shift+клик).
+    fn paste_clip(&mut self, i: usize, only: bool) {
         let Some(it) = self.island.panel.clip.history.items.get(i).cloned() else {
             return;
         };
+        let ok = match it.kind() {
+            clip::Kind::Image => {
+                // пиксели читаются в фоне, вставка — когда придут
+                self.island.panel.clip.put_image(i, only);
+                return;
+            }
+            clip::Kind::Files => clip::copy_files(self.hwnd, &it.files()),
+            _ => clip::copy_text(self.hwnd, it.text()),
+        };
+        if !ok {
+            journal::debug("clipboard", "запись не легла в буфер");
+            return;
+        }
+        self.after_put(only);
+    }
+
+    /// Запись легла в буфер: свернуться и вставить в прежнее окно (или только скопировать).
+    fn after_put(&mut self, only: bool) {
         self.island.collapse();
         self.begin_anim();
-        if !clip::put(self.hwnd, &it) {
-            journal::debug("clipboard", "запись не легла в буфер");
+        if only {
             return;
         }
         let target = self.prev_fg;
@@ -478,6 +640,30 @@ impl App {
             std::thread::sleep(std::time::Duration::from_millis(120));
             clip::send_ctrl_v();
         });
+    }
+
+    /// Поток VPN: новое состояние чипа и плашки «VPN подключён/отключён».
+    fn on_vpn(&mut self) {
+        let Some(v) = &self.vpn else { return };
+        let (info, toasts) = v.take();
+        if self.island.panel.vpn.set(&self.gfx, info) {
+            self.dirty = true;
+        }
+        for (title, body) in toasts {
+            self.vpn_toast(title, body);
+        }
+    }
+
+    fn vpn_toast(&mut self, title: String, body: String) {
+        if self.island.panel.dnd || self.island.state == State::Expanded {
+            journal::debug("vpn", "плашка не показана («Не беспокоить» или открыта панель)");
+            return;
+        }
+        self.wake();
+        if self.island.toasts.push(&self.gfx, vpn::note(title, body)) && self.island.state != State::Toast {
+            self.next_toast();
+        }
+        self.dirty = true;
     }
 
     /// Пружина стартует из покоя — отсчёт времени кадра с этого момента, иначе первый шаг будет огромным.
@@ -616,6 +802,7 @@ fn run() -> Result<()> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         journal::start();
         let settings = settings::load();
+        vpn::set_enabled(settings.vpn_status);
         journal::info("app", concat!("Isle на Rust ", env!("CARGO_PKG_VERSION"), " запущен"));
 
         let hinst = GetModuleHandleW(None)?;
@@ -658,10 +845,14 @@ fn run() -> Result<()> {
         gfx.white = hdr::sdr_white(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY));
         let mut island = Island::new(&gfx)?;
         island.panel.dnd = settings.do_not_disturb;
+        // подкраска чёлки цветом обложки (CoverTint в settings.json, по умолчанию включена)
+        island.look.tint_on = settings.rest.get("CoverTint").and_then(|v| v.as_bool()).unwrap_or(true);
         notify::ONLY_IN_ISLAND.store(settings.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
         island.clock = clock_text();
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
         tray::add(hwnd, &settings.hotkey);
+        shots::start(hwnd, &settings);
+        launcher::start(&settings);
         let mut app = App {
             hwnd,
             settings,
@@ -681,10 +872,13 @@ fn run() -> Result<()> {
             last_fps: 0.0,
             media: Some(media::Media::start(hwnd, WM_MEDIA)),
             notify: Some(notify::Notify::start(hwnd, WM_NOTIFY)),
+            vpn: Some(vpn::Vpn::start(hwnd, WM_VPN)),
             last_tick_draw: Instant::now(),
             prev_fg: HWND::default(),
         };
         clip::listen(hwnd);
+        app.island.panel.clip.attach(hwnd, WM_CLIPIMG);
+        app.island.panel.clip.history_on = clip::history_on(&app.settings);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);
         SetTimer(Some(hwnd), TIMER_HIT, 33, None); // пока клики идут сквозь окно, мышь над островом видна только опросом

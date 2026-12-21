@@ -3,7 +3,7 @@
 /// Цвет (r, g, b, a) в долях 0..1.
 pub type Rgba = (f32, f32, f32, f32);
 
-const fn hex(rgb: u32, a: f32) -> Rgba {
+pub const fn hex(rgb: u32, a: f32) -> Rgba {
     (
         ((rgb >> 16) & 0xff) as f32 / 255.0,
         ((rgb >> 8) & 0xff) as f32 / 255.0,
@@ -32,6 +32,17 @@ pub const CHIP_BG: Rgba = hex(0x1A1A1F, 1.0);
 pub const CHIP_HOVER: Rgba = hex(0x24242A, 1.0);
 pub const CHIP_FG: Rgba = hex(0xB8B8C2, 1.0);
 pub const SEL_BG: Rgba = hex(0x2A2A31, 1.0);
+/// обводка острова по бокам и низу
+pub const OUTLINE: Rgba = hex(0x23232A, 1.0);
+
+/// Цвета свечения всплывашки статуса: получилось, внимание, ошибка (`Look::glow`).
+#[allow(dead_code)] // подключатся вместе со всплывашками статуса
+pub mod status {
+    use super::{Rgba, hex};
+    pub const SUCCESS: Rgba = hex(0x4ADE80, 1.0);
+    pub const WARNING: Rgba = hex(0xFBBF24, 1.0);
+    pub const ERROR: Rgba = hex(0xF87171, 1.0);
+}
 
 #[cfg(test)]
 mod tests {

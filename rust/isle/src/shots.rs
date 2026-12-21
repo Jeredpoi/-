@@ -1,0 +1,382 @@
+//! Снимки экрана, как `Tools.RegionShot` / `Tools.Done` C#-версии: PrintScreen перехватывается (если включено
+//! `PrintScreenIsle`), открывается слой выделения (`capture.rs`), итог — в буфер обмена и PNG в «Изображения\Isle».
+//! В историю буфера снимок забирает слушатель буфера сам — здесь только запись в буфер.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use crate::media::Cover;
+use crate::notify::Note;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::*;
+use windows::Win32::System::Ole::CF_DIB;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LWIN, VK_RWIN, VK_SNAPSHOT};
+use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHCreateMemStream, SHGetKnownFolderPath};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{Result, w};
+
+/// Сообщение главному окну. wParam: 0 — нажали PrintScreen (открыть выделение), 1 — снимок готов (итог в `take`).
+pub const WM_SHOT: u32 = WM_APP + 0x50;
+
+/// Картинка: строки сверху вниз, 4 байта на пиксель (B, G, R, 255).
+pub struct Shot {
+    pub w: u32,
+    pub h: u32,
+    pub bgra: Vec<u8>,
+}
+
+impl Shot {
+    /// Кусок картинки (координаты уже внутри неё).
+    pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Shot {
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for row in y..y + h {
+            let i = ((row * self.w + x) * 4) as usize;
+            out.extend_from_slice(&self.bgra[i..i + (w * 4) as usize]);
+        }
+        Shot { w, h, bgra: out }
+    }
+}
+
+/// Итог снимка — для плашки в чёлке.
+pub struct Outcome {
+    pub w: u32,
+    pub h: u32,
+    pub copied: bool,
+    pub saved: Option<PathBuf>,
+    /// сохранять просили, но папка или файл не записались
+    pub save_failed: bool,
+    pub thumb: Option<Arc<Cover>>,
+}
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+static SAVE: AtomicBool = AtomicBool::new(true);
+static BUSY: AtomicBool = AtomicBool::new(false);
+static MAIN: AtomicIsize = AtomicIsize::new(0);
+static DONE: Mutex<VecDeque<Outcome>> = Mutex::new(VecDeque::new());
+
+/// Перечитать настройки снимков (PrintScreenIsle по умолчанию выключен, SaveScreenshots — включён).
+pub fn apply(s: &crate::settings::Settings) {
+    let flag = |k: &str, d: bool| s.rest.get(k).and_then(serde_json::Value::as_bool).unwrap_or(d);
+    ENABLED.store(flag("PrintScreenIsle", false), Ordering::Relaxed);
+    SAVE.store(flag("SaveScreenshots", true), Ordering::Relaxed);
+}
+
+/// Запустить перехват клавиатуры в отдельном потоке со своим циклом сообщений: если главный поток занят
+/// (анимации), Windows не ждёт его и нажатия не «залипают».
+pub fn start(hwnd: HWND, s: &crate::settings::Settings) {
+    MAIN.store(hwnd.0 as isize, Ordering::Relaxed);
+    apply(s);
+    let _ = std::thread::Builder::new().name("isle-kbhook".into()).spawn(|| unsafe {
+        let hmod = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+        let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), hmod, 0) {
+            Ok(h) => h,
+            Err(e) => {
+                crate::journal::warn("capture", &format!("перехват клавиатуры не поставлен ({})", e.code()));
+                return;
+            }
+        };
+        crate::journal::debug("capture", "перехват клавиатуры поставлен");
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+        let _ = UnhookWindowsHookEx(hook);
+    });
+}
+
+extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if code >= 0 && ENABLED.load(Ordering::Relaxed) {
+            let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+            let alt = k.flags.0 & LLKHF_ALTDOWN.0 != 0;
+            let win = GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
+            // Alt+PrintScreen и Win+PrintScreen работают как в Windows
+            if k.vkCode == VK_SNAPSHOT.0 as u32 && !alt && !win {
+                let m = wp.0 as u32;
+                if m == WM_KEYDOWN || m == WM_SYSKEYDOWN {
+                    let main = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
+                    let _ = PostMessageW(Some(main), WM_SHOT, WPARAM(0), LPARAM(0));
+                }
+                return LRESULT(1); // Windows клавишу уже не увидит — «Ножницы» не откроются
+            }
+        }
+        CallNextHookEx(None, code, wp, lp)
+    }
+}
+
+/// Снимок области: слой выделения в своём потоке, итог — в буфер и файл. Слой уже открыт — второй не открываем.
+pub fn region() {
+    if BUSY.swap(true, Ordering::AcqRel) {
+        crate::journal::debug("capture", "слой выделения уже открыт");
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("isle-capture".into()).spawn(|| {
+        let res = crate::capture::run();
+        BUSY.store(false, Ordering::Release);
+        if let Some(shot) = res {
+            done(shot);
+        }
+    });
+    if spawned.is_err() {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+/// Итоги, накопившиеся с прошлого раза.
+pub fn take() -> Vec<Outcome> {
+    DONE.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
+}
+
+/// Плашка для чёлки по итогу.
+pub fn note(o: &Outcome) -> Note {
+    let title = if o.copied {
+        "Снимок скопирован"
+    } else {
+        "Буфер обмена занят"
+    };
+    let body = match (o.copied, o.saved.is_some(), o.save_failed) {
+        (true, true, _) => "Сохранён в Изображения\\Isle".to_string(),
+        (true, false, true) => "В буфере обмена · в файл сохранить не вышло".to_string(),
+        (true, false, false) => "В буфере обмена".to_string(),
+        (false, true, _) => "Снимок в Изображения\\Isle".to_string(),
+        (false, false, _) => "Снимок не сохранён".to_string(),
+    };
+    Note {
+        id: 0,
+        app: "Снимок".into(),
+        app_id: String::new(),
+        title: title.into(),
+        body: format!("{}×{} · {body}", o.w, o.h),
+        updated: false,
+        logo: o.thumb.clone(),
+    }
+}
+
+/// Как `Tools.Done`: буфер обмена (DIB + PNG), файл в «Изображения\Isle», плашка.
+fn done(shot: Shot) {
+    let t = Instant::now();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let png = match encode_png(&shot) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            crate::journal::error("capture", &format!("PNG не собран ({})", e.code()));
+            None
+        }
+    };
+    let main = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
+    let copied = copy_image(main, &shot, png.as_deref());
+    let copy_ms = t.elapsed().as_millis();
+    let (mut saved, mut save_failed) = (None, false);
+    if SAVE.load(Ordering::Relaxed)
+        && let Some(png) = &png
+    {
+        match new_shot_path().and_then(|p| std::fs::write(&p, png).map(|_| p)) {
+            Ok(p) => saved = Some(p),
+            Err(e) => {
+                save_failed = true;
+                crate::journal::error("capture", &format!("PNG не сохранился: {:?}", e.kind()));
+            }
+        }
+    } else if SAVE.load(Ordering::Relaxed) {
+        save_failed = true;
+    }
+    crate::journal::info(
+        "capture",
+        &format!(
+            "снимок {}×{}: буфер {} за {copy_ms} мс, файл {}",
+            shot.w,
+            shot.h,
+            if copied { "да" } else { "нет" },
+            if saved.is_some() { "да" } else { "нет" }
+        ),
+    );
+    let o = Outcome {
+        w: shot.w,
+        h: shot.h,
+        copied,
+        saved,
+        save_failed,
+        thumb: Some(Arc::new(thumb(&shot, 96))),
+    };
+    if let Ok(mut q) = DONE.lock() {
+        q.push_back(o);
+    }
+    unsafe {
+        let _ = PostMessageW(Some(main), WM_SHOT, WPARAM(1), LPARAM(0));
+    }
+}
+
+/// Уменьшенная копия (сторона не больше `max`) — значок плашки.
+fn thumb(s: &Shot, max: u32) -> Cover {
+    let k = (s.w.max(s.h) as f32 / max as f32).max(1.0);
+    let (w, h) = (((s.w as f32 / k) as u32).max(1), ((s.h as f32 / k) as u32).max(1));
+    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let sy = ((y as f32 + 0.5) * k) as u32;
+        for x in 0..w {
+            let sx = ((x as f32 + 0.5) * k) as u32;
+            let i = ((sy.min(s.h - 1) * s.w + sx.min(s.w - 1)) * 4) as usize;
+            bgra.extend_from_slice(&s.bgra[i..i + 4]);
+        }
+    }
+    Cover { w, h, bgra }
+}
+
+/// «Изображения\Isle\Снимок ГГГГ-ММ-ДД ЧЧ.ММ.СС.png»; имя занято — «(2)», «(3)»…
+fn new_shot_path() -> std::io::Result<PathBuf> {
+    let dir = pictures_dir().join("Isle");
+    std::fs::create_dir_all(&dir)?;
+    let d = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let stamp = format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}", d.wYear, d.wMonth, d.wDay, d.wHour, d.wMinute, d.wSecond);
+    let mut path = dir.join(format!("Снимок {stamp}.png"));
+    let mut i = 2;
+    while path.exists() {
+        path = dir.join(format!("Снимок {stamp} ({i}).png"));
+        i += 1;
+    }
+    Ok(path)
+}
+
+fn pictures_dir() -> PathBuf {
+    unsafe {
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None) {
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            if !s.is_empty() {
+                return PathBuf::from(s);
+            }
+        }
+    }
+    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Pictures")
+}
+
+/// PNG через WIC (без альфы — снимок непрозрачный).
+fn encode_png(s: &Shot) -> Result<Vec<u8>> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let bmp = wic.CreateBitmapFromMemory(s.w, s.h, &GUID_WICPixelFormat32bppBGR, s.w * 4, &s.bgra)?;
+        let stream = SHCreateMemStream(None).ok_or_else(|| windows::core::Error::from(E_OUTOFMEMORY))?;
+        let enc = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        let mut props = None;
+        enc.CreateNewFrame(&mut frame, &mut props)?;
+        let frame = frame.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        frame.Initialize(props.as_ref())?;
+        frame.SetSize(s.w, s.h)?;
+        let mut fmt = GUID_WICPixelFormat24bppBGR;
+        frame.SetPixelFormat(&mut fmt)?;
+        frame.WriteSource(&bmp, std::ptr::null())?;
+        frame.Commit()?;
+        enc.Commit()?;
+        let mut st = STATSTG::default();
+        stream.Stat(&mut st, STATFLAG_NONAME)?;
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut out = vec![0u8; st.cbSize as usize];
+        let mut read = 0u32;
+        stream.Read(out.as_mut_ptr() as *mut _, out.len() as u32, Some(&mut read)).ok()?;
+        out.truncate(read as usize);
+        Ok(out)
+    }
+}
+
+/// CF_DIB (32 бита, снизу вверх) и «PNG» одним открытием буфера; буфер занят — несколько попыток.
+fn copy_image(owner: HWND, s: &Shot, png: Option<&[u8]>) -> bool {
+    let mut dib = Vec::with_capacity(size_of::<BITMAPINFOHEADER>() + s.bgra.len());
+    let hdr = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: s.w as i32,
+        biHeight: s.h as i32,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        biSizeImage: s.w * s.h * 4,
+        ..Default::default()
+    };
+    // SAFETY: заголовок — простая структура без указателей
+    dib.extend_from_slice(unsafe { std::slice::from_raw_parts(&hdr as *const _ as *const u8, size_of::<BITMAPINFOHEADER>()) });
+    for row in (0..s.h).rev() {
+        let i = (row * s.w * 4) as usize;
+        dib.extend_from_slice(&s.bgra[i..i + (s.w * 4) as usize]);
+    }
+    for attempt in 0..10 {
+        unsafe {
+            if OpenClipboard(Some(owner)).is_ok() {
+                let _ = EmptyClipboard();
+                let ok = global_of(&dib).and_then(|m| SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(m.0)))).is_ok();
+                if let Some(png) = png {
+                    let f = RegisterClipboardFormatW(w!("PNG"));
+                    if f != 0 {
+                        let _ = global_of(png).and_then(|m| SetClipboardData(f, Some(HANDLE(m.0))));
+                    }
+                }
+                let _ = CloseClipboard();
+                return ok;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30 + attempt * 20));
+    }
+    crate::journal::warn("capture", "буфер обмена занят другой программой — картинку положить не удалось");
+    false
+}
+
+fn global_of(bytes: &[u8]) -> Result<HGLOBAL> {
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let p = GlobalLock(mem) as *mut u8;
+        if p.is_null() {
+            return Err(windows::core::Error::from_thread());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        let _ = GlobalUnlock(mem);
+        Ok(mem)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shot(w: u32, h: u32) -> Shot {
+        let mut bgra = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                bgra.extend_from_slice(&[x as u8, y as u8, 0, 255]);
+            }
+        }
+        Shot { w, h, bgra }
+    }
+
+    #[test]
+    fn вырезка() {
+        let c = shot(10, 8).crop(3, 2, 4, 5);
+        assert_eq!((c.w, c.h, c.bgra.len()), (4, 5, 80));
+        assert_eq!(&c.bgra[0..2], &[3, 2]);
+        assert_eq!(&c.bgra[76..78], &[6, 6]);
+    }
+
+    #[test]
+    fn миниатюра() {
+        let t = thumb(&shot(400, 200), 96);
+        assert_eq!((t.w, t.h), (96, 48));
+        let t = thumb(&shot(20, 10), 96);
+        assert_eq!((t.w, t.h), (20, 10));
+    }
+
+    #[test]
+    fn png_собирается() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let png = encode_png(&shot(16, 9)).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+    }
+}

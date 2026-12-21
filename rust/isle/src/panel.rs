@@ -92,6 +92,8 @@ pub enum Target {
     Home(home::Hit),
     Calendar(calendar::Hit),
     Clip(cliptab::Hit),
+    /// чип VPN
+    Vpn,
 }
 
 /// Отступ содержимого вкладки от верха панели (под полосой вкладок).
@@ -126,6 +128,7 @@ pub struct Panel {
     pub home: Home,
     pub calendar: Calendar,
     pub clip: ClipTab,
+    pub vpn: crate::vpn::View,
 }
 
 /// Индекс вкладки «Календарь» в `TABS`.
@@ -173,6 +176,7 @@ impl Panel {
             home,
             calendar,
             clip,
+            vpn: crate::vpn::View::new(g)?,
         };
         let (x, w) = p.tab_rect(0);
         p.ind_x = Spring::new(x as f64);
@@ -197,6 +201,20 @@ impl Panel {
         CONTENT_W - (CHIPS.len() - k) as f32 * CHIP - (CHIPS.len() - 1 - k) as f32 * CHIP_GAP
     }
 
+    /// Левый верхний угол чипа VPN (слева от круглых кнопок) относительно левого края содержимого.
+    fn vpn_xy(&self) -> (f32, f32) {
+        (self.chip_x(0) - CHIP_GAP - self.vpn.width(), (ROW_H - crate::vpn::H) / 2.0)
+    }
+
+    /// Карточка VPN поверх содержимого вкладки, пока курсор на чипе.
+    pub fn draw_vpn_card(&self, g: &Gfx, ox: f32, oy: f32, alpha: f32) {
+        if self.hover == Some(Target::Vpn) && alpha > 0.01 {
+            let (vx, vy) = self.vpn_xy();
+            let (x0, y0) = (ox + PAD_L, oy + PAD_T);
+            self.vpn.draw_card(g, x0 + vx + self.vpn.width(), y0 + vy + crate::vpn::H, x0, alpha);
+        }
+    }
+
     pub fn select(&mut self, i: usize) {
         if i >= TABS.len() || i == self.current {
             return;
@@ -214,7 +232,7 @@ impl Panel {
     }
 
     pub fn animating(&self) -> bool {
-        !(self.ind_x.settled() && self.ind_w.settled()) || self.calendar.animating() || self.clip.animating()
+        !(self.ind_x.settled() && self.ind_w.settled()) || self.calendar.animating() || self.clip.animating() || (self.current == 0 && self.home.animating())
     }
 
     pub fn step(&mut self, dt: f64) {
@@ -222,6 +240,7 @@ impl Panel {
         self.ind_w.step(dt);
         self.calendar.step(dt);
         self.clip.step(dt);
+        self.home.step(dt);
         if self.ind_x.settled() && self.ind_w.settled() {
             self.ind_x.snap();
             self.ind_w.snap();
@@ -233,6 +252,7 @@ impl Panel {
         match self.current {
             CALENDAR => self.calendar.wheel(px - PAD_L, py - BODY_T, delta),
             CLIP => self.clip.wheel(px - PAD_L, py - BODY_T, delta),
+            0 => self.home.wheel(px - PAD_L, py - BODY_T, delta),
             _ => false,
         }
     }
@@ -247,7 +267,11 @@ impl Panel {
 
     /// Таймер, пока панель раскрыта. `true` — надо перерисовать.
     pub fn tick(&mut self) -> bool {
-        self.current == CALENDAR && self.calendar.tick()
+        match self.current {
+            0 => self.home.tick(),
+            CALENDAR => self.calendar.tick(),
+            _ => false,
+        }
     }
 
     /// Что под курсором. (px, py) — DIP относительно левого верхнего угла острова.
@@ -255,7 +279,7 @@ impl Panel {
         let (x, y) = (px - PAD_L, py - PAD_T);
         if y >= ROW_H {
             return match self.current {
-                0 => self.home.hit(px - PAD_L, py - BODY_T).map(Target::Home),
+                0 => self.home.hit(px - PAD_L, py - BODY_T, self.clip.history.items.len()).map(Target::Home),
                 CALENDAR => self.calendar.hit(px - PAD_L, py - BODY_T).map(Target::Calendar),
                 CLIP => self.clip.hit(px - PAD_L, py - BODY_T).map(Target::Clip),
                 _ => None,
@@ -268,6 +292,12 @@ impl Panel {
             let (tx, tw) = self.tab_rect(i);
             if x >= tx && x < tx + tw {
                 return Some(Target::Tab(i));
+            }
+        }
+        if self.vpn.info.active {
+            let (vx, vy) = self.vpn_xy();
+            if x >= vx && x < vx + self.vpn.width() && y >= vy && y < vy + crate::vpn::H {
+                return Some(Target::Vpn);
             }
         }
         for (k, c) in CHIPS.iter().enumerate() {
@@ -332,13 +362,15 @@ impl Panel {
             let o = (CHIP - CHIP_ICON) / 2.0;
             self.kit.icon(g, &self.chip_icons[k], cx + o, cy + o, CHIP_ICON, 1.75, fg, alpha);
         }
+        let (vx, vy) = self.vpn_xy();
+        self.vpn.draw_chip(g, x0 + vx, y0 + vy, self.hover == Some(Target::Vpn), alpha);
         let top = oy + BODY_T;
         let hov = match self.hover {
             Some(Target::Home(h)) => Some(h),
             _ => None,
         };
         if self.current == 0 {
-            self.home.draw(g, &self.kit, x0, top, hov, alpha);
+            self.home.draw(g, &self.kit, x0, top, hov, alpha, &self.clip.history);
             return;
         }
         if self.current == CLIP {

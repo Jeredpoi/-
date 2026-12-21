@@ -8,6 +8,7 @@ use windows::core::w;
 pub const WM_TRAY: u32 = WM_APP + 1;
 pub const CMD_OPEN: usize = 1;
 pub const CMD_EXIT: usize = 2;
+pub const CMD_SETTINGS: usize = 3;
 
 static ICO: &[u8] = include_bytes!("../assets/app.ico");
 
@@ -73,6 +74,7 @@ pub fn menu(hwnd: HWND) -> usize {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, CMD_OPEN, w!("Открыть остров"));
+        let _ = AppendMenuW(m, MF_STRING, CMD_SETTINGS, w!("Настройки"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(m, MF_STRING, CMD_EXIT, w!("Выйти из Isle"));
         let mut p = POINT::default();
