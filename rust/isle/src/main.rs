@@ -216,7 +216,9 @@ impl App {
                 self.begin_anim();
             }
             Ev::Escape | Ev::Deactivated => {
-                if self.island.state == State::Expanded {
+                // закреплённую панель потеря фокуса не сворачивает, Esc — сворачивает (как в C#-версии)
+                let pinned_skip = matches!(e, Ev::Deactivated) && self.island.panel.pinned;
+                if self.island.state == State::Expanded && !pinned_skip {
                     self.island.collapse();
                     self.begin_anim();
                 }
