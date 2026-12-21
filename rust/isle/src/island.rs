@@ -2,6 +2,7 @@
 //! Размеры — из C#-версии: окно 1010×660 DIP, чёлка 210×34 (углы 18), панель 900×470 (углы 40).
 
 use crate::gfx::{self, Gfx};
+use crate::panel::Panel;
 use crate::spring::Spring;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -30,18 +31,15 @@ pub struct Island {
     pub grown: bool,
     brush: ID2D1SolidColorBrush,
     clock_fmt: IDWriteTextFormat,
-    title_fmt: IDWriteTextFormat,
-    body_fmt: IDWriteTextFormat,
+    pub panel: Panel,
     pub clock: String,
-    pub info: String,
 }
 
 impl Island {
     pub fn new(g: &Gfx) -> Result<Self> {
         let brush = unsafe { g.ctx.CreateSolidColorBrush(&g.srgb(1.0, 1.0, 1.0, 1.0), None)? };
         let clock_fmt = g.text_format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let title_fmt = g.text_format(22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let body_fmt = g.text_format(13.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let panel = Panel::new(g)?;
         unsafe {
             clock_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             clock_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
@@ -54,10 +52,8 @@ impl Island {
             grown: false,
             brush,
             clock_fmt,
-            title_fmt,
-            body_fmt,
+            panel,
             clock: String::new(),
-            info: String::new(),
         })
     }
 
@@ -110,7 +106,13 @@ impl Island {
     }
 
     pub fn animating(&self) -> bool {
-        !(self.w.settled() && self.h.settled()) || self.w.x != self.w.target || self.h.x != self.h.target
+        !(self.w.settled() && self.h.settled()) || self.w.x != self.w.target || self.h.x != self.h.target || self.panel.animating()
+    }
+
+    /// Левый верхний угол содержимого панели: оно фиксированного размера и стоит по центру острова,
+    /// поэтому, пока остров растёт, раскладка не пересчитывается (как FixedCenter в C#-версии).
+    pub fn panel_origin(&self) -> (f32, f32) {
+        (((FULL_W - PANEL.0) / 2.0) as f32, 0.0)
     }
 
     pub fn step(&mut self, dt: f64) {
@@ -122,6 +124,7 @@ impl Island {
         self.frames += 1;
         self.w.step(dt);
         self.h.step(dt);
+        self.panel.step(dt);
         if self.w.settled() && self.h.settled() {
             self.w.snap();
             self.h.snap();
@@ -209,14 +212,13 @@ impl Island {
             let panel_a = ((h - 220.0) / 200.0).clamp(0.0, 1.0) as f32;
             let (xf, yf, wf, hf) = (x as f32, y as f32, w as f32, h as f32);
             self.text(g, &self.clock, &self.clock_fmt, gfx::rect(xf, yf, xf + wf, yf + PILL.1 as f32), pill_a * 0.92);
-            self.text(g, "Isle", &self.title_fmt, gfx::rect(xf + 32.0, yf + 22.0, xf + wf - 32.0, yf + 60.0), panel_a);
-            self.text(
-                g,
-                &self.info,
-                &self.body_fmt,
-                gfx::rect(xf + 32.0, yf + 64.0, xf + wf - 32.0, yf + hf - 24.0),
-                panel_a * 0.7,
-            );
+            if panel_a > 0.01 {
+                // содержимое не вылезает за остров, пока он ещё не дорос до панели
+                g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
+                let (ox, oy) = self.panel_origin();
+                self.panel.draw(g, ox, oy, PANEL.1 as f32, panel_a);
+                g.ctx.PopAxisAlignedClip();
+            }
             g.ctx.EndDraw(None, None)?;
         }
         Ok(())
