@@ -222,6 +222,8 @@ struct Icons {
     prev: ID2D1PathGeometry,
     next: ID2D1PathGeometry,
     play: ID2D1PathGeometry,
+    /// с заливкой: контурную `FillGeometry` не закрашивает
+    play_solid: ID2D1PathGeometry,
     pause: ID2D1PathGeometry,
     bolt: ID2D1PathGeometry,
     /// звук и микрофон: включён, выключен
@@ -330,6 +332,11 @@ fn heat(v: u32) -> Rgba {
     }
 }
 
+/// Значок под заливку: у обычного (`ui::geo`) фигуры только контурные.
+fn solid(g: &Gfx, d: &str) -> Result<ID2D1PathGeometry> {
+    crate::svgpath::geometry(&g.factory, &crate::svgpath::parse(d), 1.0, 0.0, 0.0, true)
+}
+
 /// Повернуть рисунок вокруг точки; вернёт прежнее преобразование.
 fn turn(g: &Gfx, deg: f32, cx: f32, cy: f32) -> Matrix3x2 {
     let mut old = Matrix3x2::default();
@@ -404,6 +411,7 @@ impl Pill {
                 prev: ui::geo(g, PREV)?,
                 next: ui::geo(g, NEXT)?,
                 play: ui::geo(g, PLAY)?,
+                play_solid: solid(g, PLAY)?,
                 pause: ui::geo(g, PAUSE)?,
                 rec: [
                     ui::geo(g, crate::recpick::SPEAKER)?,
@@ -411,7 +419,7 @@ impl Pill {
                     ui::geo(g, crate::recpick::MIC)?,
                     ui::geo(g, crate::recpick::MIC_OFF)?,
                 ],
-                bolt: ui::geo(g, BOLT)?,
+                bolt: solid(g, BOLT)?,
                 folder: ui::geo(g, FOLDER)?,
                 check: ui::geo(g, "M3 12.5l6 6L21 6.5")?,
                 down: ui::geo(g, crate::DOWNLOAD)?,
@@ -1217,7 +1225,7 @@ impl Pill {
                     let mut old = Matrix3x2::default();
                     g.ctx.GetTransform(&mut old);
                     g.ctx.SetTransform(&(m * old));
-                    g.ctx.FillGeometry(&self.ic.play, k.color(g, CHARGE, a), None);
+                    g.ctx.FillGeometry(&self.ic.play_solid, k.color(g, CHARGE, a), None);
                     g.ctx.SetTransform(&old);
                 },
                 _ if r.paused => k.fill_round(g, cx - 5.0, cy - 5.0, 10.0, 10.0, 2.5, DANGER, a),
@@ -1327,7 +1335,7 @@ impl Pill {
         let step = (x + w - PAD - l + 8.0) / cells.len() as f32;
         for (i, (icon, (t, c))) in cells.iter().enumerate() {
             let l = l + i as f32 * step;
-            k.icon(g, icon, l, cy - 6.5, 13.0, 1.6, SOFT, a);
+            k.icon(g, icon, l - 1.0, cy - 7.5, 15.0, 1.2, SOFT, a);
             k.text(g, t, &self.f.label, gfx::rect(l + 17.0, y, l + step + 4.0, y + h), *c, a);
         }
     }

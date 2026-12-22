@@ -256,7 +256,7 @@ fn sections() -> Vec<Section> {
                 flag("RecordSystemAudio", true, "Звук компьютера", "Музыка, игры, видео", None),
                 flag("RecordMic", false, "Микрофон", "Можно включить и во время записи", None),
                 flag("ObsStatus", true, "Запись OBS в чёлке", "«REC» и «LIVE», пока OBS пишет", None),
-                field("ObsPort", "Порт OBS", "Инструменты → Настройки сервера WebSocket", "4455"),
+                field("ObsPort", "Порт OBS", "В OBS: Инструменты → WebSocket", "4455"),
                 field("ObsPasswordProtected", "Пароль OBS", "Если он включён в OBS", "Вставь пароль"),
                 field("ObsRecordFolder", "Папка записей OBS", "Пусто — как настроено в OBS", "D:\\Видео"),
                 Item::Press(Press::ObsTest),
