@@ -81,6 +81,8 @@ pub enum Action {
     Note(usize, Box<crate::notedata::Note>),
     /// вернуть удалённый разговор с ИИ
     Chat(Box<crate::chatdata::Session>),
+    /// скачать и поставить новую версию
+    Update,
     None,
 }
 

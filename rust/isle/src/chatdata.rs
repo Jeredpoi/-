@@ -242,7 +242,7 @@ pub fn is_image(p: &str) -> bool {
     matches!(ext(p).as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
 }
 
-fn is_text(p: &str) -> bool {
+pub fn is_text(p: &str) -> bool {
     const T: [&str; 35] = [
         "txt", "md", "csv", "json", "xml", "html", "htm", "css", "js", "ts", "py", "cs", "cpp", "c", "h", "java", "kt", "go", "rs", "php", "rb", "sql", "yml",
         "yaml", "ini", "log", "bat", "ps1", "sh", "xaml", "tsx", "jsx", "toml", "srt", "cfg",

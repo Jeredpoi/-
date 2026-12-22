@@ -25,6 +25,7 @@ const MAP_PIN: &str = "M12 21s6.5-5.8 6.5-11a6.5 6.5 0 0 0-13 0c0 5.2 6.5 11 6.5
 const CAPS: &str = "M12 4.5L19 12h-3.5v4h-7v-4H5zM8.5 19.5h7";
 const BATTERY: &str = "M4.5 7.5h13A1.5 1.5 0 0 1 19 9v6a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 3 15V9a1.5 1.5 0 0 1 1.5-1.5zM21 10.5v3M6.5 10.5v3";
 const SHIELD: &str = "M12 3.5L19 6v5.5c0 4.4-3 7.6-7 9c-4-1.4-7-4.6-7-9V6zM9 12l2 2 4-4";
+const DOWN: &str = "M12 4v10.5M7.5 10.5L12 15l4.5-4.5M5 19.5h14";
 const MOON: &str = "M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z";
 const IMAGE: &str =
     "M5 4.5h14A1.5 1.5 0 0 1 20.5 6v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18V6A1.5 1.5 0 0 1 5 4.5zM3.5 16l5-5 4 4 2.5-2.5 5.5 5.5M15.5 8.5h.01";
@@ -57,7 +58,38 @@ const PROMPT: &str = "M5 7l5 5-5 5M12.5 17H19";
 pub const FIND: &str = SEARCH;
 pub const EXIT: &str = POWER;
 
+/// «Isle 0.4»
+static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("Isle {}", crate::update::version()));
+
+/// Список изменений; он же — текст выпуска на GitHub.
+const NOTES: &str = include_str!("../../../docs/releases/0.4.md");
+
+/// Переезд в цифрах: (было, стало, подпись). «Было» 0 — считаем с нуля.
+pub const STATS: [(u32, u32, &str); 6] = [
+    (0, 55_335, "строк было на C#"),
+    (0, 64_078, "строк стало на Rust"),
+    (0, 108, "файлов кода с нуля"),
+    (0, 211, "проверок в каждой сборке"),
+    (230, 5, "МБ на диске"),
+    (236, 94, "МБ памяти"),
+];
+
+/// Заголовки списка изменений — подписи карточек, пункты — строки.
+fn notes() -> Vec<Row> {
+    let line = |l: &'static str| {
+        if let Some(t) = l.strip_prefix("### ") {
+            return Some(group(t));
+        }
+        l.strip_prefix("- ").map(|t| row(Kind::Line(t), "", "", ""))
+    };
+    NOTES.lines().filter_map(|l| line(l.trim())).collect()
+}
+
 pub enum Kind {
+    /// переезд в цифрах
+    Stats,
+    /// пункт списка изменений: текст в несколько строк
+    Line(&'static str),
     /// подпись над следующей карточкой
     Group,
     /// логическое поле и его значение по умолчанию
@@ -140,6 +172,7 @@ fn press(p: Press) -> Row {
     let icon = match p {
         Press::NotifyAccess => LOCK,
         Press::Releases => GLOBE,
+        Press::Update => DOWN,
         Press::Welcome => FACE,
         Press::DataDir | Press::GameFile => FOLDER,
         Press::GameRunning => MONITOR,
@@ -226,6 +259,16 @@ pub fn sections() -> Vec<Section> {
         flag(GAUGE, "ClockSeconds", false, "Секунды", "21:05:33 вместо 21:05").under("ShowClock"),
         flag(LINES, "Use24h", true, "24-часовой формат", "21:05 вместо 9:05 PM"),
     ]);
+    let mut news = vec![
+        group("ВЕРСИЯ"),
+        row(Kind::Note, INFO, NAME.as_str(), "Написан на Rust"),
+        press(Press::Update),
+        flag(BOLT, "AutoUpdateCheck", true, "Сообщать о новых версиях", "Проверка раз в полчаса"),
+        press(Press::Releases),
+        group("ISLE 0.4 — ПЕРЕЕЗД НА RUST"),
+        row(Kind::Stats, "", "", ""),
+    ];
+    news.extend(notes());
     vec![
         section(
             "Общее",
@@ -243,12 +286,7 @@ pub fn sections() -> Vec<Section> {
                 ),
                 flag(EYE, "ShowInCaptures", false, "Виден на скриншотах и записи", "Обычно остров на них не попадает"),
                 group("ЗАПУСК"),
-                row(
-                    Kind::Autostart,
-                    BOLT,
-                    "Запуск с Windows",
-                    "Переключать можно будет, когда Rust-версия заменит старую",
-                ),
+                row(Kind::Autostart, BOLT, "Запуск с Windows", "Isle появится сразу после входа в систему"),
                 group("ПОГОДА"),
                 row(Kind::Text("City", "Например, Шымкент"), MAP_PIN, "Город", "Напиши и нажми Enter"),
             ],
@@ -264,6 +302,18 @@ pub fn sections() -> Vec<Section> {
                 row(Kind::Slide("Scale", 70, 200), RESIZE, "Размер", "На 4K — крупнее"),
                 row(Kind::Slide("IslandOpacity", 50, 100), DROP, "Непрозрачность", "Меньше — виден стол"),
                 flag(DISC, "CoverTint", true, "Цвет обложки на острове", "Под музыку низ чёлки чуть подкрашивается"),
+                group("ЗАЩИТА ЭКРАНА"),
+                flag(MOON, "OledMode", false, "Режим OLED", "Чёлка прячется и выезжает к курсору у края"),
+                Row {
+                    kind: Kind::Seg {
+                        key: "OledRevealSeconds",
+                        def: "10",
+                        opts: &[("5", "5 с"), ("10", "10 с"), ("30", "30 с"), ("60", "Минута")],
+                        num: true,
+                    },
+                    ..row(Kind::Note, CLOCK, "Прятать через", "Когда ничего не происходит")
+                }
+                .under("OledMode"),
                 group("ПЛАВНОСТЬ"),
                 Row {
                     kind: Kind::Seg {
@@ -467,19 +517,13 @@ pub fn sections() -> Vec<Section> {
                 ),
             ],
         ),
+        section("Обновления", "Версия и что нового", DOWN, news),
         section(
             "О программе",
-            "Версия, данные и журнал",
+            "Приветствие, данные и журнал",
             INFO,
             vec![
-                group("ВЕРСИЯ"),
-                row(
-                    Kind::Note,
-                    INFO,
-                    concat!("Isle на Rust ", env!("CARGO_PKG_VERSION")),
-                    "В разработке, обновляется вручную",
-                ),
-                press(Press::Releases),
+                group("ПРОГРАММА"),
                 press(Press::Welcome),
                 group("ДАННЫЕ И ЖУРНАЛ"),
                 press(Press::DataDir),

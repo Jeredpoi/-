@@ -58,6 +58,7 @@ mod noteopen;
 mod notesview;
 mod notify;
 mod obs;
+mod oled;
 mod panel;
 mod phoneacts;
 mod phonelink;
@@ -82,6 +83,8 @@ mod shots;
 mod snap;
 #[cfg(test)]
 mod snap_pill;
+#[cfg(test)]
+mod snap_reel;
 mod spectrum;
 mod spicy;
 mod spotify;
@@ -98,6 +101,7 @@ mod timer;
 mod toast;
 mod tray;
 mod ui;
+mod update;
 mod voice;
 mod voiceacts;
 mod voicecmd;
@@ -131,6 +135,8 @@ use windows::core::{Result, w};
 /// Что произошло в оконной процедуре. Обрабатывается в главном цикле, а не внутри неё:
 /// так нет повторного входа (SetForegroundWindow сам шлёт WM_ACTIVATE).
 enum Ev {
+    /// новости обновления; `true` — нажали «Установить»
+    Update(bool),
     Click,
     Press,
     Release,
@@ -271,6 +277,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
         }
         settings_window::WM_SETTINGS => push(Ev::Settings),
+        update::WM_UPDATE => push(Ev::Update(wp.0 == 1)),
         welcome::WM_WELCOME => push(Ev::Welcome(wp.0 == 1)),
         shots::WM_SHOT => push(Ev::Shot(wp.0)),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
@@ -303,6 +310,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 
 struct App {
     hwnd: HWND,
+    oled: oled::Oled,
+    /// сдвиг картинки, который уже стоит
+    shifted: f64,
     settings: settings::Settings,
     gfx: gfx::Gfx,
     island: Island,
@@ -577,10 +587,12 @@ impl App {
             },
             // Windows завершает работу: сохранить то, что ещё не на диске
             Ev::Leaving => {
+                self.park_timer();
                 self.island.panel.notes.flush();
                 recorder::finish(std::time::Duration::from_secs(4));
             }
             Ev::Quit => unsafe {
+                self.park_timer();
                 self.island.panel.notes.flush();
                 recorder::finish(std::time::Duration::from_secs(20));
                 alarm::stop();
@@ -791,6 +803,8 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Ev::Update(true) => self.update_install(),
+            Ev::Update(false) => self.on_update(),
             Ev::Welcome(false) => welcome::open(self.hwnd, &self.settings.hotkey),
             Ev::Welcome(true) => {
                 self.island.pill.cheer();
@@ -916,6 +930,8 @@ impl App {
         self.island.look.tint_on = on("CoverTint");
         self.island.opacity = s.rest.get("IslandOpacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 1.0) as f32;
         self.island.panel.set_tabs(s);
+        let stay = s.rest.get("OledRevealSeconds").and_then(|v| v.as_f64()).unwrap_or(10.0);
+        self.oled.apply(ai::flag(s, "OledMode", false), stay, Instant::now());
         self.island.panel.home.set_lyrics_on(on("LyricsEnabled") && on("LyricsOnHome"));
         // прежнее «Зеркало» по умолчанию C#-версия один раз меняет на «Свечение»
         let mode = ai::text(s, "HomePlayer", "glow");
@@ -1057,6 +1073,7 @@ impl App {
             Some(toast::Action::Shelf(paths)) => {
                 self.island.panel.shelf.add(paths);
             }
+            Some(toast::Action::Update) => return self.update_install(),
             Some(toast::Action::Chat(s)) => self.island.panel.chat.restore(&s),
             Some(toast::Action::Note(i, n)) => self.island.panel.notes.restore(i, *n),
             _ => {}
@@ -1626,6 +1643,64 @@ impl App {
         }
     }
 
+    fn on_update(&mut self) {
+        for n in update::take() {
+            let (title, sub, accent, action, ms) = match n {
+                update::News::Found(v, size) => (
+                    format!("Новая версия Isle {v}"),
+                    format!("Нажми — скачаю и установлю · {size}"),
+                    theme::status::SUCCESS,
+                    toast::Action::Update,
+                    12_000,
+                ),
+                update::News::Failed(e) => (
+                    "Не удалось обновить".into(),
+                    format!("{e}. Нажми, чтобы повторить"),
+                    theme::status::ERROR,
+                    toast::Action::Update,
+                    10_000,
+                ),
+                update::News::Ready => return self.handle(Ev::Quit),
+            };
+            self.show_status(toast::Status {
+                title,
+                sub,
+                icon: DOWNLOAD,
+                accent,
+                action,
+                ms,
+                important: true,
+            });
+        }
+    }
+
+    fn update_install(&mut self) {
+        // установщик закрывает Isle — запись экрана оборвалась бы
+        if self.rec.is_some() {
+            self.status("Сначала останови запись", "Потом поставлю обновление", INFO, 5000);
+        } else if update::install() {
+            self.status("Скачиваю обновление", "Isle перезапустится сам", DOWNLOAD, 60_000);
+        }
+        if self.island.state == State::Toast {
+            self.next_toast();
+        }
+    }
+
+    /// Идущий таймер — на диск: обновление и перезагрузка ПК его не сбросят.
+    fn park_timer(&self) {
+        if let Some(p) = self.island.panel.notes.timer.park(epoch()) {
+            storage::save(TIMER_FILE, &p);
+        }
+    }
+
+    fn unpark_timer(&mut self) {
+        if storage::dir().join(TIMER_FILE).exists() {
+            let p: (u64, u64, u64) = storage::load(TIMER_FILE);
+            let _ = std::fs::remove_file(storage::dir().join(TIMER_FILE));
+            self.island.panel.notes.timer.unpark(p, epoch());
+        }
+    }
+
     /// Рядом работает прежняя версия: два острова пишут в одни файлы и могут стереть правки друг друга.
     fn warn_old(&mut self) {
         if migrate::old_running() {
@@ -1845,13 +1920,26 @@ impl App {
 
         // курсор упёрся в верхний край экрана над островом (чуть шире чёлки) и держится 0,2 с — раскрываем
         let (ix, _, iw, _) = self.island.bounds();
-        let at_top = self.settings.expand_on_hover && p.y <= self.origin.1 + 1 && dx >= ix - 12.0 && dx <= ix + iw + 12.0;
+        let at_edge = p.y <= self.origin.1 + 1 && p.y >= self.origin.1 && dx >= ix - 12.0 && dx <= ix + iw + 12.0;
+        let at_top = self.settings.expand_on_hover && at_edge;
         // поверх полноэкранного окна чёлка сначала выглядывает; уйдёт, когда уйдёт курсор
         let near = p.y <= self.origin.1 + if self.island.peek { (60.0 * s) as i32 } else { 1 };
         let peek = self.island.hidden && near && dx >= ix - 12.0 && dx <= ix + iw + 12.0;
         if peek != self.island.peek {
             self.island.peek = peek;
             self.push_block |= peek;
+            self.dirty = true;
+        }
+        let what = match self.island.state {
+            State::Expanded => oled::Now::Open,
+            State::Toast => oled::Now::Toast,
+            State::Collapsed => oled::Now::Pill(over || self.island.drop_hint || at_edge),
+        };
+        if self.oled.tick(now, what) {
+            self.wake();
+            self.island.slide(self.oled.hidden);
+            // в игре спрятанную чёлку зовут посмотреть нагрузку, а не ради панели
+            self.push_block |= at_edge && self.loads.front.front.game.is_some();
             self.dirty = true;
         }
         // тянулись к кнопкам записи — не раскрываем
@@ -1896,6 +1984,11 @@ impl App {
         }
         self.island.live(live);
         self.pill_last = now;
+        let shift = self.island.shift();
+        if shift != self.shifted {
+            self.shifted = shift;
+            self.gfx.shift((shift * scale(self.dpi)) as f32)?;
+        }
         self.island.draw(&self.gfx)?;
         self.gfx.present()?;
         if was
@@ -1934,13 +2027,43 @@ fn worked_in(h: HWND) -> bool {
         )
 }
 
+const TIMER_FILE: &str = "timer.json";
+
+/// Секунды с 1970 года.
+fn epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 fn run() -> Result<()> {
     unsafe {
         // перетаскивание файлов требует OLE в потоке окна
         let _ = windows::Win32::System::Ole::OleInitialize(None);
+        // установщик просит уйти по-хорошему: вернуть баннеры Windows и дописать файлы
+        let mine = || FindWindowW(w!("IsleRustIsland"), None).ok();
+        if std::env::args().any(|a| a == "--quit") {
+            let Some(h) = mine() else {
+                banners::restore();
+                return Ok(());
+            };
+            let _ = PostMessageW(Some(h), settings_window::WM_EXIT, WPARAM(0), LPARAM(0));
+            for _ in 0..200 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if !migrate::running(w!("Local\\IsleRust.SingleInstance")) {
+                    break;
+                }
+            }
+            return Ok(());
+        }
         // единственный экземпляр
         let _mutex = CreateMutexW(None, true, w!("Local\\IsleRust.SingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // уже работает — пусть откроется
+            if let Some(h) = mine() {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let _ = PostMessageW(Some(h), tray::WM_TRAY, WPARAM(0), LPARAM(WM_LBUTTONUP as isize));
+            }
             return Ok(());
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1948,7 +2071,7 @@ fn run() -> Result<()> {
         migrate::backup(); // до первого чтения и записи
         let settings = settings::load();
         vpn::set_enabled(settings.vpn_status);
-        journal::info("app", concat!("Isle на Rust ", env!("CARGO_PKG_VERSION"), " запущен"));
+        journal::info("app", &format!("Isle на Rust {} запущен", update::VERSION));
 
         let hinst = GetModuleHandleW(None)?;
         let class = w!("IsleRustIsland");
@@ -2005,6 +2128,8 @@ fn run() -> Result<()> {
         launcher::start(&settings, hwnd);
         let mut app = App {
             hwnd,
+            oled: Default::default(),
+            shifted: 0.0,
             settings,
             gfx,
             island,
@@ -2045,6 +2170,8 @@ fn run() -> Result<()> {
             seen_fg: HWND::default(),
             banners: None,
         };
+        update::start(hwnd);
+        std::thread::spawn(settings_window::tidy_autostart);
         obs::watch(hwnd);
         downloads::start(hwnd);
         keys::apply(&app.settings);
@@ -2055,6 +2182,7 @@ fn run() -> Result<()> {
         games::apply(&app.settings.rest);
         games::scan(std::time::Duration::from_secs(6));
         app.phone_boot();
+        app.unpark_timer();
         clip::listen(hwnd);
         dragdrop::accept(hwnd);
         app.island.panel.clip.attach(hwnd, WM_CLIPIMG);

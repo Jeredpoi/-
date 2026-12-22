@@ -27,7 +27,7 @@ use crate::cliptab::{measure, popup, shell};
 use crate::edit::{Edit, Field};
 use crate::gfx::{self, Gfx};
 use crate::ink::Ink;
-use crate::settings_list::{self as list, Kind, OUTFITS, Row, Section};
+use crate::settings_list::{self as list, Kind, OUTFITS, Row, STATS, Section};
 use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
 use crate::{games, hotkeys, journal, motion, panel, pill, settings, storage};
@@ -67,6 +67,8 @@ const CHIP_H: f32 = 30.0;
 const CHIP_GAP: f32 = 6.0;
 const PREVIEW_H: f32 = 136.0;
 const BUDDY_H: f32 = 150.0;
+const STATS_H: f32 = 172.0;
+const LINE_W: f32 = CR - CX - 2.0 * PAD - 18.0;
 /// место под «вернуть» и «убрать» слева от сочетания
 const KEY_TOOLS: f32 = 62.0;
 /// мигание курсора в поле
@@ -149,6 +151,11 @@ struct Fonts {
     /// цифры у ползунка
     num: IDWriteTextFormat,
     clock: IDWriteTextFormat,
+    /// цифры переезда и подписи под ними
+    big: IDWriteTextFormat,
+    under: IDWriteTextFormat,
+    /// пункт списка изменений, переносится
+    line: IDWriteTextFormat,
 }
 
 struct Win {
@@ -160,6 +167,8 @@ struct Win {
     icons: HashMap<&'static str, ID2D1PathGeometry>,
     /// ширина подписей кнопок выбора
     widths: HashMap<&'static str, f32>,
+    /// секунд с открытия раздела — для бегущих чисел
+    count: f32,
     dpi: u32,
     sections: Vec<Section>,
     current: usize,
@@ -303,6 +312,9 @@ fn create(owner: HWND) -> Result<()> {
             row: ui::one_line(&g, 13.5, DWRITE_FONT_WEIGHT_MEDIUM, lead)?,
             hint: ui::one_line(&g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, lead)?,
             key: ui::one_line(&g, 12.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            big: ui::one_line(&g, 25.0, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            under: ui::one_line(&g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            line: g.text_format(13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
         };
         let sections = list::sections();
         let rows = || sections.iter().flat_map(|s| &s.rows);
@@ -322,6 +334,15 @@ fn create(owner: HWND) -> Result<()> {
                 widths.extend(opts.iter().map(|o| (o.1, measure(&g, o.1, &fonts.key))));
             }
         }
+        for r in rows() {
+            // у пункта списка здесь высота текста
+            if let Kind::Line(t) = r.kind {
+                let wide: Vec<u16> = t.encode_utf16().collect();
+                let mut m = DWRITE_TEXT_METRICS::default();
+                g.dwrite.CreateTextLayout(&wide, &fonts.line, LINE_W, 1e4)?.GetMetrics(&mut m)?;
+                widths.insert(t, m.height.ceil());
+            }
+        }
         widths.extend(OUTFITS.iter().map(|o| (o.1, measure(&g, o.1, &fonts.key))));
         let mut edits = vec![(FIND, Edit::new(&g, false, 13.0, NAV_W, FIELD_H, (30.0, 0.0), "Поиск")?)];
         for r in rows() {
@@ -339,6 +360,7 @@ fn create(owner: HWND) -> Result<()> {
             fonts,
             icons,
             widths,
+            count: 0.0,
             dpi,
             sections,
             current: 0,
@@ -846,6 +868,8 @@ impl Win {
             Kind::Tab(_) => 46.0,
             Kind::Preview => PREVIEW_H,
             Kind::Buddy => BUDDY_H,
+            Kind::Stats => STATS_H,
+            Kind::Line(t) => self.widths.get(t).copied().unwrap_or(18.0) + 20.0,
             Kind::Outfits => 44.0 + chips(&self.widths).last().map_or(0.0, |c| c.1 + CHIP_H) + 14.0,
             _ => ROW_H,
         }
@@ -989,6 +1013,7 @@ impl Win {
     fn go(&mut self, i: usize) {
         if i != self.current {
             self.page = 0.0;
+            self.count = 0.0;
         }
         self.current = i;
         (self.scroll, self.scroll_to) = (0.0, 0.0);
@@ -1042,6 +1067,10 @@ impl Win {
             moved |= motion::toward(&mut self.nav, to, 24.0, dt);
         }
         moved |= motion::toward(&mut self.scroll, self.scroll_to, 20.0, dt);
+        if self.count < 2.0 && self.rows().iter().any(|r| matches!(r.kind, Kind::Stats)) {
+            self.count += dt;
+            moved = true;
+        }
         if self.page < 1.0 {
             self.page = (self.page + dt / 0.24).min(1.0);
             moved = true;
@@ -1195,14 +1224,20 @@ impl Win {
     }
 
     fn enabled(&self, r: &Row) -> bool {
-        r.dep.is_none_or(|d| bool_of(&self.data, d, true)) && !matches!(r.kind, Kind::Autostart)
+        r.dep.is_none_or(|d| {
+            let def = self.rows().iter().find_map(|r| match r.kind {
+                Kind::Flag(k, def) if k == d => Some(def),
+                _ => None,
+            });
+            bool_of(&self.data, d, def.unwrap_or(true))
+        })
     }
 
     /// Строка нажимается целиком.
     fn whole(&self, r: &Row) -> bool {
         match r.kind {
             Kind::Tab(n) => panel::tab_order(&self.data)[n] != 0,
-            Kind::Flag(..) | Kind::Hotkey(..) | Kind::Pick(_) | Kind::Game(_) => self.enabled(r),
+            Kind::Flag(..) | Kind::Autostart | Kind::Hotkey(..) | Kind::Pick(_) | Kind::Game(_) => self.enabled(r),
             _ => false,
         }
     }
@@ -1253,6 +1288,13 @@ impl Win {
                     m.insert(key.into(), Value::Bool(v));
                 });
                 journal::debug("settings", &format!("{key} = {v}"));
+            }
+            (Kind::Autostart, _) => {
+                self.autostart = !self.autostart;
+                let on = self.autostart;
+                // планировщик отвечает не сразу — окно его не ждёт
+                std::thread::spawn(move || set_autostart(on));
+                journal::debug("settings", &format!("автозапуск = {on}"));
             }
             (&Kind::Seg { key, opts, num, .. }, Part::Opt(n)) => {
                 let v = opts[n].0;
@@ -1392,6 +1434,11 @@ impl Win {
                     .into(),
                 );
             }
+            Press::Update if crate::update::loading() => {}
+            Press::Update if crate::update::found() => unsafe {
+                let _ = PostMessageW(Some(self.owner), crate::update::WM_UPDATE, WPARAM(1), LPARAM(0));
+                self.tell(p, "Скачиваю — Isle перезапустится сам".into());
+            },
             Press::Spotify if crate::spotify::linking() => crate::spotify::cancel(),
             Press::Spotify if crate::spotify::linked() => {
                 self.put(crate::spotify::unlink());
@@ -1716,6 +1763,13 @@ impl Win {
             }
             Kind::Preview => return self.draw_preview(g, y, a),
             Kind::Buddy => return self.draw_buddy(g, y, a),
+            Kind::Stats => return self.draw_stats(g, y, a),
+            Kind::Line(t) => {
+                k.circle(g, CX + PAD + 2.5, y + 19.0, 2.5, theme::ACCENT, a);
+                let x = CX + PAD + 18.0;
+                k.text(g, t, &f.line, gfx::rect(x, y + 10.0, x + LINE_W, y + h), theme::FG, a);
+                return;
+            }
             _ => {}
         }
         let hover = match self.hover {
@@ -1989,6 +2043,22 @@ impl Win {
         }
     }
 
+    /// Шесть чисел в два ряда; при открытии раздела пробегают от «было» до «стало».
+    fn draw_stats(&self, g: &Gfx, y: f32, a: f32) {
+        let (k, f) = (&self.kit, &self.fonts);
+        let (w, h) = ((CR - CX - 20.0) / 3.0, (STATS_H - 20.0) / 2.0);
+        for (i, (from, to, what)) in STATS.into_iter().enumerate() {
+            let p = motion::out(((self.count - 0.1 * i as f32) / 1.3).clamp(0.0, 1.0));
+            let n = from as f32 + (to as f32 - from as f32) * p;
+            let (x, t) = (CX + 10.0 + (i % 3) as f32 * w, y + 10.0 + (i / 3) as f32 * h);
+            k.fill_round(g, x + 4.0, t + 4.0, w - 8.0, h - 8.0, 10.0, TILE, a);
+            let c = if from > 0 { theme::status::SUCCESS } else { theme::ACCENT };
+            k.text(g, &grouped(n.round() as u32), &f.big, gfx::rect(x, t + 10.0, x + w, t + 44.0), c, a);
+            let what = if from > 0 { format!("{what}, было {from}") } else { what.into() };
+            k.text(g, &what, &f.under, gfx::rect(x + 8.0, t + 44.0, x + w - 8.0, t + 64.0), DIM, a);
+        }
+    }
+
     fn draw_buddy(&self, g: &Gfx, y: f32, a: f32) {
         let cx = (CX + CR) / 2.0;
         match str_of(&self.data, "Character", "pixel") {
@@ -2002,6 +2072,15 @@ impl Win {
     }
 }
 
+/// 64000 → «64 000».
+fn grouped(n: u32) -> String {
+    if n < 10_000 {
+        n.to_string()
+    } else {
+        format!("{}\u{a0}{:03}", n / 1000, n % 1000)
+    }
+}
+
 /// Подходит ли строка под поиск.
 fn found(r: &Row, q: &str) -> bool {
     let has = |s: &str| s.to_lowercase().contains(q);
@@ -2011,6 +2090,7 @@ fn found(r: &Row, q: &str) -> bool {
         Kind::Tab(n) => has(panel::TABS[*n].title),
         Kind::Seg { opts, .. } => opts.iter().any(|o| has(o.1)),
         Kind::Outfits => OUTFITS.iter().any(|o| has(o.1)),
+        Kind::Line(t) => has(t),
         _ => false,
     };
     own || has(r.title) || has(r.hint)
@@ -2023,7 +2103,7 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
         let mut w = w.borrow_mut();
         let w = w.as_mut().expect("окно настроек не открылось");
         let names = [
-            "general", "games", "look", "buddy", "notch", "music", "notify", "clip", "record", "ai", "voice", "keys", "about",
+            "general", "games", "look", "buddy", "notch", "music", "notify", "clip", "record", "ai", "voice", "keys", "news", "about",
         ];
         assert_eq!(names.len(), w.sections.len());
         games::fake();
@@ -2032,6 +2112,7 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
         w.games_changed();
         let shot = |w: &mut Win, name: &str| {
             w.page = 1.0;
+            w.count = 2.0;
             w.settle();
             if let Some(n) = w.shown().iter().position(|&s| s == w.current) {
                 w.nav = w.nav_y(n);
@@ -2157,7 +2238,14 @@ fn autostart_on() -> bool {
     run_entry_exists() || task_exists()
 }
 
-#[allow(dead_code)] // включится в 0.4, когда Rust заменит C#
+/// Осталась и запись Run, и задача планировщика — Isle запускался бы дважды.
+pub fn tidy_autostart() {
+    if run_entry_exists() && task_exists() {
+        let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE) };
+        journal::info("settings", "двойной автозапуск убран");
+    }
+}
+
 fn set_autostart(on: bool) {
     if on {
         let Ok(exe) = std::env::current_exe() else { return };

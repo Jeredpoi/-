@@ -16,7 +16,19 @@ use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
-const DPI: f32 = 120.0; // 125 %, как у пользователя
+pub const DPI: f32 = 120.0; // 125 %, как у пользователя
+
+thread_local! {
+    /// вместо ровного фона — обои: для роликов
+    pub static WALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Обои: тёмный переход из синего в фиолетовый со светлым пятном сверху. BGR, линейный свет.
+fn wall(x: f32, y: f32) -> [f32; 3] {
+    let glow = (1.0 - ((x - 0.5) * 1.5).hypot(y * 1.1)).max(0.0).powi(2);
+    let mix = |a: f32, b: f32, c: f32| hdr::linear((a + (b - a) * (x * 0.6 + y * 0.4) + c * glow) / 255.0);
+    [mix(74.0, 92.0, 90.0), mix(30.0, 22.0, 46.0), mix(22.0, 58.0, 70.0)]
+}
 
 fn half(v: u16) -> f32 {
     let (s, e, m) = (v >> 15, (v >> 10 & 31) as i32, (v & 1023) as f32);
@@ -89,8 +101,9 @@ pub fn picture(g: &Gfx, dir: &Path, name: &str, draw: impl FnOnce(&Gfx) -> Resul
         let desk = [0x80, 0x6B, 0x5A].map(|v| hdr::linear(v as f32 / 255.0));
         for y in 0..h as usize {
             let row = std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize).cast::<u16>(), w as usize * 4);
-            for p in row.as_chunks::<4>().0 {
+            for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
                 let a = half(p[3]);
+                let desk = if WALL.get() { wall(x as f32 / w as f32, y as f32 / h as f32) } else { desk };
                 for (i, d) in [p[2], p[1], p[0]].into_iter().zip(desk) {
                     bgra.push((srgb(half(i) + d * (1.0 - a)) * 255.0).round() as u8);
                 }
@@ -419,6 +432,7 @@ fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
 fn snapshots() -> Result<()> {
     let dir = std::path::PathBuf::from(std::env::var("ISLE_SNAPS").unwrap_or("snaps".into()));
     std::fs::create_dir_all(&dir).expect("папка снимков");
+    WALL.set(true);
     // файлы для полки
     let data = crate::storage::dir();
     let files = data.join("файлы");
@@ -607,6 +621,7 @@ fn snapshots() -> Result<()> {
         for (what, hover) in [
             ("recent", Some(Ch::Recent(1))),
             ("talk", Some(Ch::Add)),
+            ("retry", Some(Ch::Retry)),
             ("ask", Some(Ch::File(0))),
             ("rec", None),
             ("menu", Some(Ch::Chat(2))),

@@ -19,9 +19,9 @@ pub struct Gfx {
     pub ctx: ID2D1DeviceContext,
     pub dwrite: IDWriteFactory,
     swap: IDXGISwapChain1,
-    _dcomp: IDCompositionDevice,
+    dcomp: IDCompositionDevice,
     _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    visual: IDCompositionVisual,
     pub width: u32,
     pub height: u32,
     /// множитель белого SDR (см. hdr.rs): цвета задаём в sRGB, в кадр пишем линейный scRGB
@@ -104,9 +104,9 @@ impl Gfx {
                 ctx,
                 dwrite,
                 swap,
-                _dcomp: dcomp,
+                dcomp,
                 _target: target,
-                _visual: visual,
+                visual,
                 width,
                 height,
                 white: 1.0,
@@ -149,6 +149,14 @@ impl Gfx {
     }
 
     /// Показать кадр. Ждёт следующего обновления экрана — так кадры идут ровно в такт монитору.
+    /// Сдвинуть всю картинку окна по вертикали (точки экрана): остров уезжает за край и обратно.
+    pub fn shift(&self, y: f32) -> Result<()> {
+        unsafe {
+            self.visual.SetOffsetY2(y)?;
+            self.dcomp.Commit()
+        }
+    }
+
     pub fn present(&self) -> Result<()> {
         unsafe { self.swap.Present(1, DXGI_PRESENT(0)).ok() }
     }

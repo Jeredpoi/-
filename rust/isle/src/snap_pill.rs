@@ -22,7 +22,7 @@ fn run(c: &mut Character, secs: f64, i: &Input) {
 }
 
 /// Лист: клетки `cols` в ряд, `rows` рядов, в каждой — Клоди и подпись.
-fn sheet(g: &Gfx, dir: &Path, name: &str, cols: usize, rows: usize, all: &[(String, Character)]) -> Result<()> {
+pub fn sheet(g: &Gfx, dir: &Path, name: &str, cols: usize, rows: usize, all: &[(String, Character)]) -> Result<()> {
     let kit = Kit::new(g)?;
     let font = ui::one_line(g, 11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
     let (w, h) = (FULL_W as f32 / cols as f32, FULL_H as f32 / rows as f32);

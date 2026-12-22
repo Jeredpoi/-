@@ -1,5 +1,6 @@
 name: Build
 
+# Установщик Isle: сборка Rust-версии, тесты, проверка обновления с прежней C#-версии, выпуск с main.
 on:
   push:
     branches: ["**"]
@@ -10,8 +11,14 @@ on:
 permissions:
   contents: write
 
+# новая правка ветки отменяет прежнюю сборку; выпуск с main не прерываем
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
+    timeout-minutes: 60
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,8 +30,8 @@ jobs:
         env:
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
-          # тег v1.2 → 1.2. Иначе версия из файла VERSION: первая сборка main с новой версией выходит ровно «0.3»,
-          # следующие — 0.3.<номер сборки> (растут, по ним приложение видит обновления).
+          # тег v1.2 → 1.2. Иначе версия из файла VERSION: первая сборка main с новой версией выходит ровно «0.4»,
+          # следующие — 0.4.<номер сборки> (растут, по ним приложение видит обновления).
           $base = (Get-Content VERSION -Raw).Trim()
           if ("${{ github.ref }}" -like "refs/tags/v*") { $v = "${{ github.ref_name }}".TrimStart("v") }
           else {
@@ -38,36 +45,55 @@ jobs:
           if (Test-Path $notes) { Copy-Item $notes release-notes.md } else { "$env:COMMIT_MSG" | Out-File release-notes.md -Encoding utf8 }
           Write-Host "Версия $v"
 
-      - uses: actions/setup-dotnet@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: actions/cache@v4
         with:
-          dotnet-version: 8.0.x
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: setup-${{ hashFiles('rust/Cargo.lock') }}
 
-      - name: Tests
-        run: dotnet test tests/Isle.Tests/Isle.Tests.csproj -c Release
+      - name: Тесты
+        working-directory: rust
+        run: cargo test --release
 
-      # ReadyToRun: заранее скомпилированный код — холодный старт (вместе с Windows) заметно быстрее
-      - name: Publish (папка с программой, .NET не нужен)
-        run: dotnet publish src/Isle/Isle.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:Version=${{ env.ISLE_VERSION }} -o out/app
+      - name: Сборка
+        working-directory: rust
+        run: cargo build --release -p isle
 
       - name: Installer (Inno Setup)
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force out/app | Out-Null
+          Copy-Item rust/target/release/Isle.exe out/app/
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           & $iscc "/DMyAppVersion=$env:ISLE_VERSION" installer/Isle.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # как у людей: стоит и работает 0.3 с данными, поверх неё тихо ставится новая
+      - name: Обновление с 0.3
+        timeout-minutes: 12
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/scripts/upgrade.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upgrade
+          path: upgrade
 
       - uses: actions/upload-artifact@v4
         with:
           name: Isle-Setup
           path: out/Isle-Setup.exe
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Isle-portable
-          path: out/app
-
-      # Каждый push в main (и каждый тег v*) — новый релиз. Isle сам находит его в «Настройки → Обновления».
+      # Каждый push в main (и каждый тег v*) — новый релиз. Isle сам находит его.
       - name: Release
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: softprops/action-gh-release@v2
