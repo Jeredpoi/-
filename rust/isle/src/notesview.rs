@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use crate::cliptab::measure;
 use crate::edit::{self, Edit, Field};
 use crate::gfx::{self, Gfx};
+use crate::motion;
 use crate::notedata::{Note, Store};
 use crate::panel::CONTENT_W;
 use crate::remind::{self, Reminders};
@@ -134,6 +135,8 @@ pub struct NotesView {
     pub h24: bool,
     store: Store,
     cur: usize,
+    /// когда открыли эту заметку
+    opened: Instant,
     pub editor: RichEdit,
     pub search: Edit,
     pub own: Edit,
@@ -206,6 +209,7 @@ impl NotesView {
             h24: true,
             store: Store::load(),
             cur: 0,
+            opened: Instant::now(),
             editor: RichEdit::new(
                 g,
                 LEFT_W,
@@ -256,7 +260,12 @@ impl NotesView {
         &self.store.notes[self.cur]
     }
 
+    pub fn animating(&self) -> bool {
+        self.opened.elapsed().as_millis() < 220
+    }
+
     fn open(&mut self, i: usize) {
+        self.opened = Instant::now();
         self.cur = i.min(self.store.notes.len() - 1);
         let n = &self.store.notes[self.cur];
         self.editor.open(&n.xaml, &n.text);
@@ -772,7 +781,13 @@ impl NotesView {
         flat(g, k, "", &self.f_btn, px, ry, BTN, BTN, hover == Some(Hit::Add), a);
         k.icon(g, &self.i_plus, px + 8.0, ry + 8.0, 12.0, 1.75, theme::FG, a);
 
-        self.editor.draw(g, k, ox, oy + EDIT_Y, a);
+        // другая заметка проявляется, а не подменяет прежнюю рывком
+        let p = if cfg!(test) {
+            1.0
+        } else {
+            motion::out((self.opened.elapsed().as_secs_f32() / 0.18).min(1.0))
+        };
+        self.editor.draw(g, k, ox, oy + EDIT_Y, a * p);
 
         let by = oy + BAR_Y;
         for (i, (f, _, _)) in FMTS.iter().enumerate() {

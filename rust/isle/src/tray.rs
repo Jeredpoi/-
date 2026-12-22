@@ -1,9 +1,8 @@
 //! Значок в трее: видно, что Isle запущен; меню «Открыть остров / Выйти», левый клик — открыть.
 
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
 
 pub const WM_TRAY: u32 = WM_APP + 1;
 pub const CMD_OPEN: usize = 1;
@@ -71,20 +70,18 @@ pub fn remove(hwnd: HWND) {
 
 /// Меню у курсора. Возвращает выбранную команду (или 0).
 pub fn menu(hwnd: HWND) -> usize {
+    // без этого меню не слышит клавиш
     unsafe {
-        let Ok(m) = CreatePopupMenu() else { return 0 };
-        let _ = AppendMenuW(m, MF_STRING, CMD_OPEN, w!("Открыть остров"));
-        let _ = AppendMenuW(m, MF_STRING, CMD_SETTINGS, w!("Настройки"));
-        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(m, MF_STRING, CMD_EXIT, w!("Выйти из Isle"));
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
-        // без этого меню не закрывается кликом мимо
         let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, p.x, p.y, None, hwnd, None);
-        let _ = DestroyMenu(m);
-        cmd.0 as usize
     }
+    let no = MENU_ITEM_FLAGS(0);
+    let items = [
+        (CMD_OPEN as u32, "Открыть остров".to_string(), no),
+        (CMD_SETTINGS as u32, "Настройки".into(), no),
+        (0, String::new(), no),
+        (CMD_EXIT as u32, "Выйти из Isle".into(), no),
+    ];
+    crate::menu::popup(hwnd, &items) as usize
 }
 
 #[cfg(test)]

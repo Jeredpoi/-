@@ -38,6 +38,8 @@ const PILL_T: f32 = TILE_H - IN - 18.0 - PILL_H;
 const MIC_X: f32 = CONTENT_W - 12.0 - 38.0;
 const COMBO_W: f32 = 240.0;
 const COMBO_X: f32 = MIC_X - 8.0 - COMBO_W;
+/// Кнопка «Куда выводить звук» от угла вкладки: x, y, ширина, высота.
+pub const OUTPUT_AT: (f32, f32, f32, f32) = (COMBO_X, VOL_CY - 19.0, COMBO_W, 38.0);
 const VOLTXT_X: f32 = COMBO_X - 12.0 - 30.0;
 const SL_L: f32 = 55.0;
 const SL_R: f32 = VOLTXT_X - 8.0;

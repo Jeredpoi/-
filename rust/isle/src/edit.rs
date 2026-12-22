@@ -5,8 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use crate::clip;
-use crate::cliptab::popup;
 use crate::gfx::{self, Gfx};
+use crate::menu::popup;
 use crate::textbuf::TextBuf;
 use crate::theme::{self, Rgba, hex};
 use crate::ui::Kit;

@@ -8,6 +8,7 @@ use crate::caldata::{self, Dt, Event, Occ, Store};
 use crate::calform::{self, Out, Pane, Side, Twice};
 use crate::calsync;
 use crate::gfx::{self, Gfx};
+use crate::motion;
 use crate::panel::CONTENT_W;
 use crate::spring::Spring;
 use crate::theme::{self, Rgba};
@@ -194,6 +195,11 @@ struct Fonts {
 pub struct Calendar {
     store: Store,
     month: Dt,
+    /// что показано сейчас: сменилось — сетка и список проявляются
+    seen: (Dt, Dt, Mode),
+    /// доля и сторона листания месяца
+    turn: (f32, f32),
+    fresh: f32,
     day: Dt,
     pub mode: Mode,
     use24: bool,
@@ -335,6 +341,9 @@ impl Calendar {
         let mut c = Self {
             store: Store::load(),
             month: today.month_start(),
+            seen: (today.month_start(), today, mode),
+            turn: (1.0, 1.0),
+            fresh: 1.0,
             day: today,
             mode,
             use24,
@@ -399,10 +408,20 @@ impl Calendar {
     }
 
     pub fn animating(&self) -> bool {
-        !self.scroll.settled() || self.side.animating()
+        !self.scroll.settled() || self.side.animating() || self.turn.0 < 1.0 || self.fresh < 1.0
     }
 
     pub fn step(&mut self, dt: f64) {
+        self.turn.0 = (self.turn.0 + dt as f32 / 0.24).min(1.0);
+        self.fresh = (self.fresh + dt as f32 / 0.2).min(1.0);
+        let now = (self.month, self.day, self.mode);
+        let was = std::mem::replace(&mut self.seen, now);
+        if was.0 != now.0 {
+            self.turn = (0.0, if now.0 > was.0 { 1.0 } else { -1.0 });
+        }
+        if was != now {
+            self.fresh = 0.0;
+        }
         self.side.step(dt);
         self.scroll.step(dt);
         if self.scroll.settled() {
@@ -1024,8 +1043,13 @@ impl Calendar {
             sx += self.seg_w[i] + 4.0;
         }
 
-        self.draw_month(g, k, ox, oy, hover, a);
-        self.draw_list(g, k, ox, oy, hover, a);
+        // листаем — новое въезжает с той стороны, куда пошли
+        let p = motion::out(self.turn.0);
+        motion::placed(g, 1.0, 0.0, (0.0, 0.0), (22.0 * self.turn.1 * (1.0 - p), 0.0), || {
+            self.draw_month(g, k, ox, oy, hover, a * p)
+        });
+        let q = motion::out(self.fresh);
+        motion::placed(g, 1.0, 0.0, (0.0, 0.0), (0.0, 8.0 * (1.0 - q)), || self.draw_list(g, k, ox, oy, hover, a * q));
     }
 
     fn draw_month(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {

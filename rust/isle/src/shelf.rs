@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::badge::{self, Badges};
-use crate::cliptab::{measure, popup, shell};
+use crate::cliptab::{measure, shell};
 use crate::edit;
 use crate::gfx::{self, Gfx};
 use crate::home::cover_bitmap;
 use crate::media::Cover;
+use crate::menu::popup;
 use crate::panel::CONTENT_W;
 use crate::spring::Spring;
 use crate::textview::{CARD_HOVER, flat, ghost};

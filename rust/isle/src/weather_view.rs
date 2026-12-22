@@ -1525,17 +1525,7 @@ fn rain_step(n: usize) -> f32 {
 
 /// Меню города из одного пункта. `true` — выбрали «Убрать город».
 fn drop_menu(hwnd: HWND) -> bool {
-    use windows::Win32::Foundation::POINT;
-    use windows::Win32::UI::WindowsAndMessaging::*;
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return false };
-        let mut p = POINT::default();
-        let _ = AppendMenuW(menu, MF_STRING, 1, windows::core::w!("Убрать город"));
-        let _ = GetCursorPos(&mut p);
-        let hit = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, None, hwnd, None);
-        let _ = DestroyMenu(menu);
-        hit.0 == 1
-    }
+    crate::menu::popup(hwnd, &[(1, "Убрать город".into(), Default::default())]) == 1
 }
 
 fn stops(g: &Gfx, stops: &[(f32, Rgba, f32)]) -> Result<ID2D1GradientStopCollection1> {

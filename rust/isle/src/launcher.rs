@@ -14,7 +14,7 @@ use crate::fileindex::{self, Hit};
 use crate::gfx::{self, Gfx};
 use crate::media::Cover;
 use crate::ui::{self, Kit};
-use crate::{App, cliptab, home, motion, panel, texttools, theme};
+use crate::{App, home, motion, panel, texttools, theme};
 use serde_json::{Value, json};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -733,7 +733,7 @@ impl Launcher {
             if it.path().is_some() {
                 menu.push((3, "Показать в папке".into(), MENU_ITEM_FLAGS(0)));
             }
-            match cliptab::popup(self.hwnd, &menu) {
+            match crate::menu::popup(self.hwnd, &menu) {
                 1 => self.run(i, How::Open),
                 2 => self.run(i, How::Admin),
                 3 => self.run(i, How::Reveal),

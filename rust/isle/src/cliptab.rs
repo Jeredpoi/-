@@ -9,6 +9,8 @@ use crate::clipimg::{Out, Worker};
 use crate::gfx::{self, Gfx};
 use crate::home::cover_bitmap;
 use crate::media::Cover;
+use crate::menu::popup;
+use crate::motion;
 use crate::panel::CONTENT_W;
 use crate::spring::Spring;
 use crate::theme::{self, Rgba, hex};
@@ -16,7 +18,7 @@ use crate::ui::{self, Kit};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_GRADIENT_STOP};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -176,6 +178,11 @@ pub struct ClipTab {
     cursor: Option<usize>,
     undo: Option<(Undo, String, Instant)>,
     viewer: Option<usize>,
+    /// насколько картинка выросла из своей миниатюры и где та стоит
+    view_t: f32,
+    view_from: D2D_RECT_F,
+    /// список сменился — строки проявляются волной
+    list_t: f32,
     view_bmp: Option<(String, Bmp)>,
     scroll: Spring,
     thumbs: HashMap<String, Option<Bmp>>,
@@ -333,31 +340,15 @@ fn swatch(s: &str) -> Option<Rgba> {
     (n.len() >= 3).then(|| (n[0] / 255.0, n[1] / 255.0, n[2] / 255.0, n.get(3).copied().unwrap_or(1.0)))
 }
 
+/// За столько секунд проявляются строки нового списка.
+const LIST_IN: f32 = 0.45;
+
 /// Откуда брать миниатюру (картинка или все файлы — фото).
 fn thumb_src(it: &Item) -> Option<std::path::PathBuf> {
     match it.kind() {
         Kind::Image => it.thumb_path().or_else(|| it.image_path()),
         Kind::Files if it.cat() == Cat::Image => it.files().first().map(std::path::PathBuf::from),
         _ => None,
-    }
-}
-
-/// Всплывающее меню Windows у курсора. Пункт: (id, текст, флаги); id 0 — разделитель. Возвращает выбранный id.
-pub fn popup(hwnd: HWND, items: &[(u32, String, MENU_ITEM_FLAGS)]) -> u32 {
-    unsafe {
-        let Ok(m) = CreatePopupMenu() else { return 0 };
-        for (id, text, fl) in items {
-            if *id == 0 {
-                let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
-            } else {
-                let _ = AppendMenuW(m, MF_STRING | *fl, *id as usize, &HSTRING::from(text.as_str()));
-            }
-        }
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
-        let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, hwnd, None);
-        let _ = DestroyMenu(m);
-        r.0 as u32
     }
 }
 
@@ -425,6 +416,9 @@ impl ClipTab {
             cursor: None,
             undo: None,
             viewer: None,
+            view_t: 0.0,
+            view_from: Default::default(),
+            list_t: LIST_IN,
             view_bmp: None,
             scroll: Spring::new(0.0),
             thumbs: HashMap::new(),
@@ -576,10 +570,21 @@ impl ClipTab {
     }
 
     pub fn animating(&self) -> bool {
-        !self.scroll.settled()
+        !self.scroll.settled() || self.list_t < LIST_IN || self.view_t != self.view_to() || self.undo.as_ref().is_some_and(|u| u.2.elapsed().as_millis() < 220)
+    }
+
+    fn view_to(&self) -> f32 {
+        (self.viewer.is_some() && self.view_bmp.is_some()) as u8 as f32
     }
 
     pub fn step(&mut self, dt: f64) {
+        let d = dt as f32;
+        self.list_t = (self.list_t + d).min(LIST_IN);
+        self.view_t = if self.view_to() > 0.0 {
+            (self.view_t + d / 0.26).min(1.0)
+        } else {
+            (self.view_t - d / 0.17).max(0.0)
+        };
         self.scroll.step(dt);
         if self.scroll.settled() {
             self.scroll.snap();
@@ -1033,6 +1038,7 @@ impl ClipTab {
                     self.cat = None;
                     self.cursor = None;
                     self.scroll = Spring::new(0.0);
+                    self.list_t = 0.0;
                 }
             }
             Hit::NewFolder => {
@@ -1046,6 +1052,7 @@ impl ClipTab {
                 self.cat = if self.cat == c { None } else { c };
                 self.cursor = None;
                 self.scroll = Spring::new(0.0);
+                self.list_t = 0.0;
             }
             Hit::StopRecord => self.history.set_active(None),
             // щелчок по записи срабатывает на отпускании: вдруг её потащат
@@ -1139,17 +1146,16 @@ impl ClipTab {
     }
 
     /// Приложения с окнами и уже выбранные: снимки, сделанные в отмеченных, сами попадают в папку.
-    /// Меню открывается снова после каждой галочки — отметить можно несколько подряд.
+    /// Меню остаётся открытым — отметить можно несколько подряд.
     fn apps_menu(&mut self, folder: &str, hwnd: HWND) {
-        let running = crate::running::list();
-        loop {
-            let mine = self.history.apps_of(folder);
-            let mut all: Vec<(String, String)> = running.iter().map(|r| (r.process.clone(), r.title.clone())).collect();
-            for a in &mine {
-                if !all.iter().any(|x| x.0.eq_ignore_ascii_case(a)) {
-                    all.push((a.clone(), a.clone()));
-                }
+        let mut all: Vec<(String, String)> = crate::running::list().into_iter().map(|r| (r.process, r.title)).collect();
+        for a in self.history.apps_of(folder) {
+            if !all.iter().any(|x| x.0.eq_ignore_ascii_case(&a)) {
+                all.push((a.clone(), a));
             }
+        }
+        let is_on = |h: &History, p: &str| h.apps_of(folder).iter().any(|a| a.eq_ignore_ascii_case(p));
+        let list = |h: &History| {
             let mut items = vec![
                 (1, format!("Снимки из этих приложений попадут в «{}»", folder.replace('&', "&&")), MF_GRAYED),
                 (0, String::new(), MF_ENABLED),
@@ -1157,19 +1163,23 @@ impl ClipTab {
             if all.is_empty() {
                 items.push((2, "Открой нужное приложение — оно появится здесь".into(), MF_GRAYED));
             }
-            let is_on = |p: &str| mine.iter().any(|a| a.eq_ignore_ascii_case(p));
             for (n, (process, title)) in all.iter().enumerate() {
                 let mut t = title.replace('&', "&&");
-                if let Some(o) = self.history.folder_for(process).filter(|o| o != folder) {
+                if let Some(o) = h.folder_for(process).filter(|o| o != folder) {
                     t += &format!("  · сейчас в «{}»", o.replace('&', "&&"));
                 }
-                items.push((10 + n as u32, t, if is_on(process) { MF_CHECKED } else { MF_UNCHECKED }));
+                items.push((10 + n as u32, t, if is_on(h, process) { MF_CHECKED } else { MF_UNCHECKED }));
             }
-            let Some((process, _)) = (popup(hwnd, &items) as usize).checked_sub(10).and_then(|n| all.get(n)) else {
-                return;
-            };
-            self.history.set_folder_app(folder, process, !is_on(process));
-        }
+            items
+        };
+        let first = list(&self.history);
+        let h = &mut self.history;
+        crate::menu::run(hwnd, crate::menu::Place::Cursor, first, |id| {
+            let (process, _) = all.get((id as usize).checked_sub(10)?)?;
+            let on = is_on(h, process);
+            h.set_folder_app(folder, process, !on);
+            Some(list(h))
+        });
     }
 
     fn folder_menu(&mut self, i: usize, hwnd: HWND) {
@@ -1290,8 +1300,22 @@ impl ClipTab {
         it.image_path().or_else(|| it.files().first().map(std::path::PathBuf::from))
     }
 
+    /// Где в списке миниатюра записи.
+    fn thumb_at(&self, i: usize) -> D2D_RECT_F {
+        let mut y = self.list_box().0 - self.scroll.x as f32;
+        for l in self.lines() {
+            match l {
+                Line::Item(n, _) if n == i => break,
+                Line::Head(_, h) | Line::Item(_, h) => y += h,
+            }
+        }
+        gfx::rect(RX + 12.0, y + 9.0, RX + 68.0, y + 45.0)
+    }
+
     fn open_viewer(&mut self, i: usize) {
         let Some(path) = self.view_path(i) else { return };
+        self.view_from = self.thumb_at(i);
+        self.view_t = 0.0;
         self.viewer = Some(i);
         let key = format!("view:{}", path.display());
         if self.view_bmp.as_ref().is_none_or(|v| v.0 != key)
@@ -1614,7 +1638,13 @@ impl ClipTab {
         // ----- низ: подсказка или «Отменить» -----
         let (lt, lb) = self.list_box();
         let by = lb + 8.0;
-        if let Some((_, text, _)) = &self.undo {
+        if let Some((_, text, at)) = &self.undo {
+            let p = if cfg!(test) {
+                1.0
+            } else {
+                motion::out((at.elapsed().as_secs_f32() / 0.18).min(1.0))
+            };
+            let (by, a) = (by + 8.0 * (1.0 - p), a * p);
             let tw = measure(g, text, &self.f_12);
             k.fill_round(g, ox + RX + 2.0, oy + by, 12.0 + tw + 10.0 + 80.0 + 12.0, 28.0, 10.0, theme::CHIP_HOVER, a);
             k.text(g, text, &self.f_12, r(RX + 14.0, by, RX + 14.0 + tw + 2.0, by + 28.0), theme::FG, a);
@@ -1648,6 +1678,7 @@ impl ClipTab {
             unsafe { g.ctx.PushAxisAlignedClip(&r(RX - 1.0, lt, RR + 1.0, lb), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
             let mut y = lt - self.scroll.x as f32;
             let mut want = Vec::new();
+            let mut nth = 0;
             for l in self.lines() {
                 let h = match l {
                     Line::Head(_, h) | Line::Item(_, h) => h,
@@ -1666,7 +1697,9 @@ impl ClipTab {
                             k.text(g, &s, &self.f_head, r(cx, cy, cx + cw, cy + 22.0), theme::MUTED, a);
                         }
                         Line::Item(i, h) => {
-                            if let Some(w) = self.row(g, k, i, ox, oy + y, h - ROW_GAP, hover, a) {
+                            let p = motion::out(motion::span(self.list_t, nth as f32 * 0.028, 0.22));
+                            nth += 1;
+                            if let Some(w) = self.row(g, k, i, ox, oy + y + 10.0 * (1.0 - p), h - ROW_GAP, hover, a * p) {
                                 want.push(w);
                             }
                         }
@@ -1676,12 +1709,8 @@ impl ClipTab {
             }
             unsafe { g.ctx.PopAxisAlignedClip() };
             // миниатюр, которых ещё нет, просим у фона
-            if let Some(w) = &self.worker {
-                for (key, p) in want {
-                    if self.asked.borrow_mut().insert(key.clone()) {
-                        w.load(key, p, 168, 108, false);
-                    }
-                }
+            for (key, p) in want {
+                self.ask(key, p);
             }
         }
 
@@ -1697,15 +1726,28 @@ impl ClipTab {
             k.text(g, &s, &self.f_12, r(gx + 12.0, gy, gx + w - 12.0, gy + 30.0), theme::FG, a);
         }
 
-        // ----- просмотр -----
-        if self.viewer.is_some() {
-            k.fill_round(g, ox - 6.0, oy - 6.0, CONTENT_W + 12.0, H + 12.0, 14.0, VIEW_BACK, a);
-            if let Some((img, btns, bx)) = self.view_rects() {
-                let ir = gfx::rect(ox + img.left, oy + img.top, ox + img.right, oy + img.bottom);
-                k.fill_round(g, ir.left, ir.top, ir.right - ir.left, ir.bottom - ir.top, 12.0, VIEW_FRAME, a);
+        // ----- просмотр: картинка вырастает из своей миниатюры и в неё же возвращается -----
+        if self.viewer.is_some() || self.view_t > 0.0 {
+            let p = if self.viewer.is_some() {
+                motion::out(self.view_t)
+            } else {
+                motion::both(self.view_t)
+            };
+            k.fill_round(g, ox - 6.0, oy - 6.0, CONTENT_W + 12.0, H + 12.0, 14.0, VIEW_BACK, a * p);
+            if let Some((img, btns, bx)) = self.view_rects().filter(|_| p > 0.0) {
+                let f = &self.view_from;
+                let mix = |from: f32, to: f32| from + (to - from) * p;
+                let ir = gfx::rect(
+                    ox + mix(f.left, img.left),
+                    oy + mix(f.top, img.top),
+                    ox + mix(f.right, img.right),
+                    oy + mix(f.bottom, img.bottom),
+                );
+                k.fill_round(g, ir.left, ir.top, ir.right - ir.left, ir.bottom - ir.top, 12.0, VIEW_FRAME, a * p);
                 if let Some((_, b)) = &self.view_bmp {
-                    self.img(g, b, ir, 12.0, a);
+                    self.img(g, b, ir, 8.0 + 4.0 * p, a * (p * 4.0).min(1.0));
                 }
+                let a = a * motion::span(p, 0.55, 0.45);
                 let barw = btns.last().map(|b| b.1 + b.2 + 6.0 - bx).unwrap_or(0.0);
                 let bt = H - 10.0 - 42.0;
                 k.fill_round(g, ox + bx, oy + bt, barw, 42.0, 16.0, VIEW_BAR, a);
@@ -1736,6 +1778,31 @@ impl ClipTab {
                         k.text(g, label, &self.f_12, r(ix + 21.0, bt, x + w, bt + 42.0), theme::FG, a);
                     }
                 }
+            }
+        }
+    }
+
+    fn ask(&self, key: String, p: std::path::PathBuf) {
+        if let Some(w) = &self.worker
+            && self.asked.borrow_mut().insert(key.clone())
+        {
+            w.load(key, p, 168, 108, false);
+        }
+    }
+
+    /// Миниатюра записи в рамке `r`; ещё не прочитана — попросить. `false` — рисовать нечего.
+    pub fn thumb(&self, g: &Gfx, it: &Item, r: D2D_RECT_F, radius: f32, alpha: f32) -> bool {
+        let Some(src) = thumb_src(it) else { return false };
+        let key = src.to_string_lossy().into_owned();
+        match self.thumbs.get(&key) {
+            Some(Some(b)) => {
+                self.img(g, b, r, radius, alpha);
+                true
+            }
+            Some(None) => false,
+            None => {
+                self.ask(key, src);
+                false
             }
         }
     }

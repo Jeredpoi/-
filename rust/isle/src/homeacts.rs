@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::capture::Mode;
 use crate::island::State;
 use crate::shots::{self, Tool};
-use crate::{App, appcatalog, clip, cliptab, home, journal, launcher, media, panel, theme, toast};
+use crate::{App, appcatalog, clip, home, journal, launcher, media, panel, theme, toast};
 use serde_json::{Map, Value};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
@@ -266,7 +266,7 @@ impl App {
             };
             items.push((100 + i as u32, name.chars().take(60).collect::<String>().replace('&', "&&"), NONE));
         }
-        match cliptab::popup(self.hwnd, &items) {
+        match crate::menu::popup(self.hwnd, &items) {
             1 => self.media_cmd(media::Cmd::Choose(None)),
             n if n >= 100 => self.media_cmd(media::Cmd::Skip(n - 99)),
             n if n >= 10 => {
@@ -279,6 +279,22 @@ impl App {
     }
 
     pub fn devices_menu(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (cx, cy, cw, ch) = if self.island.panel.current == crate::panel::CONTROLS {
+            crate::controls::OUTPUT_AT
+        } else {
+            crate::home::OUTPUT_AT
+        };
+        let ((ox, oy), (bx, by)) = (self.island.panel_origin(), crate::panel::Panel::body(0.0, 0.0));
+        let s = crate::island::DPI.load(Relaxed) as f32 / 96.0;
+        let px = |v: f32, from: i32| from + (v * s).round() as i32;
+        let (l, t) = (ox - bx + cx, oy - by + cy);
+        let at = windows::Win32::Foundation::RECT {
+            left: px(l, self.origin.0),
+            top: px(t, self.origin.1),
+            right: px(l + cw, self.origin.0),
+            bottom: px(t + ch, self.origin.1),
+        };
         let audio = &mut self.island.panel.home.audio;
         let list = audio.devices();
         let mut items: Vec<_> = list
@@ -289,7 +305,7 @@ impl App {
         if items.is_empty() {
             items.push((1, "Устройств вывода нет".into(), MF_GRAYED));
         }
-        let n = cliptab::popup(self.hwnd, &items);
+        let n = crate::menu::run(self.hwnd, crate::menu::Place::Under(at), items, |_| None);
         if let Some((id, _)) = (n as usize).checked_sub(10).and_then(|i| list.get(i))
             && id != audio.device()
             && !audio.set_device(id)
@@ -317,7 +333,7 @@ impl App {
         }
         items.push((0, String::new(), NONE));
         items.push((1, "Другой файл или программа…".into(), NONE));
-        let picked = match cliptab::popup(self.hwnd, &items) {
+        let picked = match crate::menu::popup(self.hwnd, &items) {
             1 => pick_file(self.hwnd),
             n if n >= 10 => desk.get(n as usize - 10).cloned(),
             _ => None,

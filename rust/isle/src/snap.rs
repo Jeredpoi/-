@@ -470,6 +470,7 @@ fn snapshots() -> Result<()> {
         )?;
         let g = Gfx::new(hwnd, w, h, DPI)?;
         let mut isle = Island::new(&g)?;
+        crate::menu::shoot(&dir)?;
         crate::recpick::shoot(&dir)?;
         crate::launcher::shoot(&dir)?;
         crate::snap_pill::sheets(&g, &dir)?;

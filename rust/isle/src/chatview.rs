@@ -1244,7 +1244,7 @@ impl ChatView {
                 } else {
                     "Копировать сообщение"
                 };
-                if crate::cliptab::popup(hwnd, &[(1, name.into(), Default::default())]) == 1 {
+                if crate::menu::popup(hwnd, &[(1, name.into(), Default::default())]) == 1 {
                     clip::copy_text(hwnd, &part.unwrap_or(all));
                 }
             }

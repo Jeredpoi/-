@@ -4,6 +4,7 @@ use crate::gfx::{self, Gfx};
 use crate::svgpath;
 use crate::theme::{self, Rgba};
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -15,7 +16,11 @@ pub struct Kit {
     stroke: ID2D1StrokeStyle1,
     /// градиент акцента: концы, белый SDR и кисть
     accent: RefCell<Option<(Ends, ID2D1LinearGradientBrush)>>,
+    /// подсвеченные плашки: место, с какого момента и когда рисовали в последний раз
+    hot: RefCell<Vec<Hot>>,
 }
+
+type Hot = ([f32; 4], Instant, Instant);
 
 type Ends = (u32, u32, u32);
 
@@ -40,6 +45,7 @@ impl Kit {
             brush,
             stroke,
             accent: RefCell::new(None),
+            hot: RefCell::default(),
         })
     }
 
@@ -47,6 +53,35 @@ impl Kit {
         let c = theme::glass(c);
         unsafe { self.brush.SetColor(&g.srgb(c.0, c.1, c.2, c.3 * alpha)) };
         &self.brush
+    }
+
+    /// Подсветка под курсором разгорается, а не вспыхивает. Своё место узнаём по размеру: строка могла чуть сдвинуться.
+    fn warm(&self, at: [f32; 4], c: Rgba) -> Rgba {
+        let from = match c {
+            theme::CARD_HOVER => theme::CARD,
+            theme::CHIP_HOVER => theme::CHIP_BG,
+            _ => return c,
+        };
+        if cfg!(test) {
+            return c;
+        }
+        let now = Instant::now();
+        let mut hot = self.hot.borrow_mut();
+        hot.retain(|h| now.duration_since(h.2) < Duration::from_millis(300));
+        let same = |h: &Hot| h.0[2..] == at[2..] && (h.0[0] - at[0]).abs() < 14.0 && (h.0[1] - at[1]).abs() < 14.0;
+        let since = match hot.iter_mut().find(|h| same(h)) {
+            Some(h) => {
+                (h.0, h.2) = (at, now);
+                h.1
+            }
+            None => {
+                hot.push((at, now, now));
+                now
+            }
+        };
+        let p = crate::motion::out((now.duration_since(since).as_secs_f32() / 0.13).min(1.0));
+        let mix = |a: f32, b: f32| a + (b - a) * p;
+        (mix(from.0, c.0), mix(from.1, c.1), mix(from.2, c.2), 1.0)
     }
 
     /// Градиент акцента вдоль длинной стороны прямоугольника. Акцент одноцветный — `None`.
@@ -75,6 +110,7 @@ impl Kit {
             radiusX: r,
             radiusY: r,
         };
+        let c = self.warm([l, t, w, h], c);
         if c == theme::accent()
             && let Some(b) = self.blend(g, (l, t, w, h), alpha)
         {

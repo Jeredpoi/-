@@ -30,6 +30,7 @@ pub const MUTED: Rgba = hex(0x8A8A96, 1.0);
 pub const TAB_INDICATOR: Rgba = hex(0x24242B, 1.0);
 /// наведение на вкладку: #12FFFFFF
 pub const TAB_HOVER: Rgba = hex(0xFFFFFF, 0x12 as f32 / 255.0);
+pub const CARD_HOVER: Rgba = hex(0x1B1B20, 1.0);
 pub const CHIP_BG: Rgba = hex(0x1A1A1F, 1.0);
 pub const CHIP_HOVER: Rgba = hex(0x24242A, 1.0);
 pub const CHIP_FG: Rgba = hex(0xB8B8C2, 1.0);
@@ -111,7 +112,7 @@ pub fn glass(c: Rgba) -> Rgba {
         SEL_BG => hex(PINK, 0.24),
         TAB_INDICATOR => hex(PINK, 0.55),
         MUTED => hex(0xCFC7DA, 1.0),
-        c if c == hex(0x1B1B20, 1.0) => white(0.15),
+        CARD_HOVER => white(0.15),
         c if c == hex(0x0B0B0D, 1.0) || c == hex(0x0A0A0C, 1.0) => white(0.05),
         c => c,
     }
