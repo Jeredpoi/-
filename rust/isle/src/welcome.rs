@@ -272,13 +272,14 @@ fn create(owner: HWND, key: &str, found: Found) -> Result<()> {
             ..Default::default()
         };
         let _ = GetMonitorInfoW(mon, &mut mi);
-        // снимки — как на 4K при 125 %: экран у проверочной машины маленький
+        // снимки — как на 4K при 125 %: экран у проверочной машины маленький; ролику хватает обычного размера
         if cfg!(test) {
+            let small = std::env::var_os("ISLE_REEL").is_some();
             (dx, mi.rcMonitor) = (
                 120,
                 RECT {
-                    right: 3840,
-                    bottom: 2160,
+                    right: if small { 1280 } else { 3840 },
+                    bottom: if small { 750 } else { 2160 },
                     ..Default::default()
                 },
             );
@@ -1051,6 +1052,29 @@ pub fn shoot(dir: &Path) -> Result<()> {
     for (i, n) in [9, 10, 12].into_iter().enumerate() {
         (0..n).for_each(|_| _ = w.advance(1.0 / 60.0));
         crate::snap::picture(&w.gfx, dir, &format!("welcome-8-fly-{i}"), |g| w.frame(g))?;
+    }
+    unsafe { DestroyWindow(w.hwnd) }
+}
+
+/// Приветствие целиком, 15 кадров в секунду.
+#[cfg(test)]
+pub fn reel(dir: &Path) -> Result<()> {
+    let found = Found {
+        old: true,
+        clips: 128,
+        events: 36,
+        notes: 14,
+        reminders: 5,
+        chats: 9,
+        shelf: 3,
+    };
+    create(HWND::default(), "Ctrl+Alt+Space", found)?;
+    let mut w = WIN.take().expect("приветствие не открылось");
+    let mut n = 0;
+    while w.cur < 7 || w.at < 3.0 {
+        (0..4).for_each(|_| _ = w.advance(1.0 / 60.0));
+        crate::snap::picture(&w.gfx, dir, &format!("welcome-{n:03}"), |g| w.frame(g))?;
+        n += 1;
     }
     unsafe { DestroyWindow(w.hwnd) }
 }

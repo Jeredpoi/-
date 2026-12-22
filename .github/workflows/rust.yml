@@ -41,6 +41,17 @@ jobs:
         with:
           name: Isle-snaps
           path: snaps
+      # кадры для анимаций README — только по коммиту со словом «ролик»
+      - name: Ролик
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, 'ролик')
+        env:
+          ISLE_REEL: ${{ github.workspace }}/reel
+        run: cargo test --release reel -- --ignored
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, 'ролик')
+        with:
+          name: Isle-reel
+          path: reel
       - name: Сборка
         run: cargo build --release
       - uses: actions/upload-artifact@v4
