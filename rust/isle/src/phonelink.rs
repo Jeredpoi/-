@@ -68,6 +68,8 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 static CLIENTS: AtomicUsize = AtomicUsize::new(0);
 /// номер запуска: потоки прошлого запуска по нему узнают, что пора закончить
 static RUN: AtomicU32 = AtomicU32::new(0);
+/// Поток, который держит порт: `stop` дожидается его, чтобы порт был уже свободен.
+static DOOR: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
 fn state() -> MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -117,7 +119,7 @@ pub fn start(hwnd: HWND, token: &str, port: u16) -> bool {
     });
     let run = RUN.fetch_add(1, AcqRel) + 1;
     journal::info("phone", &format!("сервер для телефона запущен, порт {port}"));
-    let _ = std::thread::Builder::new().name("isle-phone".into()).spawn(move || {
+    let door = std::thread::Builder::new().name("isle-phone".into()).spawn(move || {
         for c in l.incoming() {
             if RUN.load(Acquire) != run {
                 break;
@@ -141,6 +143,7 @@ pub fn start(hwnd: HWND, token: &str, port: u16) -> bool {
             });
         }
     });
+    *DOOR.lock().unwrap_or_else(|e| e.into_inner()) = door.ok();
     // сертификат, а потом — смена сети: перебор адаптеров с VPN небыстрый, в потоке окна его не делаем
     let _ = std::thread::Builder::new().name("isle-phone-net".into()).spawn(move || {
         phonetls::ensure();
@@ -168,6 +171,16 @@ pub fn stop() {
     RUN.fetch_add(1, AcqRel);
     // поток ждёт соединения — будим его последним
     let _ = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, s.port).into(), Duration::from_millis(300));
+    // без этого новый запуск мог застать порт занятым и уйти на другой; поток окна надолго не держим
+    if let Some(t) = DOOR.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let since = Instant::now();
+        while !t.is_finished() && since.elapsed() < Duration::from_millis(500) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if !t.is_finished() {
+            journal::warn("phone", "порт ещё не закрылся");
+        }
+    }
     journal::info("phone", "сервер для телефона остановлен");
 }
 
