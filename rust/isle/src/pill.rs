@@ -252,7 +252,7 @@ pub struct Pill {
     h24: bool,
     media_on: bool,
     lyrics_on: bool,
-    max_fps: f64,
+    pub max_fps: f64,
     /// частота монитора
     pub hz: f64,
 

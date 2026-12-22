@@ -164,6 +164,8 @@ impl Island {
         } else if self.state == State::Expanded && self.panel.current == crate::panel::CHAT {
             self.panel.chat.world = self.pill.world();
             self.panel.chat.live(dt);
+        } else if self.state == State::Expanded && self.panel.current == crate::panel::WEATHER {
+            self.panel.weather.live(dt);
         }
     }
 
@@ -175,6 +177,8 @@ impl Island {
             self.pill.wait()
         } else if self.state == State::Expanded && self.panel.current == crate::panel::CHAT {
             self.panel.chat.wait()
+        } else if self.state == State::Expanded && self.panel.current == crate::panel::WEATHER {
+            self.panel.weather.wait(self.pill.max_fps)
         } else {
             None
         }

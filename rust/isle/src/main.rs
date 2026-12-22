@@ -313,6 +313,8 @@ struct App {
     power: keys::Power,
     last_tick_draw: Instant,
     agenda: agenda::Agenda,
+    /// о каком явлении уже предупредили: вид и час
+    weather_told: Option<(&'static str, i64)>,
     /// ИИ только что поставил таймер: «и напомни» без времени — на то же время
     ai_timer: Option<(Instant, std::time::Duration)>,
     /// окно, где работали до острова: туда вставляется запись из буфера
@@ -482,6 +484,9 @@ impl App {
                 self.dirty = true;
             }
             Ev::Escape if alarm::ringing() => self.alarm_off(),
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::WEATHER && self.island.panel.weather.escape() => {
+                self.dirty = true;
+            }
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::NOTES && self.island.panel.notes.escape() => {
                 self.dirty = true;
             }
@@ -577,9 +582,14 @@ impl App {
             Ev::PasteFail => self.status("Скопировано", "Окно не открылось — вставь сам: Ctrl+V", textview::COPY, 3000),
             Ev::Weather => {
                 if let Some(w) = &self.weather {
-                    let snap = w.snap();
-                    self.island.pill.set_weather(snap.data.clone());
-                    self.island.panel.weather.set(&self.gfx, snap);
+                    let (snap, found) = (w.snap(), w.take_found());
+                    let now = snap.primary();
+                    self.island.pill.set_weather(now.clone());
+                    self.island.panel.weather.set(snap);
+                    if let Some(f) = found {
+                        self.island.panel.weather.found(f);
+                    }
+                    self.weather_alert(now.as_deref());
                     self.sync_pill();
                     self.dirty = true;
                 }
@@ -618,6 +628,12 @@ impl App {
             Ev::Right if self.island.state == State::Expanded && self.panel_target() == Some(panel::Target::Text(textview::Hit::Edit)) => {
                 self.island.panel.text.edit.menu(self.hwnd);
                 self.dirty = true;
+            }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Weather(_))) => {
+                if let Some(panel::Target::Weather(h)) = self.panel_target() {
+                    self.island.panel.weather.right(h, self.hwnd);
+                    self.dirty = true;
+                }
             }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Shelf(_))) => {
                 if let Some(panel::Target::Shelf(h)) = self.panel_target() {
@@ -805,7 +821,8 @@ impl App {
         self.island.panel.chat.apply(&s);
         self.sync_pill();
         // другой город или формат часов — погоде надо пересчитаться
-        let place = ["City", "Latitude", "Longitude", "Use24h"]
+        self.island.panel.weather.set_cities(weather::cities(&s.rest));
+        let place = ["City", "Latitude", "Longitude", "Cities", "Use24h"]
             .iter()
             .any(|k| s.rest.get(*k) != self.settings.rest.get(*k));
         let vpn = s.vpn_status != self.settings.vpn_status;
@@ -1107,6 +1124,73 @@ impl App {
         }
     }
 
+    /// Предупредить о грозе, дожде, ветре, морозе заранее — один раз на явление.
+    fn weather_alert(&mut self, d: Option<&weather::Data>) {
+        let Some(a) = d.and_then(|d| d.alert.clone()).filter(weather::Alert::due) else {
+            return;
+        };
+        let key = Some((a.kind, a.at));
+        if std::mem::replace(&mut self.weather_told, key) == key {
+            return;
+        }
+        journal::info("weather", &format!("предупреждение ({})", a.kind));
+        let severe = a.severe();
+        self.show_status(toast::Status {
+            title: a.title,
+            sub: weather::cities(&self.settings.rest)[0].name.clone(),
+            icon: weather_view::alert_icon(a.kind),
+            accent: theme::ACCENT,
+            action: toast::Action::None,
+            ms: if severe { 7000 } else { 5000 },
+            important: severe,
+        });
+    }
+
+    /// Что попросила вкладка «Погода»: сменить город, обновить, сохранить список.
+    fn weather_acts(&mut self) {
+        use weather_view::Act;
+        for act in self.island.panel.weather.take_acts() {
+            let send = |c| {
+                if let Some(w) = &self.weather {
+                    w.send(c);
+                }
+            };
+            match act {
+                Act::Show(c) => send(weather::Cmd::Show(c)),
+                Act::Refresh => send(weather::Cmd::Refresh),
+                Act::Find(name) => {
+                    if let Some(w) = &self.weather {
+                        w.find(name);
+                    }
+                }
+                Act::Save(list) => {
+                    // первый в списке — основной: его поля читает и C#-версия
+                    let c = &list[0];
+                    for (k, v) in [
+                        ("City", serde_json::json!(c.name)),
+                        ("Latitude", serde_json::json!(c.lat)),
+                        ("Longitude", serde_json::json!(c.lon)),
+                        ("Cities", weather::cities_json(&list)),
+                    ] {
+                        self.put_setting(k, v);
+                    }
+                }
+                Act::OpenApp => {
+                    // подробный прогноз — в системном приложении «Погода», если оно есть
+                    let r = unsafe { ShellExecuteW(None, w!("open"), w!("bingweather:"), None, None, SW_SHOWNORMAL) };
+                    if r.0 as isize > 32 {
+                        self.island.collapse();
+                        self.begin_anim();
+                    } else {
+                        journal::debug("weather", "приложение «Погода» не открылось");
+                    }
+                }
+                Act::Settings => settings_window::open_at(self.hwnd, "Общее"),
+            }
+            self.dirty = true;
+        }
+    }
+
     fn cancel_timer(&mut self) {
         if self.island.panel.notes.timer.active() {
             self.island.panel.notes.timer.reset();
@@ -1256,24 +1340,11 @@ impl App {
                 }
             }
             Some(Target::Weather(h)) => {
-                use weather_view::Hit;
-                match h {
-                    Hit::Refresh | Hit::Retry => {
-                        if let Some(w) = &self.weather {
-                            w.send(weather::Cmd::Refresh);
-                        }
-                    }
-                    Hit::OpenApp => {
-                        // подробный прогноз — в системном приложении «Погода», если оно есть
-                        let r = unsafe { ShellExecuteW(None, w!("open"), w!("bingweather:"), None, None, SW_SHOWNORMAL) };
-                        if r.0 as isize > 32 {
-                            self.island.collapse();
-                            self.begin_anim();
-                        } else {
-                            journal::debug("weather", "приложение «Погода» не открылось");
-                        }
-                    }
-                    Hit::PickCity => settings_window::open_at(self.hwnd, "Общее"),
+                let (x, y) = self.body_xy();
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                self.island.panel.weather.press(h, x, y, shift);
+                if self.island.panel.weather.edit.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
                 }
             }
             None => {}
@@ -1606,6 +1677,7 @@ impl App {
             self.island.panel.set_hover(hov);
             CURSOR.set(match hov {
                 Some(panel::Target::Text(textview::Hit::Edit)) => IDC_IBEAM,
+                Some(panel::Target::Weather(weather_view::Hit::Field)) => IDC_IBEAM,
                 Some(panel::Target::Notes(h)) if h.is_text() => IDC_IBEAM,
                 Some(panel::Target::Chat(h)) if h.is_text() => IDC_IBEAM,
                 Some(panel::Target::Chat(h)) if h.is_blank() => IDC_ARROW,
@@ -1854,6 +1926,7 @@ fn run() -> Result<()> {
             power: Default::default(),
             last_tick_draw: Instant::now(),
             agenda: agenda::Agenda::new(),
+            weather_told: None,
             ai_timer: None,
             prev_fg: HWND::default(),
             seen_fg: HWND::default(),
@@ -1868,6 +1941,7 @@ fn run() -> Result<()> {
         dragdrop::accept(hwnd);
         app.island.panel.clip.attach(hwnd, WM_CLIPIMG);
         app.look_apply();
+        app.island.panel.weather.set_cities(weather::cities(&app.settings.rest));
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);
         SetTimer(Some(hwnd), TIMER_HIT, 33, None); // пока клики идут сквозь окно, мышь над островом видна только опросом
@@ -1889,6 +1963,7 @@ fn run() -> Result<()> {
             while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
                 app.handle(e);
             }
+            app.weather_acts();
             // панель свернулась — показываем плашки, которые ждали
             if app.island.state == State::Collapsed && app.island.toasts.waiting() > 0 {
                 app.next_toast();

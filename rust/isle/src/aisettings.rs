@@ -267,7 +267,7 @@ impl Press {
 pub enum Ready {
     Said(Press, String),
     Models(Press, Vec<String>),
-    City { name: String, lat: f64, lon: f64 },
+    City(crate::weather::City),
 }
 
 static READY: Mutex<Vec<Ready>> = Mutex::new(Vec::new());
@@ -289,12 +289,13 @@ pub fn run(p: Press, hwnd: HWND) {
     });
 }
 
-/// Найти город по названию (Open-Meteo, как в C#-версии). Само название в журнал не пишем.
+/// Найти город по названию. Само название в журнал не пишем.
 pub fn find_city(name: String, hwnd: HWND) {
     let hwnd = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let r = match city(&name) {
-            Ok(Some(c)) => c,
+        let http = crate::http::Session::new(concat!("Isle/", env!("CARGO_PKG_VERSION")), 12_000);
+        let r = match http.and_then(|h| crate::weather::find_city(&h, &name)) {
+            Ok(Some(c)) => Ready::City(c),
             Ok(None) => Ready::Said(Press::City, "Город не найден".into()),
             Err(e) => {
                 crate::journal::warn("settings", &format!("поиск города: {}", e.code()));
@@ -306,25 +307,6 @@ pub fn find_city(name: String, hwnd: HWND) {
             let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_READY, WPARAM(0), LPARAM(0));
         }
     });
-}
-
-fn city(name: &str) -> windows::core::Result<Option<Ready>> {
-    let http = crate::http::Session::new(concat!("Isle/", env!("CARGO_PKG_VERSION")), 12_000)?;
-    let url = format!(
-        "https://geocoding-api.open-meteo.com/v1/search?count=1&language=ru&name={}",
-        crate::lyrics::enc(name)
-    );
-    Ok(found(&http.get(&url)?))
-}
-
-fn found(json: &str) -> Option<Ready> {
-    let v: Value = serde_json::from_str(json).ok()?;
-    let r = v.get("results")?.get(0)?;
-    Some(Ready::City {
-        name: r.get("name")?.as_str()?.to_string(),
-        lat: r.get("latitude")?.as_f64()?,
-        lon: r.get("longitude")?.as_f64()?,
-    })
 }
 
 fn work(p: Press, s: &Settings) -> Ready {
@@ -347,13 +329,6 @@ fn work(p: Press, s: &Settings) -> Ready {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn город_из_ответа() {
-        let json = r#"{"results":[{"name":"Шымкент","latitude":42.3,"longitude":69.6}]}"#;
-        assert!(matches!(found(json), Some(Ready::City { name, lat, .. }) if name == "Шымкент" && lat == 42.3));
-        assert!(found(r#"{"generationtime_ms":0.5}"#).is_none());
-    }
 
     #[test]
     fn сервис_меняет_адрес_и_модель() {

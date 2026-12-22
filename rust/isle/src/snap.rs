@@ -142,6 +142,63 @@ fn desk(w: u32, h: u32) -> shots::Shot {
     shots::Shot { w, h, bgra }
 }
 
+/// «Погода»: разное небо, график осадков, несколько городов, поиск, ошибка и появление по кадрам.
+fn weather_tab(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
+    use crate::weather::{City, Snap, State, sample};
+    use crate::weather_view::Hit;
+    let city = |name: &str, n: f64| City {
+        name: name.into(),
+        lat: 50.0 + n,
+        lon: 40.0,
+    };
+    let live = |isle: &mut Island, secs: f64| (0..(secs / 0.05) as usize).for_each(|_| isle.panel.weather.live(0.05));
+    let list: Vec<City> = ["Москва", "Сочи", "Санкт-Петербург", "Петропавловск-Камчатский"]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| city(n, i as f64))
+        .collect();
+    let rain = [0.0, 0.0, 0.2, 0.9, 1.8, 3.4, 2.2, 0.8, 0.3, 0.0, 0.0, 0.0, 0.0, 0.4, 0.6, 0.1];
+    isle.panel.weather.set_cities(list.clone());
+    for (name, st) in [
+        ("sun", sample(0, true, 23.0, 3.0, &[])),
+        ("night", sample(1, false, 12.0, 2.0, &[])),
+        ("cloud", sample(3, true, 6.0, 9.0, &rain)),
+        ("rain", sample(61, true, 9.0, 4.0, &[1.2, 2.0, 0.6, 0.0, 0.0, 0.2])),
+        ("snow", sample(73, true, -6.0, 4.0, &rain)),
+        ("storm", sample(95, true, 18.0, 13.0, &rain)),
+        ("fog", sample(45, true, 2.0, 1.0, &[])),
+    ] {
+        isle.panel.weather.set(Snap::fake(vec![(&list[0], st)]));
+        live(isle, 3.0);
+        save(g, isle, dir, &format!("weather-{name}"))?;
+    }
+    // появление вкладки
+    isle.panel.weather.shown();
+    for i in 0..5 {
+        live(isle, 0.2);
+        save(g, isle, dir, &format!("film-weather-{i:02}"))?;
+    }
+    // другой город: сначала грузится, потом пришёл; наведение на час графика
+    let (home, sea) = (sample(73, true, -6.0, 4.0, &rain), sample(2, true, 11.0, 4.0, &rain));
+    isle.panel.weather.set(Snap::fake(vec![(&list[0], home.clone())]));
+    isle.panel.weather.press(Hit::City(1), 0.0, 0.0, false);
+    live(isle, 1.0);
+    save(g, isle, dir, "weather-loading")?;
+    isle.panel.weather.set(Snap::fake(vec![(&list[0], home.clone()), (&list[1], sea)]));
+    live(isle, 2.0);
+    isle.panel.set_hover(Some(panel::Target::Weather(Hit::Rain(5))));
+    save(g, isle, dir, "weather-city")?;
+    isle.panel.set_hover(None);
+    isle.panel.weather.press(Hit::Add, 0.0, 0.0, false);
+    isle.panel.weather.edit.set_text("Урюпинскк");
+    isle.panel.weather.found(Ok(None));
+    save(g, isle, dir, "weather-add")?;
+    isle.panel.weather.escape();
+    let failed = State { data: None, error: true };
+    isle.panel.weather.set(Snap::fake(vec![(&list[0], home), (&list[1], failed)]));
+    save(g, isle, dir, "weather-error")
+}
+
 /// Уведомления: обычное, длинное, со счётчиком, с кодом, «стопка» и движение между ними.
 fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     use crate::{media, notify::Note};
@@ -530,6 +587,7 @@ fn snapshots() -> Result<()> {
 
         isle.panel.select(panel::WEATHER);
         save(&g, &mut isle, &dir, "weather-empty")?;
+        weather_tab(&g, &mut isle, &dir)?;
 
         // таймер в чёлке и звонок
         isle.collapse();

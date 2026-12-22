@@ -682,11 +682,11 @@ impl Win {
                             self.said.retain(|s| s.0 != p);
                             after = After::Models(p, list);
                         }
-                        Ready::City { name, lat, lon } => {
+                        Ready::City(c) => {
                             self.change(|m| {
-                                m.insert("City".into(), json!(name));
-                                m.insert("Latitude".into(), json!(lat));
-                                m.insert("Longitude".into(), json!(lon));
+                                m.insert("City".into(), json!(c.name));
+                                m.insert("Latitude".into(), json!(c.lat));
+                                m.insert("Longitude".into(), json!(c.lon));
                             });
                             self.fill();
                             self.tell(Press::City, "Готово, погода обновляется".into());

@@ -372,6 +372,10 @@ impl Panel {
         if i == NOTES {
             self.notes.shown();
         }
+        self.weather.escape();
+        if i == WEATHER {
+            self.weather.shown();
+        }
         if i == CALENDAR {
             self.calendar.shown();
         }
@@ -393,6 +397,9 @@ impl Panel {
         }
         if self.current == CONTROLS {
             self.controls.shown();
+        }
+        if self.current == WEATHER {
+            self.weather.shown();
         }
     }
 
@@ -432,6 +439,7 @@ impl Panel {
     /// Колёсико над содержимым вкладки. (px, py) — как в `hit`. `true` — надо перерисовать.
     pub fn wheel(&mut self, px: f32, py: f32, delta: i32) -> bool {
         match self.current {
+            WEATHER => self.weather.wheel(py - BODY_T, delta),
             CALENDAR => self.calendar.wheel(px - PAD_L, py - BODY_T, delta),
             CLIP => self.clip.wheel(px - PAD_L, py - BODY_T, delta),
             SHELF => self.shelf.wheel(delta),
@@ -454,6 +462,7 @@ impl Panel {
     pub fn type_char(&mut self, c: char) -> bool {
         match self.current {
             CHAT => self.chat.char(c),
+            WEATHER => self.weather.char(c),
             TEXT => self.text.edit.char(c),
             NOTES => self.notes.char(c),
             CONTROLS => self.controls.char(c),
@@ -465,6 +474,7 @@ impl Panel {
     pub fn type_key(&mut self, vk: u16, ctrl: bool, shift: bool, hwnd: HWND) -> bool {
         match self.current {
             CHAT => self.chat.key(vk, ctrl, shift, hwnd),
+            WEATHER => self.weather.type_key(vk, ctrl, shift, hwnd),
             TEXT => self.text.edit.key(vk, ctrl, shift, hwnd),
             NOTES => self.notes.key(vk, ctrl, shift, hwnd),
             CONTROLS => self.controls.type_key(vk, ctrl, shift, hwnd),
@@ -477,6 +487,7 @@ impl Panel {
         match self.current {
             CHAT => self.chat.drag(x, y),
             TEXT => self.text.edit.drag(x, y),
+            WEATHER => self.weather.drag(x, y),
             NOTES => self.notes.drag(x, y),
             CONTROLS => self.controls.drag(x, y, &mut self.home.audio),
             _ => false,
@@ -487,6 +498,7 @@ impl Panel {
     pub fn mouse_up(&mut self) -> bool {
         self.shelf.up();
         self.text.edit.up();
+        self.weather.edit.up();
         self.chat.up();
         self.controls.up();
         self.notes.up()
@@ -506,6 +518,7 @@ impl Panel {
             Target::Chip(Chip::Pin) => "Закрепить: остров не сворачивается".into(),
             Target::Chip(Chip::Settings) => "Настройки".into(),
             Target::Home(h) => self.home.tip(h),
+            Target::Weather(h) => self.weather.tip(h),
             Target::Shelf(h) => self.shelf.tip(h),
             Target::Phone(h) => self.phone.tip(h),
             Target::Text(h) => TextView::tip(h).into(),
@@ -546,6 +559,7 @@ impl Panel {
     pub fn key(&mut self, vk: u16) -> bool {
         match self.current {
             CALENDAR => self.calendar.key(vk),
+            WEATHER => self.weather.key(vk),
             CONTROLS => self.controls.key(vk, &mut self.home.audio),
             _ => false,
         }
@@ -562,6 +576,7 @@ impl Panel {
             CHAT => self.chat.tick(),
             PHONE => self.phone.tick(),
             TEXT => self.text.edit.tick(),
+            WEATHER => self.weather.edit.tick(),
             0 => self.home.tick(),
             CALENDAR => self.calendar.tick(),
             CONTROLS => self.controls.tick(&mut self.home.audio),
