@@ -5,25 +5,18 @@ use crate::gfx::{self, Gfx};
 use crate::look::{Frame, Look};
 use crate::motion;
 use crate::panel::Panel;
+use crate::pill::{self, Pill, PillHit};
 use crate::spring::Spring;
 use crate::theme::{self, Rgba};
 use crate::toast::Toasts;
-use crate::ui::{self, Kit};
-use std::time::{Duration, Instant};
+use crate::ui::Kit;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::{Interface, Result};
 
 pub const FULL_W: f64 = 1010.0;
 pub const FULL_H: f64 = 660.0;
-const PILL: (f64, f64) = (210.0, 34.0);
 const PANEL: (f64, f64) = (900.0, 470.0);
-/// чёлка с таймером: ширина, поля, место под время
-const TIMER_W: f64 = 240.0;
-const PILL_PAD: f64 = 14.0;
-const TIME_W: f64 = 66.0;
-const WARN: Rgba = theme::hex(0xFF8A8A, 1.0);
 const RED: Rgba = theme::hex(0x5A1418, 1.0);
 const GREY: Rgba = theme::hex(0x2A2A30, 1.0);
 const PILL_R: f64 = 18.0;
@@ -43,67 +36,44 @@ pub struct Island {
     h: Spring,
     /// проявление содержимого панели и чёлки, 0…1
     show: f32,
-    pill: f32,
+    pill_a: f32,
     frames: u32, // кадров с начала текущей анимации
     /// чёлка «тянется» к курсору: шире на 16 и выше до 38
     pub grown: bool,
     brush: ID2D1SolidColorBrush,
-    clock_fmt: IDWriteTextFormat,
     pub panel: Panel,
     pub toasts: Toasts,
-    pub clock: String,
+    /// содержимое чёлки: Клоди, часы, музыка, таймер
+    pub pill: Pill,
     /// тень, обводка, подкраска обложкой, свечение статуса
     pub look: Look,
     /// над чёлкой держат файлы
     pub drop_hint: bool,
-    /// время вышло: пару секунд в чёлке стоит «Готово»
-    done_until: Option<Instant>,
-    /// что сейчас показывает таймер в чёлке — чтобы не рисовать кадр впустую
-    pill_key: (u64, u8),
-    label_fmt: IDWriteTextFormat,
-    time_fmt: IDWriteTextFormat,
-    cross: ID2D1PathGeometry,
     kit: Kit,
-}
-
-/// Кнопка в чёлке с таймером.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PillHit {
-    Cancel,
-    Row,
 }
 
 impl Island {
     pub fn new(g: &Gfx) -> Result<Self> {
         let brush = unsafe { g.ctx.CreateSolidColorBrush(&g.srgb(1.0, 1.0, 1.0, 1.0), None)? };
-        let clock_fmt = g.text_format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let panel = Panel::new(g)?;
         let toasts = Toasts::new(g)?;
         let look = Look::new(g)?;
-        unsafe {
-            clock_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            clock_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-        }
+        let pill = Pill::new(g)?;
+        let (w, h) = pill.size();
         Ok(Self {
             state: State::Collapsed,
-            w: Spring::new(PILL.0),
-            h: Spring::new(PILL.1),
+            w: Spring::new(w),
+            h: Spring::new(h),
             show: 0.0,
-            pill: 1.0,
+            pill_a: 1.0,
             frames: 0,
             grown: false,
             brush,
-            clock_fmt,
             panel,
             toasts,
-            clock: String::new(),
+            pill,
             look,
             drop_hint: false,
-            done_until: None,
-            pill_key: (0, 0),
-            label_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-            time_fmt: ui::one_line(g, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
-            cross: ui::geo(g, crate::notesview::CLOSE)?,
             kit: Kit::new(g)?,
         })
     }
@@ -154,90 +124,51 @@ impl Island {
     }
 
     fn pill_size(&self) -> (f64, f64) {
-        let w = if self.timer_shown() { TIMER_W } else { PILL.0 };
-        if self.grown { (w + 16.0, PILL.1.max(38.0)) } else { (w, PILL.1) }
+        let (w, h) = self.pill.size();
+        if self.grown { (w + 16.0, h.max(38.0)) } else { (w, h) }
     }
 
-    // ---------- таймер в чёлке ----------
+    // ---------- чёлка ----------
 
-    fn timer_done(&self) -> bool {
-        self.done_until.is_some_and(|t| Instant::now() < t)
-    }
-
-    /// Вместо часов — таймер: идёт, на паузе или только что вышел.
-    pub fn timer_shown(&self) -> bool {
-        self.panel.notes.timer.active() || self.timer_done()
-    }
-
-    pub fn timer_finished(&mut self) {
-        self.done_until = Some(Instant::now() + Duration::from_millis(2500));
-    }
-
-    /// Последние 10 секунд — красным.
-    fn timer_warn(&self) -> bool {
-        let t = &self.panel.notes.timer;
-        t.running() && (1..=10).contains(&t.secs_up())
-    }
-
-    /// Время в чёлке сменилось, таймер появился или пропал. `true` — нужен кадр.
-    pub fn timer_tick(&mut self) -> bool {
-        if self.done_until.is_some() && !self.timer_done() {
-            self.done_until = None;
+    /// Содержимое чёлки могло смениться: сверить таймер и подогнать ширину. `true` — нужен кадр.
+    pub fn pill_tick(&mut self) -> bool {
+        let changed = self.pill.set_timer(&self.panel.notes.timer);
+        self.pill.listen(self.state != State::Expanded);
+        if self.state != State::Collapsed {
+            return false;
         }
-        let t = &self.panel.notes.timer;
-        let flags = self.timer_shown() as u8 | (t.paused() as u8) << 1 | (self.timer_done() as u8) << 2;
-        let key = (if t.active() { t.secs_up() } else { 0 }, flags);
-        let changed = key != self.pill_key;
-        self.pill_key = key;
+        let (w, h) = self.pill_size();
+        if (self.w.target - w).abs() > 0.5 || (self.h.target - h).abs() > 0.5 {
+            self.w.retarget(w, 460.0, 0.85, 4.0);
+            self.h.retarget(h, 460.0, 0.85, 2.0);
+            self.frames = 0;
+        }
+        changed
+    }
+
+    /// Жизнь в чёлке: Клоди, полоски, строка песни. Идёт, только пока чёлка видна.
+    pub fn live(&mut self, dt: f64) {
         if self.state == State::Collapsed {
-            let (w, h) = self.pill_size();
-            if (self.w.target - w).abs() > 0.5 {
-                self.w.retarget(w, 460.0, 0.85, 4.0);
-                self.h.retarget(h, 460.0, 0.85, 2.0);
-                self.frames = 0;
-            }
+            self.pill.step(dt);
         }
-        // последние секунды время мигает — кадры нужны постоянно
-        changed || (self.state == State::Collapsed && self.timer_warn())
     }
 
-    /// Что под курсором в чёлке с таймером (DIP внутри окна).
+    /// Через сколько секунд после прошлого кадра чёлке нужен следующий.
+    pub fn pill_wait(&self) -> Option<f64> {
+        if self.state == State::Collapsed && !self.drop_hint {
+            self.pill.wait()
+        } else {
+            None
+        }
+    }
+
+    /// Что под курсором в чёлке (DIP внутри окна).
     pub fn pill_hit(&self, px: f64, py: f64) -> Option<PillHit> {
-        if self.state != State::Collapsed || !self.timer_shown() || !self.hit(px, py, 0.0) {
+        if self.state != State::Collapsed || !self.hit(px, py, 0.0) {
             return None;
         }
-        let (x, _, w, _) = self.bounds();
-        let l = x + w - PILL_PAD - TIME_W - 6.0 - 24.0;
-        let cancel = self.panel.notes.timer.active() && (l..l + 24.0).contains(&px);
-        Some(if cancel { PillHit::Cancel } else { PillHit::Row })
-    }
-
-    fn draw_timer(&self, g: &Gfx, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
-        let k = &self.kit;
-        let t = &self.panel.notes.timer;
-        let pad = PILL_PAD as f32;
-        k.text(g, "Таймер", &self.label_fmt, gfx::rect(x + pad, y, x + w / 2.0, y + h), theme::MUTED, alpha);
-        let right = x + w - pad;
-        let tw = TIME_W as f32;
-        let warn = self.timer_warn();
-        let (text, color) = if self.timer_done() {
-            ("Готово".to_string(), theme::ACCENT)
-        } else if t.paused() {
-            (format!("❚❚ {}", crate::timer::format(t.secs_up())), theme::MUTED)
-        } else {
-            (crate::timer::format(t.secs_up()), if warn { WARN } else { theme::ACCENT })
-        };
-        let a = if warn {
-            // мягко мигает: 1 → 0,5 → 1 за секунду
-            0.75 + 0.25 * (t.left().as_secs_f32() * std::f32::consts::TAU).cos()
-        } else {
-            1.0
-        };
-        k.text(g, &text, &self.time_fmt, gfx::rect(right - tw, y, right, y + h), color, alpha * a);
-        if t.active() {
-            let l = right - tw - 6.0 - 24.0;
-            k.icon(g, &self.cross, l + 6.5, y + (h - 11.0) / 2.0, 11.0, 1.75, theme::MUTED, alpha);
-        }
+        let (x, y, w, h) = self.bounds();
+        self.pill.hit(px as f32, py as f32, x as f32, y as f32, w as f32, h as f32)
     }
 
     /// Курсор пришёл на чёлку или ушёл с неё. Мелкая смена размера — почти без перелёта.
@@ -269,7 +200,7 @@ impl Island {
             || self.look.animating(self.state == State::Collapsed)
             || self.toasts.animating()
             || self.show != self.show_to()
-            || self.pill != self.pill_to()
+            || self.pill_a != self.pill_to()
     }
 
     /// Левый верхний угол содержимого панели: оно фиксированного размера и стоит по центру острова,
@@ -284,7 +215,7 @@ impl Island {
 
     /// Часы и прочее в чёлке проявляются, когда остров уже почти сжался.
     fn pill_to(&self) -> f32 {
-        (self.state == State::Collapsed && self.h.x < PILL.1 + 40.0) as u8 as f32
+        (self.state == State::Collapsed && self.h.x < self.pill.size().1 + 40.0) as u8 as f32
     }
 
     pub fn step(&mut self, dt: f64) {
@@ -306,7 +237,7 @@ impl Island {
             }
         };
         self.show = go(self.show, self.show_to(), 0.40, 0.15);
-        self.pill = go(self.pill, self.pill_to(), 0.24, 0.09);
+        self.pill_a = go(self.pill_a, self.pill_to(), 0.24, 0.09);
         self.look.step(dt, self.state == State::Collapsed);
         if self.w.settled() && self.h.settled() {
             self.w.snap();
@@ -323,7 +254,7 @@ impl Island {
 
     fn radius(&self) -> f64 {
         // углы растут вместе с высотой: от 18 у чёлки до 40 у панели, но не больше половины высоты
-        let k = ((self.h.x - PILL.1) / (PANEL.1 - PILL.1)).clamp(0.0, 1.0);
+        let k = ((self.h.x - pill::H) / (PANEL.1 - pill::H)).clamp(0.0, 1.0);
         (PILL_R + (PANEL_R - PILL_R) * k).min(self.h.x / 2.0).max(1.0)
     }
 
@@ -366,18 +297,6 @@ impl Island {
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
             path.cast()
-        }
-    }
-
-    fn text(&self, g: &Gfx, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, alpha: f32) {
-        if alpha <= 0.01 {
-            return;
-        }
-        let wide: Vec<u16> = s.encode_utf16().collect();
-        unsafe {
-            self.brush.SetColor(&g.srgb(1.0, 1.0, 1.0, alpha));
-            g.ctx
-                .DrawText(&wide, fmt, &r, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
 
@@ -425,18 +344,13 @@ impl Island {
 
             let toast = self.state == State::Toast;
             // свёрнутое содержимое гаснет, как только остров начал расти; содержимое панели всплывает следом за краем
-            let pill_a = motion::both(self.pill);
+            let pill_a = motion::both(self.pill_a);
             let panel_a = motion::both(motion::span(self.show, 0.2, 0.8));
             let (xf, yf, wf, hf) = (x as f32, y as f32, w as f32, h as f32);
             let hint = self.drop_hint && self.state != State::Expanded;
             let pill_a = if hint { 0.0 } else { pill_a };
-            if self.timer_shown() {
-                if pill_a > 0.01 {
-                    self.draw_timer(g, xf, yf, wf, hf.min(38.0), pill_a);
-                }
-            } else {
-                self.text(g, &self.clock, &self.clock_fmt, gfx::rect(xf, yf, xf + wf, yf + PILL.1 as f32), pill_a * 0.92);
-            }
+            let ph = hf.min(self.pill_size().1 as f32);
+            self.pill.draw(g, &self.kit, &self.panel.weather, xf, yf, wf, ph, pill_a);
             if toast || self.toasts.visible() {
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
                 self.toasts.draw(g, xf + wf / 2.0, yf, wf, 1.0);

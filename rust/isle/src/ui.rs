@@ -122,6 +122,14 @@ impl Kit {
         }
     }
 
+    /// Отрезок с круглыми концами.
+    pub fn line(&self, g: &Gfx, a: (f32, f32), b: (f32, f32), width: f32, c: Rgba, alpha: f32) {
+        unsafe {
+            g.ctx
+                .DrawLine(gfx::pt(a.0, a.1), gfx::pt(b.0, b.1), self.color(g, c, alpha), width, &self.stroke);
+        }
+    }
+
     pub fn text(&self, g: &Gfx, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, c: Rgba, alpha: f32) {
         let wide: Vec<u16> = s.encode_utf16().collect();
         unsafe {

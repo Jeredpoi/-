@@ -834,8 +834,6 @@ pub struct Scene {
     pub outfit: Outfit,
     pub holiday: Option<Holiday>,
     pub nightcap: bool,
-    /// шапка отстаёт от тела в прыжке, клеток вверх
-    pub hat: f32,
 }
 
 pub struct Character {
@@ -888,6 +886,8 @@ pub struct Character {
     bed: f32,
     lap: f32,
     phones: f32,
+    /// пляжный зонтик в жару
+    shade: f32,
     hat: f32,
     hat_v: f32,
 }
@@ -941,6 +941,7 @@ impl Character {
             bed: 0.0,
             lap: 0.0,
             phones: 0.0,
+            shade: 0.0,
             hat: 0.0,
             hat_v: 0.0,
         }
@@ -1029,6 +1030,7 @@ impl Character {
             || (self.t < self.blink_until + 0.25 && self.inp.mood != Mood::Sleep)
             || self.hat.abs() > 0.02
             || (self.lap > 0.0 && self.lap < 1.0)
+            || (self.shade > 0.0 && self.shade < 1.0)
             || (self.bed > 0.0 && self.inp.mood != Mood::Sleep);
         if rush {
             return max;
@@ -1104,6 +1106,16 @@ impl Character {
         };
         go(&mut self.lap, mood == Mood::Working, 0.35);
         go(&mut self.phones, mood == Mood::Music, 0.35);
+        // зонтик стоит справа — убирается, когда там что-то занято
+        let free = matches!(
+            self.act,
+            Act::Stand | Act::Sit | Act::Look | Act::Book | Act::Phone | Act::Game | Act::Snack | Act::IceCream | Act::Guitar | Act::Cube
+        );
+        go(
+            &mut self.shade,
+            inp.outfit == Outfit::Summer && (mood == Mood::Sleep || mood == Mood::Idle && free),
+            0.4,
+        );
 
         let before = self.shown.dy;
         let mut p = self.from.mix(self.pose(), smooth(self.mix));
@@ -1222,10 +1234,10 @@ impl Character {
                         Some((x, 0.85))
                     }
                     Act::Phone | Act::Game => Some(((t * 0.7).sin() * 0.3, 0.75)),
-                    Act::Paint => Some((0.95, 0.1)),
+                    Act::Paint => Some((0.45, 0.1)),
                     Act::Ball => Some((0.85, (wardrobe::ball(at).1 - 4.5) / 4.5)),
                     Act::Juggle => Some(((wardrobe::juggle(at, 0).0 - 6.5) / 5.0, -0.9)),
-                    Act::YoYo => Some((0.8, (wardrobe::yoyo(at) - 2.0) / 4.0)),
+                    Act::YoYo => Some((0.5, (wardrobe::yoyo(at) - 2.0) / 4.0)),
                     Act::Plane => {
                         let (x, y, _) = wardrobe::plane(at);
                         Some(((x - 6.5) / 6.0, (y - 1.0) / 3.0))
@@ -1613,7 +1625,6 @@ impl Character {
             outfit: self.inp.outfit,
             holiday: self.inp.holiday,
             nightcap,
-            hat: self.hat,
         };
         // поза → матрица: сжатие к полу, кувырок вокруг середины, наклон от ступней, сдвиг
         let mut m = ink::shift(p.dx, p.dy.min(0.0));
@@ -1621,6 +1632,9 @@ impl Character {
         m = ink::mul(m, ink::turn(p.turn, 6.5, 4.5));
         m = ink::mul(m, ink::scale(1.0 + 0.22 * p.squash, 1.0 - 0.28 * p.squash, 6.5, 9.0));
 
+        if self.shade > 0.0 {
+            wardrobe::parasol(ink, self.shade, t);
+        }
         if self.bed > 0.01 {
             wardrobe::bed_back(ink, self.bed);
         }
@@ -1762,7 +1776,7 @@ impl Character {
             if c < 0.2 {
                 continue;
             }
-            let (x, y) = (x + self.look.0 * 0.85, 3.0 + self.look.1 * 0.55);
+            let (x, y) = (x + self.look.0 * 0.85, 3.0 + self.look.1 * if self.look.1 > 0.0 { 0.4 } else { 0.55 });
             let w = c.sqrt().min(1.0);
             if self.dizzy > 0.08 {
                 // крестики

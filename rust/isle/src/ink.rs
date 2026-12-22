@@ -3,6 +3,7 @@
 
 /// Матрица 3×2: x' = a·x + c·y + e, y' = b·x + d·y + f.
 pub type M = [f32; 6];
+#[cfg(test)]
 pub const UNIT: M = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// Сначала `b`, потом `a`.
@@ -128,7 +129,7 @@ impl Ink {
     pub fn sprite(&mut self, c: u32, rows: &[&str], x: f32, y: f32, s: f32) {
         for (j, row) in rows.iter().enumerate() {
             let mut from = None;
-            for (i, ch) in row.bytes().chain([b'.']).enumerate() {
+            for (i, ch) in row.bytes().chain(*b".").enumerate() {
                 match (from, ch != b'.') {
                     (None, true) => from = Some(i),
                     (Some(i0), false) => {

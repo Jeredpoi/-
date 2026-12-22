@@ -12,6 +12,7 @@ mod banners;
 mod caldata;
 mod calendar;
 mod capture;
+mod character;
 mod clip;
 mod clipimg;
 mod cliptab;
@@ -27,6 +28,7 @@ mod homeacts;
 mod hotkeys;
 mod http;
 mod icons;
+mod ink;
 mod island;
 mod journal;
 mod launcher;
@@ -40,6 +42,7 @@ mod noteopen;
 mod notesview;
 mod notify;
 mod panel;
+mod pill;
 mod remind;
 mod rich;
 mod richedit;
@@ -51,6 +54,9 @@ mod shelf;
 mod shots;
 #[cfg(test)]
 mod snap;
+#[cfg(test)]
+mod snap_pill;
+mod spectrum;
 mod spring;
 mod storage;
 mod svgpath;
@@ -66,6 +72,7 @@ mod ui;
 mod voice;
 mod voiceacts;
 mod vpn;
+mod wardrobe;
 mod weather;
 mod weather_view;
 
@@ -74,12 +81,14 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use island::{FULL_H, FULL_W, Island, State};
+use pill::PillHit;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, INFINITE};
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateMutexW, CreateWaitableTimerExW, GetCurrentProcess, INFINITE, SetWaitableTimer, TIMER_ALL_ACCESS,
+};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -229,6 +238,8 @@ struct App {
     origin: (i32, i32),
     click_through: bool,
     last: Instant,
+    /// прошлый кадр чёлки: у неё свой темп
+    pill_last: Instant,
     dirty: bool,
     // замер плавности последней анимации
     anim_frames: u32,
@@ -298,19 +309,14 @@ fn voice_key(s: &settings::Settings) -> String {
     k.unwrap_or("Ctrl+Alt+D").into()
 }
 
-fn clock_text() -> String {
-    let t = unsafe { GetLocalTime() };
-    format!("{:02}:{:02}", t.wHour, t.wMinute)
-}
-
 impl App {
     fn handle(&mut self, e: Ev) {
         match e {
             Ev::Press => {
                 if alarm::ringing() && self.island.state != State::Expanded {
                     self.alarm_click();
-                } else if self.pill_hit() == Some(island::PillHit::Cancel) {
-                    self.cancel_timer();
+                } else if let Some(h) = self.pill_hit() {
+                    self.pill_press(h);
                 } else if self.island.state == State::Toast {
                     self.toast_click();
                 } else if self.island.state == State::Expanded {
@@ -433,7 +439,9 @@ impl App {
                 if let Some(m) = &self.media {
                     let info = m.info();
                     self.island.look.set_media(info.playing, info.cover.as_ref());
+                    self.island.pill.set_media(&self.gfx, info.clone());
                     self.island.panel.home.set(&self.gfx, info);
+                    self.sync_pill();
                     self.dirty = true;
                 }
             }
@@ -464,7 +472,9 @@ impl App {
             Ev::Weather => {
                 if let Some(w) = &self.weather {
                     let snap = w.snap();
+                    self.island.pill.set_weather(snap.data.clone());
                     self.island.panel.weather.set(&self.gfx, snap);
+                    self.sync_pill();
                     self.dirty = true;
                 }
             }
@@ -524,7 +534,7 @@ impl App {
             Ev::Right if self.island.toasts.listening() => self.voice_cancel(),
             Ev::Right if self.island.state == State::Toast && !self.island.toasts.ringing() => self.next_toast(),
             // правый клик по таймеру в чёлке — отменить
-            Ev::Right if self.pill_hit().is_some() => self.cancel_timer(),
+            Ev::Right if self.over_timer() => self.cancel_timer(),
             Ev::Right => {
                 if self.island.state == State::Expanded
                     && self.panel_target() == Some(panel::Target::Vpn)
@@ -544,7 +554,10 @@ impl App {
             Ev::Shot(_) => {
                 for d in shots::take() {
                     let o = match d {
-                        shots::Done::Shot(o) => o,
+                        shots::Done::Shot(o) => {
+                            self.island.pill.cheer();
+                            o
+                        }
                         shots::Done::Said(s) => {
                             match s.swatch {
                                 Some((r, g, b)) => self.show_status(toast::Status {
@@ -577,7 +590,7 @@ impl App {
                     self.alarm_off();
                 } else if self.island.state == State::Toast {
                     self.next_toast();
-                } else if self.pill_hit().is_some() {
+                } else if self.over_timer() {
                     // по таймеру в чёлке — пауза или дальше
                     let t = &mut self.island.panel.notes.timer;
                     if t.running() {
@@ -614,10 +627,11 @@ impl App {
                     self.last_tick_draw = Instant::now();
                     self.dirty = true;
                 }
-                let c = clock_text();
-                if c != self.island.clock {
-                    self.island.clock = c;
-                    self.dirty = true;
+                let (w, h) = self.screen();
+                let (cx, cy) = self.cursor_dip();
+                if self.island.pill.poll((cx as f32, cy as f32), (w, h)) {
+                    self.sync_pill();
+                    self.dirty |= self.island.state == State::Collapsed;
                 }
                 self.update_hit();
             }
@@ -626,6 +640,8 @@ impl App {
                 self.gfx.white = hdr::sdr_white(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY) });
                 journal::debug("display", &format!("белый SDR: {:.2}", self.gfx.white));
                 self.island.panel.home.rebuild(&self.gfx);
+                self.island.pill.rebuild(&self.gfx);
+                self.island.pill.hz = refresh_rate(self.hwnd);
                 self.island.toasts.rebuild(&self.gfx);
                 self.island.panel.clip.rebuild();
                 self.island.panel.shelf.rebuild();
@@ -663,6 +679,8 @@ impl App {
         shots::apply(&s);
         self.island.panel.notes.h24 = h24(&s);
         self.island.panel.home.set_shortcuts(homeacts::shortcuts_of(&s));
+        self.island.pill.apply(&s);
+        self.sync_pill();
         self.settings = s;
         self.sync_banners();
         self.dirty = true;
@@ -685,6 +703,7 @@ impl App {
                 banners::suppress(&note.app_id);
             }
             self.wake();
+            self.island.pill.noticed();
             if self.island.toasts.push(&self.gfx, note) && self.island.state == State::Collapsed {
                 self.next_toast();
             } else {
@@ -794,8 +813,51 @@ impl App {
         self.next_toast();
     }
 
-    /// Что под курсором в чёлке с таймером.
-    fn pill_hit(&self) -> Option<island::PillHit> {
+    /// Содержимое чёлки могло смениться: подогнать ширину, пружина стартует из покоя.
+    fn sync_pill(&mut self) {
+        if self.island.pill.wants_lines() {
+            let lines = self.island.panel.home.song();
+            self.island.pill.set_lines(lines);
+        }
+        let was = self.island.animating();
+        if self.island.pill_tick() {
+            self.dirty = true;
+        }
+        if !was && self.island.animating() {
+            self.last = Instant::now();
+        }
+    }
+
+    /// Размер экрана в DIP.
+    fn screen(&self) -> (f32, f32) {
+        let s = scale(self.dpi) as f32;
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        (w as f32 / s, h as f32 / s)
+    }
+
+    /// Нажали в чёлке: Клоди откликается, кнопки работают, клик по таймеру открывает «Заметки».
+    fn pill_press(&mut self, h: PillHit) {
+        match h {
+            PillHit::Cancel => self.cancel_timer(),
+            PillHit::Clawd => self.island.pill.clawd.poke(),
+            PillHit::Prev => self.media_cmd(media::Cmd::Prev),
+            PillHit::Play => self.media_cmd(media::Cmd::Toggle),
+            PillHit::Next => self.media_cmd(media::Cmd::Next),
+            PillHit::Timer => {
+                self.island.panel.select(panel::NOTES);
+                self.handle(Ev::Click);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Курсор над чёлкой с таймером: правый клик отменяет, средний — пауза.
+    fn over_timer(&self) -> bool {
+        matches!(self.pill_hit(), Some(PillHit::Timer | PillHit::Cancel))
+    }
+
+    /// Что под курсором в чёлке.
+    fn pill_hit(&self) -> Option<PillHit> {
         let (x, y) = self.cursor_dip();
         self.island.pill_hit(x, y)
     }
@@ -804,7 +866,7 @@ impl App {
     fn alarms(&mut self) {
         let total = self.island.panel.notes.timer.total;
         if self.island.panel.notes.timer.finished() {
-            self.island.timer_finished();
+            self.island.pill.timer_finished();
             let sub = format!("Таймер на {}", timer::format(total.as_secs()));
             self.ring("Время вышло", &sub, Some(total));
         }
@@ -819,13 +881,7 @@ impl App {
                 self.next_toast();
             }
         }
-        let was = self.island.animating();
-        if self.island.timer_tick() {
-            self.dirty = true;
-        }
-        if !was && self.island.animating() {
-            self.last = Instant::now();
-        }
+        self.sync_pill();
         // на вкладке время идёт по секундам, кольцо — плавнее
         let open = self.island.state == State::Expanded && self.island.panel.current == panel::NOTES;
         if open && self.island.panel.notes.timer.running() && self.last_tick_draw.elapsed().as_millis() >= 100 {
@@ -1120,6 +1176,7 @@ impl App {
         let n = files.len();
         let added = self.island.panel.shelf.add(files);
         journal::debug("shelf", &format!("брошено файлов: {n}, новых: {added}"));
+        self.island.pill.cheer();
         if self.island.state == State::Expanded {
             // подтверждение видно после сворачивания; бросили мимо самой полки — хватает того, что плитка появилась
             if self.island.panel.current == panel::SHELF {
@@ -1357,6 +1414,16 @@ impl App {
             self.dirty = true;
         }
 
+        // кнопки в чёлке подсвечиваются
+        let hov = if self.island.state == State::Collapsed { self.pill_hit() } else { None };
+        if self.island.state == State::Collapsed {
+            CURSOR.set(if hov.is_some() { IDC_HAND } else { IDC_ARROW });
+        }
+        if hov != self.island.pill.hover {
+            self.island.pill.hover = hov;
+            self.dirty = true;
+        }
+
         let now = Instant::now();
         if self.island.state == State::Collapsed {
             if over {
@@ -1424,6 +1491,11 @@ impl App {
             self.island.step(dt);
             self.anim_frames += 1;
         }
+        // диктуют — Клоди слушает и кивает
+        self.island.pill.listening = self.voice.recording();
+        self.island.pill.voice = if self.island.pill.listening { self.voice.level() } else { 0.0 };
+        self.island.live(now.duration_since(self.pill_last).as_secs_f64());
+        self.pill_last = now;
         self.island.draw(&self.gfx)?;
         self.gfx.present()?;
         if was
@@ -1520,7 +1592,8 @@ fn run() -> Result<()> {
         // подкраска чёлки цветом обложки (CoverTint в settings.json, по умолчанию включена)
         island.look.tint_on = settings.rest.get("CoverTint").and_then(|v| v.as_bool()).unwrap_or(true);
         notify::ONLY_IN_ISLAND.store(settings.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
-        island.clock = clock_text();
+        island.pill.apply(&settings);
+        island.pill.hz = refresh_rate(hwnd);
         island.panel.notes.h24 = h24(&settings);
         island.panel.home.set_shortcuts(homeacts::shortcuts_of(&settings));
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
@@ -1537,6 +1610,7 @@ fn run() -> Result<()> {
             origin: (x, y),
             click_through: true,
             last: Instant::now(),
+            pill_last: Instant::now(),
             dirty: true,
             anim_frames: 0,
             anim_start: None,
@@ -1565,6 +1639,7 @@ fn run() -> Result<()> {
         SetTimer(Some(hwnd), TIMER_HIT, 33, None); // пока клики идут сквозь окно, мышь над островом видна только опросом
 
         app.sync_banners();
+        let pause = Pause::new()?;
         let mut msg = MSG::default();
         loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -1584,14 +1659,53 @@ fn run() -> Result<()> {
             if app.island.state == State::Collapsed && app.island.toasts.waiting() > 0 {
                 app.next_toast();
             }
-            if app.island.animating() || app.dirty {
+            // чёлке пора показать следующий кадр (Клоди, полоски)?
+            let left = app.island.pill_wait().map(|s| s - app.pill_last.elapsed().as_secs_f64());
+            if app.island.animating() || app.dirty || left.is_some_and(|s| s < 0.0015) {
                 app.dirty = false;
                 app.frame()?;
             } else {
-                // покой: процессор спит до сообщения (клик, таймер)
-                MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                // покой: процессор спит до сообщения (клик, таймер) или до следующего кадра чёлки
+                match left {
+                    Some(s) => pause.sleep(s - 0.001),
+                    None => _ = MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE),
+                }
                 app.last = Instant::now();
             }
+        }
+    }
+}
+
+/// Частота обновления монитора, на котором остров.
+fn refresh_rate(h: HWND) -> f64 {
+    unsafe {
+        let dc = GetDC(Some(h));
+        let hz = GetDeviceCaps(Some(dc), VREFRESH);
+        ReleaseDC(Some(h), dc);
+        // 0 и 1 — «частота по умолчанию»
+        if hz > 1 { hz as f64 } else { 60.0 }
+    }
+}
+
+/// Точное ожидание до кадра: обычные таймеры Windows ходят шагом 15,6 мс, и движение было бы рваным.
+struct Pause(HANDLE);
+
+impl Pause {
+    fn new() -> Result<Self> {
+        unsafe {
+            let all = TIMER_ALL_ACCESS.0;
+            CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, all)
+                .or_else(|_| CreateWaitableTimerExW(None, None, 0, all))
+                .map(Self)
+        }
+    }
+
+    /// Спать `secs` секунд или до сообщения окну.
+    fn sleep(&self, secs: f64) {
+        let due = -((secs.max(0.0005) * 1e7) as i64);
+        unsafe {
+            let _ = SetWaitableTimer(self.0, &due, 0, None, None, false);
+            MsgWaitForMultipleObjectsEx(Some(&[self.0]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
     }
 }

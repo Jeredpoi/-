@@ -34,19 +34,21 @@ fn srgb(v: f32) -> f32 {
 }
 
 /// Нарисовать остров и сохранить кадр поверх серо-синего «рабочего стола».
-fn save(g: &Gfx, isle: &mut Island, dir: &Path, name: &str) -> Result<()> {
+pub fn save(g: &Gfx, isle: &mut Island, dir: &Path, name: &str) -> Result<()> {
     for _ in 0..240 {
         isle.step(1.0 / 60.0);
+        isle.live(1.0 / 60.0);
     }
     shoot(g, isle, dir, name)
 }
 
 /// Движение по кадрам: `n` снимков через `gap` кадров (60 в секунду).
-fn film(g: &Gfx, isle: &mut Island, dir: &Path, name: &str, n: usize, gap: usize) -> Result<()> {
+pub fn film(g: &Gfx, isle: &mut Island, dir: &Path, name: &str, n: usize, gap: usize) -> Result<()> {
     for i in 0..n {
         shoot(g, isle, dir, &format!("film-{name}-{i:02}"))?;
         for _ in 0..gap {
             isle.step(1.0 / 60.0);
+            isle.live(1.0 / 60.0);
         }
     }
     Ok(())
@@ -54,6 +56,11 @@ fn film(g: &Gfx, isle: &mut Island, dir: &Path, name: &str, n: usize, gap: usize
 
 /// Кадр как есть.
 fn shoot(g: &Gfx, isle: &mut Island, dir: &Path, name: &str) -> Result<()> {
+    picture(g, dir, name, |g| isle.draw(g))
+}
+
+/// Всё, что нарисует `draw`, — в PNG.
+pub fn picture(g: &Gfx, dir: &Path, name: &str, draw: impl FnOnce(&Gfx) -> Result<()>) -> Result<()> {
     let (w, h) = (g.width, g.height);
     let make = |options| D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
@@ -71,7 +78,7 @@ fn shoot(g: &Gfx, isle: &mut Island, dir: &Path, name: &str) -> Result<()> {
         let old = g.ctx.GetTarget()?;
         let frame = g.ctx.CreateBitmap(size, None, 0, &make(D2D1_BITMAP_OPTIONS_TARGET))?;
         g.ctx.SetTarget(&frame);
-        let drawn = isle.draw(g);
+        let drawn = draw(g);
         g.ctx.SetTarget(&old);
         drawn?;
         let cpu = g
@@ -98,7 +105,7 @@ fn shoot(g: &Gfx, isle: &mut Island, dir: &Path, name: &str) -> Result<()> {
 }
 
 /// Картинка-пример: плавный переход с кругом.
-fn sample(w: u32, h: u32) -> Vec<u8> {
+pub fn sample(w: u32, h: u32) -> Vec<u8> {
     let mut px = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for x in 0..w {
@@ -325,7 +332,9 @@ fn snapshots() -> Result<()> {
         )?;
         let g = Gfx::new(hwnd, w, h, DPI)?;
         let mut isle = Island::new(&g)?;
-        isle.clock = "12:34".into();
+        crate::snap_pill::sheets(&g, &dir)?;
+        crate::snap_pill::states(&g, &mut isle, &dir)?;
+        isle.pill.pose("12:34", 14, 0.0, None);
 
         isle.drop_hint = true;
         save(&g, &mut isle, &dir, "drop")?;
@@ -480,10 +489,10 @@ fn snapshots() -> Result<()> {
         // таймер в чёлке и звонок
         isle.collapse();
         isle.panel.notes.timer.start_new(std::time::Duration::from_secs(299));
-        isle.timer_tick();
+        isle.pill_tick();
         save(&g, &mut isle, &dir, "timer")?;
         isle.panel.notes.timer.pause();
-        isle.timer_tick();
+        isle.pill_tick();
         save(&g, &mut isle, &dir, "timer-paused")?;
         isle.panel.notes.timer.reset();
         for (name, sub, again) in [

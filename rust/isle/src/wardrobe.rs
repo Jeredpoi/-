@@ -563,8 +563,8 @@ pub fn glasses(i: &mut Ink, s: &Scene, at: &dyn Fn(f32) -> (f32, f32), lap: f32)
                 for (x, c) in [(l, lc), (r, rc)] {
                     if c > 0.2 {
                         i.dim(0.22, |i| i.rect(0xBFE0FF, x - 1.35 * c, 1.8, 2.7 * c, 2.3));
-                        for (x, y, w, h) in [(-1.5, 1.6, 3.0, 0.4), (-1.5, 3.9, 3.0, 0.4), (-1.5, 1.6, 0.4, 2.7), (1.1, 1.6, 0.4, 2.7)] {
-                            i.rect(0x1F1F24, (x * c) + if c == lc { l } else { r }, y, w * c.max(0.15), h);
+                        for (dx, y, w, h) in [(-1.5, 1.6, 3.0, 0.4), (-1.5, 3.9, 3.0, 0.4), (-1.5, 1.6, 0.4, 2.7), (1.1, 1.6, 0.4, 2.7)] {
+                            i.rect(0x1F1F24, x + dx * c, y, w * c.max(0.15), h);
                         }
                     }
                 }
@@ -594,6 +594,27 @@ pub fn headphones(i: &mut Ink, k: f32, hat: bool, beat: f32) {
     });
 }
 
+/// Пляжный зонтик рядом: раскрывается от стойки и чуть покачивается.
+pub fn parasol(i: &mut Ink, k: f32, t: f32) {
+    let open = smooth(k * 1.6 - 0.6);
+    i.dim((k * 3.0).min(1.0), |i| {
+        i.with(ink::turn((t * 0.8).sin() * 1.5, 15.6, 9.0), |i| {
+            i.rect(WHITE, 15.35, -1.4, 0.5, 10.4);
+            i.with(ink::scale(0.15 + 0.85 * open, 1.0, 15.6, 0.0), |i| {
+                for n in 0..5 {
+                    let c = if n % 2 == 0 { RED } else { WHITE };
+                    let (a, b) = (n as f32 / 5.0 * 2.0 - 1.0, (n + 1) as f32 / 5.0 * 2.0 - 1.0);
+                    // купол из трёх поясов: книзу шире
+                    for (y0, r0, y1, r1) in [(0.6, 3.5, -0.8, 3.1), (-0.78, 3.1, -1.8, 2.2), (-1.78, 2.2, -2.4, 1.0)] {
+                        i.quad(c, [(15.6 + a * r0, y0), (15.6 + b * r0, y0), (15.6 + b * r1, y1), (15.6 + a * r1, y1)]);
+                    }
+                }
+                i.dot(WHITE, 15.6, -2.6, 0.35);
+            });
+        })
+    });
+}
+
 pub fn bed_back(i: &mut Ink, k: f32) {
     i.dim(k * 1.5, |i| {
         i.with(ink::shift(0.0, (1.0 - smooth(k * 1.3)) * 3.0), |i| {
@@ -611,7 +632,7 @@ pub fn bed_back(i: &mut Ink, k: f32) {
 /// Одеяло ползёт от ножек до плеч и дышит вместе с Клоди.
 pub fn blanket(i: &mut Ink, k: f32, t: f32) {
     let top = 9.4 - 3.9 * smooth(k) + 0.14 * (t * 1.2).sin();
-    let h = 9.6 - top;
+    let h = 9.1 - top;
     if h < 0.2 {
         return;
     }

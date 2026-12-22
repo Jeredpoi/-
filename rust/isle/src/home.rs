@@ -589,6 +589,14 @@ impl Home {
         dirty
     }
 
+    /// Строки текущей песни — для чёлки: сеть спрашивает только «Главная».
+    pub fn song(&mut self) -> Option<Lines> {
+        if self.lyrics.poll() {
+            self.apply_lyrics();
+        }
+        self.lyrics.lines.clone()
+    }
+
     /// Текст из состояния поиска — в колонку.
     fn apply_lyrics(&mut self) {
         if self.lyrics.loading {

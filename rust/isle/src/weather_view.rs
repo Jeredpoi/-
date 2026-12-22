@@ -583,7 +583,7 @@ impl WeatherView {
     }
 
     /// Рисованный значок погоды `size`×`size` (сетка 24×24, как `WeatherGlyph` в C#-версии).
-    fn glyph(&self, g: &Gfx, k: &Kit, kind: &str, x: f32, y: f32, size: f32, alpha: f32) {
+    pub fn glyph(&self, g: &Gfx, k: &Kit, kind: &str, x: f32, y: f32, size: f32, alpha: f32) {
         let t = T0;
         self.with(g, x, y, size / 24.0, || {
             let cloud = |fill: Rgba, dy: f32, scale: f32, op: f32| {
