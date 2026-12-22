@@ -291,22 +291,47 @@ pub fn wifi_login(n: &WifiNet, password: &str) -> std::result::Result<(), String
     if n.secured && n.auth != Some("OWE") && !(8..=63).contains(&password.chars().count()) {
         return Err("Пароль Wi-Fi — от 8 до 63 символов".into());
     }
-    let Some(xml) = profile_xml(n, password) else {
+    if profile_xml(n, &n.ssid, password, true).is_none() {
         return Err("Эту сеть можно подключить только через Параметры Windows".into());
-    };
+    }
     let w = Wlan::open().map_err(|_| "Служба Wi-Fi не отвечает".to_string())?;
-    let mut reason = 0;
-    let xml = HSTRING::from(xml);
-    let r = unsafe { WlanSetProfile(w.0, &n.iface, WLAN_PROFILE_USER, &xml, None, true, None, &mut reason) };
-    if r != 0 {
-        journal::warn("wifi", &format!("профиль не принят: код {r}, причина {reason}"));
-        return Err("Windows не принял настройки сети".into());
-    }
-    if w.connect(n, &n.ssid) && w.wait(n, 15) {
-        return Ok(());
-    }
-    if n.profile.is_none() {
-        unsafe { WlanDeleteProfile(w.0, &n.iface, &HSTRING::from(n.ssid.as_str()), None) };
+    let set = |name: &str, auto: bool| -> std::result::Result<(), String> {
+        let xml = HSTRING::from(profile_xml(n, name, password, auto).unwrap_or_default());
+        let mut reason = 0;
+        let r = unsafe { WlanSetProfile(w.0, &n.iface, WLAN_PROFILE_USER, &xml, None, true, None, &mut reason) };
+        if r != 0 {
+            journal::warn("wifi", &format!("профиль не принят: код {r}, причина {reason}"));
+            return Err("Windows не принял настройки сети".into());
+        }
+        Ok(())
+    };
+    let forget = |name: &str| unsafe {
+        WlanDeleteProfile(w.0, &n.iface, &HSTRING::from(name), None);
+    };
+    match &n.profile {
+        // сеть уже знакома: новый пароль сначала пробуем отдельным профилем, прежний остаётся цел
+        Some(old) => {
+            let trial = format!("{} (проверка Isle)", n.ssid);
+            set(&trial, false)?;
+            if w.connect(n, &trial) && w.wait_profile(n, &trial, 15) {
+                if set(old, true).is_ok() {
+                    // пароль верный: переходим на обычный профиль, пробный больше не нужен
+                    let _ = w.connect(n, old) && w.wait_profile(n, old, 15);
+                    forget(&trial);
+                } else {
+                    let _ = set(&trial, true); // прежний профиль не даётся (его завёл администратор) — остаёмся на этом
+                }
+                return Ok(());
+            }
+            forget(&trial);
+        }
+        None => {
+            set(&n.ssid, true)?;
+            if w.connect(n, &n.ssid) && w.wait(n, 15) {
+                return Ok(());
+            }
+            forget(&n.ssid);
+        }
     }
     Err(if n.secured {
         "Не подключилось — проверь пароль"
@@ -332,7 +357,7 @@ fn esc(s: &str) -> String {
 }
 
 /// XML профиля (схема Microsoft WLANProfile v1).
-fn profile_xml(n: &WifiNet, password: &str) -> Option<String> {
+fn profile_xml(n: &WifiNet, name: &str, password: &str, auto: bool) -> Option<String> {
     let auth = if n.secured { n.auth? } else { "open" };
     let enc = match auth {
         "open" => "none",
@@ -348,11 +373,12 @@ fn profile_xml(n: &WifiNet, password: &str) -> Option<String> {
         )
     };
     let hex: String = n.raw.iter().map(|b| format!("{b:02X}")).collect();
-    let name = esc(&n.ssid);
+    let (name, net) = (esc(name), esc(&n.ssid));
+    let mode = if auto { "auto" } else { "manual" };
     Some(format!(
         "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name>\
-         <SSIDConfig><SSID><hex>{hex}</hex><name>{name}</name></SSID></SSIDConfig>\
-         <connectionType>ESS</connectionType><connectionMode>auto</connectionMode>\
+         <SSIDConfig><SSID><hex>{hex}</hex><name>{net}</name></SSID></SSIDConfig>\
+         <connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode>\
          <MSM><security><authEncryption><authentication>{auth}</authentication><encryption>{enc}</encryption>\
          <useOneX>false</useOneX></authEncryption>{key}</security></MSM></WLANProfile>"
     ))
@@ -421,6 +447,16 @@ impl Wlan {
 
     /// Имя сети, к которой подключён адаптер.
     fn current(&self, iface: &GUID) -> Option<String> {
+        self.connected(iface).map(|c| c.0)
+    }
+
+    /// Каким профилем он подключён.
+    fn via(&self, iface: &GUID) -> Option<String> {
+        self.connected(iface).map(|c| c.1)
+    }
+
+    /// Сеть и профиль текущего подключения.
+    fn connected(&self, iface: &GUID) -> Option<(String, String)> {
         let (mut size, mut p) = (0u32, std::ptr::null_mut::<c_void>());
         unsafe {
             let r = WlanQueryInterface(self.0, iface, wlan_intf_opcode_current_connection, None, &mut size, &mut p, None);
@@ -430,8 +466,10 @@ impl Wlan {
             let a = &*p.cast::<WLAN_CONNECTION_ATTRIBUTES>();
             let up = a.isState == wlan_interface_state_connected;
             let name = String::from_utf8_lossy(&ssid(&a.wlanAssociationAttributes.dot11Ssid)).into_owned();
+            let prof = &a.strProfileName;
+            let prof = String::from_utf16_lossy(&prof[..prof.iter().position(|&c| c == 0).unwrap_or(prof.len())]);
             WlanFreeMemory(p);
-            (up && !name.is_empty()).then_some(name)
+            (up && !name.is_empty()).then_some((name, prof))
         }
     }
 
@@ -448,6 +486,18 @@ impl Wlan {
             journal::warn("wifi", &format!("подключение: код {r}"));
         }
         r == 0
+    }
+
+    /// Подключились именно этим профилем: по одному имени сети не понять — Windows могла вернуться на прежний.
+    fn wait_profile(&self, n: &WifiNet, profile: &str, secs: u64) -> bool {
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            thread::sleep(Duration::from_millis(500));
+            if self.via(&n.iface).as_deref() == Some(profile) {
+                return true;
+            }
+        }
+        false
     }
 
     fn wait(&self, n: &WifiNet, secs: u64) -> bool {
@@ -926,14 +976,17 @@ mod tests {
     #[test]
     fn профиль_сети() {
         let n = WifiNet::fake("Дом & <1>", 50, true);
-        let x = profile_xml(&n, "a<b&\"12345").unwrap();
-        assert!(x.contains("<name>Дом &amp; &lt;1&gt;</name>"));
+        let x = profile_xml(&n, "Дом <2>", "a<b&\"12345", false).unwrap();
+        // у профиля своё имя, у сети — своё; пробный сам не подключается
+        assert!(x.contains("<name>Дом &lt;2&gt;</name><SSIDConfig>"));
+        assert!(x.contains("</hex><name>Дом &amp; &lt;1&gt;</name>"));
+        assert!(x.contains("<connectionMode>manual</connectionMode>"));
         assert!(x.contains("<keyMaterial>a&lt;b&amp;&quot;12345</keyMaterial>"));
         assert!(x.contains("<authentication>WPA2PSK</authentication><encryption>AES</encryption>"));
         let corp = WifiNet { auth: None, ..n.clone() };
-        assert!(profile_xml(&corp, "12345678").is_none() && !corp.password_ok());
+        assert!(profile_xml(&corp, "x", "12345678", true).is_none() && !corp.password_ok());
         let open = WifiNet { secured: false, ..n };
-        assert!(!profile_xml(&open, "").unwrap().contains("sharedKey"));
+        assert!(!profile_xml(&open, "x", "", true).unwrap().contains("sharedKey"));
     }
 
     #[test]

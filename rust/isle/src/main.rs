@@ -6,6 +6,7 @@
 mod agenda;
 mod ai;
 mod aiacts;
+mod aicmds;
 mod aisettings;
 mod alarm;
 mod appcatalog;
@@ -784,11 +785,9 @@ impl App {
                             continue;
                         }
                     };
-                    if self.island.state == State::Expanded {
-                        continue;
-                    }
                     self.wake();
-                    if self.island.toasts.push_shot(&self.gfx, o) && self.island.state != State::Toast {
+                    // при открытой панели плашка ждёт в очереди и появится, когда панель свернётся
+                    if self.island.toasts.push_shot(&self.gfx, o) && self.island.state == State::Collapsed {
                         self.next_toast();
                     }
                     self.dirty = true;
@@ -822,6 +821,8 @@ impl App {
             }
             Ev::Tick => {
                 welcome::tick(self.hwnd, &self.settings.hotkey);
+                // Windows иногда двигает окна уже после сообщения о смене разрешения
+                self.place();
                 self.alarms();
                 self.agenda_tick();
                 self.rec_chip();
@@ -869,6 +870,7 @@ impl App {
             }
             Ev::Display => {
                 // включили или выключили HDR, сдвинули яркость SDR, переставили мониторы
+                self.place();
                 self.gfx.white = hdr::sdr_white(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY) });
                 journal::debug("display", &format!("белый SDR: {:.2}", self.gfx.white));
                 self.island.panel.home.rebuild(&self.gfx);
@@ -897,6 +899,21 @@ impl App {
                 self.dirty = true;
             }
         }
+    }
+
+    /// Сменили разрешение или переставили мониторы — остров снова посередине верхнего края своего экрана.
+    fn place(&mut self) {
+        let (x, y, w, h) = placement(Some(self.hwnd), self.dpi);
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(self.hwnd, &mut r) }.is_err() || (r.left, r.top) == (x, y) {
+            return;
+        }
+        journal::debug("display", "экран сменился — остров встал на место");
+        self.origin = (x, y);
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+        }
+        self.dirty = true;
     }
 
     /// Пришли уведомления: в очередь плашек (или мимо — «Не беспокоить», открыта панель, показ выключен).

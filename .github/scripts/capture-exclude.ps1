@@ -17,6 +17,9 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
   [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr d,int x,int y,int w,int h,IntPtr s,int sx,int sy,int rop);
 }
 "@
@@ -103,6 +106,21 @@ try {
   [W]::PostMessage($h, 0x8028, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Wait 8
   Check ((Alien (Grab "hidden-again" $true)) -eq 0) "выключили на ходу: острова снова нет"
+
+  # 3. Сменили разрешение: остров сам встаёт посередине верхнего края.
+  $was = [W]::GetSystemMetrics(0)
+  if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
+    try { Set-DisplayResolution -Width 1280 -Height 720 -Force } catch { "разрешение не сменилось: $($_.Exception.Message)" }
+  }
+  Wait 4
+  $now = [W]::GetSystemMetrics(0)
+  if ($now -eq $was) { "ПРОПУСК  разрешение на этом сервере не меняется ($was)" }
+  else {
+    $r = New-Object W+R; [W]::GetWindowRect($h, [ref]$r) | Out-Null
+    $mid = ($r.L + $r.Rt) / 2
+    "экран $was -> $now, середина острова $mid, верх $($r.T)"
+    Check ([Math]::Abs($mid - $now / 2) -le 1 -and $r.T -eq 0) "после смены разрешения остров посередине"
+  }
   $log = Get-Content "$data\isle-rust.log" -Raw
   Check ($log -notmatch "не спрятать от снимков") "SetWindowDisplayAffinity без ошибок"
 } finally {
