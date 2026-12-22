@@ -45,6 +45,8 @@ const DROP: &str = "M12 3.5C12 3.5 6 9.8 6 14.2a6 6 0 0 0 12 0C18 9.8 12 3.5 12 
 const DISC: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5";
 const GAUGE: &str = "M4.6 17a8.5 8.5 0 1 1 14.8 0M12 14l4-4.5";
 const SHIRT: &str = "M8.5 4L4 7l2 4 2-1v10h8V10l2 1 2-4-4.5-3a3.5 3.5 0 0 1-7 0z";
+const SNOW: &str = "M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5";
+const BULB: &str = "M9.5 3.5h5v4h-5zM9.5 7.5C7 10 6.5 12.5 6.5 14.5a5.5 6 0 0 0 11 0C17.5 12.5 17 10 14.5 7.5";
 const CLOCK: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 7.5V12l3 2";
 const KEY: &str = "M8 10.5a4 4 0 1 0 0 8a4 4 0 1 0 0-8M11 11.5L19.5 4M16 7l2.5 2.5";
 const CUBE: &str = "M12 3.5l7.5 4.2v8.6L12 20.5l-7.5-4.2V7.7zM4.5 7.7L12 12l7.5-4.3M12 12v8.5";
@@ -73,6 +75,24 @@ pub const STATS: [(u32, u32, &str); 6] = [
     (230, 5, "МБ на диске"),
     (236, 94, "МБ памяти"),
 ];
+
+/// Граница сезона `SnowFrom` или `SnowTo` как «15.12».
+pub fn snow_date(m: &serde_json::Map<String, serde_json::Value>, key: &str) -> String {
+    let num = |part: &str, def| m.get(&format!("{key}{part}")).and_then(|v| v.as_i64()).unwrap_or(def);
+    format!("{:02}.{:02}", num("Day", 15), num("Month", if key == "SnowFrom" { 12 } else { 1 }))
+}
+
+/// «15.12», «5/1», «5 1» → день и месяц.
+pub fn day_month(text: &str) -> Option<(u32, u32)> {
+    let mut it = text.split(['.', '/', '-', ' ', ',']).filter(|s| !s.is_empty()).map(str::parse::<u32>);
+    let (d, m) = (it.next()?.ok()?, it.next()?.ok()?);
+    let days = match m {
+        2 => 29,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    ((1..=12).contains(&m) && (1..=days).contains(&d)).then_some((d, m))
+}
 
 /// Заголовки списка изменений — подписи карточек, пункты — строки.
 fn notes() -> Vec<Row> {
@@ -344,6 +364,45 @@ pub fn sections() -> Vec<Section> {
                 row(Kind::Outfits, SHIRT, "Наряд Клоди", ""),
             ],
         ),
+        section(
+            "Праздники",
+            "Снег и гирлянда на острове",
+            SNOW,
+            vec![
+                group("НОВЫЙ ГОД"),
+                seg(
+                    SNOW,
+                    "WinterSnow",
+                    "auto",
+                    &[("auto", "По датам"), ("on", "Всегда"), ("off", "Никогда")],
+                    "Когда украшать",
+                    "Снег идёт и когда он за окном",
+                ),
+                text(CLOCK, "SnowFrom", "С какого числа", "День и месяц", "15.12"),
+                text(CLOCK, "SnowTo", "По какое", "День и месяц", "15.01"),
+                group("СНЕГ"),
+                flag(SNOW, "SnowEnabled", true, "Снег из-под чёлки", "Тает, не долетая до низа"),
+                Row {
+                    kind: Kind::Seg {
+                        key: "SnowAmount",
+                        def: "100",
+                        opts: &[("100", "Обычно"), ("200", "Густо"), ("300", "Метель")],
+                        num: true,
+                    },
+                    ..row(Kind::Note, LAYERS, "Сколько снега", "Сильный снег за окном — ещё гуще")
+                }
+                .under("SnowEnabled"),
+                group("ГИРЛЯНДА"),
+                seg(
+                    BULB,
+                    "GarlandMode",
+                    "blink",
+                    &[("off", "Нет"), ("blink", "Мигает"), ("wave", "Волна"), ("music", "Под музыку")],
+                    "Огоньки по краю",
+                    "Без музыки просто мигают",
+                ),
+            ],
+        ),
         section("Чёлка", "Вкладки и свёрнутый вид", NOTCH, tabs),
         section(
             "Музыка",
@@ -560,6 +619,16 @@ pub const OUTFITS: [(&str, &str); 20] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn даты_праздников() {
+        assert_eq!(day_month("15.12"), Some((15, 12)));
+        assert_eq!(day_month(" 5/1 "), Some((5, 1)));
+        assert!(["", "31.02", "5", "5.13", "0.1", "зима"].iter().all(|t| day_month(t).is_none()));
+        let m = serde_json::json!({"SnowFromDay": 1});
+        assert_eq!(snow_date(m.as_object().unwrap(), "SnowFrom"), "01.12");
+        assert_eq!(snow_date(m.as_object().unwrap(), "SnowTo"), "15.01");
+    }
 
     #[test]
     fn наряды_знакомы_клоди() {

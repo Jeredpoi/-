@@ -112,6 +112,7 @@ mod watch;
 mod weather;
 mod weather_view;
 mod welcome;
+mod winter;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -819,6 +820,7 @@ impl App {
                 self.loads_tick();
                 self.power_tick();
                 self.phone_tick();
+                self.winter_tick();
                 if self.island.state == State::Toast && self.island.toasts.expired() {
                     self.next_toast();
                 }
@@ -909,6 +911,7 @@ impl App {
         self.settings = s;
         launcher::apply(&self.settings);
         self.look_apply();
+        self.winter_tick();
         if sized(self.hwnd, self.real_dpi, &self.settings) != self.dpi {
             self.handle(Ev::Dpi(self.real_dpi));
         }
@@ -924,12 +927,27 @@ impl App {
     }
 
     /// Вид и вкладки из настроек.
+    /// Не пора ли снегу и гирлянде начаться или закончиться.
+    fn winter_tick(&mut self) {
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        let mut moves = windows::core::BOOL(1);
+        unsafe {
+            let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut moves).cast()), Default::default());
+        }
+        let outside = self.island.pill.snow_outside();
+        if self.island.winter.check(t.wMonth, t.wDay, outside, !moves.as_bool()) {
+            journal::debug("winter", &self.island.winter.state());
+            self.dirty = true;
+        }
+    }
+
     fn look_apply(&mut self) {
         let s = &self.settings;
         let on = |k: &str| ai::flag(s, k, true);
         self.island.look.tint_on = on("CoverTint");
         self.island.opacity = s.rest.get("IslandOpacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 1.0) as f32;
         self.island.panel.set_tabs(s);
+        self.island.winter.apply(s);
         let stay = s.rest.get("OledRevealSeconds").and_then(|v| v.as_f64()).unwrap_or(10.0);
         self.oled.apply(ai::flag(s, "OledMode", false), stay, Instant::now());
         self.island.panel.home.set_lyrics_on(on("LyricsEnabled") && on("LyricsOnHome"));

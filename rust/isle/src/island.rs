@@ -10,6 +10,7 @@ use crate::spring::Spring;
 use crate::theme::{self, Rgba};
 use crate::toast::Toasts;
 use crate::ui::Kit;
+use crate::winter::{Edge, Winter};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::core::{Interface, Result};
@@ -55,6 +56,8 @@ pub struct Island {
     pub pill: Pill,
     /// тень, обводка, подкраска обложкой, свечение статуса
     pub look: Look,
+    /// снег из-под края и гирлянда
+    pub winter: Winter,
     /// впереди полноэкранное окно: чёлка спрятана, пока к ней не подвели курсор
     pub hidden: bool,
     pub peek: bool,
@@ -87,6 +90,7 @@ impl Island {
             toasts,
             pill,
             look,
+            winter: Winter::new(),
             hidden: false,
             peek: false,
             opacity: 1.0,
@@ -100,6 +104,7 @@ impl Island {
             return;
         }
         self.state = State::Expanded;
+        self.winter.shake(true);
         self.panel.opened();
         self.look.glow(None); // панель раскрывается — цветная подсветка всплывашки не нужна
         // поверх открытой панели уведомления не показываем — подождут, пока она свернётся
@@ -115,6 +120,7 @@ impl Island {
             return;
         }
         self.state = State::Collapsed;
+        self.winter.shake(false);
         // сворачивание в чёлку — чуть быстрее и почти без перелёта
         let (w, h) = self.pill_size();
         self.w.retarget(w, 300.0, 1.0, 5.0);
@@ -176,13 +182,26 @@ impl Island {
         } else if self.state == State::Expanded && self.panel.current == 0 {
             self.panel.home.live(dt, &self.pill.ear());
         }
+        self.winter.step(dt, self.edge(), &self.pill.ear());
+    }
+
+    fn edge(&self) -> Edge {
+        let (x, _, w, h) = self.bounds();
+        Edge { x, w, h, r: self.radius() }
     }
 
     /// Через сколько секунд после прошлого кадра чёлке нужен следующий.
     pub fn pill_wait(&self) -> Option<f64> {
         if self.away() {
-            None
-        } else if self.state == State::Collapsed && !self.drop_hint {
+            return None;
+        }
+        let own = self.own_wait();
+        let snow = self.winter.wait(self.pill.max_fps);
+        own.into_iter().chain(snow).reduce(f64::min)
+    }
+
+    fn own_wait(&self) -> Option<f64> {
+        if self.state == State::Collapsed && !self.drop_hint {
             self.pill.wait()
         } else if self.state == State::Expanded && self.panel.current == crate::panel::CHAT {
             self.panel.chat.wait()
@@ -368,6 +387,7 @@ impl Island {
             };
             self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, 1.0));
             self.look.shadow(g, &shape)?;
+            self.winter.draw_snow(g, FULL_H);
             // ждут ещё уведомления — под плашкой видна «стопка»
             for i in (0..2).rev() {
                 let p = (self.toasts.stack() - i as f32).clamp(0.0, 1.0);
@@ -425,6 +445,7 @@ impl Island {
                 self.panel.draw_drop_hint(g, xf, yf, wf, hf);
             }
             self.look.over(g, f)?;
+            self.winter.draw_lights(g, &self.brush, self.edge());
             self.pill.draw_tip(g, &self.kit, xf + wf / 2.0, yf + hf, pill_a);
             // подсказка может выходить за нижний край острова
             if panel_a > 0.01 {

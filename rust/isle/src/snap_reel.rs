@@ -155,6 +155,8 @@ fn hero(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         .weather
         .set(Snap::fake(vec![(&city, sky(73, true, -6.0, 4.0, &[0.4, 1.2, 2.0, 1.1, 0.3]))]));
     fill(isle);
+    isle.winter.check(12, 22, None, false);
+    (0..240).for_each(|_| isle.live(1.0 / 60.0)); // снег уже идёт
     let mut r = Reel { g, dir, n: 0, info };
     r.play(isle, 1.2)?;
     isle.set_grown(true);

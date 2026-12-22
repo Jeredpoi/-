@@ -1135,6 +1135,7 @@ impl Win {
                 });
             } else {
                 let v = match self.data.get(*key) {
+                    _ if key.starts_with("SnowFrom") || key.starts_with("SnowTo") => list::snow_date(&self.data, key),
                     Some(Value::String(s)) => s.clone(),
                     Some(Value::Number(n)) => n.to_string(),
                     _ => String::new(),
@@ -1177,6 +1178,17 @@ impl Win {
             self.change(|m| {
                 m.insert(key.into(), port.into());
             });
+            self.fill();
+            return;
+        }
+        // день и месяц лежат в файле двумя числами
+        if key == "SnowFrom" || key == "SnowTo" {
+            if let Some((d, m)) = list::day_month(&text) {
+                self.change(|s| {
+                    s.insert(format!("{key}Day"), d.into());
+                    s.insert(format!("{key}Month"), m.into());
+                });
+            }
             self.fill();
             return;
         }
@@ -2103,7 +2115,7 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
         let mut w = w.borrow_mut();
         let w = w.as_mut().expect("окно настроек не открылось");
         let names = [
-            "general", "games", "look", "buddy", "notch", "music", "notify", "clip", "record", "ai", "voice", "keys", "news", "about",
+            "general", "games", "look", "buddy", "winter", "notch", "music", "notify", "clip", "record", "ai", "voice", "keys", "news", "about",
         ];
         assert_eq!(names.len(), w.sections.len());
         games::fake();
