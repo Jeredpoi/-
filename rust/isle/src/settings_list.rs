@@ -66,12 +66,17 @@ static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("
 /// Список изменений; он же — текст выпуска на GitHub.
 const NOTES: &str = include_str!("../../../docs/releases/0.4.md");
 
+/// Сколько сейчас строк, файлов и проверок: считает `build.rs`.
+mod code {
+    include!(concat!(env!("OUT_DIR"), "/stats.rs"));
+}
+
 /// Переезд в цифрах: (было, стало, подпись). «Было» 0 — считаем с нуля.
 pub const STATS: [(u32, u32, &str); 6] = [
     (0, 55_335, "строк было на C#"),
-    (0, 64_078, "строк стало на Rust"),
-    (0, 108, "файлов кода с нуля"),
-    (0, 211, "проверок в каждой сборке"),
+    (0, code::LINES, "строк стало на Rust"),
+    (0, code::FILES, "файлов кода с нуля"),
+    (0, code::TESTS, "проверок в каждой сборке"),
     (230, 5, "МБ на диске"),
     (236, 94, "МБ памяти"),
 ];
@@ -675,6 +680,24 @@ pub const OUTFITS: [(&str, &str); 32] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// «Что нового» и README не отстают от кода. Разошлись больше чем на 3 % — поправь число в тексте.
+    #[test]
+    fn цифры_переезда_свежие() {
+        // число сразу после `before`
+        let near = |text: &str, before: &str, real: u32| {
+            let from = text.find(before).expect(before) + before.len();
+            let said = text[from..].chars().take_while(|c| c.is_ascii_digit() || c.is_whitespace());
+            let said: u32 = said.filter(char::is_ascii_digit).collect::<String>().parse().unwrap();
+            assert!(said.abs_diff(real) * 100 <= real * 3, "в тексте {said}, в коде {real}");
+        };
+        let readme = include_str!("../../../README.md");
+        near(NOTES, "C# заменены на ", code::LINES);
+        near(NOTES, "строк Rust в ", code::FILES);
+        near(NOTES, "Автоматических проверок на каждую сборку: ", code::TESTS);
+        near(readme, "55 335 строк | **", code::LINES);
+        near(readme, "Каждая сборка проходит ", code::TESTS);
+    }
 
     #[test]
     fn даты_праздников() {
