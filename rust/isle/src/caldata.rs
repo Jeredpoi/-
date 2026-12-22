@@ -171,6 +171,19 @@ pub fn utc_to_local(t: Dt) -> Dt {
     }
 }
 
+/// Местное время для JSON — со сдвигом от UTC, как пишет C#: «2026-11-05T09:00:00+03:00».
+pub fn to_json_dt(t: Dt) -> String {
+    let (y, mo, d) = t.ymd_parts();
+    let (h, mi) = t.hm();
+    let s = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{:02}", t.secs_of_day() % 60);
+    let mut utc = SYSTEMTIME::default();
+    if unsafe { TzSpecificLocalTimeToSystemTime(None, &t.to_st(), &mut utc) }.is_err() {
+        return s;
+    }
+    let off = (t.0 - Dt::from_st(&utc).0) / 60;
+    format!("{s}{}{:02}:{:02}", if off < 0 { '-' } else { '+' }, off.abs() / 60, off.abs() % 60)
+}
+
 /// Время в поясе `z` → местное.
 fn zone_to_local(t: Dt, z: &DYNAMIC_TIME_ZONE_INFORMATION) -> Option<Dt> {
     if !(1601..=30827).contains(&t.year()) {
@@ -940,6 +953,12 @@ mod tests {
         assert_eq!(Dt::ymd(2026, 1, 31).add_months(1), Some(Dt::ymd(2026, 2, 28)));
         assert_eq!(Dt::ymd(2024, 2, 29).add_years(1), Some(Dt::ymd(2025, 2, 28)));
         assert_eq!(Dt::ymd(2026, 12, 1).add_months(1), Some(Dt::ymd(2027, 1, 1)));
+    }
+
+    #[test]
+    fn json_дата_туда_и_обратно() {
+        let t = Dt::new(2026, 11, 5, 9, 30, 15);
+        assert_eq!(parse_json_dt(&to_json_dt(t)), Some(t));
     }
 
     #[test]

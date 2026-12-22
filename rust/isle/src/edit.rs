@@ -17,11 +17,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{MENU_ITEM_FLAGS, MF_GRAYED};
 use windows::core::Result;
 
-const FOCUS_BORDER: Rgba = hex(0x4A4A55, 1.0);
-const SELECTION: Rgba = hex(0x3B5B8F, 1.0);
+pub const FOCUS_BORDER: Rgba = hex(0x4A4A55, 1.0);
+pub const SELECTION: Rgba = hex(0x3B5B8F, 1.0);
 pub const THUMB: Rgba = hex(0x3A3A42, 1.0);
-const BLINK: Duration = Duration::from_millis(530);
+pub const BLINK: Duration = Duration::from_millis(530);
 const RADIUS: f32 = 12.0;
+
+/// Клавиатура поля ввода — общая для простого (`Edit`) и форматированного (`RichEdit`).
+pub trait Field {
+    /// Набранный символ. `true` — поле его взяло.
+    fn char(&mut self, c: char) -> bool;
+    /// Клавиша. `true` — поле её обработало (текст, курсор или выделение могли измениться).
+    fn key(&mut self, vk: u16, ctrl: bool, shift: bool, hwnd: HWND) -> bool;
+}
 
 /// Строка на экране: с какой позиции, где кончается текст (без переноса), верх.
 struct Line {
@@ -33,6 +41,8 @@ struct Line {
 pub struct Edit {
     pub buf: TextBuf,
     pub focused: bool,
+    /// в поле ошибка — рамка красная
+    pub error: bool,
     multi: bool,
     hint: &'static str,
     w: f32,
@@ -60,6 +70,7 @@ impl Edit {
         Ok(Self {
             buf: TextBuf::new(),
             focused: false,
+            error: false,
             multi,
             hint,
             w,
@@ -274,16 +285,6 @@ impl Edit {
 
     // ---------- клавиатура ----------
 
-    pub fn char(&mut self, c: char) -> bool {
-        if !self.focused || (c.is_control() && !(self.multi && matches!(c, '\r' | '\t'))) {
-            return false;
-        }
-        self.buf.typed(c);
-        self.goal = None;
-        self.touched();
-        true
-    }
-
     fn vertical(&mut self, dy: f32, keep: bool) {
         let (x, y, h) = self.caret_at(self.buf.caret);
         let gx = *self.goal.get_or_insert(x);
@@ -299,8 +300,126 @@ impl Edit {
         }
     }
 
-    /// Клавиша. `true` — поле её обработало (текст, курсор или выделение могли измениться).
-    pub fn key(&mut self, vk: u16, ctrl: bool, shift: bool, hwnd: HWND) -> bool {
+    /// Меню правой кнопки: вырезать, скопировать, вставить (как у `TextBox`).
+    pub fn menu(&mut self, hwnd: HWND) {
+        let (a, b) = self.buf.sel();
+        let part = if a == b { MF_GRAYED } else { MENU_ITEM_FLAGS(0) };
+        let items = [
+            (1, "Вырезать".to_string(), part),
+            (2, "Копировать".into(), part),
+            (3, "Вставить".into(), MENU_ITEM_FLAGS(0)),
+        ];
+        self.focus(true);
+        match popup(hwnd, &items) {
+            1 => self.cut(hwnd),
+            2 => {
+                clip::copy_text(hwnd, &self.buf.selected());
+            }
+            3 => self.paste(hwnd),
+            _ => return,
+        }
+        self.touched();
+    }
+
+    fn cut(&mut self, hwnd: HWND) {
+        if clip::copy_text(hwnd, &self.buf.selected()) {
+            self.buf.erase(false, false);
+        }
+    }
+
+    fn paste(&mut self, hwnd: HWND) {
+        let Some(t) = clip::paste_text(hwnd) else { return };
+        // в однострочное поле — только первая строка, как в WPF
+        let t = if self.multi { t.as_str() } else { t.lines().next().unwrap_or("") };
+        if !t.is_empty() {
+            self.buf.insert(t, false);
+        }
+    }
+
+    /// Курсор мигает: пора перерисовать?
+    pub fn tick(&self) -> bool {
+        self.focused && self.caret_on() != self.shown.get()
+    }
+
+    fn caret_on(&self) -> bool {
+        (self.blink.elapsed().as_millis() / BLINK.as_millis()).is_multiple_of(2)
+    }
+
+    // ---------- рисование ----------
+
+    pub fn draw(&self, g: &Gfx, k: &Kit, x: f32, y: f32, alpha: f32) {
+        self.draw_w(g, k, x, y, self.w, alpha);
+    }
+
+    /// Нарисовать поле уже его обычной ширины (рядом появилась кнопка).
+    pub fn draw_w(&self, g: &Gfx, k: &Kit, x: f32, y: f32, w: f32, alpha: f32) {
+        k.fill_round(g, x, y, w, self.h, RADIUS, theme::CARD, alpha);
+        let border = if self.error {
+            theme::status::ERROR
+        } else if self.focused {
+            FOCUS_BORDER
+        } else {
+            theme::CARD_BORDER
+        };
+        k.stroke_round(g, x, y, w, self.h, RADIUS, border, alpha);
+        self.draw_text(g, k, x, y, w, alpha);
+    }
+
+    fn draw_text(&self, g: &Gfx, k: &Kit, x: f32, y: f32, w: f32, alpha: f32) {
+        let (w, h) = (w - 2.0 * self.pad.0, self.inner().1);
+        let top = if self.multi { 0.0 } else { self.center() };
+        let (tx, ty) = (x + self.pad.0, y + self.pad.1);
+        let (ox, oy) = (tx - self.scroll.0, ty + top - self.scroll.1);
+        unsafe {
+            g.ctx
+                .PushAxisAlignedClip(&gfx::rect(tx - 1.0, y + 2.0, tx + w + 1.0, y + self.h - 2.0), D2D1_ANTIALIAS_MODE_ALIASED);
+            if self.buf.is_empty() && !self.focused {
+                k.text(g, self.hint, &self.fmt, gfx::rect(tx, ty + top, tx + w, ty + h), theme::MUTED, alpha * 0.8);
+            } else if let Some(l) = self.layout() {
+                let (a, b) = self.buf.sel();
+                if a != b {
+                    let mut n = 0;
+                    let _ = l.HitTestTextRange(a as u32, (b - a) as u32, ox, oy, None, &mut n);
+                    let mut m = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
+                    if l.HitTestTextRange(a as u32, (b - a) as u32, ox, oy, Some(&mut m), &mut n).is_ok() {
+                        for m in &m {
+                            // у пустой строки виден хотя бы узкий след выделения
+                            let r = gfx::rect(m.left, m.top, m.left + m.width.max(4.0), m.top + m.height);
+                            g.ctx.FillRectangle(&r, k.color(g, SELECTION, alpha));
+                        }
+                    }
+                }
+                g.ctx
+                    .DrawTextLayout(gfx::pt(ox, oy), &l, k.color(g, theme::FG, alpha), D2D1_DRAW_TEXT_OPTIONS_NONE);
+            }
+            let on = self.focused && self.caret_on();
+            self.shown.set(on);
+            if on {
+                let (cx, cy, ch) = self.caret_at(self.buf.caret);
+                let r = gfx::rect(ox + cx, oy + cy, ox + cx + 1.0, oy + cy + ch);
+                g.ctx.FillRectangle(&r, k.color(g, theme::FG, alpha));
+            }
+            g.ctx.PopAxisAlignedClip();
+        }
+        let max = self.max_scroll().1;
+        if max > 0.0 {
+            bar(g, k, x + self.w - self.pad.0 + 3.0, ty, h, self.scroll.1, max, alpha);
+        }
+    }
+}
+
+impl Field for Edit {
+    fn char(&mut self, c: char) -> bool {
+        if !self.focused || (c.is_control() && !(self.multi && matches!(c, '\r' | '\t'))) {
+            return false;
+        }
+        self.buf.typed(c);
+        self.goal = None;
+        self.touched();
+        true
+    }
+
+    fn key(&mut self, vk: u16, ctrl: bool, shift: bool, hwnd: HWND) -> bool {
         if !self.focused {
             return false;
         }
@@ -359,102 +478,6 @@ impl Edit {
         }
         self.touched();
         true
-    }
-
-    /// Меню правой кнопки: вырезать, скопировать, вставить (как у `TextBox`).
-    pub fn menu(&mut self, hwnd: HWND) {
-        let (a, b) = self.buf.sel();
-        let part = if a == b { MF_GRAYED } else { MENU_ITEM_FLAGS(0) };
-        let items = [
-            (1, "Вырезать".to_string(), part),
-            (2, "Копировать".into(), part),
-            (3, "Вставить".into(), MENU_ITEM_FLAGS(0)),
-        ];
-        self.focus(true);
-        match popup(hwnd, &items) {
-            1 => self.cut(hwnd),
-            2 => {
-                clip::copy_text(hwnd, &self.buf.selected());
-            }
-            3 => self.paste(hwnd),
-            _ => return,
-        }
-        self.touched();
-    }
-
-    fn cut(&mut self, hwnd: HWND) {
-        if clip::copy_text(hwnd, &self.buf.selected()) {
-            self.buf.erase(false, false);
-        }
-    }
-
-    fn paste(&mut self, hwnd: HWND) {
-        let Some(t) = clip::paste_text(hwnd) else { return };
-        // в однострочное поле — только первая строка, как в WPF
-        let t = if self.multi { t.as_str() } else { t.lines().next().unwrap_or("") };
-        if !t.is_empty() {
-            self.buf.insert(t, false);
-        }
-    }
-
-    /// Курсор мигает: пора перерисовать?
-    pub fn tick(&self) -> bool {
-        self.focused && self.caret_on() != self.shown.get()
-    }
-
-    fn caret_on(&self) -> bool {
-        (self.blink.elapsed().as_millis() / BLINK.as_millis()).is_multiple_of(2)
-    }
-
-    // ---------- рисование ----------
-
-    pub fn draw(&self, g: &Gfx, k: &Kit, x: f32, y: f32, alpha: f32) {
-        k.fill_round(g, x, y, self.w, self.h, RADIUS, theme::CARD, alpha);
-        let border = if self.focused { FOCUS_BORDER } else { theme::CARD_BORDER };
-        k.stroke_round(g, x, y, self.w, self.h, RADIUS, border, alpha);
-        self.draw_text(g, k, x, y, alpha);
-    }
-
-    fn draw_text(&self, g: &Gfx, k: &Kit, x: f32, y: f32, alpha: f32) {
-        let (w, h) = self.inner();
-        let top = if self.multi { 0.0 } else { self.center() };
-        let (tx, ty) = (x + self.pad.0, y + self.pad.1);
-        let (ox, oy) = (tx - self.scroll.0, ty + top - self.scroll.1);
-        unsafe {
-            g.ctx
-                .PushAxisAlignedClip(&gfx::rect(tx - 1.0, y + 2.0, tx + w + 1.0, y + self.h - 2.0), D2D1_ANTIALIAS_MODE_ALIASED);
-            if self.buf.is_empty() && !self.focused {
-                k.text(g, self.hint, &self.fmt, gfx::rect(tx, ty + top, tx + w, ty + h), theme::MUTED, alpha * 0.8);
-            } else if let Some(l) = self.layout() {
-                let (a, b) = self.buf.sel();
-                if a != b {
-                    let mut n = 0;
-                    let _ = l.HitTestTextRange(a as u32, (b - a) as u32, ox, oy, None, &mut n);
-                    let mut m = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
-                    if l.HitTestTextRange(a as u32, (b - a) as u32, ox, oy, Some(&mut m), &mut n).is_ok() {
-                        for m in &m {
-                            // у пустой строки виден хотя бы узкий след выделения
-                            let r = gfx::rect(m.left, m.top, m.left + m.width.max(4.0), m.top + m.height);
-                            g.ctx.FillRectangle(&r, k.color(g, SELECTION, alpha));
-                        }
-                    }
-                }
-                g.ctx
-                    .DrawTextLayout(gfx::pt(ox, oy), &l, k.color(g, theme::FG, alpha), D2D1_DRAW_TEXT_OPTIONS_NONE);
-            }
-            let on = self.focused && self.caret_on();
-            self.shown.set(on);
-            if on {
-                let (cx, cy, ch) = self.caret_at(self.buf.caret);
-                let r = gfx::rect(ox + cx, oy + cy, ox + cx + 1.0, oy + cy + ch);
-                g.ctx.FillRectangle(&r, k.color(g, theme::FG, alpha));
-            }
-            g.ctx.PopAxisAlignedClip();
-        }
-        let max = self.max_scroll().1;
-        if max > 0.0 {
-            bar(g, k, x + self.w - self.pad.0 + 3.0, ty, h, self.scroll.1, max, alpha);
-        }
     }
 }
 

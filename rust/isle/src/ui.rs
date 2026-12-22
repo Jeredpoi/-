@@ -66,6 +66,41 @@ impl Kit {
         unsafe { g.ctx.FillEllipse(&e, self.color(g, c, alpha)) };
     }
 
+    /// Кольцо прогресса: дорожка и дуга от верха по часовой. `f` — доля 0..1.
+    pub fn ring(&self, g: &Gfx, cx: f32, cy: f32, r: f32, width: f32, f: f32, track: Rgba, c: Rgba, alpha: f32) {
+        let e = D2D1_ELLIPSE {
+            point: gfx::pt(cx, cy),
+            radiusX: r,
+            radiusY: r,
+        };
+        unsafe {
+            g.ctx.DrawEllipse(&e, self.color(g, track, alpha), width, None);
+            if f >= 0.9999 {
+                g.ctx.DrawEllipse(&e, self.color(g, c, alpha), width, None);
+            } else if f > 0.0001 {
+                let arc = || -> Result<ID2D1PathGeometry1> {
+                    let path = g.factory.CreatePathGeometry()?;
+                    let sink = path.Open()?;
+                    let a = f * std::f32::consts::TAU;
+                    sink.BeginFigure(gfx::pt(cx, cy - r), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: gfx::pt(cx + r * a.sin(), cy - r * a.cos()),
+                        size: D2D_SIZE_F { width: r, height: r },
+                        rotationAngle: 0.0,
+                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                        arcSize: if f > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                    });
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink.Close()?;
+                    Ok(path)
+                };
+                if let Ok(path) = arc() {
+                    g.ctx.DrawGeometry(&path, self.color(g, c, alpha), width, &self.stroke);
+                }
+            }
+        }
+    }
+
     /// Иконка `size`×`size` с левым верхним углом в (x, y). Толщина линии — в DIP, не масштабируется.
     pub fn icon(&self, g: &Gfx, geo: &ID2D1PathGeometry, x: f32, y: f32, size: f32, width: f32, c: Rgba, alpha: f32) {
         let s = size / 24.0;

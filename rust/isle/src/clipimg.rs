@@ -186,7 +186,7 @@ pub fn sha1_hex(data: &[u8]) -> Option<String> {
 }
 
 /// Имя файла как `Guid.NewGuid().ToString("N")`: 32 шестнадцатеричных знака.
-fn new_id() -> String {
+pub fn new_id() -> String {
     let mut g = windows::core::GUID::zeroed();
     if let Ok(n) = windows::core::GUID::new() {
         g = n;

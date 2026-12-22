@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::gfx::Gfx;
 use crate::island::{FULL_H, FULL_W, Island};
+use crate::notesview;
 use crate::textview;
 use crate::{hdr, panel, shots, theme};
 use windows::Win32::Foundation::HWND;
@@ -166,8 +167,86 @@ fn snapshots() -> Result<()> {
         isle.panel.tick();
         save(&g, &mut isle, &dir, "text")?;
 
+        // заметка: оформление, списки, галочки, поиск выключен; таймер идёт, напоминания есть
+        isle.panel.select(panel::NOTES);
+        isle.panel.set_hover(None);
+        save(&g, &mut isle, &dir, "notes-empty")?;
+        let n = &mut isle.panel.notes;
+        n.focus(Some(notesview::Hit::Editor));
+        let hwnd0 = HWND::default();
+        let fmt = |n: &mut notesview::NotesView, f| {
+            n.press(notesview::Hit::Fmt(f), 0.0, 0.0, false, hwnd0);
+        };
+        let put = |n: &mut notesview::NotesView, s: &str| {
+            for c in s.chars() {
+                n.char(c);
+            }
+        };
+        use notesview::Fmt;
+        fmt(n, Fmt::Bold);
+        put(n, "План на выходные");
+        fmt(n, Fmt::Bold);
+        put(n, "\rОбычный текст, ");
+        fmt(n, Fmt::Italic);
+        put(n, "курсив");
+        fmt(n, Fmt::Italic);
+        put(n, " и ");
+        fmt(n, Fmt::Strike);
+        put(n, "зачёркнутое");
+        fmt(n, Fmt::Strike);
+        put(
+            n,
+            ". Длинная строка переносится на следующую, как и положено полю с заметкой, без прокрутки вбок.\r",
+        );
+        fmt(n, Fmt::Numbers);
+        put(n, "Первый пункт\rВторой пункт\r\tвложенный\r\r\r");
+        fmt(n, Fmt::Bullets);
+        put(n, "Точка\rЕщё точка\r\r");
+        fmt(n, Fmt::Check);
+        put(n, "Купить хлеб\r");
+        fmt(n, Fmt::Check);
+        put(n, "Позвонить маме");
+        n.flush();
+        for t in [
+            "позвонить маме завтра в 9",
+            "таблетки каждый день в 23:00",
+            "через 20 минут выключить плиту, пока не сгорело",
+        ] {
+            assert!(n.reminders.add(t));
+        }
+        n.press(notesview::Hit::Preset(3), 0.0, 0.0, false, hwnd0);
+        save(&g, &mut isle, &dir, "notes")?;
+        // вторая заметка и ошибки ввода
+        let n = &mut isle.panel.notes;
+        n.press(notesview::Hit::Add, 0.0, 0.0, false, hwnd0);
+        n.press(notesview::Hit::Remind, 0.0, 0.0, false, hwnd0);
+        n.own.set_text("абв");
+        n.timer.reset();
+        n.press(notesview::Hit::Start, 0.0, 0.0, false, hwnd0);
+        save(&g, &mut isle, &dir, "notes-errors")?;
+
         isle.panel.select(panel::WEATHER);
         save(&g, &mut isle, &dir, "weather-empty")?;
+
+        // таймер в чёлке и звонок
+        isle.collapse();
+        isle.panel.notes.timer.start_new(std::time::Duration::from_secs(299));
+        isle.timer_tick();
+        save(&g, &mut isle, &dir, "timer")?;
+        isle.panel.notes.timer.pause();
+        isle.timer_tick();
+        save(&g, &mut isle, &dir, "timer-paused")?;
+        isle.panel.notes.timer.reset();
+        for (name, sub, again) in [
+            ("alarm-timer", "Таймер на 5:00", Some(std::time::Duration::from_secs(300))),
+            ("alarm-reminder", "Выключить плиту", None),
+        ] {
+            isle.toasts.alarm(&g, if again.is_some() { "Время вышло" } else { "Напоминание" }, sub, again);
+            if let Some((w, h)) = isle.toasts.next(&g) {
+                isle.show_toast(w, h);
+            }
+            save(&g, &mut isle, &dir, name)?;
+        }
         let _ = DestroyWindow(hwnd);
     }
     Ok(())

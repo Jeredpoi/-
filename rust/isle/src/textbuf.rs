@@ -39,6 +39,66 @@ fn wordy(u: u16) -> bool {
     u == b'_' as u16 || (0xD800..0xE000).contains(&u) || char::from_u32(u as u32).is_some_and(char::is_alphanumeric)
 }
 
+/// Следующая граница видимого символа.
+pub fn next(text: &[u16], i: usize) -> usize {
+    let tail = &text[i..text.len().min(i + 64)];
+    let s = String::from_utf16_lossy(tail);
+    i + texttools::clusters(&s).first().map_or(0, |c| c.encode_utf16().count())
+}
+
+pub fn prev(text: &[u16], i: usize) -> usize {
+    let mut from = i.saturating_sub(64);
+    // не начинать посреди пары
+    if from > 0 && (0xDC00..0xE000).contains(&text[from]) {
+        from -= 1;
+    }
+    let s = String::from_utf16_lossy(&text[from..i]);
+    i - texttools::clusters(&s).last().map_or(0, |c| c.encode_utf16().count())
+}
+
+pub fn word_left(text: &[u16], mut i: usize) -> usize {
+    while i > 0 && space(text[i - 1]) {
+        i -= 1;
+    }
+    if i == 0 {
+        return 0;
+    }
+    let w = wordy(text[i - 1]);
+    while i > 0 && !space(text[i - 1]) && wordy(text[i - 1]) == w {
+        i -= 1;
+    }
+    i
+}
+
+pub fn word_right(text: &[u16], mut i: usize) -> usize {
+    let n = text.len();
+    if i < n && !space(text[i]) {
+        let w = wordy(text[i]);
+        while i < n && !space(text[i]) && wordy(text[i]) == w {
+            i += 1;
+        }
+    }
+    while i < n && space(text[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// Слово под позицией (двойной клик).
+pub fn word_at(text: &[u16], pos: usize) -> (usize, usize) {
+    let (mut a, mut b) = (pos.min(text.len()), pos.min(text.len()));
+    while a > 0 && wordy(text[a - 1]) {
+        a -= 1;
+    }
+    while b < text.len() && wordy(text[b]) {
+        b += 1;
+    }
+    if a == b {
+        b = next(text, b);
+    }
+    (a, b)
+}
+
 impl TextBuf {
     pub fn new() -> Self {
         Self {
@@ -190,63 +250,25 @@ impl TextBuf {
 
     /// Выделить слово под позицией (двойной клик).
     pub fn select_word(&mut self, pos: usize) {
-        let (mut a, mut b) = (pos.min(self.text.len()), pos.min(self.text.len()));
-        while a > 0 && wordy(self.text[a - 1]) {
-            a -= 1;
-        }
-        while b < self.text.len() && wordy(self.text[b]) {
-            b += 1;
-        }
-        if a == b {
-            b = self.next(b);
-        }
+        let (a, b) = word_at(&self.text, pos);
         self.go(a, false);
         self.go(b, true);
     }
 
-    /// Следующая граница видимого символа.
     pub fn next(&self, i: usize) -> usize {
-        let tail = &self.text[i..self.text.len().min(i + 64)];
-        let s = String::from_utf16_lossy(tail);
-        i + texttools::clusters(&s).first().map_or(0, |c| c.encode_utf16().count())
+        next(&self.text, i)
     }
 
     pub fn prev(&self, i: usize) -> usize {
-        let mut from = i.saturating_sub(64);
-        // не начинать посреди пары
-        if from > 0 && (0xDC00..0xE000).contains(&self.text[from]) {
-            from -= 1;
-        }
-        let s = String::from_utf16_lossy(&self.text[from..i]);
-        i - texttools::clusters(&s).last().map_or(0, |c| c.encode_utf16().count())
+        prev(&self.text, i)
     }
 
-    pub fn word_left(&self, mut i: usize) -> usize {
-        while i > 0 && space(self.text[i - 1]) {
-            i -= 1;
-        }
-        if i == 0 {
-            return 0;
-        }
-        let w = wordy(self.text[i - 1]);
-        while i > 0 && !space(self.text[i - 1]) && wordy(self.text[i - 1]) == w {
-            i -= 1;
-        }
-        i
+    pub fn word_left(&self, i: usize) -> usize {
+        word_left(&self.text, i)
     }
 
-    pub fn word_right(&self, mut i: usize) -> usize {
-        let n = self.text.len();
-        if i < n && !space(self.text[i]) {
-            let w = wordy(self.text[i]);
-            while i < n && !space(self.text[i]) && wordy(self.text[i]) == w {
-                i += 1;
-            }
-        }
-        while i < n && space(self.text[i]) {
-            i += 1;
-        }
-        i
+    pub fn word_right(&self, i: usize) -> usize {
+        word_right(&self.text, i)
     }
 }
 

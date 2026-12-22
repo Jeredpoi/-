@@ -3,9 +3,10 @@
 
 use crate::calendar::{self, Calendar};
 use crate::cliptab::{self, ClipTab};
-use crate::edit::Edit;
+use crate::edit::Field;
 use crate::gfx::{self, Gfx};
 use crate::home::{self, Home};
+use crate::notesview::{self, NotesView};
 use crate::shelf::{self, Shelf};
 use crate::spring::Spring;
 use crate::textview::{self, TextView};
@@ -13,6 +14,7 @@ use crate::theme;
 use crate::ui::{self, Kit};
 use crate::weather_view::{self, WeatherView};
 use std::time::Instant;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
@@ -100,6 +102,7 @@ pub enum Target {
     Clip(cliptab::Hit),
     Shelf(shelf::Hit),
     Text(textview::Hit),
+    Notes(notesview::Hit),
     /// чип VPN
     Vpn,
 }
@@ -145,6 +148,7 @@ pub struct Panel {
     pub clip: ClipTab,
     pub shelf: Shelf,
     pub text: TextView,
+    pub notes: NotesView,
     /// когда курсор пришёл на `hover` и показана ли уже подсказка
     hover_at: Instant,
     tip_on: bool,
@@ -162,6 +166,7 @@ pub const CLIP: usize = 1;
 pub const SHELF: usize = 2;
 pub const TEXT: usize = 4;
 pub const CHAT: usize = 5;
+pub const NOTES: usize = 6;
 
 impl Panel {
     pub fn new(g: &Gfx) -> Result<Self> {
@@ -207,6 +212,7 @@ impl Panel {
             clip,
             shelf: Shelf::new(g)?,
             text: TextView::new(g)?,
+            notes: NotesView::new(g)?,
             hover_at: Instant::now(),
             tip_on: false,
             tip_at: (0.0, 0.0),
@@ -257,6 +263,11 @@ impl Panel {
         }
         self.current = i;
         self.text.edit.focus(false);
+        self.notes.focus(None);
+        self.notes.flush();
+        if i == NOTES {
+            self.notes.shown();
+        }
         if i == CALENDAR {
             self.calendar.shown();
         }
@@ -296,6 +307,7 @@ impl Panel {
             CLIP => self.clip.wheel(px - PAD_L, py - BODY_T, delta),
             SHELF => self.shelf.wheel(delta),
             TEXT => self.text.wheel(px - PAD_L, py - BODY_T, delta),
+            NOTES => self.notes.wheel(px - PAD_L, py - BODY_T, delta),
             0 => self.home.wheel(px - PAD_L, py - BODY_T, delta),
             _ => false,
         }
@@ -306,13 +318,38 @@ impl Panel {
         (px - PAD_L, py - BODY_T)
     }
 
-    /// Поле ввода, в котором сейчас курсор.
-    pub fn edit(&mut self) -> Option<&mut Edit> {
-        let e = match self.current {
-            TEXT => &mut self.text.edit,
-            _ => return None,
-        };
-        e.focused.then_some(e)
+    /// Набранный символ — полю ввода, если курсор в нём.
+    pub fn type_char(&mut self, c: char) -> bool {
+        match self.current {
+            TEXT => self.text.edit.char(c),
+            NOTES => self.notes.char(c),
+            _ => false,
+        }
+    }
+
+    /// Клавиша — полю ввода, если курсор в нём. `true` — обработана.
+    pub fn type_key(&mut self, vk: u16, ctrl: bool, shift: bool, hwnd: HWND) -> bool {
+        match self.current {
+            TEXT => self.text.edit.key(vk, ctrl, shift, hwnd),
+            NOTES => self.notes.key(vk, ctrl, shift, hwnd),
+            _ => false,
+        }
+    }
+
+    /// Мышь тянет выделение в поле ввода. `true` — надо перерисовать.
+    pub fn select_drag(&mut self, x: f32, y: f32) -> bool {
+        match self.current {
+            TEXT => self.text.edit.drag(x, y),
+            NOTES => self.notes.drag(x, y),
+            _ => false,
+        }
+    }
+
+    /// Кнопку мыши отпустили. `true` — надо перерисовать.
+    pub fn mouse_up(&mut self) -> bool {
+        self.shelf.up();
+        self.text.edit.up();
+        self.notes.up()
     }
 
     /// Курсор мыши перешёл на другой элемент (или ушёл).
@@ -330,6 +367,7 @@ impl Panel {
             Target::Chip(Chip::Settings) => "Настройки".into(),
             Target::Shelf(h) => self.shelf.tip(h),
             Target::Text(h) => TextView::tip(h).into(),
+            Target::Notes(h) => self.notes.tip(h),
             _ => return None,
         };
         (!s.is_empty()).then_some(s)
@@ -341,7 +379,7 @@ impl Panel {
             return;
         }
         let Some(s) = self.tip() else { return };
-        let w = cliptab::measure(g, &s, &self.tip_fmt).ceil() + 22.0;
+        let w = (cliptab::measure(g, &s, &self.tip_fmt).ceil() + 22.0).min(CONTENT_W);
         let (cx, cy) = self.tip_at;
         let x = cx.min(CONTENT_W + 2.0 * PAD_L - w - 6.0).max(6.0);
         // под курсором, а у нижнего края панели — над ним
@@ -390,6 +428,7 @@ impl Panel {
                 CLIP => self.clip.hit(px - PAD_L, py - BODY_T).map(Target::Clip),
                 SHELF => self.shelf.hit(px - PAD_L, py - BODY_T).map(Target::Shelf),
                 TEXT => self.text.hit(px - PAD_L, py - BODY_T).map(Target::Text),
+                NOTES => self.notes.hit(px - PAD_L, py - BODY_T).map(Target::Notes),
                 _ => None,
             };
         }
@@ -519,6 +558,14 @@ impl Panel {
                 _ => None,
             };
             self.text.draw(g, &self.kit, x0, top, hov, alpha);
+            return;
+        }
+        if self.current == NOTES {
+            let hov = match self.hover {
+                Some(Target::Notes(h)) => Some(h),
+                _ => None,
+            };
+            self.notes.draw(g, &self.kit, x0, top, hov, alpha);
             return;
         }
         // остальные вкладки — пока заглушка: переносятся по одной

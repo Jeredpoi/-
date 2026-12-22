@@ -42,6 +42,11 @@ pub fn load<T: DeserializeOwned + Default>(name: &str) -> T {
     }
 }
 
+/// Когда файл меняли последний раз — по нему видно, что его записала другая версия Isle.
+pub fn mtime(name: &str) -> Option<std::time::SystemTime> {
+    fs::metadata(dir().join(name)).and_then(|m| m.modified()).ok()
+}
+
 /// Записать JSON атомарно: временный файл и замена.
 #[allow(dead_code)] // запись настроек включится, когда Rust-версия заменит C# (сейчас они общие)
 pub fn save<T: Serialize>(name: &str, value: &T) {

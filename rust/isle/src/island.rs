@@ -5,7 +5,10 @@ use crate::gfx::{self, Gfx};
 use crate::look::{Frame, Look};
 use crate::panel::Panel;
 use crate::spring::Spring;
+use crate::theme::{self, Rgba};
 use crate::toast::Toasts;
+use crate::ui::{self, Kit};
+use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -15,6 +18,13 @@ pub const FULL_W: f64 = 1010.0;
 pub const FULL_H: f64 = 660.0;
 const PILL: (f64, f64) = (210.0, 34.0);
 const PANEL: (f64, f64) = (900.0, 470.0);
+/// чёлка с таймером: ширина, поля, место под время
+const TIMER_W: f64 = 240.0;
+const PILL_PAD: f64 = 14.0;
+const TIME_W: f64 = 66.0;
+const WARN: Rgba = theme::hex(0xFF8A8A, 1.0);
+const RED: Rgba = theme::hex(0x5A1418, 1.0);
+const GREY: Rgba = theme::hex(0x2A2A30, 1.0);
 const PILL_R: f64 = 18.0;
 const PANEL_R: f64 = 40.0;
 
@@ -42,6 +52,21 @@ pub struct Island {
     pub look: Look,
     /// над чёлкой держат файлы
     pub drop_hint: bool,
+    /// время вышло: пару секунд в чёлке стоит «Готово»
+    done_until: Option<Instant>,
+    /// что сейчас показывает таймер в чёлке — чтобы не рисовать кадр впустую
+    pill_key: (u64, u8),
+    label_fmt: IDWriteTextFormat,
+    time_fmt: IDWriteTextFormat,
+    cross: ID2D1PathGeometry,
+    kit: Kit,
+}
+
+/// Кнопка в чёлке с таймером.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PillHit {
+    Cancel,
+    Row,
 }
 
 impl Island {
@@ -68,6 +93,12 @@ impl Island {
             clock: String::new(),
             look,
             drop_hint: false,
+            done_until: None,
+            pill_key: (0, 0),
+            label_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+            time_fmt: ui::one_line(g, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+            cross: ui::geo(g, crate::notesview::CLOSE)?,
+            kit: Kit::new(g)?,
         })
     }
 
@@ -116,7 +147,90 @@ impl Island {
     }
 
     fn pill_size(&self) -> (f64, f64) {
-        if self.grown { (PILL.0 + 16.0, PILL.1.max(38.0)) } else { PILL }
+        let w = if self.timer_shown() { TIMER_W } else { PILL.0 };
+        if self.grown { (w + 16.0, PILL.1.max(38.0)) } else { (w, PILL.1) }
+    }
+
+    // ---------- таймер в чёлке ----------
+
+    fn timer_done(&self) -> bool {
+        self.done_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// Вместо часов — таймер: идёт, на паузе или только что вышел.
+    pub fn timer_shown(&self) -> bool {
+        self.panel.notes.timer.active() || self.timer_done()
+    }
+
+    pub fn timer_finished(&mut self) {
+        self.done_until = Some(Instant::now() + Duration::from_millis(2500));
+    }
+
+    /// Последние 10 секунд — красным.
+    fn timer_warn(&self) -> bool {
+        let t = &self.panel.notes.timer;
+        t.running() && (1..=10).contains(&t.secs_up())
+    }
+
+    /// Время в чёлке сменилось, таймер появился или пропал. `true` — нужен кадр.
+    pub fn timer_tick(&mut self) -> bool {
+        if self.done_until.is_some() && !self.timer_done() {
+            self.done_until = None;
+        }
+        let t = &self.panel.notes.timer;
+        let flags = self.timer_shown() as u8 | (t.paused() as u8) << 1 | (self.timer_done() as u8) << 2;
+        let key = (if t.active() { t.secs_up() } else { 0 }, flags);
+        let changed = key != self.pill_key;
+        self.pill_key = key;
+        if self.state == State::Collapsed {
+            let (w, h) = self.pill_size();
+            if (self.w.target - w).abs() > 0.5 {
+                self.w.retarget(w, 460.0, 0.85, 4.0);
+                self.h.retarget(h, 460.0, 0.85, 2.0);
+                self.frames = 0;
+            }
+        }
+        // последние секунды время мигает — кадры нужны постоянно
+        changed || (self.state == State::Collapsed && self.timer_warn())
+    }
+
+    /// Что под курсором в чёлке с таймером (DIP внутри окна).
+    pub fn pill_hit(&self, px: f64, py: f64) -> Option<PillHit> {
+        if self.state != State::Collapsed || !self.timer_shown() || !self.hit(px, py, 0.0) {
+            return None;
+        }
+        let (x, _, w, _) = self.bounds();
+        let l = x + w - PILL_PAD - TIME_W - 6.0 - 24.0;
+        let cancel = self.panel.notes.timer.active() && (l..l + 24.0).contains(&px);
+        Some(if cancel { PillHit::Cancel } else { PillHit::Row })
+    }
+
+    fn draw_timer(&self, g: &Gfx, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
+        let k = &self.kit;
+        let t = &self.panel.notes.timer;
+        let pad = PILL_PAD as f32;
+        k.text(g, "Таймер", &self.label_fmt, gfx::rect(x + pad, y, x + w / 2.0, y + h), theme::MUTED, alpha);
+        let right = x + w - pad;
+        let tw = TIME_W as f32;
+        let warn = self.timer_warn();
+        let (text, color) = if self.timer_done() {
+            ("Готово".to_string(), theme::ACCENT)
+        } else if t.paused() {
+            (format!("❚❚ {}", crate::timer::format(t.secs_up())), theme::MUTED)
+        } else {
+            (crate::timer::format(t.secs_up()), if warn { WARN } else { theme::ACCENT })
+        };
+        let a = if warn {
+            // мягко мигает: 1 → 0,5 → 1 за секунду
+            0.75 + 0.25 * (t.left().as_secs_f32() * std::f32::consts::TAU).cos()
+        } else {
+            1.0
+        };
+        k.text(g, &text, &self.time_fmt, gfx::rect(right - tw, y, right, y + h), color, alpha * a);
+        if t.active() {
+            let l = right - tw - 6.0 - 24.0;
+            k.icon(g, &self.cross, l + 6.5, y + (h - 11.0) / 2.0, 11.0, 1.75, theme::MUTED, alpha);
+        }
     }
 
     /// Курсор пришёл на чёлку или ушёл с неё. Мелкая смена размера — почти без перелёта.
@@ -146,6 +260,7 @@ impl Island {
             || self.h.x != self.h.target
             || self.panel.animating()
             || self.look.animating(self.state == State::Collapsed)
+            || (self.state == State::Toast && self.toasts.ringing())
     }
 
     /// Левый верхний угол содержимого панели: оно фиксированного размера и стоит по центру острова,
@@ -244,7 +359,15 @@ impl Island {
         unsafe {
             g.ctx.BeginDraw();
             g.ctx.Clear(Some(&gfx::clear()));
-            self.brush.SetColor(&g.srgb(0.0, 0.0, 0.0, 1.0));
+            // звенит будильник — фон переливается от тёмно-красного к серому
+            let bg = if self.state == State::Toast && self.toasts.ringing() {
+                let p = self.toasts.pulse();
+                let mix = |a: f32, b: f32| b + (a - b) * p;
+                (mix(RED.0, GREY.0), mix(RED.1, GREY.1), mix(RED.2, GREY.2))
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+            self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, 1.0));
             self.look.shadow(g, &shape)?;
             g.ctx.FillGeometry(&shape, &self.brush, None);
             let r = self.radius() as f32;
@@ -263,7 +386,15 @@ impl Island {
             let pill_a = if toast { 0.0 } else { (1.0 - (h - PILL.1) / 50.0).clamp(0.0, 1.0) as f32 };
             let panel_a = ((h - 220.0) / 200.0).clamp(0.0, 1.0) as f32;
             let (xf, yf, wf, hf) = (x as f32, y as f32, w as f32, h as f32);
-            self.text(g, &self.clock, &self.clock_fmt, gfx::rect(xf, yf, xf + wf, yf + PILL.1 as f32), pill_a * 0.92);
+            let hint = self.drop_hint && self.state != State::Expanded;
+            let pill_a = if hint { 0.0 } else { pill_a };
+            if self.timer_shown() {
+                if pill_a > 0.01 {
+                    self.draw_timer(g, xf, yf, wf, hf.min(38.0), pill_a);
+                }
+            } else {
+                self.text(g, &self.clock, &self.clock_fmt, gfx::rect(xf, yf, xf + wf, yf + PILL.1 as f32), pill_a * 0.92);
+            }
             if toast {
                 // плашка проявляется, пока чёлка дорастает до её размера
                 let a = ((h - PILL.1 - 8.0) / 16.0).clamp(0.0, 1.0) as f32;
@@ -280,7 +411,7 @@ impl Island {
                 self.panel.draw_tip(g, ox, oy, panel_a);
                 g.ctx.PopAxisAlignedClip();
             }
-            if self.drop_hint && self.state != State::Expanded {
+            if hint {
                 self.brush.SetColor(&g.srgb(0.0, 0.0, 0.0, 0.9));
                 g.ctx.FillGeometry(&shape, &self.brush, None);
                 self.panel.draw_drop_hint(g, xf, yf, wf, hf);

@@ -3,6 +3,7 @@
 // рисование естественно принимает много чисел (координаты, размеры, цвет) — не дробим ради правила
 #![allow(clippy::too_many_arguments)]
 
+mod alarm;
 mod appcatalog;
 mod audio;
 mod badge;
@@ -26,8 +27,13 @@ mod launcher;
 mod look;
 mod lyrics;
 mod media;
+mod notedata;
+mod notesview;
 mod notify;
 mod panel;
+mod remind;
+mod rich;
+mod richedit;
 mod settings;
 mod settings_window;
 mod shelf;
@@ -41,6 +47,7 @@ mod textbuf;
 mod texttools;
 mod textview;
 mod theme;
+mod timer;
 mod toast;
 mod tray;
 mod ui;
@@ -129,6 +136,7 @@ fn push(e: Ev) {
 }
 
 const INFO: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 11v5M12 8h.01";
+const CLOCK: &str = "M12 7.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M12 11v3l2 1.5M10 3.5h4M18.5 7l1-1";
 const DOWNLOAD: &str = "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14";
 
 const TIMER_CLOCK: usize = 1;
@@ -250,6 +258,11 @@ fn memory_mb() -> f64 {
     }
 }
 
+/// Часы 24-часовые (`Use24h` в settings.json)?
+fn h24(s: &settings::Settings) -> bool {
+    s.rest.get("Use24h").and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
 fn clock_text() -> String {
     let t = unsafe { GetLocalTime() };
     format!("{:02}:{:02}", t.wHour, t.wMinute)
@@ -259,7 +272,11 @@ impl App {
     fn handle(&mut self, e: Ev) {
         match e {
             Ev::Press => {
-                if self.island.state == State::Toast {
+                if alarm::ringing() && self.island.state != State::Expanded {
+                    self.alarm_click();
+                } else if self.pill_hit() == Some(island::PillHit::Cancel) {
+                    self.cancel_timer();
+                } else if self.island.state == State::Toast {
                     self.toast_click();
                 } else if self.island.state == State::Expanded {
                     let t = self.panel_target();
@@ -276,11 +293,12 @@ impl App {
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                self.island.panel.shelf.up();
-                self.island.panel.text.edit.up();
+                self.dirty |= self.island.panel.mouse_up();
             }
             Ev::DragOver(on) => {
                 self.island.drop_hint = on;
+                self.wake();
+                self.island.set_grown(on);
                 self.island.panel.shelf.over = on && self.island.panel.current == panel::SHELF;
                 self.dirty = true;
             }
@@ -289,7 +307,7 @@ impl App {
             Ev::Key(k) if self.edit_key(k, false) => {}
             // Ctrl+I и подобные приходят управляющими символами — это не набор текста
             Ev::Char(c) if c.is_control() && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => {}
-            Ev::Char(c) if self.island.state == State::Expanded && self.island.panel.edit().is_some_and(|e| e.char(c)) => self.dirty = true,
+            Ev::Char(c) if self.island.state == State::Expanded && self.island.panel.type_char(c) => self.dirty = true,
             Ev::CtrlKey(k) => {
                 // Ctrl+1…9 — вкладка по номеру, Ctrl+Tab — следующая (Shift — предыдущая)
                 let n = panel::TABS.len();
@@ -320,7 +338,12 @@ impl App {
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP && self.island.panel.clip.escape() => {
                 self.dirty = true;
             }
+            Ev::Escape if alarm::ringing() => self.alarm_off(),
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::NOTES && self.island.panel.notes.escape() => {
+                self.dirty = true;
+            }
             Ev::Escape | Ev::Deactivated => {
+                self.island.panel.notes.flush();
                 // закреплённую панель потеря фокуса не сворачивает, Esc — сворачивает (как в C#-версии)
                 let pinned_skip = matches!(e, Ev::Deactivated) && self.island.panel.pinned;
                 if self.island.state == State::Expanded && !pinned_skip {
@@ -330,7 +353,11 @@ impl App {
             }
             Ev::Hotkey(hotkeys::HK_TOGGLE) => {
                 journal::info("island", "горячая клавиша: открыть/свернуть");
-                self.handle(Ev::Click);
+                if alarm::ringing() {
+                    self.alarm_off(); // звонок выключается той же клавишей
+                } else {
+                    self.handle(Ev::Click);
+                }
             }
             Ev::Hotkey(_) => {}
             Ev::TrayClick => {
@@ -345,6 +372,8 @@ impl App {
                 _ => {}
             },
             Ev::Quit => unsafe {
+                self.island.panel.notes.flush();
+                alarm::stop();
                 tray::remove(self.hwnd);
                 let _ = DestroyWindow(self.hwnd);
             },
@@ -426,6 +455,14 @@ impl App {
                     self.shelf_act(act);
                 }
             }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Notes(_))) => {
+                if let Some(panel::Target::Notes(h)) = self.panel_target() {
+                    self.island.panel.notes.menu(h, self.hwnd);
+                    self.dirty = true;
+                }
+            }
+            // правый клик по таймеру в чёлке — отменить
+            Ev::Right if self.pill_hit().is_some() => self.cancel_timer(),
             Ev::Right => {
                 if self.island.state == State::Expanded
                     && self.panel_target() == Some(panel::Target::Vpn)
@@ -450,11 +487,23 @@ impl App {
             }
             Ev::Middle => {
                 // средняя кнопка — скрыть плашку, к следующей
-                if self.island.state == State::Toast {
+                if self.island.toasts.ringing() {
+                    self.alarm_off();
+                } else if self.island.state == State::Toast {
                     self.next_toast();
+                } else if self.pill_hit().is_some() {
+                    // по таймеру в чёлке — пауза или дальше
+                    let t = &mut self.island.panel.notes.timer;
+                    if t.running() {
+                        t.pause()
+                    } else if t.paused() {
+                        t.start()
+                    }
+                    self.dirty = true;
                 }
             }
             Ev::Tick => {
+                self.alarms();
                 if self.island.state == State::Toast && self.island.toasts.expired() {
                     self.next_toast();
                 }
@@ -519,6 +568,7 @@ impl App {
         }
         hotkeys::register(self.hwnd, hotkeys::HK_TOGGLE, "остров", &s.hotkey);
         shots::apply(&s);
+        self.island.panel.notes.h24 = h24(&s);
         self.settings = s;
         self.dirty = true;
     }
@@ -591,9 +641,103 @@ impl App {
             Some(toast::Action::Shelf(paths)) => {
                 self.island.panel.shelf.add(paths);
             }
+            Some(toast::Action::Note(i, n)) => self.island.panel.notes.restore(i, *n),
             _ => {}
         }
         self.next_toast();
+    }
+
+    /// Что под курсором в чёлке с таймером.
+    fn pill_hit(&self) -> Option<island::PillHit> {
+        let (x, y) = self.cursor_dip();
+        self.island.pill_hit(x, y)
+    }
+
+    /// Таймер и напоминания: время вышло — звонок и плашка поверх всего, даже при «Не беспокоить».
+    fn alarms(&mut self) {
+        let total = self.island.panel.notes.timer.total;
+        if self.island.panel.notes.timer.finished() {
+            self.island.timer_finished();
+            let sub = format!("Таймер на {}", timer::format(total.as_secs()));
+            self.ring("Время вышло", &sub, Some(total));
+        }
+        if let Some((title, text)) = self.island.panel.notes.reminders.due(caldata::now()) {
+            self.ring(&title, &text, None);
+        }
+        alarm::tick();
+        // звонок замолчал (сам, кнопкой на вкладке) — плашка уходит вместе с ним
+        if !alarm::ringing() {
+            self.island.toasts.drop_alarms();
+            if self.island.toasts.ringing() {
+                self.next_toast();
+            }
+        }
+        let was = self.island.animating();
+        if self.island.timer_tick() {
+            self.dirty = true;
+        }
+        if !was && self.island.animating() {
+            self.last = Instant::now();
+        }
+        // на вкладке время идёт по секундам, кольцо — плавнее
+        let open = self.island.state == State::Expanded && self.island.panel.current == panel::NOTES;
+        if open && self.island.panel.notes.timer.running() && self.last_tick_draw.elapsed().as_millis() >= 100 {
+            self.last_tick_draw = Instant::now();
+            self.dirty = true;
+        }
+        if self.island.panel.notes.tick(open) {
+            self.dirty |= open;
+        }
+    }
+
+    fn ring(&mut self, title: &str, sub: &str, repeat: Option<std::time::Duration>) {
+        journal::info(
+            "alarm",
+            if repeat.is_some() {
+                "звонок: таймер"
+            } else {
+                "звонок: напоминание"
+            },
+        );
+        self.island.toasts.alarm(&self.gfx, title, sub, repeat);
+        alarm::ring();
+        // будильник важнее открытой панели; закреплённую не трогаем — звонок выключит Esc
+        if self.island.state == State::Expanded && !self.island.panel.pinned {
+            self.island.panel.notes.flush();
+            self.island.collapse();
+            self.begin_anim();
+        }
+        if self.island.state != State::Expanded {
+            self.next_toast();
+        }
+    }
+
+    fn alarm_off(&mut self) {
+        alarm::stop();
+        self.island.toasts.drop_alarms();
+        if self.island.toasts.ringing() {
+            self.next_toast();
+        }
+        self.dirty = true;
+    }
+
+    /// Клик по звенящей чёлке: «Ещё раз» заводит таймер заново, любое другое место выключает.
+    fn alarm_click(&mut self) {
+        let (cx, cy) = self.cursor_dip();
+        let (x, y, w, h) = self.island.bounds();
+        let again = self.island.toasts.again_at((cx - x) as f32, (cy - y) as f32, w as f32, h as f32);
+        self.alarm_off();
+        if let Some(t) = again {
+            self.island.panel.notes.timer.start_new(t);
+        }
+    }
+
+    fn cancel_timer(&mut self) {
+        if self.island.panel.notes.timer.active() {
+            self.island.panel.notes.timer.reset();
+            self.status("Таймер отменён", "", CLOCK, 2000);
+            self.dirty = true;
+        }
     }
 
     fn begin_anim(&mut self) {
@@ -654,6 +798,26 @@ impl App {
                     }
                 }
                 if self.island.panel.text.edit.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
+            }
+            Some(Target::Notes(h)) => {
+                let (x, y) = self.body_xy();
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                match self.island.panel.notes.press(h, x, y, shift, self.hwnd) {
+                    notesview::Act::None => {}
+                    notesview::Act::Copied(n) => self.status("Заметка скопирована", &format!("{n} симв."), textview::COPY, 1600),
+                    notesview::Act::Deleted(i, n) => self.show_status(toast::Status {
+                        title: "Заметка удалена".into(),
+                        sub: "Нажми, чтобы вернуть".into(),
+                        icon: INFO,
+                        accent: theme::ACCENT,
+                        action: toast::Action::Note(i, Box::new(n)),
+                        ms: 6000,
+                        important: true,
+                    }),
+                }
+                if self.island.panel.notes.dragging() {
                     unsafe { SetCapture(self.hwnd) };
                 }
             }
@@ -732,8 +896,7 @@ impl App {
         let hwnd = self.hwnd;
         let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
         // Ctrl+Alt — это AltGr, им набирают символы
-        let done =
-            self.island.state == State::Expanded && !(ctrl && down(VK_MENU)) && self.island.panel.edit().is_some_and(|e| e.key(vk, ctrl, down(VK_SHIFT), hwnd));
+        let done = self.island.state == State::Expanded && !(ctrl && down(VK_MENU)) && self.island.panel.type_key(vk, ctrl, down(VK_SHIFT), hwnd);
         self.dirty |= done;
         done
     }
@@ -744,10 +907,7 @@ impl App {
             return;
         }
         let (x, y) = self.body_xy();
-        if let Some(e) = self.island.panel.edit() {
-            self.dirty |= e.drag(x, y);
-            return;
-        }
+        self.dirty |= self.island.panel.select_drag(x, y);
         if self.island.panel.current != panel::SHELF {
             return;
         }
@@ -976,6 +1136,7 @@ impl App {
             self.island.panel.set_hover(hov);
             CURSOR.set(match hov {
                 Some(panel::Target::Text(textview::Hit::Edit)) => IDC_IBEAM,
+                Some(panel::Target::Notes(h)) if h.is_text() => IDC_IBEAM,
                 Some(_) => IDC_HAND,
                 None => IDC_ARROW,
             });
@@ -1122,6 +1283,7 @@ fn run() -> Result<()> {
         island.look.tint_on = settings.rest.get("CoverTint").and_then(|v| v.as_bool()).unwrap_or(true);
         notify::ONLY_IN_ISLAND.store(settings.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
         island.clock = clock_text();
+        island.panel.notes.h24 = h24(&settings);
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
         tray::add(hwnd, &settings.hotkey);
         shots::start(hwnd, &settings);

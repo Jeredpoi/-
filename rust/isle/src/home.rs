@@ -1500,6 +1500,6 @@ mod tests {
         assert_eq!(l + w, 868.0);
         assert_eq!(tool_rect(7).1 + h, TOOLS_H);
         // ползунок громкости между кнопкой звука и подписью
-        assert!(SLIDER_L < SLIDER_R);
+        const { assert!(SLIDER_L < SLIDER_R) };
     }
 }
