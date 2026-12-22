@@ -396,6 +396,7 @@ impl Side {
             };
         }
         self.show_time();
+        self.fields[self.focus].buf.select_all();
     }
 
     fn save(&mut self, store: &Store) -> Out {
@@ -727,6 +728,8 @@ impl Side {
         };
         if want != text {
             f.set_text(&want);
+            // `set_text` ставит курсор в начало, а набирают с конца
+            f.buf.go(want.len(), false);
         }
     }
 

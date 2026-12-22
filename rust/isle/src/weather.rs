@@ -880,7 +880,7 @@ fn rain_summary(points: &[Point], now: Mins, code: i32, precip: f64, h24: bool) 
         };
     }
     let Some(wet) = hours.iter().position(|p| p.at > now && is_wet(p.code, p.precip)) else {
-        return "Осадков в ближайшие 24 часа не ожидается".into();
+        return "Сутки без осадков".into();
     };
     let after = hours[wet + 1..].iter().position(|p| !is_wet(p.code, p.precip)).map(|i| i + wet + 1);
     let start = format!(

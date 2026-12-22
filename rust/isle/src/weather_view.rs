@@ -454,7 +454,7 @@ impl WeatherView {
         }
         let sun = |s: &Option<String>| s.as_deref().map_or(0.0, |s| measure(&self.dwrite, &self.f.sun, s));
         (self.sunrise_w, self.sunset_w) = (sun(&d.sunrise), sun(&d.sunset));
-        self.prob_w = d.days.iter().map(|day| measure(&self.dwrite, &self.f.prob, &prob_text(day.prob))).collect();
+        self.prob_w = d.days.iter().map(|day| measure(&self.dwrite, &self.f.prob, &prob_text(day))).collect();
         let first = self.data.is_none();
         let smooth = !first && self.seen.is_some_and(|t| t.elapsed().as_millis() < 500);
         for (i, v) in [d.temp, d.feels, d.wind, d.humidity as f64, d.precip].into_iter().enumerate() {
@@ -944,7 +944,7 @@ impl WeatherView {
             _ if self.busy => "Обновляю…".into(),
             _ if self.foreign => "Загружаю погоду…".into(),
             Some(d) => weather::describe(d.code).to_string(),
-            None if self.error => "Не удалось загрузить погоду. Проверь интернет".into(),
+            None if self.error => "Погода не загрузилась".into(),
             None => "Загружаю погоду…".into(),
         };
         self.shadowed(g, k, &desc, &self.f.desc, line(DESC_Y, 20.0), theme::FG, bright);
@@ -988,7 +988,12 @@ impl WeatherView {
         };
 
         let mut y = DESC_Y + 20.0 + 3.0;
-        self.shadowed(g, k, &d.summary, &self.f.small_b, line(y, 15.0), theme::FG, alpha);
+        // не помещается — без «сегодня»: целиком строка в подсказке
+        let mut summary = d.summary.clone();
+        if measure(&self.dwrite, &self.f.small_b, &summary) > IN_W {
+            summary = summary.replacen(" сегодня", "", 1);
+        }
+        self.shadowed(g, k, &summary, &self.f.small_b, line(y, 15.0), theme::FG, alpha);
         y += 15.0 + 2.0;
         let feels = format!("По ощущениям ≈ {}°", weather::deg(now(FEELS)));
         self.shadowed(g, k, &feels, &self.f.small, line(y, 15.0), HERO_SUB, alpha);
@@ -1084,11 +1089,11 @@ impl WeatherView {
         }
         let mut source = (w * 0.54, w * 0.34, 30.0);
         if snow || rain || matches!(c, 1..=3 | 45 | 48) {
-            let (x, cw, bottom) = self.puff(g, w, c, 0.82, -16.0, 0.96, 0)?;
+            let (x, cw, bottom) = self.puff(g, w, c, 0.82, -16.0, 0.36, 0)?;
             source = (x + cw * 0.18, cw * 0.64, bottom - 3.0);
         }
         if c == 3 || rain || snow {
-            self.puff(g, w - 64.0, c, 0.55, 4.0, 0.72, 1)?;
+            self.puff(g, w - 64.0, c, 0.55, 4.0, 0.26, 1)?;
         }
         if snow {
             let (x0, span, top) = source;
@@ -1303,7 +1308,7 @@ impl WeatherView {
             if day.prob > 0 {
                 k.text(
                     g,
-                    &prob_text(day.prob),
+                    &prob_text(day),
                     &self.f.prob,
                     gfx::rect(pr - pw - 4.0, mid - 9.0, pr, mid + 9.0),
                     theme::MUTED,
@@ -1495,8 +1500,10 @@ impl WeatherView {
     }
 }
 
-fn prob_text(p: i32) -> String {
-    format!("· {p}\u{a0}%")
+/// Вероятность дня; точка впереди — только когда перед ней стоят миллиметры.
+fn prob_text(d: &weather::Day) -> String {
+    let dot = if d.precip >= 0.1 { "· " } else { "" };
+    format!("{dot}{}\u{a0}%", d.prob)
 }
 
 /// Контурный значок предупреждения для плашки.

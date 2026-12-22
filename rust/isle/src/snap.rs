@@ -176,7 +176,7 @@ fn weather_tab(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     isle.panel.weather.shown();
     for i in 0..5 {
         live(isle, 0.2);
-        save(g, isle, dir, &format!("film-weather-{i:02}"))?;
+        shoot(g, isle, dir, &format!("film-weather-{i:02}"))?;
     }
     // другой город: сначала грузится, потом пришёл; наведение на час графика
     let (home, sea) = (sample(73, true, -6.0, 4.0, &rain), sample(2, true, 11.0, 4.0, &rain));
