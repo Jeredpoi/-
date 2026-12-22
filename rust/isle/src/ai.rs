@@ -9,7 +9,7 @@ use crate::http::{Reply, Session};
 use crate::settings::Settings;
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
-use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
+use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData};
 
 const GROQ: &str = "https://api.groq.com/openai/v1";
 const AGENT: &str = "Isle";
@@ -43,6 +43,22 @@ pub fn secret(s: &Settings, key: &str) -> String {
         }
     };
     open().unwrap_or_default().trim().to_string()
+}
+
+/// Спрятать ключ так же, как C#-версия: прочитать сможет только этот пользователь Windows.
+pub fn protect(v: &str) -> Option<String> {
+    let mut raw = v.trim().as_bytes().to_vec();
+    let from = CRYPT_INTEGER_BLOB {
+        cbData: raw.len() as u32,
+        pbData: raw.as_mut_ptr(),
+    };
+    let mut to = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptProtectData(&from, None, None, None, None, 0, &mut to).ok()?;
+        let v = base64(std::slice::from_raw_parts(to.pbData, to.cbData as usize));
+        LocalFree(Some(HLOCAL(to.pbData.cast())));
+        Some(v)
+    }
 }
 
 fn unbase64(s: &str) -> Option<Vec<u8>> {
@@ -337,6 +353,47 @@ fn quick(s: &Settings, sys: &str, user: &str, max: u32, ms: i32) -> Option<Strin
     Some(openai_text(&parse(&openai(s, &http, &body).ok()?).ok()?))
 }
 
+/// Отвечает ли выбранная модель.
+pub fn test(s: &Settings) -> std::result::Result<String, String> {
+    if !ready(s) {
+        return Err("сначала сохрани ключ".into());
+    }
+    let q = json!([{"role": "user", "content": "Ответь одним словом: работает?"}]);
+    let body = json!({"model": model(s), "max_tokens": 200, "messages": q});
+    let http = session(30_000)?;
+    let t = if is_claude(s) {
+        claude_text(&parse(&claude(s, &http, &body)?)?)
+    } else {
+        openai_text(&parse(&openai(s, &http, &body)?)?)
+    };
+    Ok(format!("Работает: «{}»", t.chars().take(40).collect::<String>()))
+}
+
+/// Модели «голос → текст»: по модальностям, а если сервис их не сообщает — по имени.
+pub fn voice_models(s: &Settings) -> std::result::Result<Vec<String>, String> {
+    let (base, key, _) = voice(s);
+    let auth = format!("Bearer {key}");
+    let head = [("Authorization", auth.as_str())];
+    let r = session(20_000)?
+        .send("GET", &format!("{base}/models"), &head[..!key.is_empty() as usize], &[])
+        .map_err(offline)?;
+    let v = parse(&r)?;
+    let all = v["data"].as_array().into_iter().flatten();
+    let mut list: Vec<String> = all
+        .filter(|m| hears(m))
+        .filter_map(|m| Some(m["id"].as_str()?.trim_start_matches("models/").to_string()))
+        .collect();
+    list.sort();
+    Ok(list)
+}
+
+fn hears(m: &Value) -> bool {
+    let has = |k: &str, x: &str| m["architecture"][k].as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(x)));
+    let id = m["id"].as_str().unwrap_or("").to_lowercase();
+    let named = ["whisper", "transcri", "speech-to-text", "stt"].iter().any(|n| id.contains(n));
+    named || (has("input_modalities", "audio") && has("output_modalities", "transcription"))
+}
+
 // ---------- видит ли модель картинки ----------
 
 /// Что сказал сам сервис: «пресет|модель» → видит.
@@ -488,6 +545,11 @@ mod tests {
         }
         assert_eq!(limit_of("Request too large. Limit 6000, Requested 9000"), Some(6000));
         assert_eq!(limit_of("нет"), None);
+        assert!(hears(&json!({"id": "openai/whisper-1"})) && !hears(&json!({"id": "gpt-4o"})));
+        // ключ под защитой Windows читается обратно
+        let mut s = Settings::default();
+        s.rest.insert("AiKeyProtected".into(), protect(" пример ").unwrap().into());
+        assert_eq!(secret(&s, "AiKeyProtected"), "пример");
         assert!(by_name("GPT-4o-mini") && !by_name("llama-3.3-70b-versatile"));
         assert_eq!(host("https://api.groq.com/openai/v1"), "api.groq.com");
         assert_eq!(unbase64("YWI="), Some(b"ab".to_vec()));

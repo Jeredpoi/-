@@ -19,6 +19,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
+use crate::aisettings::{self, Pick, Press, Ready};
+use crate::cliptab::popup;
+use crate::edit::{Edit, Field};
 use crate::gfx::{self, Gfx};
 use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
@@ -42,6 +45,12 @@ const ROW_GAP: f32 = 6.0;
 const SWITCH_W: f32 = 40.0;
 const SWITCH_H: f32 = 22.0;
 const KEY_W: f32 = 170.0;
+const PICK_W: f32 = 210.0;
+const BTN_W: f32 = 120.0;
+const FIELD_W: f32 = 260.0;
+const FIELD_H: f32 = 34.0;
+/// мигание курсора в поле
+const TIMER_CARET: usize = 1;
 
 /// фон окна чуть светлее чистого чёрного острова
 const WIN_BG: Rgba = (0x0C as f32 / 255.0, 0x0C as f32 / 255.0, 0x0F as f32 / 255.0, 1.0);
@@ -63,7 +72,24 @@ enum Item {
     },
     /// показывать вкладку (обратное к `HiddenTabs`)
     Tab(usize),
-    Hotkey,
+    /// сочетание клавиш: поле настроек, номер у Windows, сочетание по умолчанию
+    Hotkey {
+        key: &'static str,
+        id: i32,
+        def: &'static str,
+        title: &'static str,
+        hint: &'static str,
+    },
+    Pick(Pick),
+    Press(Press),
+    /// поле ввода; `secret` — ключ: хранится зашифрованным и обратно не показывается
+    Text {
+        key: &'static str,
+        title: &'static str,
+        hint: &'static str,
+        secret: bool,
+        place: &'static str,
+    },
     Autostart,
     Note {
         title: &'static str,
@@ -80,6 +106,16 @@ fn flag(key: &'static str, def: bool, title: &'static str, hint: &'static str, d
     Item::Flag { key, def, title, hint, dep }
 }
 
+fn field(key: &'static str, title: &'static str, hint: &'static str, place: &'static str) -> Item {
+    Item::Text {
+        key,
+        title,
+        hint,
+        place,
+        secret: key.ends_with("Protected"),
+    }
+}
+
 fn sections() -> Vec<Section> {
     vec![
         Section {
@@ -92,7 +128,13 @@ fn sections() -> Vec<Section> {
                     "Остров открывается, если задержать курсор на чёлке",
                     None,
                 ),
-                Item::Hotkey,
+                Item::Hotkey {
+                    key: "Hotkey",
+                    id: hotkeys::HK_TOGGLE,
+                    def: "",
+                    title: "Горячая клавиша острова",
+                    hint: "Открыть или свернуть остров",
+                },
                 Item::Autostart,
                 flag("DebugLog", true, "Подробный журнал", "Больше технических записей для диагностики", None),
             ],
@@ -149,6 +191,41 @@ fn sections() -> Vec<Section> {
             ],
         },
         Section {
+            title: "ИИ",
+            items: vec![
+                Item::Pick(Pick::Service),
+                field("AiKeyProtected", "Ключ", "Вставь и нажми Enter", "Вставь ключ"),
+                Item::Press(Press::Test),
+                field("AiModel", "Модель", "Имя, как у сервиса", "модель"),
+                Item::Press(Press::Models),
+                Item::Press(Press::GetKey),
+                field("AiBaseUrl", "Адрес сервиса", "Нужен только своему", "https://…/v1"),
+                Item::Press(Press::DropKey),
+            ],
+        },
+        Section {
+            title: "Диктовка",
+            items: vec![
+                Item::Hotkey {
+                    key: "HotkeyVoice",
+                    id: hotkeys::HK_VOICE,
+                    def: "Ctrl+Alt+D",
+                    title: "Горячая клавиша",
+                    hint: "Скажи — и текст в буфере",
+                },
+                flag("VoiceAutoPaste", true, "Сразу вставлять текст", "Туда, где стоит курсор", None),
+                flag("VoicePunctuate", true, "Знаки препинания", "Расставляет ИИ, слова не меняет", None),
+                Item::Pick(Pick::Lang),
+                Item::Pick(Pick::Voice),
+                field("VoiceKeyProtected", "Свой ключ", "Пусто — берётся из «ИИ»", "Вставь ключ"),
+                Item::Press(Press::VoiceTest),
+                field("VoiceModel", "Модель", "Имя, как у сервиса", "модель"),
+                Item::Press(Press::VoiceModels),
+                field("VoiceBaseUrl", "Адрес сервиса", "Нужен только своему", "https://…/v1"),
+                Item::Press(Press::VoiceDropKey),
+            ],
+        },
+        Section {
             title: "Обновления",
             items: vec![
                 Item::Note {
@@ -194,14 +271,31 @@ struct Win {
     scroll: f32,
     hover: Option<Hit>,
     tracking: bool,
-    /// записываем новое сочетание для горячей клавиши
-    recording: bool,
+    /// записываем новое сочетание: поле настроек и номер у Windows
+    recording: Option<(&'static str, i32)>,
+    /// поля ввода: ключ настройки и само поле
+    edits: Vec<(&'static str, Edit)>,
+    /// ответы проверок
+    said: Vec<(Press, String)>,
     data: Map<String, Value>,
     autostart: bool,
 }
 
 thread_local! {
     static WIN: RefCell<Option<Win>> = const { RefCell::new(None) };
+}
+
+/// Открыть настройки сразу на разделе.
+pub fn open_at(owner: HWND, title: &str) {
+    open(owner);
+    WIN.with(|w| {
+        if let Some(w) = w.borrow_mut().as_mut()
+            && let Some(i) = w.sections.iter().position(|s| s.title == title)
+        {
+            (w.current, w.scroll) = (i, 0.0);
+            w.draw();
+        }
+    });
 }
 
 /// Открыть окно настроек (или поднять уже открытое). `owner` — главное окно, ему уходит `WM_SETTINGS`.
@@ -292,7 +386,16 @@ fn create(owner: HWND) -> Result<()> {
             key: ui::one_line(&g, 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
         };
         let close_icon = ui::geo(&g, "M7 7l10 10M17 7L7 17")?;
-        let win = Win {
+        let sections = sections();
+        let mut edits = Vec::new();
+        for it in sections.iter().flat_map(|s| &s.items) {
+            if let Item::Text { key, secret, place, .. } = *it {
+                let mut e = Edit::new(&g, false, 13.0, FIELD_W, FIELD_H, (10.0, 0.0), place)?;
+                e.secret = secret;
+                edits.push((key, e));
+            }
+        }
+        let mut win = Win {
             hwnd,
             owner,
             gfx: g,
@@ -300,16 +403,20 @@ fn create(owner: HWND) -> Result<()> {
             fonts,
             close_icon,
             dpi,
-            sections: sections(),
+            sections,
             current: 0,
             scroll: 0.0,
             hover: None,
             tracking: false,
-            recording: false,
+            recording: None,
+            edits,
+            said: Vec::new(),
             data: fresh(),
             autostart: autostart_on(),
         };
+        win.fill();
         win.draw();
+        SetTimer(Some(hwnd), TIMER_CARET, 265, None);
         WIN.with(|w| *w.borrow_mut() = Some(win));
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
@@ -323,6 +430,11 @@ fn create(owner: HWND) -> Result<()> {
 enum After {
     Nothing,
     Close,
+    /// меню выбора у курсора
+    Pick(Pick),
+    Models(Press, Vec<String>),
+    /// меню правой кнопки у поля
+    Edit(&'static str),
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -351,19 +463,79 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         res = r;
         a
     });
-    if let After::Close = after {
-        // сначала забираем состояние (без заимствования во время DestroyWindow), потом рушим окно
-        let w = WIN.with(|w| w.borrow_mut().take());
-        unsafe {
-            let _ = DestroyWindow(hwnd);
+    match after {
+        After::Pick(p) => pick(hwnd, p),
+        After::Models(p, list) => pick_model(hwnd, p, list),
+        After::Edit(key) => edit_menu(hwnd, key),
+        After::Nothing => {}
+        After::Close => {
+            // сначала забираем состояние (без заимствования во время DestroyWindow), потом рушим окно
+            let w = WIN.with(|w| w.borrow_mut().take());
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            drop(w);
+            journal::debug("settings", "окно настроек закрыто");
         }
-        drop(w);
-        journal::debug("settings", "окно настроек закрыто");
     }
     match res {
         Some(r) => r,
         None => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
+}
+
+fn with(f: impl FnOnce(&mut Win)) {
+    WIN.with(|w| {
+        if let Some(w) = w.borrow_mut().as_mut() {
+            f(w);
+            w.draw();
+        }
+    });
+}
+
+fn mark(on: bool) -> MENU_ITEM_FLAGS {
+    if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) }
+}
+
+/// Меню системное и само крутит сообщения, поэтому окно в это время не занято.
+fn pick(hwnd: HWND, p: Pick) {
+    let list = p.options();
+    let mut now = String::new();
+    with(|w| now = p.value(&w.data).to_string());
+    let items: Vec<_> = (1..).zip(&list).map(|(i, o)| (i, o.1.to_string(), mark(o.0 == now))).collect();
+    let n = popup(hwnd, &items) as usize;
+    let Some(o) = n.checked_sub(1).and_then(|i| list.get(i)) else { return };
+    with(|w| {
+        w.change(|m| p.set(m, o.0));
+        w.said.clear();
+        w.fill();
+    });
+}
+
+fn pick_model(hwnd: HWND, p: Press, list: Vec<String>) {
+    let key = if p == Press::Models { "AiModel" } else { "VoiceModel" };
+    let mut now = String::new();
+    with(|w| now = w.data.get(key).and_then(Value::as_str).unwrap_or("").into());
+    let items: Vec<_> = (1..).zip(&list).map(|(i, o)| (i, o.replace('&', "&&"), mark(*o == now))).collect();
+    let n = popup(hwnd, &items) as usize;
+    let Some(o) = n.checked_sub(1).and_then(|i| list.get(i)).cloned() else {
+        return;
+    };
+    with(|w| {
+        w.change(|m| {
+            m.insert(key.into(), Value::String(o));
+        });
+        w.fill();
+    });
+}
+
+fn edit_menu(hwnd: HWND, key: &'static str) {
+    // меню поля держит его занятым, поэтому на это время забираем поле из окна
+    let mut taken = None;
+    with(|w| taken = w.edits.iter().position(|e| e.0 == key).map(|i| (i, w.edits.remove(i))));
+    let Some((i, mut e)) = taken else { return };
+    e.1.menu(hwnd);
+    with(|w| w.edits.insert(i, e));
 }
 
 /// Текущие настройки с диска как JSON-объект (вместе с полями, которых Rust-версия не знает).
@@ -442,6 +614,13 @@ impl Win {
                     self.tracking = true;
                 }
                 let (x, y) = self.dip(lp);
+                if let Some(key) = self.edits.iter().find(|e| e.1.dragging()).map(|e| e.0) {
+                    let (fx, fy) = self.field_xy(key).unwrap_or_default();
+                    if self.edit(key).is_some_and(|e| e.drag(x - fx, y - fy)) {
+                        self.draw();
+                    }
+                    return done;
+                }
                 let h = self.hit(x, y);
                 if h != self.hover {
                     self.hover = h;
@@ -458,11 +637,61 @@ impl Win {
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = self.dip(lp);
-                let a = self.press(self.hit(x, y));
+                let h = self.hit(x, y);
+                let on = self.field_at(h, x, y);
+                self.commit(on.map(|f| f.0));
+                if let Some((key, fx, fy)) = on {
+                    let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                    if let Some(e) = self.edit(key) {
+                        e.down(fx, fy, shift);
+                    }
+                    unsafe { SetCapture(self.hwnd) };
+                }
+                let a = self.press(h);
                 if matches!(a, After::Nothing) {
                     self.draw();
                 }
                 (Some(LRESULT(0)), a)
+            }
+            WM_LBUTTONUP => {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                self.edits.iter_mut().for_each(|e| e.1.up());
+                done
+            }
+            WM_RBUTTONUP => {
+                let (x, y) = self.dip(lp);
+                let on = self.field_at(self.hit(x, y), x, y);
+                (Some(LRESULT(0)), on.map_or(After::Nothing, |f| After::Edit(f.0)))
+            }
+            WM_TIMER => {
+                if self.edits.iter().any(|e| e.1.tick()) {
+                    self.draw();
+                }
+                done
+            }
+            WM_CHAR => {
+                let c = char::from_u32(wp.0 as u32).unwrap_or('\0');
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_MENU.0 as i32) >= 0 };
+                if !ctrl && self.edits.iter_mut().any(|e| e.1.char(c)) {
+                    self.draw();
+                }
+                done
+            }
+            aisettings::WM_READY => {
+                let mut after = After::Nothing;
+                for r in aisettings::take() {
+                    match r {
+                        Ready::Said(p, t) => self.tell(p, t),
+                        Ready::Models(p, list) => {
+                            self.said.retain(|s| s.0 != p);
+                            after = After::Models(p, list);
+                        }
+                    }
+                }
+                self.draw();
+                (Some(LRESULT(0)), after)
             }
             WM_MOUSEWHEEL => {
                 let d = (wp.0 >> 16) as u16 as i16 as f32;
@@ -473,8 +702,25 @@ impl Win {
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let vk = wp.0 as u16;
-                if self.recording {
+                if self.recording.is_some() {
                     self.record_key(vk);
+                    self.draw();
+                    return done;
+                }
+                if let Some(i) = self.edits.iter().position(|e| e.1.focused) {
+                    let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+                    if vk == VK_RETURN.0 {
+                        self.commit(None);
+                    } else if vk == VK_ESCAPE.0 {
+                        // Esc в поле — вернуть как было
+                        self.edits[i].1.focus(false);
+                        self.fill();
+                    } else {
+                        let (ctrl, shift, hwnd) = (down(VK_CONTROL) && !down(VK_MENU), down(VK_SHIFT), self.hwnd);
+                        if !self.edits[i].1.key(vk, ctrl, shift, hwnd) {
+                            return (None, After::Nothing);
+                        }
+                    }
                     self.draw();
                     return done;
                 }
@@ -484,23 +730,97 @@ impl Win {
                 (None, After::Nothing)
             }
             // во время записи Alt+клавиша не должна открывать системное меню
-            WM_SYSCHAR | WM_SYSKEYUP if self.recording => done,
+            WM_SYSCHAR | WM_SYSKEYUP if self.recording.is_some() => done,
             WM_ACTIVATE => {
                 if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
-                    if self.recording {
+                    self.commit(None);
+                    if self.recording.is_some() {
                         self.stop_recording();
-                        self.draw();
                     }
+                    self.draw();
                 } else {
                     // настройки могли поменяться в другом месте (чип «Не беспокоить», C#-версия)
                     self.data = fresh();
+                    if !self.edits.iter().any(|e| e.1.focused) {
+                        self.fill();
+                    }
                     self.draw();
                 }
                 (None, After::Nothing)
             }
-            WM_CLOSE => (Some(LRESULT(0)), After::Close),
+            WM_CLOSE => {
+                self.commit(None);
+                (Some(LRESULT(0)), After::Close)
+            }
             _ => (None, After::Nothing),
         }
+    }
+
+    fn edit(&mut self, key: &str) -> Option<&mut Edit> {
+        self.edits.iter_mut().find(|e| e.0 == key).map(|e| &mut e.1)
+    }
+
+    /// Левый верхний угол поля ввода этой настройки, если она в открытом разделе.
+    fn field_xy(&self, key: &str) -> Option<(f32, f32)> {
+        let items = &self.sections[self.current].items;
+        let i = items.iter().position(|it| matches!(it, Item::Text { key: k, .. } if *k == key))?;
+        let y = self.rows_top() + i as f32 * (ROW_H + ROW_GAP) - self.scroll;
+        Some((CONTENT_R - 14.0 - FIELD_W, y + (ROW_H - FIELD_H) / 2.0))
+    }
+
+    /// Поле под курсором и точка внутри него.
+    fn field_at(&self, h: Option<Hit>, x: f32, y: f32) -> Option<(&'static str, f32, f32)> {
+        let Some(Hit::Row(i)) = h else { return None };
+        let Item::Text { key, .. } = self.sections[self.current].items[i] else {
+            return None;
+        };
+        let (fx, fy) = self.field_xy(key)?;
+        (x >= fx).then_some((key, x - fx, y - fy))
+    }
+
+    /// Поля — из настроек; ключи не показываем.
+    fn fill(&mut self) {
+        for (key, e) in &mut self.edits {
+            if e.secret {
+                e.wipe();
+            } else {
+                e.set_text(self.data.get(*key).and_then(Value::as_str).unwrap_or(""));
+            }
+        }
+    }
+
+    /// Уйти из поля (кроме `keep`) и записать, что в нём набрано.
+    fn commit(&mut self, keep: Option<&str>) {
+        let Some(i) = self.edits.iter().position(|e| e.1.focused && Some(e.0) != keep) else {
+            return;
+        };
+        let (key, e) = &mut self.edits[i];
+        let (key, text, secret) = (*key, e.text().trim().to_string(), e.secret);
+        e.focus(false);
+        if secret {
+            e.wipe();
+            if text.is_empty() {
+                return;
+            }
+        }
+        let value = if secret { crate::ai::protect(&text) } else { Some(text) };
+        let Some(v) = value else {
+            journal::warn("settings", "ключ не удалось зашифровать");
+            return;
+        };
+        if self.data.get(key).and_then(Value::as_str) == Some(&v) {
+            return;
+        }
+        self.change(|m| {
+            m.insert(key.into(), Value::String(v));
+        });
+        self.said.clear();
+        journal::debug("settings", &format!("{key} изменено"));
+    }
+
+    fn tell(&mut self, p: Press, t: String) {
+        self.said.retain(|s| s.0 != p);
+        self.said.push((p, t));
     }
 
     fn content_h(&self) -> f32 {
@@ -539,12 +859,15 @@ impl Win {
     }
 
     fn press(&mut self, h: Option<Hit>) -> After {
-        let on_hotkey = matches!(h, Some(Hit::Row(i)) if matches!(self.sections[self.current].items[i], Item::Hotkey));
-        if self.recording && !on_hotkey {
+        let on_hotkey = matches!(h, Some(Hit::Row(i)) if matches!(self.sections[self.current].items[i], Item::Hotkey { .. }));
+        if self.recording.is_some() && !on_hotkey {
             self.stop_recording();
         }
         match h {
-            Some(Hit::Close) => return After::Close,
+            Some(Hit::Close) => {
+                self.commit(None);
+                return After::Close;
+            }
             Some(Hit::Section(i)) => {
                 self.current = i;
                 self.scroll = 0.0;
@@ -575,14 +898,32 @@ impl Win {
                         });
                         journal::debug("settings", &format!("вкладка {id}: скрыта = {}", tab_hidden(&self.data, id)));
                     }
-                    Item::Hotkey => {
-                        if self.recording {
+                    Item::Pick(p) => return After::Pick(p),
+                    Item::Text { .. } => {}
+                    Item::Press(p) => match p {
+                        Press::GetKey => {
+                            crate::cliptab::shell(Press::site(&self.data), None);
+                        }
+                        Press::DropKey | Press::VoiceDropKey => {
+                            let key = if p == Press::DropKey { "AiKeyProtected" } else { "VoiceKeyProtected" };
+                            self.change(|m| {
+                                m.insert(key.into(), Value::String(String::new()));
+                            });
+                            self.said.clear();
+                        }
+                        _ => {
+                            self.tell(p, "Проверяю…".into());
+                            aisettings::run(p, self.hwnd);
+                        }
+                    },
+                    Item::Hotkey { key, id, .. } => {
+                        if self.recording.is_some() {
                             self.stop_recording();
                         } else {
-                            self.recording = true;
+                            self.recording = Some((key, id));
                             // пока записываем, старое сочетание не должно срабатывать
                             unsafe {
-                                let _ = UnregisterHotKey(Some(self.owner), hotkeys::HK_TOGGLE);
+                                let _ = UnregisterHotKey(Some(self.owner), id);
                             }
                         }
                     }
@@ -620,7 +961,7 @@ impl Win {
     }
 
     fn stop_recording(&mut self) {
-        self.recording = false;
+        self.recording = None;
         // главное окно заново зарегистрирует сочетание из файла
         self.notify_owner();
     }
@@ -670,11 +1011,11 @@ impl Win {
     }
 
     fn set_hotkey(&mut self, gesture: String) {
+        let Some((key, _)) = self.recording.take() else { return };
+        journal::debug("settings", &format!("{key}: сочетание изменено"));
         self.change(|m| {
-            m.insert("Hotkey".into(), Value::String(gesture));
-        });
-        journal::debug("settings", "горячая клавиша острова изменена");
-        self.recording = false; // change() уже попросил главное окно перерегистрировать
+            m.insert(key.into(), Value::String(gesture));
+        }); // change() уже попросил главное окно перерегистрировать
     }
 
     fn draw(&self) {
@@ -684,7 +1025,12 @@ impl Win {
     }
 
     fn paint(&self) -> Result<()> {
-        let g = &self.gfx;
+        self.frame(&self.gfx)?;
+        self.gfx.present()
+    }
+
+    /// Содержимое окна в текущую цель рисования.
+    fn frame(&self, g: &Gfx) -> Result<()> {
         let k = &self.kit;
         let f = &self.fonts;
         unsafe {
@@ -734,9 +1080,8 @@ impl Win {
         }
         unsafe {
             g.ctx.PopAxisAlignedClip();
-            g.ctx.EndDraw(None, None)?;
+            g.ctx.EndDraw(None, None)
         }
-        g.present()
     }
 
     fn draw_row(&self, it: &Item, i: usize, y: f32) {
@@ -751,20 +1096,33 @@ impl Win {
         k.fill_round(g, CONTENT_X, y, w, ROW_H, 10.0, if hover { theme::CHIP_BG } else { theme::CARD }, 1.0);
         k.stroke_round(g, CONTENT_X, y, w, ROW_H, 10.0, theme::CARD_BORDER, 1.0);
 
+        let rec = matches!((it, self.recording), (Item::Hotkey { key, .. }, Some((k, _))) if *key == k);
         let (title, hint) = match *it {
             Item::Flag { title, hint, .. } | Item::Note { title, hint } => (title, hint),
             Item::Tab(t) => (panel::TABS[t].title, "Показывать вкладку в острове"),
-            Item::Hotkey => (
-                "Горячая клавиша острова",
-                if self.recording {
+            Item::Text { title, hint, .. } => (title, hint),
+            Item::Pick(p) => (p.title(), p.hint(&self.data)),
+            Item::Press(p) => {
+                let said = self.said.iter().find(|s| s.0 == p);
+                (p.title(), said.map_or(p.hint(&self.data), |s| s.1.as_str()))
+            }
+            Item::Hotkey { title, hint, .. } => (
+                title,
+                if rec {
                     "Нажмите сочетание. Esc — отмена, Backspace — выключить"
                 } else {
-                    "Открыть или свернуть остров"
+                    hint
                 },
             ),
             Item::Autostart => ("Запускать вместе с Windows", "Isle стартует при входе в систему"),
         };
-        let ctl = if matches!(it, Item::Hotkey) { KEY_W } else { SWITCH_W };
+        let ctl = match *it {
+            Item::Hotkey { .. } => KEY_W,
+            Item::Pick(_) => PICK_W,
+            Item::Press(_) => BTN_W,
+            Item::Text { .. } => FIELD_W,
+            _ => SWITCH_W,
+        };
         let right = CONTENT_R - 28.0 - ctl;
         let tx = CONTENT_X + 16.0;
         if hint.is_empty() {
@@ -779,22 +1137,39 @@ impl Win {
             Item::Flag { key, def, .. } => self.switch(bool_of(&self.data, key, def), cy, alpha),
             Item::Tab(t) => self.switch(!tab_hidden(&self.data, panel::TABS[t].id), cy, alpha),
             Item::Autostart => self.switch(self.autostart, cy, alpha),
-            Item::Hotkey => {
+            Item::Pick(p) => {
+                let x = CONTENT_R - 14.0 - PICK_W;
+                self.button(p.label(&self.data), x, cy, PICK_W, hover);
+            }
+            Item::Press(p) => self.button(p.label(), CONTENT_R - 14.0 - BTN_W, cy, BTN_W, hover),
+            Item::Text { key, .. } => {
+                if let Some(e) = self.edits.iter().find(|e| e.0 == key) {
+                    e.1.draw(g, k, CONTENT_R - 14.0 - FIELD_W, cy - FIELD_H / 2.0, 1.0);
+                }
+            }
+            Item::Hotkey { key, def, .. } => {
                 let x = CONTENT_R - 16.0 - KEY_W;
-                let (bg, text) = if self.recording {
+                let (bg, text) = if rec {
                     (theme::SEL_BG, "Жду сочетание…".to_string())
                 } else {
-                    let hk = self.data.get("Hotkey").and_then(Value::as_str).unwrap_or("");
+                    let hk = self.data.get(key).and_then(Value::as_str).unwrap_or(def);
                     (theme::PLATE, if hk.trim().is_empty() { "Выключена".to_string() } else { pretty(hk) })
                 };
                 k.fill_round(g, x, cy - 15.0, KEY_W, 30.0, 8.0, bg, 1.0);
-                if self.recording {
+                if rec {
                     k.stroke_round(g, x, cy - 15.0, KEY_W, 30.0, 8.0, theme::ACCENT, 0.6);
                 }
                 k.text(g, &text, &f.key, gfx::rect(x + 6.0, cy - 15.0, x + KEY_W - 6.0, cy + 15.0), theme::FG, 1.0);
             }
             Item::Note { .. } => {}
         }
+    }
+
+    fn button(&self, text: &str, x: f32, cy: f32, w: f32, hover: bool) {
+        let (g, k) = (&self.gfx, &self.kit);
+        k.fill_round(g, x, cy - 16.0, w, 32.0, 10.0, if hover { theme::SEL_BG } else { theme::PLATE }, 1.0);
+        k.stroke_round(g, x, cy - 16.0, w, 32.0, 10.0, theme::CARD_BORDER, 1.0);
+        k.text(g, text, &self.fonts.key, gfx::rect(x + 8.0, cy - 16.0, x + w - 8.0, cy + 16.0), theme::FG, 1.0);
     }
 
     /// Переключатель-«таблетка» справа в строке.
@@ -813,6 +1188,20 @@ impl Win {
             k.circle(g, x + r, cy, r - 5.0, theme::MUTED, alpha);
         }
     }
+}
+
+/// Снимки разделов для проверки вида.
+#[cfg(test)]
+pub fn shoot(dir: &std::path::Path) -> Result<()> {
+    WIN.with(|w| {
+        let mut w = w.borrow_mut();
+        let w = w.as_mut().expect("окно настроек не открылось");
+        for (i, name) in [(0, "settings"), (5, "settings-ai"), (6, "settings-voice")] {
+            (w.current, w.hover) = (i, Some(Hit::Row(0)));
+            crate::snap::picture(&w.gfx, dir, name, |g| w.frame(g))?;
+        }
+        Ok(())
+    })
 }
 
 /// Имя клавиши в формате WPF `Key` (как пишет C#-версия), которое понимает `hotkeys::parse`.

@@ -19,7 +19,7 @@ impl App {
         }
         match act {
             Act::None => {}
-            Act::Settings => crate::settings_window::open(self.hwnd),
+            Act::Settings => crate::settings_window::open_at(self.hwnd, "ИИ"),
             Act::Attach => self.chat_attach(),
             Act::Mic => self.chat_mic(),
             Act::MicCancel => self.chat_mic_cancel(),

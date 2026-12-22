@@ -5,6 +5,7 @@
 
 mod ai;
 mod aiacts;
+mod aisettings;
 mod alarm;
 mod appcatalog;
 mod audio;

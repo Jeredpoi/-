@@ -430,6 +430,9 @@ fn snapshots() -> Result<()> {
             save(&g, &mut isle, &dir, &format!("chat-{what}"))?;
         }
 
+        crate::settings_window::open(HWND::default());
+        crate::settings_window::shoot(&dir)?;
+
         isle.panel.select(panel::CONTROLS);
         for (list, name) in [("", "controls"), ("wifi", "controls-wifi"), ("bt", "controls-bt")] {
             isle.panel.controls.fake(list);

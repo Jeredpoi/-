@@ -251,6 +251,11 @@ fn wav(pcm: &[i16]) -> Vec<u8> {
     o
 }
 
+/// Принимает ли сервис запись: отправляем секунду тишины.
+pub fn test(s: &Settings) -> std::result::Result<String, String> {
+    transcribe(s, &[0; 16_000], &|_| {}).map(|_| format!("Работает: {} приняла запись", crate::ai::voice(s).2))
+}
+
 fn transcribe(s: &Settings, pcm: &[i16], say: &impl Fn(Say)) -> std::result::Result<String, String> {
     let (base, key, model) = ai::voice(s);
     if key.is_empty() {
