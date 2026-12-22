@@ -8,9 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::capture::Mode;
 use crate::media::Cover;
 use crate::notify::Note;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
@@ -54,18 +56,41 @@ pub struct Outcome {
     /// сохранять просили, но папка или файл не записались
     pub save_failed: bool,
     pub thumb: Option<Arc<Cover>>,
+    /// это прежний снимок, на который добавили пометки
+    pub edited: bool,
+    /// сама картинка — для «Пометок» с плашки
+    pub shot: Arc<Shot>,
+}
+
+/// Итог инструмента: снимок или ответ словами (текст распознан, цвет скопирован…).
+pub enum Done {
+    Shot(Outcome),
+    Said(Said),
+}
+
+pub struct Said {
+    pub title: String,
+    pub sub: String,
+    pub icon: &'static str,
+    pub ok: bool,
+    /// цвет пипетки
+    pub swatch: Option<(u8, u8, u8)>,
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static SAVE: AtomicBool = AtomicBool::new(true);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static MAIN: AtomicIsize = AtomicIsize::new(0);
-static DONE: Mutex<VecDeque<Outcome>> = Mutex::new(VecDeque::new());
+static SHOW: AtomicBool = AtomicBool::new(false);
+/// когда сделан последний снимок (мс с запуска Windows)
+static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DONE: Mutex<VecDeque<Done>> = Mutex::new(VecDeque::new());
 
 /// Перечитать настройки снимков (PrintScreenIsle по умолчанию выключен, SaveScreenshots — включён).
 pub fn apply(s: &crate::settings::Settings) {
     let flag = |k: &str, d: bool| s.rest.get(k).and_then(serde_json::Value::as_bool).unwrap_or(d);
     ENABLED.store(flag("PrintScreenIsle", false), Ordering::Relaxed);
+    SHOW.store(flag("ShowInCaptures", false), Ordering::Relaxed);
     SAVE.store(flag("SaveScreenshots", true), Ordering::Relaxed);
 }
 
@@ -110,37 +135,159 @@ extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     }
 }
 
-/// Снимок области: слой выделения в своём потоке, итог — в буфер и файл. Слой уже открыт — второй не открываем.
-pub fn region() {
+/// Что сделать со снятым.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Area(Mode),
+    /// весь экран, все мониторы
+    Full,
+}
+
+/// Инструмент со снимком экрана: слой выделения в своём потоке, итог — плашкой. Слой уже открыт — второй не открываем.
+/// `delay` — мс до снимка: панель успевает свернуться и не попадает в кадр.
+pub fn start_tool(tool: Tool, delay: u64) {
     if BUSY.swap(true, Ordering::AcqRel) {
         crate::journal::debug("capture", "слой выделения уже открыт");
         return;
     }
-    let spawned = std::thread::Builder::new().name("isle-capture".into()).spawn(|| {
-        let res = crate::capture::run();
-        BUSY.store(false, Ordering::Release);
-        if let Some(shot) = res {
-            done(shot);
+    let spawned = std::thread::Builder::new().name("isle-capture".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        let main = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
+        // остров в снимок не попадает, если это не разрешено настройкой: Windows сама вырезает окно из кадра
+        let hide = !SHOW.load(Ordering::Relaxed);
+        if hide {
+            exclude(main, true);
         }
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let (full, area) = match tool {
+            Tool::Area(m) => (None, crate::capture::run(m).map(|p| (m, p))),
+            Tool::Full => (crate::capture::screen(), None),
+        };
+        if hide && !HOLD.load(Ordering::Relaxed) {
+            exclude(main, false);
+        }
+        if let Some(a) = crate::capture::video() {
+            crate::recorder::push(main, crate::recorder::News::Want(a));
+        }
+        if let Some(shot) = full {
+            push(Done::Shot(store(&Arc::new(shot), None)));
+        }
+        if let Some((mode, p)) = area {
+            if mode == Mode::Region {
+                // в буфер — сразу, не дожидаясь полёта: быстрая вставка не должна взять прошлую картинку
+                let shot = &p.shot;
+                let out = std::thread::scope(|s| {
+                    let work = s.spawn(|| {
+                        unsafe {
+                            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                        }
+                        store(shot, None)
+                    });
+                    crate::flight::fly(main, shot, p.at, || p.close());
+                    work.join()
+                });
+                match out {
+                    Ok(o) => push(Done::Shot(o)),
+                    Err(_) => crate::journal::error("capture", "снимок не сохранён: сбой при записи"),
+                }
+            } else {
+                p.close();
+                say(match mode {
+                    Mode::Ocr => crate::screentools::ocr(main, &p.shot),
+                    Mode::Qr => crate::screentools::qr(main, &p.shot),
+                    _ => crate::screentools::color(main, &p.shot),
+                });
+            }
+        }
+        BUSY.store(false, Ordering::Release);
     });
     if spawned.is_err() {
         BUSY.store(false, Ordering::Release);
     }
 }
 
+/// Пометки на готовом снимке: слой с картинкой, итог — в буфер и поверх того же файла (если он был).
+pub fn edit(shot: Arc<Shot>, path: Option<PathBuf>) {
+    if BUSY.swap(true, Ordering::AcqRel) {
+        crate::journal::debug("capture", "слой выделения уже открыт");
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("isle-capture".into()).spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        if let Some(p) = crate::capture::edit(shot) {
+            p.close();
+            push(Done::Shot(store(&p.shot, Some(path))));
+        }
+        BUSY.store(false, Ordering::Release);
+    });
+    if spawned.is_err() {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+/// Пока Isle пишет экран, остров спрятан от видео и снимков.
+pub fn hold(on: bool) {
+    HOLD.store(on, Ordering::Relaxed);
+    exclude(HWND(MAIN.load(Ordering::Relaxed) as *mut _), on);
+}
+
+static HOLD: AtomicBool = AtomicBool::new(false);
+
+/// Убрать остров из снимков экрана (и вернуть).
+fn exclude(hwnd: HWND, on: bool) {
+    unsafe {
+        if SetWindowDisplayAffinity(hwnd, if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }).is_ok() && on {
+            // пока Windows не перерисует экран без окна, снимок застал бы его чёрным прямоугольником
+            let _ = DwmFlush();
+            let _ = DwmFlush();
+        }
+    }
+}
+
+/// Плашку инструмента — главному потоку.
+fn say(s: Said) {
+    push(Done::Said(s));
+}
+
+fn push(d: Done) {
+    if matches!(d, Done::Shot(_)) {
+        LAST.store(unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }, Ordering::Relaxed);
+    }
+    if let Ok(mut q) = DONE.lock() {
+        q.push_back(d);
+    }
+    unsafe {
+        let main = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
+        let _ = PostMessageW(Some(main), WM_SHOT, WPARAM(1), LPARAM(0));
+    }
+}
+
 /// Итоги, накопившиеся с прошлого раза.
-pub fn take() -> Vec<Outcome> {
+pub fn take() -> Vec<Done> {
     DONE.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
 }
 
 /// Плашка для чёлки по итогу.
+/// Снимок сделан только что — «Ножницы» пришлют о нём и своё уведомление.
+pub fn just_taken() -> bool {
+    let at = LAST.load(Ordering::Relaxed);
+    at != 0 && unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } < at + 15_000
+}
+
 pub fn note(o: &Outcome) -> Note {
-    let title = if o.copied {
+    let title = if o.copied && o.edited {
+        "Снимок с пометками скопирован"
+    } else if o.copied {
         "Снимок скопирован"
     } else {
         "Буфер обмена занят"
     };
     let body = match (o.copied, o.saved.is_some(), o.save_failed) {
+        (true, true, _) if o.edited => "Сохранён поверх прежнего".to_string(),
         (true, true, _) => "Сохранён в Изображения\\Isle".to_string(),
         (true, false, true) => "В буфере обмена · в файл сохранить не вышло".to_string(),
         (true, false, false) => "В буфере обмена".to_string(),
@@ -155,16 +302,27 @@ pub fn note(o: &Outcome) -> Note {
         body: format!("{}×{} · {body}", o.w, o.h),
         updated: false,
         logo: o.thumb.clone(),
+        launch: Default::default(),
     }
 }
 
-/// Как `Tools.Done`: буфер обмена (DIB + PNG), файл в «Изображения\Isle», плашка.
-fn done(shot: Shot) {
-    let t = Instant::now();
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+/// Записать поверх: через соседний файл, чтобы сбой не оставил от снимка половину.
+fn replace(path: PathBuf, png: &[u8]) -> std::io::Result<PathBuf> {
+    let tmp = path.with_extension("png.tmp");
+    let res = std::fs::write(&tmp, png).and_then(|_| std::fs::rename(&tmp, &path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    let png = match encode_png(&shot) {
+    res.map(|_| path)
+}
+
+/// Как `Tools.Done`: буфер обмена (DIB + PNG), файл в «Изображения\Isle»; вернёт итог для плашки.
+/// `over` — снимок с пометками: пишется поверх своего файла, а не было файла — только в буфер.
+fn store(shot: &Arc<Shot>, over: Option<Option<PathBuf>>) -> Outcome {
+    let edited = over.is_some();
+    let save = over.as_ref().map_or(SAVE.load(Ordering::Relaxed), Option::is_some);
+    let t = Instant::now();
+    let png = match encode_png(shot) {
         Ok(p) => Some(p),
         Err(e) => {
             crate::journal::error("capture", &format!("PNG не собран ({})", e.code()));
@@ -172,20 +330,22 @@ fn done(shot: Shot) {
         }
     };
     let main = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
-    let copied = copy_image(main, &shot, png.as_deref());
+    let copied = copy_image(main, shot, png.as_deref());
     let copy_ms = t.elapsed().as_millis();
     let (mut saved, mut save_failed) = (None, false);
-    if SAVE.load(Ordering::Relaxed)
-        && let Some(png) = &png
-    {
-        match new_shot_path().and_then(|p| std::fs::write(&p, png).map(|_| p)) {
+    if save && let Some(png) = &png {
+        let res = match over.flatten() {
+            Some(p) => replace(p, png),
+            None => new_shot_path().and_then(|p| std::fs::write(&p, png).map(|_| p)),
+        };
+        match res {
             Ok(p) => saved = Some(p),
             Err(e) => {
                 save_failed = true;
                 crate::journal::error("capture", &format!("PNG не сохранился: {:?}", e.kind()));
             }
         }
-    } else if SAVE.load(Ordering::Relaxed) {
+    } else if save {
         save_failed = true;
     }
     crate::journal::info(
@@ -198,19 +358,15 @@ fn done(shot: Shot) {
             if saved.is_some() { "да" } else { "нет" }
         ),
     );
-    let o = Outcome {
+    Outcome {
         w: shot.w,
         h: shot.h,
         copied,
         saved,
         save_failed,
-        thumb: Some(Arc::new(thumb(&shot, 96))),
-    };
-    if let Ok(mut q) = DONE.lock() {
-        q.push_back(o);
-    }
-    unsafe {
-        let _ = PostMessageW(Some(main), WM_SHOT, WPARAM(1), LPARAM(0));
+        thumb: Some(Arc::new(thumb(shot, 96))),
+        edited,
+        shot: shot.clone(),
     }
 }
 
@@ -259,7 +415,7 @@ fn pictures_dir() -> PathBuf {
 }
 
 /// PNG через WIC (без альфы — снимок непрозрачный).
-fn encode_png(s: &Shot) -> Result<Vec<u8>> {
+pub fn encode_png(s: &Shot) -> Result<Vec<u8>> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let bmp = wic.CreateBitmapFromMemory(s.w, s.h, &GUID_WICPixelFormat32bppBGR, s.w * 4, &s.bgra)?;

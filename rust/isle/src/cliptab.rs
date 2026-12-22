@@ -1,7 +1,7 @@
 //! Вкладка «Буфер» — как `ClipboardView.xaml` C#-версии: слева папки (вся история, закреплённые, свои),
 //! справа поиск и «Ещё», фильтр по типам, полосы «сохраняется в папку» и «снимки из приложений», список
 //! с разделителями по дням, внизу подсказка или «Отменить». Картинки — миниатюры и просмотр поверх вкладки.
-//! Не перенесено: перетаскивание записей мышью и выбор приложений для папки (они пока в C#-версии).
+//! Запись можно утащить мышью: на папку слева или в другую программу (файлом или текстом).
 
 use crate::caldata::{self, Dt};
 use crate::clip::{Cat, FolderUndo, History, Item, Kind};
@@ -128,6 +128,8 @@ pub enum Hit {
     Del(u16),
     Undo,
     EmptyBtn,
+    /// «Изменить» — приложения папки
+    Apps,
     /// просмотр: 0 — фон, 1 — копировать, 2 — сохранить, 3 — открыть, 4 — закрыть, 5 — картинка
     View(u8),
 }
@@ -182,6 +184,10 @@ pub struct ClipTab {
     pub history_on: bool,
     /// картинка для вставки грузится в фоне: (ключ, только скопировать)
     pending_put: Option<(String, bool)>,
+    /// нажатая запись: (что нажато, запись, x, y, Shift)
+    down: Option<(Hit, usize, f32, f32, bool)>,
+    /// запись тащат: (запись, x, y)
+    ghost: Option<(usize, f32, f32)>,
     worker: Option<Worker>,
     icons: Vec<ID2D1PathGeometry>,
     f_caps: IDWriteTextFormat,
@@ -200,7 +206,7 @@ pub struct ClipTab {
 }
 
 /// Ширина строки текста в DIP.
-fn measure(g: &Gfx, s: &str, f: &IDWriteTextFormat) -> f32 {
+pub fn measure(g: &Gfx, s: &str, f: &IDWriteTextFormat) -> f32 {
     let wide: Vec<u16> = s.encode_utf16().collect();
     unsafe {
         let Ok(l) = g.dwrite.CreateTextLayout(&wide, f, 4000.0, 100.0) else {
@@ -337,7 +343,7 @@ fn thumb_src(it: &Item) -> Option<std::path::PathBuf> {
 }
 
 /// Всплывающее меню Windows у курсора. Пункт: (id, текст, флаги); id 0 — разделитель. Возвращает выбранный id.
-fn popup(hwnd: HWND, items: &[(u32, String, MENU_ITEM_FLAGS)]) -> u32 {
+pub fn popup(hwnd: HWND, items: &[(u32, String, MENU_ITEM_FLAGS)]) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         for (id, text, fl) in items {
@@ -355,7 +361,7 @@ fn popup(hwnd: HWND, items: &[(u32, String, MENU_ITEM_FLAGS)]) -> u32 {
     }
 }
 
-fn shell(file: &str, args: Option<&str>) -> bool {
+pub fn shell(file: &str, args: Option<&str>) -> bool {
     let a = args.map(HSTRING::from);
     let r = unsafe {
         ShellExecuteW(
@@ -425,6 +431,8 @@ impl ClipTab {
             asked: RefCell::new(HashSet::new()),
             history_on: true,
             pending_put: None,
+            down: None,
+            ghost: None,
             worker: None,
             icons: ICONS.iter().map(|d| ui::geo(g, d)).collect::<Result<_>>()?,
             f_caps: f(10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, l)?,
@@ -849,7 +857,9 @@ impl ClipTab {
             }
             t += BAR_H + 8.0;
         }
-        let _ = t;
+        if self.apps_bar().is_some() && (t..t + BAR_H).contains(&y) {
+            return (x >= RR - 80.0).then_some(Hit::Apps);
+        }
         let (lt, lb) = self.list_box();
         if y >= lb + 8.0 {
             return self.undo.as_ref().and_then(|u| {
@@ -952,7 +962,64 @@ impl ClipTab {
 
     // ---------- нажатия ----------
 
-    pub fn press(&mut self, h: Hit, hwnd: HWND, shift: bool, settings: &mut crate::settings::Settings) -> Act {
+    pub fn pressed(&self) -> bool {
+        self.down.is_some()
+    }
+
+    /// Мышь с нажатой кнопкой. `Some` — запись вытащили за край острова: дальше её тащит Windows (файлы, текст).
+    pub fn drag(&mut self, x: f32, y: f32) -> (bool, Option<(Vec<String>, String)>) {
+        let Some((_, i, dx, dy, _)) = self.down else { return (false, None) };
+        if self.ghost.is_none() && (x - dx).abs() < 6.0 && (y - dy).abs() < 6.0 {
+            return (false, None);
+        }
+        if (-20.0..CONTENT_W + 20.0).contains(&x) && (-60.0..H + 16.0).contains(&y) {
+            self.ghost = Some((i, x, y));
+            return (true, None);
+        }
+        self.down = None;
+        self.ghost = None;
+        let Some(it) = self.history.items.get(i) else { return (true, None) };
+        let files = match it.kind() {
+            Kind::Image => it.image_path().map(|p| p.to_string_lossy().into_owned()).into_iter().collect(),
+            Kind::Files => it.files(),
+            _ => Vec::new(),
+        };
+        (true, Some((files, it.text().to_string())))
+    }
+
+    /// Папка под записью, которую тащат.
+    fn drop_folder(&self) -> Option<usize> {
+        let (_, x, y) = self.ghost?;
+        match self.hit(x, y) {
+            Some(Hit::Folder(k)) => Some(k as usize),
+            _ => None,
+        }
+    }
+
+    /// Кнопку отпустили: обычный щелчок или запись бросили на папку.
+    pub fn up(&mut self) -> Act {
+        let to = self.drop_folder().and_then(|k| self.folder_keys().get(k).cloned());
+        let Some((h, i, _, _, shift)) = self.down.take() else { return Act::None };
+        if self.ghost.take().is_some() {
+            match to {
+                Some(Sel::Pinned) if self.history.items.get(i).is_some_and(|x| !x.pinned()) => self.history.toggle_pin(i),
+                Some(Sel::All) => self.history.move_to_folder(i, None),
+                Some(Sel::User(f)) => self.history.move_to_folder(i, Some(&f)),
+                _ => {}
+            }
+            self.clamp_scroll();
+            return Act::None;
+        }
+        if matches!(h, Hit::Thumb(_)) {
+            self.open_viewer(i);
+            return Act::None;
+        }
+        Act::Use(i, shift)
+    }
+
+    pub fn press(&mut self, h: Hit, (x, y): (f32, f32), hwnd: HWND, shift: bool, settings: &mut crate::settings::Settings) -> Act {
+        self.down = None;
+        self.ghost = None;
         let limit = limit_of(settings);
         if self.naming.is_some() && h != Hit::NameBox {
             self.end_naming(true);
@@ -981,8 +1048,13 @@ impl ClipTab {
                 self.scroll = Spring::new(0.0);
             }
             Hit::StopRecord => self.history.set_active(None),
-            Hit::Row(i) => return Act::Use(i as usize, shift),
-            Hit::Thumb(i) => self.open_viewer(i as usize),
+            // щелчок по записи срабатывает на отпускании: вдруг её потащат
+            Hit::Row(i) | Hit::Thumb(i) => self.down = Some((h, i as usize, x, y, shift)),
+            Hit::Apps => {
+                if let Sel::User(f) = self.sel.clone() {
+                    self.apps_menu(&f, hwnd);
+                }
+            }
             Hit::Act(i) => return self.action(i as usize, hwnd),
             Hit::ToFolder(i) => self.folder_menu(i as usize, hwnd),
             Hit::Pin(i) => self.history.toggle_pin(i as usize),
@@ -1025,6 +1097,14 @@ impl ClipTab {
                 .to_string(),
                 MF_ENABLED,
             ),
+            (
+                4,
+                match self.history.apps_of(&f).len() {
+                    0 => "Снимки из приложений…".into(),
+                    n => format!("Снимки из приложений ({n})…"),
+                },
+                MF_ENABLED,
+            ),
             (2, "Переименовать".into(), MF_ENABLED),
             (0, String::new(), MF_ENABLED),
             (
@@ -1040,6 +1120,7 @@ impl ClipTab {
         ];
         match popup(hwnd, &items) {
             1 => self.history.set_active(if rec { None } else { Some(&f) }),
+            4 => self.apps_menu(&f, hwnd),
             2 => {
                 self.name_buf = f.clone();
                 self.naming = Some(Some(f));
@@ -1054,6 +1135,40 @@ impl ClipTab {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Приложения с окнами и уже выбранные: снимки, сделанные в отмеченных, сами попадают в папку.
+    /// Меню открывается снова после каждой галочки — отметить можно несколько подряд.
+    fn apps_menu(&mut self, folder: &str, hwnd: HWND) {
+        let running = crate::running::list();
+        loop {
+            let mine = self.history.apps_of(folder);
+            let mut all: Vec<(String, String)> = running.iter().map(|r| (r.process.clone(), r.title.clone())).collect();
+            for a in &mine {
+                if !all.iter().any(|x| x.0.eq_ignore_ascii_case(a)) {
+                    all.push((a.clone(), a.clone()));
+                }
+            }
+            let mut items = vec![
+                (1, format!("Снимки из этих приложений попадут в «{}»", folder.replace('&', "&&")), MF_GRAYED),
+                (0, String::new(), MF_ENABLED),
+            ];
+            if all.is_empty() {
+                items.push((2, "Открой нужное приложение — оно появится здесь".into(), MF_GRAYED));
+            }
+            let is_on = |p: &str| mine.iter().any(|a| a.eq_ignore_ascii_case(p));
+            for (n, (process, title)) in all.iter().enumerate() {
+                let mut t = title.replace('&', "&&");
+                if let Some(o) = self.history.folder_for(process).filter(|o| o != folder) {
+                    t += &format!("  · сейчас в «{}»", o.replace('&', "&&"));
+                }
+                items.push((10 + n as u32, t, if is_on(process) { MF_CHECKED } else { MF_UNCHECKED }));
+            }
+            let Some((process, _)) = (popup(hwnd, &items) as usize).checked_sub(10).and_then(|n| all.get(n)) else {
+                return;
+            };
+            self.history.set_folder_app(folder, process, !is_on(process));
         }
     }
 
@@ -1333,6 +1448,7 @@ impl ClipTab {
         // ----- папки -----
         k.text(g, "ПАПКИ", &self.f_caps, r(PAD + 10.0, PAD + 2.0, PAD + COL_W, PAD + 15.0), theme::MUTED, a);
         let active = self.history.active_folder();
+        let drop = self.drop_folder();
         let mut fy = FOLDER_T;
         for (i, key) in self.folder_keys().iter().enumerate() {
             if i == 2 {
@@ -1351,8 +1467,12 @@ impl ClipTab {
             let sel = *key == self.sel;
             if sel {
                 k.fill_round(g, ox + PAD, oy + fy, COL_W, FOLDER_H, 9.0, theme::SEL_BG, a);
-            } else if hover == Some(Hit::Folder(i as u16)) {
+            } else if hover == Some(Hit::Folder(i as u16)) && self.ghost.is_none() {
                 k.fill_round(g, ox + PAD, oy + fy, COL_W, FOLDER_H, 9.0, theme::CHIP_HOVER, a);
+            }
+            if drop == Some(i) {
+                k.fill_round(g, ox + PAD, oy + fy, COL_W, FOLDER_H, 9.0, LINE, a);
+                k.stroke_round(g, ox + PAD, oy + fy, COL_W, FOLDER_H, 9.0, theme::ACCENT, a);
             }
             let fg = if sel { theme::FG } else { theme::MUTED };
             k.icon(g, self.icon(ic), ox + PAD + 10.0, oy + fy + 8.5, 14.0, 1.75, fg, a);
@@ -1484,7 +1604,11 @@ impl ClipTab {
         if let Some(s) = self.apps_bar() {
             bar(t);
             k.icon(g, self.icon(Ic::Crop), ox + RX + 10.0, oy + t + 8.5, 13.0, 1.75, theme::MUTED, a);
-            k.text(g, &s, &self.f_12, r(RX + 31.0, t, RR - 10.0, t + BAR_H), theme::FG, a);
+            k.text(g, &s, &self.f_12, r(RX + 31.0, t, RR - 86.0, t + BAR_H), theme::FG, a);
+            if hover == Some(Hit::Apps) {
+                k.fill_round(g, ox + RR - 78.0, oy + t + 4.0, 70.0, BAR_H - 8.0, 8.0, CARD_HOVER, a);
+            }
+            k.text(g, "Изменить", &self.f_small, r(RR - 68.0, t, RR - 8.0, t + BAR_H), theme::FG, a);
         }
 
         // ----- низ: подсказка или «Отменить» -----
@@ -1500,7 +1624,7 @@ impl ClipTab {
             }
             k.text(g, "Отменить", &self.f_12b, r(ux + 8.0, by, ux + 80.0, by + 28.0), theme::FG, a);
         } else {
-            let hint = "Клик — вставить · Shift+клик — только скопировать · кнопка с папкой — разложить по папкам";
+            let hint = "Клик — вставить · Shift+клик — только скопировать · перетащи запись в папку слева или в другую программу";
             k.text(g, hint, &self.f_small, r(RX + 2.0, by, RR, by + 15.0), theme::MUTED, a);
         }
 
@@ -1559,6 +1683,18 @@ impl ClipTab {
                     }
                 }
             }
+        }
+
+        // ----- запись, которую тащат -----
+        if let Some((i, x, y)) = self.ghost
+            && let Some(it) = self.history.items.get(i)
+        {
+            let s = preview(it);
+            let w = (measure(g, &s, &self.f_12) + 24.0).clamp(80.0, 240.0);
+            let (gx, gy) = (x + 12.0, y + 8.0);
+            k.fill_round(g, ox + gx, oy + gy, w, 30.0, 10.0, LINE, a * 0.96);
+            k.stroke_round(g, ox + gx, oy + gy, w, 30.0, 10.0, FOCUS_BORDER, a);
+            k.text(g, &s, &self.f_12, r(gx + 12.0, gy, gx + w - 12.0, gy + 30.0), theme::FG, a);
         }
 
         // ----- просмотр -----

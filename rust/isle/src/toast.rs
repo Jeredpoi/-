@@ -1,5 +1,6 @@
 //! Плашка уведомления в чёлке: очередь, размер по тексту, отрисовка, что делать по клику.
-//! Раскладка — как `ToastRow` в `MainWindow.xaml` C#-версии: поля 16, плитка значка 36 (углы 12), заголовок 15, текст 13.
+//! Раскладка — от `ToastRow` C#-версии: значок, заголовок, «+N», источник справа, под ними текст.
+//! Смена плашек — движением: прежняя уходит вверх, новая появляется по частям; под курсором длинный текст раскрывается целиком.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -8,9 +9,12 @@ use std::time::{Duration, Instant};
 use crate::gfx::{self, Gfx};
 use crate::home::cover_bitmap;
 use crate::media::Cover;
+use crate::motion::{self, placed, span};
+use crate::noteopen::Launch;
 use crate::notify::{self, Note};
 use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
+use crate::voice::SharedWave;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
@@ -20,37 +24,149 @@ const PAD: f32 = 16.0;
 const TILE: f32 = 36.0;
 const TILE_R: f32 = 12.0;
 const GAP: f32 = 12.0;
+/// самая узкая и самая широкая плашка
+const MIN_W: f32 = 300.0;
+const MAX_W: f32 = 480.0;
+/// поля сверху и снизу
+const PAD_Y: f32 = 13.0;
+const HEAD_H: f32 = 20.0;
+const SRC_MAX: f32 = 170.0;
+const CODE_W: f32 = 104.0;
+/// строк текста: обычно и под курсором
+const LINES: u32 = 2;
+const LINES_OPEN: u32 = 8;
+/// крестик в углу
+const CLOSE: f32 = 22.0;
+const CROSS: &str = "M7 7l10 10M17 7L7 17";
+/// повторы от того же отправителя ближе этого — одна плашка со счётчиком
+const GROUP: Duration = Duration::from_secs(25);
+/// ждали дольше (была открыта панель) — уже не новость
+const STALE: Duration = Duration::from_secs(120);
+/// Больше стольких не копим.
+const QUEUE: usize = 6;
+/// прежняя плашка гаснет за столько секунд
+const LEAVE: f32 = 0.16;
+/// всё появление целиком
+const ENTER: f32 = 0.75;
 const TILE_BG: Rgba = (0x0E as f32 / 255.0, 0x0E as f32 / 255.0, 0x10 as f32 / 255.0, 1.0);
 const SUB: Rgba = (0x8B as f32 / 255.0, 0x8B as f32 / 255.0, 0x95 as f32 / 255.0, 1.0);
+/// текст на красном фоне звонка
+const SUB_ALARM: Rgba = theme::hex(0xE9C6C8, 1.0);
+/// новая плашка появляется, когда прежняя уже почти погасла, — тексты не накладываются
+const AFTER_OLD: f32 = 0.05;
 const BELL: &str = "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4";
+
+pub const DONE: &str = CHECK;
+const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
+const ALARM: Rgba = theme::status::ERROR;
+/// кнопка «Ещё раз», зазор и круглая ✓
+const AGAIN_W: f32 = 80.0;
+const BTN: f32 = 32.0;
+const BTN_GAP: f32 = 6.0;
 
 /// Что сделать по клику на плашку.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// открыть ссылку из текста
     Url(String),
-    /// открыть приложение-источник (AUMID)
+    /// открыть уведомление приложения (AUMID): нужный чат, а не нашлось — само приложение
     App(String),
+    /// открыть папку
+    Folder(String),
+    /// показать файл в Проводнике
+    Reveal(String),
+    /// вернуть на полку убранные файлы
+    Shelf(Vec<String>),
+    /// вернуть удалённую заметку на её место
+    Note(usize, Box<crate::notedata::Note>),
+    /// вернуть удалённый разговор с ИИ
+    Chat(Box<crate::chatdata::Session>),
     None,
 }
 
+#[derive(Clone)]
 pub struct Shown {
     key: String,
+    /// номер у Windows — чтобы убрать из центра уведомлений, когда плашку действительно показали
+    pub id: Option<u32>,
+    pub launch: Launch,
     pub title: String,
     sub: String,
     sub_placeholder: bool,
     source: String,
+    /// сколько раз подряд писал этот отправитель
+    count: u32,
     pub code: Option<String>,
+    /// снимок и его файл: кнопка «Пометки»
+    pub edit: Option<(Arc<crate::shots::Shot>, Option<std::path::PathBuf>)>,
     pub action: Action,
+    /// звонок: выключается кликом; со временем — ещё и кнопки «Ещё раз» и ✓
+    pub alarm: Option<Option<Duration>>,
+    /// значок вместо колокольчика (плашки самого Isle) и его цвет
+    glyph: Option<(ID2D1PathGeometry, Rgba)>,
+    /// плитка целиком этого цвета (пипетка)
+    swatch: Option<Rgba>,
+    /// волна голоса под текстом, пока идёт запись
+    wave: Option<SharedWave>,
+    /// полоска громкости 0…1 под заголовком
+    level: Option<f32>,
     logo: Option<Arc<Cover>>,
     icon: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
     pub w: f64,
     pub h: f64,
+    /// высота со всем текстом (под курсором) и показан ли он сейчас
+    full_h: f64,
+    open: bool,
     dur: Duration,
+    at: Instant,
+}
+
+impl Shown {
+    /// Кнопка справа: код — скопировать, снимок — нарисовать пометки.
+    fn side_btn(&self) -> Option<(Btn, &'static str)> {
+        if self.code.is_some() {
+            Some((Btn::Code, "Копировать"))
+        } else {
+            self.edit.as_ref().map(|_| (Btn::Edit, "Пометки"))
+        }
+    }
+}
+
+/// Кнопка на плашке.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Btn {
+    Close,
+    Code,
+    Edit,
+    Again(Duration),
+}
+
+const VOICE: &str = "voice";
+/// раскладка и Caps Lock
+const BRIEF: &str = "brief";
+const WAVE_H: f32 = 34.0;
+const WAVE_W: f32 = 380.0;
+/// плашка громкости и её полоска
+const LEVEL_W: f32 = 290.0;
+const LEVEL_H: f32 = 5.0;
+
+/// Плашка самого Isle: «Скопировано», «Положено на полку»…
+pub struct Status {
+    pub title: String,
+    pub sub: String,
+    /// путь значка 24×24; пусто — плитка цвета `accent`
+    pub icon: &'static str,
+    pub accent: Rgba,
+    pub action: Action,
+    pub ms: u64,
+    /// показать, даже если открыта панель (когда она свернётся)
+    pub important: bool,
 }
 
 pub struct Toasts {
     pub cur: Option<Shown>,
+    /// картинка вместо значка у следующей плашки `status`
+    pub face: Option<Arc<Cover>>,
     queue: VecDeque<Shown>,
     /// повторы от того же отправителя подряд — «3 новых», а не очередь одинаковых
     repeats: HashMap<String, (u32, Instant)>,
@@ -61,7 +177,26 @@ pub struct Toasts {
     src_fmt: IDWriteTextFormat,
     sub_fmt: IDWriteTextFormat,
     sub_italic: IDWriteTextFormat,
+    btn_fmt: IDWriteTextFormat,
+    check: ID2D1PathGeometry,
+    since: Instant,
     bell: ID2D1PathGeometry,
+    cross: ID2D1PathGeometry,
+    badge_fmt: IDWriteTextFormat,
+    /// прежняя плашка, пока гаснет, и сколько секунд уже гаснет
+    old: Option<Shown>,
+    old_t: f32,
+    /// секунд с появления текущей; `calm` — тот же отправитель: значок на месте, меняется только текст
+    t: f32,
+    calm: bool,
+    /// курсор над плашкой: показывает крестик (плавно)
+    over: bool,
+    cross_a: f32,
+    /// где полоска громкости сейчас: доезжает плавно
+    bar: f32,
+    /// сколько ещё ждёт: «стопка» под плашкой (плавно)
+    stack: f32,
+    pub hover: Option<Btn>,
 }
 
 impl Toasts {
@@ -93,60 +228,324 @@ impl Toasts {
         };
         Ok(Self {
             cur: None,
+            face: None,
             queue: VecDeque::new(),
             repeats: HashMap::new(),
             until: None,
             kit: Kit::new(g)?,
             title_fmt: ui::one_line(g, 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, left)?,
-            src_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, left)?,
+            src_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             sub_fmt: sub(DWRITE_FONT_STYLE_NORMAL)?,
             sub_italic: sub(DWRITE_FONT_STYLE_ITALIC)?,
+            btn_fmt: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            check: ui::geo(g, CHECK)?,
+            since: Instant::now(),
             bell: ui::geo(g, BELL)?,
+            cross: ui::geo(g, CROSS)?,
+            badge_fmt: ui::one_line(g, 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            old: None,
+            old_t: 0.0,
+            t: ENTER,
+            calm: false,
+            over: false,
+            cross_a: 0.0,
+            bar: 0.0,
+            stack: 0.0,
+            hover: None,
         })
     }
 
     /// Новое уведомление. Возвращает true, если плашку надо показать сейчас (до этого ничего не показывали).
     pub fn push(&mut self, g: &Gfx, n: Note) -> bool {
+        self.push_with(g, n, |_| {})
+    }
+
+    /// Плашка снимка: кнопка «Пометки», клик — показать файл.
+    pub fn push_shot(&mut self, g: &Gfx, o: crate::shots::Outcome) -> bool {
+        let n = crate::shots::note(&o);
+        self.push_with(g, n, |s| {
+            if let Some(p) = &o.saved {
+                s.action = Action::Reveal(p.to_string_lossy().into_owned());
+            }
+            s.edit = Some((o.shot, o.saved));
+        })
+    }
+
+    fn push_with(&mut self, g: &Gfx, n: Note, more: impl FnOnce(&mut Shown)) -> bool {
         let key = format!("{}|{}", if n.app_id.is_empty() { &n.app } else { &n.app_id }, n.title);
         let now = Instant::now();
         let count = {
             let e = self.repeats.entry(key.clone()).or_insert((0, now));
             if !n.updated {
-                // «подряд» — в пределах минуты
-                e.0 = if now.duration_since(e.1) < Duration::from_secs(60) { e.0 + 1 } else { 1 };
+                e.0 = if now.duration_since(e.1) < GROUP { e.0 + 1 } else { 1 };
             }
             e.1 = now;
             e.0.max(1)
         };
         self.repeats.retain(|_, (_, t)| now.duration_since(*t) < Duration::from_secs(120));
         let mut s = build(n, key, count);
+        more(&mut s);
+        self.measure(g, &mut s, false);
         if let Some(cur) = &self.cur
             && cur.key == s.key
         {
-            // тот же отправитель — обновляем плашку на месте, без мигания
-            s.icon = None;
-            self.cur = Some(s);
+            // тот же отправитель — меняем текст на месте, значок не мигает
+            s.icon = cur.icon.clone();
+            self.change(Some(s), true);
             self.load_icon(g);
-            self.restart();
             return false;
         }
         self.queue.retain(|q| q.key != s.key);
         self.queue.push_back(s);
+        // ждёт слишком много (долго открыта панель) — самые старые остаются в центре уведомлений Windows
+        while self.queue.len() > QUEUE
+            && let Some(i) = self.queue.iter().position(|q| q.id.is_some())
+        {
+            self.queue.remove(i);
+        }
         self.cur.is_none()
+    }
+
+    /// Сменить плашку: прежняя начинает гаснуть, новая — появляться.
+    fn change(&mut self, s: Option<Shown>, calm: bool) {
+        self.old = std::mem::replace(&mut self.cur, s);
+        self.old_t = 0.0;
+        self.t = if self.old.is_some() && !calm { -AFTER_OLD } else { 0.0 };
+        self.calm = calm;
+        self.hover = None;
+        self.restart();
+        // курсор уже стоит на плашке — не гасим и новую
+        if self.over && self.cur.is_some() && !self.ringing() {
+            self.until = None;
+        }
+    }
+
+    /// Такт движения.
+    pub fn step(&mut self, dt: f32) {
+        self.t = (self.t + dt).min(ENTER);
+        if self.old.is_some() {
+            self.old_t += dt;
+            if self.old_t >= LEAVE {
+                self.old = None;
+            }
+        }
+        let (cross, stack, bar) = (self.cross_to(), self.stack_to(), self.bar_to());
+        motion::toward(&mut self.cross_a, cross, 16.0, dt);
+        motion::toward(&mut self.stack, stack, 11.0, dt);
+        motion::toward(&mut self.bar, bar, 22.0, dt);
+    }
+
+    fn bar_to(&self) -> f32 {
+        self.cur.as_ref().and_then(|c| c.level).unwrap_or(self.bar)
+    }
+
+    fn cross_to(&self) -> f32 {
+        (self.over && self.cur.is_some() && !self.ringing()) as u8 as f32
+    }
+
+    fn stack_to(&self) -> f32 {
+        if self.cur.is_some() { self.queue.len().min(2) as f32 } else { 0.0 }
+    }
+
+    pub fn animating(&self) -> bool {
+        self.old.is_some()
+            || self.ringing()
+            || self.listening()
+            || (self.cur.is_some() && self.t < ENTER)
+            || self.cross_a != self.cross_to()
+            || self.stack != self.stack_to()
+            || self.bar != self.bar_to()
+    }
+
+    /// На острове ещё есть что рисовать.
+    pub fn visible(&self) -> bool {
+        self.cur.is_some() || self.old.is_some()
+    }
+
+    /// «Стопка» под плашкой: 0…2.
+    pub fn stack(&self) -> f32 {
+        self.stack
+    }
+
+    /// Плашка самого Isle — в очередь. `true` — сейчас ничего не показывается.
+    pub fn status(&mut self, g: &Gfx, s: Status) -> bool {
+        let swatch = s.icon.is_empty().then_some(s.accent);
+        let mut n = Shown {
+            key: format!("isle|{}", s.title),
+            title: s.title,
+            sub: s.sub,
+            action: s.action,
+            glyph: ui::geo(g, s.icon).ok().map(|i| (i, s.accent)),
+            swatch,
+            logo: self.face.take(),
+            dur: Duration::from_millis(s.ms),
+            ..blank()
+        };
+        self.measure(g, &mut n, false);
+        // та же плашка ещё ждёт — вторая такая же не нужна
+        self.queue.retain(|q| q.key != n.key);
+        self.queue.push_back(n);
+        self.cur.is_none()
+    }
+
+    /// Мгновенная плашка (раскладка, Caps Lock): сменяет такую же на месте (`true`), иначе встаёт первой,
+    /// а нынешняя покажется снова после неё. Диктовку не перебивает.
+    pub fn brief(&mut self, g: &Gfx, s: Status) -> bool {
+        let n = Shown {
+            key: BRIEF.into(),
+            title: s.title,
+            sub: s.sub,
+            glyph: ui::geo(g, s.icon).ok().map(|i| (i, s.accent)),
+            dur: Duration::from_millis(s.ms),
+            ..blank()
+        };
+        self.put_brief(g, n)
+    }
+
+    /// Громкость поменяли не из Isle: полоска, пока крутят — та же плашка.
+    pub fn volume(&mut self, g: &Gfx, level: f32, muted: bool) -> bool {
+        let level = if muted { 0.0 } else { level.clamp(0.0, 1.0) };
+        let (title, icon) = if muted {
+            ("Звук выключен", crate::controls::MUTE)
+        } else {
+            ("Громкость", crate::controls::VOLUME)
+        };
+        let source = if muted {
+            String::new()
+        } else {
+            format!("{}\u{a0}%", (level * 100.0).round())
+        };
+        let glyph = ui::geo(g, icon).ok().map(|i| (i, if muted { theme::MUTED } else { theme::FG }));
+        if let Some(c) = self.cur.as_mut().filter(|c| c.level.is_some()) {
+            (c.title, c.source, c.glyph, c.level) = (title.into(), source, glyph, Some(level));
+            self.restart();
+            return true;
+        }
+        self.bar = level;
+        let n = Shown {
+            key: BRIEF.into(),
+            title: title.into(),
+            source,
+            glyph,
+            level: Some(level),
+            dur: Duration::from_millis(1300),
+            ..blank()
+        };
+        self.put_brief(g, n)
+    }
+
+    fn put_brief(&mut self, g: &Gfx, mut n: Shown) -> bool {
+        self.measure(g, &mut n, false);
+        self.queue.retain(|q| q.key != BRIEF);
+        match self.cur.as_ref().map(|c| c.key.as_str()) {
+            Some(BRIEF) => {
+                self.change(Some(n), true);
+                return true;
+            }
+            Some(VOICE) => return true,
+            Some(_) => self.queue.extend(self.cur.clone()),
+            None => {}
+        }
+        self.queue.push_front(n);
+        false
+    }
+
+    /// Плашка диктовки: одна на всё, сменяется на месте («Слушаю…» → «Распознаю…» → текст).
+    /// `true` — показывается уже она, острову пора под новый размер.
+    pub fn voice(&mut self, g: &Gfx, s: Status, wave: Option<SharedWave>) -> bool {
+        let mut n = Shown {
+            key: VOICE.into(),
+            title: s.title,
+            sub: s.sub,
+            glyph: ui::geo(g, s.icon).ok().map(|i| (i, s.accent)),
+            dur: Duration::from_millis(s.ms),
+            wave,
+            ..blank()
+        };
+        self.measure(g, &mut n, false);
+        self.queue.retain(|q| q.key != VOICE);
+        if self.cur.as_ref().is_some_and(|c| c.key == VOICE) {
+            self.change(Some(n), true);
+            return true;
+        }
+        self.queue.push_front(n);
+        false
+    }
+
+    /// На экране плашка диктовки с идущей записью.
+    pub fn listening(&self) -> bool {
+        self.cur.as_ref().is_some_and(|c| c.wave.is_some())
+    }
+
+    /// Звонок таймера или напоминания: впереди всей очереди. `repeat` — длительность таймера для кнопки «Ещё раз».
+    pub fn alarm(&mut self, g: &Gfx, title: &str, sub: &str, repeat: Option<Duration>) {
+        let sub = match repeat {
+            Some(_) => sub.to_string(),
+            None if sub.is_empty() => "нажми, чтобы выключить".into(),
+            None => format!("{} · нажми, чтобы выключить", truncate(sub, 160)),
+        };
+        self.queue.retain(|q| q.alarm.is_none());
+        let mut n = Shown {
+            key: "alarm".into(),
+            title: title.into(),
+            sub,
+            alarm: Some(repeat),
+            glyph: ui::geo(g, BELL).ok().map(|i| (i, ALARM)),
+            dur: crate::alarm::MAX,
+            ..blank()
+        };
+        self.measure(g, &mut n, false);
+        self.queue.push_front(n);
+        self.since = Instant::now();
+    }
+
+    pub fn ringing(&self) -> bool {
+        self.cur.as_ref().is_some_and(|c| c.alarm.is_some())
+    }
+
+    /// Звонок выключили раньше, чем до него дошла очередь.
+    pub fn drop_alarms(&mut self) {
+        self.queue.retain(|q| q.alarm.is_none());
+    }
+
+    /// Кнопка под точкой. Координаты — от верхнего края и от середины плашки: она всегда по центру острова.
+    pub fn btn_at(&self, x: f32, y: f32) -> Option<Btn> {
+        let c = self.cur.as_ref()?;
+        let (w, h) = (c.w as f32, c.h as f32);
+        let x = x + w / 2.0;
+        let mid = (y - h / 2.0).abs() <= BTN / 2.0;
+        if let Some(Some(total)) = c.alarm {
+            let l = w - PAD - BTN - BTN_GAP - AGAIN_W;
+            return ((l..l + AGAIN_W).contains(&x) && mid).then_some(Btn::Again(total));
+        }
+        if c.alarm.is_none() && x >= w - CLOSE - 12.0 && y <= CLOSE + 10.0 {
+            return Some(Btn::Close);
+        }
+        let l = w - PAD - CODE_W;
+        let btn = c.side_btn()?.0;
+        ((l..l + CODE_W).contains(&x) && (y - code_y(c) - 15.0).abs() <= 16.0).then_some(btn)
+    }
+
+    /// Доля красного в фоне звенящей чёлки: 1 → 0 → 1 за секунду.
+    pub fn pulse(&self) -> f32 {
+        wave(self.since, 1.04)
     }
 
     /// Следующая из очереди. None — очередь пуста, чёлка возвращается.
     pub fn next(&mut self, g: &Gfx) -> Option<(f64, f64)> {
-        self.cur = self.queue.pop_front();
+        self.queue.retain(|q| q.id.is_none() || q.at.elapsed() < STALE);
+        let n = self.queue.pop_front();
+        self.change(n, false);
         self.load_icon(g);
-        self.restart();
         self.cur.as_ref().map(|c| (c.w, c.h))
     }
 
-    /// Убрать всё (открыли панель — уведомления не показываем поверх неё).
-    pub fn clear(&mut self) {
-        self.cur = None;
-        self.queue.clear();
+    /// Плашка уходит (кончились или открыли панель). Что ждёт в очереди — остаётся и покажется, когда панель свернётся.
+    pub fn hide(&mut self) {
+        if self.cur.is_some() {
+            self.change(None, false);
+        }
+        self.over = false;
         self.until = None;
     }
 
@@ -155,18 +554,89 @@ impl Toasts {
     }
 
     fn restart(&mut self) {
-        self.until = self.cur.as_ref().map(|c| Instant::now() + c.dur);
+        // когда ждёт много — не задерживаем
+        let hurry = self.queue.len() >= 3;
+        self.until = self.cur.as_ref().map(|c| {
+            Instant::now()
+                + if hurry && c.alarm.is_none() {
+                    c.dur.min(Duration::from_secs(3))
+                } else {
+                    c.dur
+                }
+        });
     }
 
-    /// Курсор над плашкой — не гасим; ушёл — ещё 2,5 с на дочитать.
-    pub fn hold(&mut self, on: bool) {
-        if self.cur.is_none() {
-            return;
+    /// Курсор над плашкой — не гасим и раскрываем весь текст; ушёл — ещё 2,5 с на дочитать.
+    /// Возвращает новый размер, если он поменялся.
+    pub fn hold(&mut self, g: &Gfx, on: bool) -> Option<(f64, f64)> {
+        self.over = on;
+        // звонок гаснет только сам или по клику
+        if self.cur.is_none() || self.ringing() || self.listening() {
+            return None;
         }
         if on {
             self.until = None;
         } else if self.until.is_none() {
             self.until = Some(Instant::now() + Duration::from_millis(2500));
+        }
+        let c = self.cur.as_ref()?;
+        if c.open == on || (on && c.full_h <= c.h + 1.0) {
+            return None;
+        }
+        let mut c = self.cur.take()?;
+        self.measure(g, &mut c, on);
+        let size = (c.w, c.h);
+        self.cur = Some(c);
+        Some(size)
+    }
+
+    /// Размер плашки по настоящей ширине текста; `open` — со всеми строками.
+    fn measure(&self, g: &Gfx, c: &mut Shown, open: bool) {
+        let side = match (&c.alarm, c.side_btn()) {
+            (Some(Some(_)), _) => BTN + BTN_GAP + AGAIN_W + 12.0,
+            (_, Some(_)) => CODE_W + 12.0,
+            _ => 0.0,
+        };
+        let source = if c.source.is_empty() {
+            0.0
+        } else {
+            measure(g, &c.source, &self.src_fmt).min(SRC_MAX) + 14.0
+        };
+        let head = measure(g, &c.title, &self.title_fmt) + self.badge_w(g, c) + source;
+        let fixed = PAD * 2.0 + TILE + GAP + 4.0;
+        let room = MAX_W - fixed - side;
+        let body = measure(g, &c.sub, &self.sub_fmt).min(room);
+        // короткая плашка самого Isle — без лишней ширины
+        let min = if c.wave.is_some() {
+            WAVE_W
+        } else if c.level.is_some() {
+            LEVEL_W
+        } else if c.id.is_none() && c.source.is_empty() {
+            220.0
+        } else {
+            MIN_W
+        };
+        let w = (fixed + head.max(body) + side).clamp(min, MAX_W).round();
+        let line = |max: u32| sub_h(g, &c.sub, &self.sub_fmt, w - fixed - side, max);
+        let h = |sub: f32| {
+            if sub > 0.0 {
+                (PAD_Y * 2.0 + HEAD_H + sub).max(TILE + 24.0)
+            } else {
+                TILE + 18.0
+            }
+        };
+        let wave = if c.wave.is_some() { WAVE_H + 6.0 } else { 0.0 };
+        c.full_h = (h(line(LINES_OPEN)) + wave).ceil() as f64;
+        c.w = w as f64;
+        c.h = if open { c.full_h } else { (h(line(LINES)) + wave).ceil() as f64 };
+        c.open = open;
+    }
+
+    fn badge_w(&self, g: &Gfx, c: &Shown) -> f32 {
+        if c.count < 2 {
+            0.0
+        } else {
+            measure(g, &badge(c), &self.badge_fmt).max(8.0) + 12.0 + 8.0
         }
     }
 
@@ -198,27 +668,195 @@ impl Toasts {
 
     /// Пересобрать значок под новую яркость белого (HDR, яркость SDR).
     pub fn rebuild(&mut self, g: &Gfx) {
+        self.old = None;
         if let Some(c) = &mut self.cur {
             c.icon = None;
         }
         self.load_icon(g);
     }
 
-    /// Нарисовать текущую плашку в прямоугольнике острова.
-    pub fn draw(&self, g: &Gfx, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
-        let Some(c) = &self.cur else { return };
+    /// Нарисовать плашки: уходящую и текущую. `cx` — середина острова, `y` — его верх.
+    /// `width` — ширина острова сейчас: пока он уже плашки, содержимое уменьшено вместе с ним и край его не режет.
+    pub fn draw(&self, g: &Gfx, cx: f32, y: f32, width: f32, alpha: f32) {
+        let fit = |c: &Shown| (width / c.w.max(1.0) as f32).clamp(0.5, 1.0);
+        let swap = self.old.is_some() && self.cur.is_some();
+        if let Some(o) = &self.old {
+            let p = motion::out(span(self.old_t, 0.0, LEAVE));
+            // без замены — гаснет на месте и чуть сжимается вместе с островом
+            let (dy, s) = if swap { (-12.0 * p, 1.0) } else { (0.0, 1.0 - 0.05 * p) };
+            placed(g, s * fit(o), 0.0, (cx, y), (0.0, dy), || {
+                self.one(g, o, cx, y, alpha * (1.0 - p), ENTER, false)
+            });
+        }
+        if let Some(c) = &self.cur {
+            placed(g, fit(c), 0.0, (cx, y), (0.0, 0.0), || self.one(g, c, cx, y, alpha, self.t, true));
+        }
+    }
+
+    /// Одна плашка; `t` — сколько секунд назад появилась, `live` — текущая (с кнопками под курсором).
+    fn one(&self, g: &Gfx, c: &Shown, cx: f32, y: f32, alpha: f32, t: f32, live: bool) {
         if alpha <= 0.01 {
             return;
         }
         let k = &self.kit;
-        let tl = x + PAD;
-        let tt = y + (h - TILE) / 2.0;
-        let rr = D2D1_ROUNDED_RECT {
-            rect: gfx::rect(tl, tt, tl + TILE, tt + TILE),
-            radiusX: TILE_R,
-            radiusY: TILE_R,
+        let (w, h) = (c.w as f32, c.h as f32);
+        let x = cx - w / 2.0;
+        let calm = live && self.calm;
+        // части появляются одна за другой: значок, заголовок, текст
+        let part = |delay: f32| {
+            let p = motion::out(span(t, delay, 0.34));
+            (alpha * p, 10.0 * (1.0 - p))
         };
-        unsafe { g.ctx.FillRoundedRectangle(&rr, k.color(g, TILE_BG, alpha)) };
+        let tl = x + PAD;
+        // у раскрытой длинной плашки значок остаётся у верхних строк
+        let tt = y + ((h - TILE) / 2.0).min(PAD_Y + 9.0);
+        let (ia, is) = if calm {
+            (alpha, 1.0)
+        } else {
+            (alpha * span(t, 0.03, 0.16), 0.55 + 0.45 * motion::back(span(t, 0.03, 0.42)))
+        };
+        placed(g, is, 0.0, (tl + TILE / 2.0, tt + TILE / 2.0), (0.0, 0.0), || self.tile(g, c, tl, tt, ia, t));
+
+        let left = tl + TILE + GAP;
+        let mut right = x + w - PAD;
+        if let Some(Some(_)) = c.alarm {
+            let (a, _) = part(0.2);
+            let (dl, bt) = (right - BTN, y + (h - BTN) / 2.0);
+            k.fill_round(g, dl, bt, BTN, BTN, BTN / 2.0, theme::FG, a);
+            k.icon(g, &self.check, dl + 8.0, bt + 8.0, 16.0, 2.4, theme::hex(0x08080A, 1.0), a);
+            let al = dl - BTN_GAP - AGAIN_W;
+            k.fill_round(g, al, bt, AGAIN_W, BTN, BTN / 2.0, theme::hex(0x2C2C33, 1.0), a);
+            k.text(g, "Ещё раз", &self.btn_fmt, gfx::rect(al, bt, al + AGAIN_W, bt + BTN), theme::FG, a);
+            right = al - 10.0;
+        }
+        let sub_right = if c.side_btn().is_some() { right - CODE_W - 12.0 } else { right };
+        let block = if c.level.is_some() {
+            HEAD_H + 7.0 + LEVEL_H
+        } else if c.sub.is_empty() {
+            HEAD_H
+        } else {
+            h - PAD_Y * 2.0
+        };
+        let top = y + (h - block) / 2.0;
+
+        // заголовок, «+N», источник
+        let (ta, td) = part(0.07);
+        let src_w = if c.source.is_empty() {
+            0.0
+        } else {
+            measure(g, &c.source, &self.src_fmt).min(SRC_MAX) + 14.0
+        };
+        let cross = if live { self.cross_a } else { 0.0 };
+        let badge_w = self.badge_w(g, c);
+        // крестику под курсором уступает место источник, а если его нет — конец заголовка
+        let spare = src_w.max(if c.alarm.is_none() { (CLOSE - 6.0) * cross } else { 0.0 });
+        let title_w = measure(g, &c.title, &self.title_fmt).min(right - left - spare - badge_w).max(0.0);
+        k.text(
+            g,
+            &c.title,
+            &self.title_fmt,
+            gfx::rect(left, top + td, left + title_w + 1.0, top + td + HEAD_H),
+            theme::FG,
+            ta,
+        );
+        if badge_w > 0.0 {
+            let (bl, bt, bw) = (left + title_w + 8.0, top + td + 2.0, badge_w - 8.0);
+            // счётчик подпрыгивает при каждом новом сообщении
+            let pop = if calm {
+                1.0 + 0.35 * (span(t, 0.0, 0.4) * std::f32::consts::PI).sin()
+            } else {
+                1.0
+            };
+            placed(g, pop, 0.0, (bl + bw / 2.0, bt + 8.5), (0.0, 0.0), || {
+                k.fill_round(g, bl, bt, bw, 17.0, 8.5, theme::ACCENT, ta);
+                k.text(
+                    g,
+                    &badge(c),
+                    &self.badge_fmt,
+                    gfx::rect(bl, bt, bl + bw, bt + 17.0),
+                    theme::hex(0x08080A, 1.0),
+                    ta,
+                );
+            });
+        }
+        if src_w > 0.0 {
+            let r = gfx::rect(right - src_w + 14.0, top + td, right, top + td + HEAD_H);
+            k.text(g, &c.source, &self.src_fmt, r, theme::MUTED, ta * (1.0 - cross * 1.6).max(0.0));
+        }
+        if cross > 0.01 && c.alarm.is_none() {
+            let (l, t) = (x + w - CLOSE - 10.0, y + 9.0);
+            let on = self.hover == Some(Btn::Close);
+            k.circle(
+                g,
+                l + CLOSE / 2.0,
+                t + CLOSE / 2.0,
+                CLOSE / 2.0,
+                theme::hex(if on { 0x3A3A43 } else { 0x26262C }, 1.0),
+                alpha * cross,
+            );
+            k.icon(
+                g,
+                &self.cross,
+                l + 4.0,
+                t + 4.0,
+                14.0,
+                2.0,
+                if on { theme::FG } else { theme::CHIP_FG },
+                alpha * cross,
+            );
+        }
+
+        // текст
+        let (sa, sd) = part(if calm { 0.05 } else { 0.13 });
+        if !c.sub.is_empty() {
+            let fmt = if c.sub_placeholder { &self.sub_italic } else { &self.sub_fmt };
+            let wide: Vec<u16> = c.sub.encode_utf16().collect();
+            // под курсором текст белеет: плашка живая, по клику откроется (как `SetToastHover` в C#)
+            let sub = if c.alarm.is_some() {
+                SUB_ALARM
+            } else if c.id.is_some() && c.action != Action::None {
+                let m = |v: f32| v + (1.0 - v) * cross;
+                (m(SUB.0), m(SUB.1), m(SUB.2), 1.0)
+            } else {
+                SUB
+            };
+            let r = gfx::rect(left, top + HEAD_H + sd, sub_right, top + block + sd + 1.0);
+            unsafe {
+                g.ctx
+                    .DrawText(&wide, fmt, &r, k.color(g, sub, sa), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            }
+        }
+        if let Some(w) = &c.wave
+            && let Ok(w) = w.lock()
+        {
+            let mid = y + h - PAD_Y - WAVE_H / 2.0 + sd;
+            for (bx, bw, bh, o) in w.bars(right - left, WAVE_H) {
+                k.fill_round(g, left + bx, mid - bh / 2.0, bw, bh, bw / 2.0, theme::FG, sa * o);
+            }
+        }
+        if let Some(v) = c.level {
+            let (w, t) = (right - left, top + td + HEAD_H + 7.0);
+            k.fill_round(g, left, t, w, LEVEL_H, LEVEL_H / 2.0, theme::hex(0x2C2C33, 1.0), ta);
+            let on = w * if live { self.bar } else { v };
+            if on >= 1.0 {
+                k.fill_round(g, left, t, on.max(LEVEL_H), LEVEL_H, LEVEL_H / 2.0, theme::FG, ta);
+            }
+        }
+        if let Some((btn, text)) = c.side_btn() {
+            let (l, t) = (right - CODE_W, y + code_y(c));
+            let bg = if live && self.hover == Some(btn) { 0x3A3A43 } else { 0x2C2C33 };
+            k.fill_round(g, l, t + sd, CODE_W, 30.0, 15.0, theme::hex(bg, 1.0), sa);
+            k.text(g, text, &self.btn_fmt, gfx::rect(l, t + sd, l + CODE_W, t + sd + 30.0), theme::FG, sa);
+        }
+    }
+
+    /// Плитка со значком приложения, рисунком или цветом.
+    fn tile(&self, g: &Gfx, c: &Shown, tl: f32, tt: f32, alpha: f32, t: f32) {
+        let k = &self.kit;
+        k.fill_round(g, tl, tt, TILE, TILE, TILE_R, c.swatch.unwrap_or(TILE_BG), alpha);
+        if c.swatch.is_some() {
+            return k.stroke_round(g, tl, tt, TILE, TILE, TILE_R, theme::CARD_BORDER, alpha);
+        }
         match &c.icon {
             Some((b, br)) => unsafe {
                 // значок вписан в плитку целиком; мелкий не растягиваем больше чем до 3/4 плитки (мыло)
@@ -252,58 +890,84 @@ impl Toasts {
                     br,
                 );
             },
-            None => k.icon(
-                g,
-                &self.bell,
-                tl + (TILE - 17.0) / 2.0,
-                tt + (TILE - 17.0) / 2.0,
-                17.0,
-                1.6,
-                theme::ACCENT,
-                alpha,
-            ),
-        }
-
-        // текст: заголовок и источник в одной строке, под ними до двух строк текста
-        let left = tl + TILE + GAP;
-        let right = x + w - PAD;
-        let two = c.h > 70.0;
-        let block = 20.0
-            + if c.sub.is_empty() {
-                0.0
-            } else if two {
-                36.0
-            } else {
-                18.0
-            };
-        let top = y + (h - block) / 2.0;
-        let src_w = if c.source.is_empty() {
-            0.0
-        } else {
-            measure(g, &c.source, &self.src_fmt).min(160.0) + 10.0
-        };
-        let title_w = measure(g, &c.title, &self.title_fmt).min(right - left - src_w).max(0.0);
-        k.text(g, &c.title, &self.title_fmt, gfx::rect(left, top, left + title_w, top + 20.0), theme::FG, alpha);
-        if src_w > 0.0 {
-            let sl = left + title_w + 10.0;
-            k.text(g, &c.source, &self.src_fmt, gfx::rect(sl, top + 1.0, right, top + 21.0), theme::MUTED, alpha);
-        }
-        if !c.sub.is_empty() {
-            let fmt = if c.sub_placeholder { &self.sub_italic } else { &self.sub_fmt };
-            let wide: Vec<u16> = c.sub.encode_utf16().collect();
-            let r = gfx::rect(left, top + 20.0, right, top + block);
-            unsafe {
-                g.ctx.DrawText(
-                    &wide,
-                    fmt,
-                    &r,
-                    k.color(g, SUB, alpha),
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
+            None => {
+                let (geo, col) = c.glyph.as_ref().map_or((&self.bell, theme::ACCENT), |i| (&i.0, i.1));
+                let (ix, iy) = (tl + (TILE - 18.0) / 2.0, tt + (TILE - 18.0) / 2.0);
+                if c.alarm.is_some() {
+                    // колокольчик качается вокруг своего верха и мигает
+                    let ang = (0.5 - wave(self.since, 0.9)) * 2.0 * 22f32.to_radians();
+                    let a = alpha * (0.3 + 0.7 * wave(self.since, 0.52));
+                    placed(g, 1.0, ang, (ix + 9.0, iy + 2.5), (0.0, 0.0), || k.icon(g, geo, ix, iy, 18.0, 1.7, col, a));
+                } else {
+                    // значок разок качнётся: «смотри сюда»
+                    let ang = if c.glyph.is_none() { 0.28 * (t * 17.0).sin() * (-t * 4.5).exp() } else { 0.0 };
+                    placed(g, 1.0, ang, (ix + 9.0, iy + 2.5), (0.0, 0.0), || k.icon(g, geo, ix, iy, 18.0, 1.7, col, alpha));
+                }
             }
         }
     }
+}
+
+/// Верх кнопки кода: посередине, а под крестиком — чуть ниже.
+fn code_y(c: &Shown) -> f32 {
+    (c.h as f32 - 30.0 - 9.0).min(c.h as f32 / 2.0 - 4.0)
+}
+
+fn badge(c: &Shown) -> String {
+    if c.count > 99 { "99+".into() } else { c.count.to_string() }
+}
+
+fn blank() -> Shown {
+    Shown {
+        key: String::new(),
+        id: None,
+        launch: Launch::default(),
+        title: String::new(),
+        sub: String::new(),
+        sub_placeholder: false,
+        source: String::new(),
+        count: 1,
+        code: None,
+        edit: None,
+        action: Action::None,
+        alarm: None,
+        glyph: None,
+        swatch: None,
+        wave: None,
+        level: None,
+        logo: None,
+        icon: None,
+        w: 0.0,
+        h: 0.0,
+        full_h: 0.0,
+        open: false,
+        dur: Duration::from_secs(5),
+        at: Instant::now(),
+    }
+}
+
+/// Высота текста при ширине `w`, не больше `max` строк. Пусто — 0.
+fn sub_h(g: &Gfx, s: &str, fmt: &IDWriteTextFormat, w: f32, max: u32) -> f32 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    unsafe {
+        g.dwrite
+            .CreateTextLayout(&wide, fmt, w.max(40.0), 4000.0)
+            .and_then(|l| {
+                let mut m = DWRITE_TEXT_METRICS::default();
+                l.GetMetrics(&mut m)?;
+                let lines = m.lineCount.max(1);
+                Ok(m.height / lines as f32 * lines.min(max) as f32)
+            })
+            .unwrap_or(18.0)
+    }
+}
+
+/// Плавные качели 1 → 0 → 1 с периодом `period` секунд.
+fn wave(since: Instant, period: f32) -> f32 {
+    (1.0 + (since.elapsed().as_secs_f32() / period * std::f32::consts::TAU).cos()) / 2.0
 }
 
 /// Ширина строки в DIP.
@@ -333,75 +997,49 @@ fn truncate(s: &str, max: usize) -> String {
 fn build(n: Note, key: String, count: u32) -> Shown {
     let app = n.app.trim().to_string();
     let title = if n.title.trim().is_empty() { app.clone() } else { n.title.trim().to_string() };
-    let body = n.body.trim().to_string();
-    let placeholder = notify::placeholder(&body);
+    let raw = n.body.trim().to_string();
+    let media = notify::placeholder(&raw);
+    let placeholder = media.is_some();
+    let body = media.map_or(raw, String::from);
     let all = format!("{title} {body}");
     let (code, url) = if placeholder {
         (None, None)
     } else {
         (notify::find_code(&all), notify::find_url(&format!("{body} {title}")))
     };
-    let mut source = if app.eq_ignore_ascii_case(&title) { String::new() } else { app.clone() };
-    if count > 1 {
-        source = format!(
-            "{count} {}{}",
-            notify::new_word(count),
-            if source.is_empty() { String::new() } else { format!(" · {source}") }
-        );
-    }
+    let source = if app.eq_ignore_ascii_case(&title) { String::new() } else { app.clone() };
     // у мессенджеров ссылка в тексте — часть переписки, клик открывает сам чат
     let messenger = ["telegram", "whatsapp", "discord", "viber", "signal", "slack", "teams", "вконтакте", "vk"]
         .iter()
         .any(|m| app.to_lowercase().contains(m));
     let action = match url {
         Some(u) if !messenger => Action::Url(u),
+        None if code.is_none() && notify::is_download(&all) => Action::Folder(std::env::var("USERPROFILE").map(|p| p + "\\Downloads").unwrap_or_default()),
         _ if !n.app_id.is_empty() => Action::App(n.app_id.clone()),
         _ => Action::None,
     };
-    let sub = truncate(&body, 220);
-    let (w, h) = size(&title, &source, &sub);
+    let sub = truncate(&body, 400);
     let secs = if count > 1 { 6 } else { 5 } + (body.chars().count() / 60).min(4) as u64;
     Shown {
         key,
+        id: (n.id != 0).then_some(n.id),
+        launch: n.launch,
         title,
         sub,
         sub_placeholder: placeholder,
         source,
+        count,
         code,
         action,
         logo: n.logo,
-        icon: None,
-        w,
-        h,
         dur: Duration::from_secs(secs),
+        ..blank()
     }
-}
-
-/// Размер плашки по длине текста — формула C#-версии (`RenderToast`).
-fn size(title: &str, source: &str, sub: &str) -> (f64, f64) {
-    let (tl, sl, bl) = (title.chars().count() as f64, source.chars().count() as f64, sub.chars().count() as f64);
-    let head = tl + if sl > 0.0 { sl.min(22.0) * 0.8 + 2.0 } else { 0.0 };
-    let text = head.max((bl * 0.86).min(44.0));
-    let w = (TILE as f64 + 64.0 + text * 8.3).clamp(280.0, 460.0);
-    let mut h = 64.0;
-    // текст не влезает в строку — плашка выше на вторую строку
-    if bl * 6.9 > w - PAD as f64 * 2.0 - TILE as f64 - GAP as f64 {
-        h += 17.0;
-    }
-    (w, h)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn размер_плашки() {
-        assert_eq!(size("Hi", "", ""), (280.0, 64.0));
-        let (w, h) = size("Иван", "Telegram", &"очень длинное сообщение ".repeat(6));
-        assert_eq!(w, 460.0);
-        assert_eq!(h, 81.0);
-    }
 
     #[test]
     fn обрезка() {

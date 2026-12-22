@@ -1,16 +1,18 @@
 //! Вкладка «Календарь»: слева месяц с точками событий, справа — события выбранного дня, недели или почасовая лента дня.
 //! Раскладка — как в `CalendarView.xaml` C#-версии: шапка (стрелки, месяц, «Сегодня», переключатель вида),
-//! карточка месяца 318 DIP, промежуток 12, справа список. Пока только просмотр: форма события и подключение
-//! календарей остаются в C#-версии.
+//! карточка месяца 318 DIP, промежуток 12, справа список — или форма события, или подключённые календари (`calform.rs`).
 
 use std::time::Instant;
 
-use crate::caldata::{self, Dt, Occ, Store};
+use crate::caldata::{self, Dt, Event, Occ, Store};
+use crate::calform::{self, Out, Pane, Side, Twice};
+use crate::calsync;
 use crate::gfx::{self, Gfx};
 use crate::panel::CONTENT_W;
 use crate::spring::Spring;
 use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -19,15 +21,16 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, Result, w};
 
 const CHEV_L: &str = "M15 5.5l-6.5 6.5 6.5 6.5";
+const PLUS: &str = "M12 5.5v13M5.5 12h13";
 const CHEV_R: &str = "M9 5.5l6.5 6.5-6.5 6.5";
-const CAL: &str = "M8 2.5v4M16 2.5v4M3.5 9.5h17M5.5 4.5h13a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2z";
+pub const CAL: &str = "M8 2.5v4M16 2.5v4M3.5 9.5h17M5.5 4.5h13a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2z";
 
 // цвета из `Styles.xaml`, которых пока нет в общей теме
 const CARD_HOVER: Rgba = (0x1B as f32 / 255.0, 0x1B as f32 / 255.0, 0x20 as f32 / 255.0, 1.0);
-const SEL_BORDER: Rgba = (1.0, 1.0, 1.0, 0x1A as f32 / 255.0);
-const SEG_FG: Rgba = (0xB9 as f32 / 255.0, 0xB9 as f32 / 255.0, 0xC3 as f32 / 255.0, 1.0);
+pub const SEL_BORDER: Rgba = (1.0, 1.0, 1.0, 0x1A as f32 / 255.0);
+pub const SEG_FG: Rgba = (0xB9 as f32 / 255.0, 0xB9 as f32 / 255.0, 0xC3 as f32 / 255.0, 1.0);
 const NOW_LINE: Rgba = (0xF8 as f32 / 255.0, 0x71 as f32 / 255.0, 0x71 as f32 / 255.0, 1.0);
-const WHITE: Rgba = (1.0, 1.0, 1.0, 1.0);
+pub const WHITE: Rgba = (1.0, 1.0, 1.0, 1.0);
 
 const MONTHS: [&str; 12] = [
     "Январь",
@@ -80,6 +83,21 @@ pub enum Hit {
     Day(u8),
     /// Элемент списка справа (карточка, заголовок дня недели, блок ленты).
     Item(u16),
+    /// «Календари» и «+» в шапке.
+    Feeds,
+    Add,
+    /// Форма события или подключённые календари.
+    Side(calform::Hit),
+}
+
+/// Что сделать приложению.
+pub enum Act {
+    /// запомнить вид в настройках
+    Mode(&'static str),
+    Connect(String),
+    Import,
+    /// свернуть остров: открыли ссылку встречи
+    Collapse,
 }
 
 // раскладка, DIP от левого верхнего угла содержимого вкладки
@@ -102,6 +120,13 @@ const VIEW_T: f32 = TITLE_T + 15.0 + 8.0;
 const VIEW_B: f32 = BODY_Y + BODY_H - 11.0;
 const VIEW_R: f32 = LIST_X + LIST_W - 7.0;
 const VIEW_W: f32 = VIEW_R - VIEW_L - 8.0;
+// форма и подключённые календари — в той же карточке
+const SIDE_X: f32 = LIST_X + (LIST_W - calform::W) / 2.0;
+const SIDE_Y: f32 = BODY_Y + (BODY_H - calform::H) / 2.0;
+// кнопки справа в шапке
+const HEAD_BTN: f32 = 34.0;
+const ADD_X: f32 = CONTENT_W - HEAD_BTN;
+const FEEDS_X: f32 = ADD_X - 6.0 - HEAD_BTN;
 /// Высота часа в ленте дня.
 const HOUR: f32 = 44.0;
 
@@ -183,12 +208,15 @@ pub struct Calendar {
     wheel_at: Option<Instant>,
     checked_at: Instant,
     f: Fonts,
-    icons: [ID2D1PathGeometry; 3],
+    icons: [ID2D1PathGeometry; 5],
+    side: Side,
+    twice: Twice,
+    acts: Vec<Act>,
     seg_w: [f32; 3],
     today_w: f32,
 }
 
-fn measure(g: &Gfx, s: &str, fmt: &IDWriteTextFormat) -> Result<f32> {
+pub fn measure(g: &Gfx, s: &str, fmt: &IDWriteTextFormat) -> Result<f32> {
     let wide: Vec<u16> = s.encode_utf16().collect();
     let layout = unsafe { g.dwrite.CreateTextLayout(&wide, fmt, 1000.0, 100.0)? };
     let mut m = DWRITE_TEXT_METRICS::default();
@@ -197,7 +225,7 @@ fn measure(g: &Gfx, s: &str, fmt: &IDWriteTextFormat) -> Result<f32> {
 }
 
 /// «#RRGGBB» (или «#AARRGGBB») → цвет; не разобрался — серый, как в C#.
-fn hex_color(s: &str) -> Rgba {
+pub fn hex_color(s: &str) -> Rgba {
     let h = s.trim().trim_start_matches('#');
     let v = u32::from_str_radix(h, 16).ok();
     match (h.len(), v) {
@@ -216,7 +244,7 @@ fn with_alpha(c: Rgba, a: f32) -> Rgba {
     (c.0, c.1, c.2, c.3 * a)
 }
 
-fn cap(s: &str) -> String {
+pub fn cap(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),
@@ -225,12 +253,12 @@ fn cap(s: &str) -> String {
 }
 
 /// «понедельник, 21 декабря».
-fn day_long(d: Dt) -> String {
+pub fn day_long(d: Dt) -> String {
     format!("{}, {} {}", WEEKDAYS[d.mon0() as usize], d.day(), MONTHS_GEN[d.month() as usize - 1])
 }
 
 /// «Сегодня», «завтра», «вчера» или «14 дек» (с годом, если он не текущий) — `TextTools.DayName`.
-fn day_name(d: Dt) -> String {
+pub fn day_name(d: Dt) -> String {
     let today = caldata::today();
     match d.days() - today.days() {
         0 => "сегодня".into(),
@@ -242,7 +270,7 @@ fn day_name(d: Dt) -> String {
 }
 
 /// «15 мин», «1 ч», «1 ч 30 мин» — `CalendarService.Minutes`.
-fn minutes(m: i64) -> String {
+pub fn minutes(m: i64) -> String {
     if m >= 60 && m % 60 == 0 {
         format!("{} ч", m / 60)
     } else if m >= 60 {
@@ -288,7 +316,13 @@ impl Calendar {
             measure(g, MODES[2], &f.seg)? + 26.0,
         ];
         let today_w = measure(g, "Сегодня", &f.btn)? + 20.0;
-        let icons = [ui::geo(g, CHEV_L)?, ui::geo(g, CHEV_R)?, ui::geo(g, CAL)?];
+        let icons = [
+            ui::geo(g, CHEV_L)?,
+            ui::geo(g, CHEV_R)?,
+            ui::geo(g, CAL)?,
+            ui::geo(g, crate::phoneview::LINK)?,
+            ui::geo(g, PLUS)?,
+        ];
         // вид и формат времени — из общих настроек C#-версии (`CalendarMode`, `Use24h`)
         let s: serde_json::Value = crate::storage::load("settings.json");
         let mode = match s.get("CalendarMode").and_then(|v| v.as_str()) {
@@ -316,6 +350,9 @@ impl Calendar {
             checked_at: Instant::now(),
             f,
             icons,
+            side: Side::new(g)?,
+            twice: Twice::default(),
+            acts: Vec::new(),
             seg_w,
             today_w,
         };
@@ -331,7 +368,7 @@ impl Calendar {
             self.store = Store::load();
         }
         let today = caldata::today();
-        if self.day != today && self.shown_today != today {
+        if self.day != today && self.shown_today != today && self.side.pane != Pane::Form {
             self.month = today.month_start();
             self.day = today;
         }
@@ -342,8 +379,9 @@ impl Calendar {
 
     /// Раз в пару секунд, пока вкладка на экране: поменялись файлы или наступил новый день — перестроить.
     pub fn tick(&mut self) -> bool {
+        let blink = self.side.tick();
         if self.checked_at.elapsed().as_secs_f32() < 2.0 {
-            return false;
+            return blink;
         }
         self.checked_at = Instant::now();
         let mut dirty = false;
@@ -357,18 +395,36 @@ impl Calendar {
         if dirty {
             self.relayout();
         }
-        dirty
+        dirty || blink
     }
 
     pub fn animating(&self) -> bool {
-        !self.scroll.settled()
+        !self.scroll.settled() || self.side.animating()
     }
 
     pub fn step(&mut self, dt: f64) {
+        self.side.step(dt);
         self.scroll.step(dt);
         if self.scroll.settled() {
             self.scroll.snap();
         }
+    }
+
+    /// Файлы поменялись — перечитать и перестроить.
+    pub fn reload(&mut self) {
+        self.store = Store::load();
+        self.side.refit(&self.store);
+        self.relayout();
+    }
+
+    pub fn take_acts(&mut self) -> Vec<Act> {
+        std::mem::take(&mut self.acts)
+    }
+
+    /// Ответ потока календарей.
+    pub fn synced(&mut self, d: calsync::Done) {
+        self.side.done(d);
+        self.reload();
     }
 
     fn select(&mut self, d: Dt) {
@@ -389,6 +445,7 @@ impl Calendar {
     /// Стрелки шапки: в «Месяце» листают месяцы, в «Неделе» — недели, в «Дне» — дни.
     fn shift(&mut self, dir: i64) {
         match self.mode {
+            _ if self.side.pane == Pane::Form => self.shift_month(dir),
             Mode::Day => self.select(self.day.add_days(dir)),
             Mode::Week => self.select(self.day.add_days(7 * dir)),
             Mode::Month => self.shift_month(dir),
@@ -400,7 +457,10 @@ impl Calendar {
         let Some(m) = self.month.add_months(dir) else { return };
         self.month = m;
         let today = caldata::today();
-        self.day = if today.month_start() == m { today } else { m };
+        // форма держит свой день: листаем только сетку
+        if self.side.pane != Pane::Form {
+            self.day = if today.month_start() == m { today } else { m };
+        }
         self.relayout();
     }
 
@@ -601,10 +661,15 @@ impl Calendar {
         if t.trim().is_empty() { "(без названия)" } else { t }
     }
 
-    /// Ссылку встречи открывает только событие из подключённого календаря (свои по клику правятся — в C#-версии).
+    /// Ссылку встречи открывает только событие из подключённого календаря (свои по клику правятся).
     fn link_of(&self, o: &Occ) -> Option<&str> {
         let e = &self.store.events[o.ev];
         if e.local() { None } else { meet_link(e.location.as_deref()) }
+    }
+
+    /// По клику что-то откроется: своё — форма, чужое — ссылка встречи.
+    fn opens(&self, o: &Occ) -> bool {
+        self.store.events[o.ev].local() || self.link_of(o).is_some()
     }
 
     // ---------- ввод ----------
@@ -622,6 +687,11 @@ impl Calendar {
                     return Some(Hit::Today);
                 }
             }
+            for (h, bx) in [(Hit::Feeds, FEEDS_X), (Hit::Add, ADD_X)] {
+                if (bx..bx + HEAD_BTN).contains(&x) && (2.0..2.0 + HEAD_BTN).contains(&y) {
+                    return Some(h);
+                }
+            }
             let mut sx = self.seg_x();
             for (i, w) in self.seg_w.iter().enumerate() {
                 if (sx..sx + w).contains(&x) && (3.0..35.0).contains(&y) {
@@ -637,6 +707,9 @@ impl Calendar {
             let c = ((x - GRID_L) / cw) as u8;
             let r = ((y - gy) / ROW_H) as u8;
             return Some(Hit::Day(r.min(5) * 7 + c.min(6)));
+        }
+        if self.side.pane != Pane::List {
+            return self.side.hit(x - SIDE_X, y - SIDE_Y, &self.store).map(Hit::Side);
         }
         if (VIEW_L..VIEW_L + VIEW_W).contains(&x) && (VIEW_T..VIEW_B).contains(&y) {
             let cy = y - VIEW_T + self.scroll.x as f32;
@@ -657,38 +730,155 @@ impl Calendar {
         None
     }
 
-    /// Нажатие. `true` — остров надо свернуть (открыли ссылку встречи).
-    pub fn press(&mut self, h: Hit) -> bool {
+    pub fn press(&mut self, h: Hit, x: f32, y: f32, shift: bool) {
         match h {
             Hit::Prev => self.shift(-1),
             Hit::Next => self.shift(1),
+            Hit::Today if self.side.pane == Pane::Form => self.form_day(caldata::today()),
             Hit::Today => self.go_today(),
             Hit::Mode(i) => {
-                // в C#-версии вид запоминается в настройках; здесь пока только на время работы
-                self.mode = [Mode::Day, Mode::Week, Mode::Month][i.min(2) as usize];
+                let i = i.min(2) as usize;
+                self.mode = [Mode::Day, Mode::Week, Mode::Month][i];
+                self.acts.push(Act::Mode(["day", "week", "month"][i]));
+                self.side.close();
                 self.relayout();
             }
-            Hit::Day(i) => self.select(self.grid_start.add_days(i as i64)),
+            Hit::Day(i) => {
+                let d = self.grid_start.add_days(i as i64);
+                match self.side.pane {
+                    Pane::Form => self.form_day(d),
+                    p => {
+                        if p == Pane::Feeds {
+                            self.side.close();
+                        }
+                        self.select(d);
+                        if self.twice.hit(d) {
+                            self.side.open_form(None, d);
+                        }
+                    }
+                }
+            }
+            Hit::Add => self.side.open_form(None, self.day),
+            Hit::Feeds if self.side.pane == Pane::Feeds => self.side.close(),
+            Hit::Feeds => self.side.open_feeds(),
+            Hit::Side(h) => {
+                let out = self.side.press(h, x - SIDE_X, y - SIDE_Y, shift, &self.store);
+                self.follow(out);
+            }
             Hit::Item(i) => match self.items.get(i as usize).cloned() {
                 Some(Item::Head { day, .. }) => {
                     self.mode = Mode::Day;
                     self.select(day);
                 }
-                Some(Item::Card { occ, .. } | Item::Block { occ, .. }) => {
-                    if let Some(url) = self.link_of(&occ) {
-                        let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
-                        if r.0 as isize > 32 {
-                            return true;
-                        }
-                        crate::journal::debug("calendar", &format!("ссылка встречи не открылась: код {}", r.0 as isize));
-                    } else if self.store.events[occ.ev].local() {
-                        crate::journal::debug("calendar", "правка события — ещё не перенесена");
-                    }
-                }
+                Some(Item::Card { occ, .. } | Item::Block { occ, .. }) => self.open(&occ),
                 _ => {}
             },
         }
-        false
+    }
+
+    /// Клик по событию: своё — в форму, из подключённого календаря — ссылка встречи.
+    fn open(&mut self, o: &Occ) {
+        let e: &Event = &self.store.events[o.ev];
+        if e.local() {
+            let e = e.clone();
+            // в форме у повтора — дата первого события серии, месяц слева показывает её
+            let d = e.start;
+            self.side.open_form(Some(e), d);
+            self.select(d);
+        } else if let Some(url) = self.link_of(o) {
+            let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+            if r.0 as isize > 32 {
+                self.acts.push(Act::Collapse);
+            } else {
+                crate::journal::debug("calendar", &format!("ссылка встречи не открылась: код {}", r.0 as isize));
+            }
+        }
+    }
+
+    /// Другой день в форме.
+    fn form_day(&mut self, d: Dt) {
+        self.side.date = d;
+        self.select(d);
+    }
+
+    fn follow(&mut self, out: Out) {
+        match out {
+            Out::None | Out::Close => {}
+            Out::Day(d) => self.select(d),
+            Out::Saved(d) => {
+                self.reload();
+                self.select(d);
+            }
+            Out::Connect(url) => self.acts.push(Act::Connect(url)),
+            Out::Import => self.acts.push(Act::Import),
+            Out::Changed => self.reload(),
+        }
+    }
+
+    pub fn right(&mut self, h: Hit, hwnd: HWND) {
+        if let Hit::Side(h) = h {
+            self.side.right(h, hwnd);
+        }
+    }
+
+    pub fn char(&mut self, c: char) -> bool {
+        self.side.pane != Pane::List && self.side.char(c)
+    }
+
+    /// Клавиша полю ввода формы. `true` — обработана.
+    pub fn type_key(&mut self, vk: u16, ctrl: bool, shift: bool, hwnd: HWND) -> bool {
+        let Some(out) = self.side.key(vk, ctrl, shift, hwnd, &self.store) else {
+            return false;
+        };
+        self.follow(out);
+        true
+    }
+
+    pub fn drag(&mut self, x: f32, y: f32) -> bool {
+        self.side.drag(x - SIDE_X, y - SIDE_Y, &self.store)
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.side.dragging()
+    }
+
+    pub fn up(&mut self) {
+        self.side.up();
+    }
+
+    /// Esc: из формы и «Календарей» — к списку.
+    pub fn escape(&mut self) -> bool {
+        let was = self.side.pane != Pane::List;
+        self.side.close();
+        was
+    }
+
+    pub fn tip(&self, h: Hit) -> String {
+        match h {
+            Hit::Feeds => "Календари: Google, Outlook, Apple, файл .ics".into(),
+            Hit::Add => "Новое событие — или двойной клик по дню".into(),
+            Hit::Side(h) => self.side.tip(h).into(),
+            Hit::Item(i) => match self.items.get(i as usize) {
+                Some(Item::Card { occ, .. } | Item::Block { occ, .. }) => self.source_tip(occ),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        }
+    }
+
+    /// Из какого календаря событие.
+    fn source_tip(&self, o: &Occ) -> String {
+        let e = &self.store.events[o.ev];
+        if e.local() {
+            return String::new();
+        }
+        let name = |id: &str| self.store.feeds.iter().find(|f| f.id.as_deref() == Some(id))?.name.clone();
+        let name = name(&e.source).unwrap_or_else(|| "?".into());
+        if self.link_of(o).is_some() {
+            format!("Клик — открыть ссылку встречи · из календаря «{name}»")
+        } else {
+            format!("Из календаря «{name}» — изменить можно там")
+        }
     }
 
     /// Колёсико: над месяцем — листать месяцы (вниз — следующий), над списком — прокрутка.
@@ -715,6 +905,9 @@ impl Calendar {
             return true;
         }
         if (LIST_X..CONTENT_W).contains(&x) && (BODY_Y..BODY_Y + BODY_H).contains(&y) {
+            if self.side.pane != Pane::List {
+                return self.side.wheel(x - SIDE_X, y - SIDE_Y, delta, &self.store);
+            }
             let max = self.max_scroll() as f64;
             if max <= 0.0 {
                 return false;
@@ -731,6 +924,9 @@ impl Calendar {
 
     /// Клавиши: стрелки — день/неделя, PgUp/PgDn — месяц, T — сегодня.
     pub fn key(&mut self, vk: u16) -> bool {
+        if self.side.pane != Pane::List {
+            return false;
+        }
         match vk {
             0x25 => self.select(self.day.add_days(-1)),
             0x27 => self.select(self.day.add_days(1)),
@@ -759,7 +955,7 @@ impl Calendar {
 
     fn seg_x(&self) -> f32 {
         let w: f32 = self.seg_w.iter().sum::<f32>() + 8.0 + 6.0;
-        CONTENT_W - w + 3.0
+        FEEDS_X - 8.0 - w + 3.0
     }
 
     // ---------- отрисовка ----------
@@ -783,6 +979,21 @@ impl Calendar {
             }
             k.text(g, "Сегодня", &self.f.btn, r(216.0, 5.0, self.today_w, 28.0), theme::FG, a);
         }
+
+        // подключённые календари и новое событие
+        let on = self.side.pane == Pane::Feeds;
+        let bg = if on {
+            theme::SEL_BG
+        } else if hover == Some(Hit::Feeds) {
+            theme::CHIP_HOVER
+        } else {
+            theme::CHIP_BG
+        };
+        k.fill_round(g, ox + FEEDS_X, oy + 2.0, HEAD_BTN, HEAD_BTN, 12.0, bg, a);
+        k.icon(g, &self.icons[3], ox + FEEDS_X + 9.0, oy + 11.0, 16.0, 1.75, theme::FG, a);
+        let ha = if hover == Some(Hit::Add) { 0.88 } else { 1.0 };
+        k.fill_round(g, ox + ADD_X, oy + 2.0, HEAD_BTN, HEAD_BTN, 12.0, theme::ACCENT, a * ha);
+        k.icon(g, &self.icons[4], ox + ADD_X + 9.0, oy + 11.0, 16.0, 2.0, theme::BG, a);
 
         // переключатель вида
         let sx0 = self.seg_x();
@@ -860,6 +1071,15 @@ impl Calendar {
     fn draw_list(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
         k.fill_round(g, ox + LIST_X, oy + BODY_Y, LIST_W, BODY_H, 16.0, theme::CARD, a);
         k.stroke_round(g, ox + LIST_X, oy + BODY_Y, LIST_W, BODY_H, 16.0, theme::CARD_BORDER, a);
+        let (ea, dy) = self.side.enter();
+        let (a, oy) = (a * ea, oy + dy);
+        if self.side.pane != Pane::List {
+            let h = match hover {
+                Some(Hit::Side(h)) => Some(h),
+                _ => None,
+            };
+            return self.side.draw(g, k, ox + SIDE_X, oy + SIDE_Y, h, &self.store, a);
+        }
         let head = match self.mode {
             Mode::Week => {
                 let ws = self.week_start();
@@ -930,7 +1150,7 @@ impl Calendar {
     /// Карточка события: цветная полоска, время, название, место.
     fn draw_card(&self, g: &Gfx, k: &Kit, x: f32, y: f32, h: f32, o: &Occ, compact: bool, hov: bool, a: f32) {
         let e = &self.store.events[o.ev];
-        let bg = if hov && self.link_of(o).is_some() { theme::CHIP_HOVER } else { theme::PLATE };
+        let bg = if hov && self.opens(o) { theme::CHIP_HOVER } else { theme::PLATE };
         k.fill_round(g, x, y, VIEW_W, h, 12.0, bg, a);
         let pad = if compact { 6.0 } else { 9.0 };
         let color = hex_color(caldata::color_of(e));
@@ -958,10 +1178,10 @@ impl Calendar {
             "В этот день ничего нет"
         };
         k.text(g, text, &self.f.empty, gfx::rect(x, y + 58.0, x + VIEW_W, y + 76.0), theme::FG, a);
-        let hint = if self.store.feeds == 0 {
-            "Свои события и подключённые календари (Google, Outlook, Apple) появятся здесь"
+        let hint = if self.store.feeds.is_empty() {
+            "Добавь событие или подключи Google, Outlook, Apple — кнопка со звеньями сверху"
         } else {
-            "Событий из подключённых календарей в этот день нет"
+            "Двойной клик по дню — новое событие"
         };
         k.text(g, hint, &self.f.hint, gfx::rect(cx - 150.0, y + 80.0, cx + 150.0, y + 112.0), theme::MUTED, a);
     }
@@ -985,7 +1205,7 @@ impl Calendar {
 
     fn draw_block(&self, g: &Gfx, k: &Kit, r: D2D_RECT_F, o: &Occ, hov: bool, a: f32) {
         let c = hex_color(caldata::color_of(&self.store.events[o.ev]));
-        let fill = if hov && self.link_of(o).is_some() { 0x66 } else { 0x40 };
+        let fill = if hov && self.opens(o) { 0x66 } else { 0x40 };
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         k.fill_round(g, r.left, r.top, w, h, 8.0, with_alpha(c, fill as f32 / 255.0), a);
         // левая кромка цвета календаря, 2 DIP, со скруглением как у блока
@@ -999,15 +1219,14 @@ impl Calendar {
             g.ctx.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
         let (l, rr) = (r.left + 10.0, r.right - 8.0);
-        k.text(g, self.title_of(o), &self.f.t12, gfx::rect(l, r.top + 4.0, rr, r.top + 20.0), theme::FG, a);
-        k.text(
-            g,
-            &self.time_line_short(o),
-            &self.f.tiny,
-            gfx::rect(l, r.top + 20.0, rr, r.top + 33.0),
-            theme::MUTED,
-            a,
-        );
+        // низкому блоку (короче 45 минут) вторая строка не по росту — чуть теснее, а совсем низкому и вовсе только название
+        let up = ((h - 34.0) / 2.0).clamp(1.0, 4.0);
+        let t = if h < 28.0 { r.top + ((h - 16.0) / 2.0).max(0.0) } else { r.top + up };
+        k.text(g, self.title_of(o), &self.f.t12, gfx::rect(l, t, rr, t + 16.0), theme::FG, a);
+        if h >= 28.0 {
+            let time = self.time_line_short(o);
+            k.text(g, &time, &self.f.tiny, gfx::rect(l, t + 15.0, rr, t + 28.0), theme::MUTED, a);
+        }
         unsafe { g.ctx.PopAxisAlignedClip() };
     }
 

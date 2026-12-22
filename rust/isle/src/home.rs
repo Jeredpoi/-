@@ -7,13 +7,16 @@ use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::audio::Audio;
+use crate::audio::{App, Audio};
+use crate::aurora::Aurora;
 use crate::caldata::{self, Dt};
 use crate::clip::{History, Item, Kind};
 use crate::gfx::{self, Gfx};
 use crate::hdr;
-use crate::lyrics::{Lines, Lyrics};
+use crate::icons::Icons;
+use crate::lyrics::{self, Lines, Lyrics, Times};
 use crate::media::{Cmd, Cover, Info, Repeat};
+use crate::spectrum::Heard;
 use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -127,7 +130,7 @@ const SLIDER_R: f32 = VOLTXT_X - 8.0;
 const TOOLS_X: f32 = CARD_W + 12.0;
 const TOOLS_H: f32 = CARD_H + 10.0 + VOL_H;
 // ярлыки
-const LAUNCH_T: f32 = TOOLS_H + 10.0;
+pub const LAUNCH_T: f32 = TOOLS_H + 10.0;
 const LAUNCH_W: f32 = 868.0;
 const LAUNCH_IN_T: f32 = LAUNCH_T + 9.0;
 const LAUNCH_R: f32 = LAUNCH_W - 9.0;
@@ -143,10 +146,16 @@ const LYR_GAP_ROW: f32 = 30.0;
 // «Недавно скопировано»
 const RECENT_T: f32 = IN + 28.0 + 8.0;
 const RECENT_ROW: f32 = 40.0;
+// микшер
+const MIX_T: f32 = IN + 36.0;
+const MIX_ROW: f32 = 40.0;
+const MIX_ROWS: usize = 5;
+const MIX_L: f32 = IN + 168.0;
+const MIX_R: f32 = IN + INNER_W - 82.0;
+/// шаг ярлыков в нижней строке
+const SHORT_STEP: f32 = 44.0;
 /// Плеер на паузе дольше — вместо него «Недавно скопировано».
 const IDLE_SECS: u64 = 180;
-/// Колонка текста на «Главной» (LyricsEnabled && LyricsOnHome в C#; настройки пока не перенесены).
-const LYRICS_ON: bool = true;
 
 /// Кнопки и зоны вкладки.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -158,6 +167,8 @@ pub enum Hit {
     Repeat,
     /// Полоса прогресса; доля ×1000 — где щёлкнули.
     Progress(u16),
+    /// подпись «Spicy Lyrics»
+    LyricsSite,
     Source,
     /// Строка текста песни.
     Lyric(u16),
@@ -172,6 +183,12 @@ pub enum Hit {
     Tool(u8),
     LauncherAdd,
     Voice,
+    /// ярлык в нижней строке
+    Shortcut(u8),
+    MixerBack,
+    /// ползунок программы в микшере: строка, доля ×1000
+    MixVol(u8, u16),
+    MixMute(u8),
 }
 
 /// Что сделать снаружи вкладки после щелчка.
@@ -181,11 +198,37 @@ pub enum Act {
     Paste(usize),
     OpenClipboard,
     Settings,
+    /// меню источников музыки
+    Sources,
+    /// меню устройств вывода
+    Devices,
+    /// меню «добавить ярлык»
+    LauncherAdd,
+    Voice,
+    Tool(u8),
+    /// запустить ярлык
+    Launch(String),
+    /// страница сервиса текстов
+    Site(&'static str),
+}
+
+/// Вид плеера (`HomePlayer`).
+#[derive(Clone, Copy, PartialEq)]
+enum Player {
+    /// живой фон
+    Glow,
+    /// обложка только под плеером
+    Mirror,
+    /// обложка на всю карточку
+    Fill,
+    Compact,
 }
 
 /// Строка текста в колонке (или проигрыш — без раскладки).
 struct LyrItem {
+    /// бесконечность — подпись под текстом
     start: f64,
+    times: Times,
     layout: Option<IDWriteTextLayout>,
     /// Высота строки с полями и отступом снизу.
     h: f32,
@@ -205,6 +248,7 @@ struct Fmts {
     count: IDWriteTextFormat,
     lyr: IDWriteTextFormat,
     lyr_src: IDWriteTextFormat,
+    lyr_head: IDWriteTextFormat,
     lyr_status: IDWriteTextFormat,
     head: IDWriteTextFormat,
     item: IDWriteTextFormat,
@@ -227,9 +271,12 @@ pub struct Home {
     edge: ID2D1LinearGradientBrush,
     cover_src: Option<Arc<Cover>>,
     cover: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
+    aurora: Aurora,
+    player: Player,
     lyrics: Lyrics,
     /// У текущей песни есть текст (или он ещё ищется после песни, у которой текст был).
     lyr_shown: bool,
+    lyrics_on: bool,
     lyr_lines: Option<Lines>,
     items: Vec<LyrItem>,
     cur: i32,
@@ -246,6 +293,17 @@ pub struct Home {
     audio_at: Option<Instant>,
     ny: Option<(String, String)>,
     voice_w: f32,
+    /// микшер громкости программ поверх плеера
+    mixer: bool,
+    mix: Vec<App>,
+    mix_at: Instant,
+    mix_top: usize,
+    /// что тянут мышью (ползунок) и куда перемотают, когда отпустят
+    drag: Option<Hit>,
+    seek_to: Option<f64>,
+    /// ярлыки нижней строки
+    pub shortcuts: Vec<String>,
+    icons_sys: Icons,
 }
 
 impl Home {
@@ -273,6 +331,7 @@ impl Home {
             count: ui::one_line(g, 11.0, b, lead)?,
             lyr: wrap(LYR_FONT, b, lead, DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?,
             lyr_src: ui::one_line(g, 9.0, n, trail)?,
+            lyr_head: ui::one_line(g, 14.0, sb, lead)?,
             lyr_status: wrap(13.0, n, lead, DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?,
             head: ui::one_line(g, 10.0, sb, lead)?,
             item: ui::one_line(g, 13.0, n, lead)?,
@@ -327,8 +386,11 @@ impl Home {
             edge,
             cover_src: None,
             cover: None,
+            aurora: Aurora::new(),
+            player: Player::Glow,
             lyrics: Lyrics::default(),
             lyr_shown: true,
+            lyrics_on: true,
             lyr_lines: None,
             items: Vec::new(),
             cur: -2,
@@ -345,6 +407,14 @@ impl Home {
             audio_at: None,
             ny: None,
             voice_w,
+            mixer: false,
+            mix: Vec::new(),
+            mix_at: Instant::now(),
+            mix_top: 0,
+            drag: None,
+            seek_to: None,
+            shortcuts: Vec::new(),
+            icons_sys: Icons::default(),
         })
     }
 
@@ -363,6 +433,7 @@ impl Home {
         }
         self.info = info;
         if !same {
+            self.aurora.set_cover(self.cover_src.as_deref());
             self.rebuild(g);
         }
         self.shown_idle = self.idle();
@@ -378,6 +449,8 @@ impl Home {
     /// Пересобрать обложку под текущую яркость белого (после смены HDR/яркости SDR).
     pub fn rebuild(&mut self, g: &Gfx) {
         self.cover = None;
+        self.aurora.rebuild();
+        self.icons_sys.rebuild();
         let Some(c) = self.cover_src.clone() else { return };
         match cover_bitmap(g, &c) {
             Ok(b) => {
@@ -398,6 +471,106 @@ impl Home {
         }
     }
 
+    /// Текст песни в карточке плеера (`LyricsEnabled` и `LyricsOnHome`).
+    pub fn set_lyrics_on(&mut self, on: bool) {
+        self.lyrics_on = on;
+    }
+
+    pub fn set_player(&mut self, mode: &str) {
+        self.player = match mode {
+            "mirror" => Player::Mirror,
+            "fill" => Player::Fill,
+            "compact" => Player::Compact,
+            _ => Player::Glow,
+        };
+    }
+
+    /// Нужны ли кадры подряд: течёт фон или закрашивается строка песни.
+    pub fn alive(&self) -> bool {
+        let glow = self.player == Player::Glow;
+        !self.mixer && !self.nothing() && (self.info.playing && (glow || self.lyr_col() && self.cur >= 0) || glow && self.aurora.fading())
+    }
+
+    pub fn live(&mut self, dt: f64, h: &Heard) {
+        if self.player == Player::Glow && self.alive() {
+            self.aurora.step(dt, h);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pretend(&mut self, lines: Lines, credit: lyrics::Credit) {
+        self.lyrics.pretend(lines, credit);
+        self.apply_lyrics();
+    }
+
+    /// Ярлыки из настроек или после правки.
+    pub fn set_shortcuts(&mut self, list: Vec<String>) {
+        self.icons_sys.want(list.iter().cloned());
+        self.shortcuts = list;
+    }
+
+    /// Esc и «‹» — из микшера обратно к плееру.
+    pub fn close_mixer(&mut self) -> bool {
+        self.mix.clear();
+        std::mem::take(&mut self.mixer)
+    }
+
+    fn load_mix(&mut self) {
+        self.mix_at = Instant::now();
+        self.mix = self.audio.apps();
+        self.icons_sys.want(self.mix.iter().filter(|a| !a.exe.is_empty()).map(|a| a.exe.clone()));
+        self.mix_top = self.mix_top.min(self.mix.len().saturating_sub(MIX_ROWS));
+    }
+
+    /// Мышь тянет ползунок. `true` — перерисовать.
+    pub fn drag(&mut self, x: f32) -> bool {
+        match self.drag {
+            Some(Hit::Volume(_)) => self.audio.set_level(((x - SLIDER_L) / (SLIDER_R - SLIDER_L)).clamp(0.0, 1.0)),
+            Some(Hit::MixVol(i, _)) => {
+                if let Some(a) = self.mix.get_mut(i as usize) {
+                    a.set_volume((x - MIX_L) / (MIX_R - MIX_L));
+                }
+            }
+            Some(Hit::Progress(_)) => self.seek_to = Some(self.info.dur * ((x - IN) / self.col_w()).clamp(0.0, 1.0) as f64),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Ползунок отпустили: перемотка — один раз, туда, где отпустили.
+    pub fn up(&mut self) -> Option<Cmd> {
+        self.drag = None;
+        let to = self.seek_to.take()?;
+        // пока плеер отвечает, показываем уже новое место
+        self.info.pos = to;
+        self.info.stamp = Some(Instant::now());
+        Some(Cmd::Seek(to))
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    fn pos(&self) -> f64 {
+        self.seek_to.unwrap_or_else(|| self.info.live_pos())
+    }
+
+    /// Правый край места под ярлыки: дальше отсчёт до Нового года и «Голос».
+    fn shortcuts_r(&self) -> f32 {
+        let vl = LAUNCH_R - self.voice_w;
+        match &self.ny {
+            Some((main, clk)) => {
+                let c = if clk.is_empty() {
+                    0.0
+                } else {
+                    8.0 + measure(&self.dwrite, clk, &self.f.body12)
+                };
+                vl - 20.0 - (24.0 + 15.0 + 8.0 + measure(&self.dwrite, main, &self.f.semi12) + c)
+            }
+            None => vl - 10.0,
+        }
+    }
+
     /// Нужна ли перерисовка раз в долю секунды: пока играет, бежит полоса и время.
     pub fn ticking(&self) -> bool {
         self.info.has_session && self.info.playing
@@ -413,7 +586,7 @@ impl Home {
     }
 
     fn lyr_col(&self) -> bool {
-        LYRICS_ON && self.lyr_shown
+        self.lyrics_on && self.lyr_shown
     }
 
     /// Ширина колонки плеера: без текста песни — вся карточка.
@@ -423,7 +596,20 @@ impl Home {
 
     /// Такт панели (пока «Главная» на экране). `true` — надо перерисовать.
     pub fn tick(&mut self) -> bool {
-        let mut dirty = false;
+        let mut dirty = self.icons_sys.news();
+        if self.mixer {
+            // список — раз в секунду, живой уровень — чаще; пока тянут ползунок, список не трогаем
+            if self.drag.is_none() && self.mix_at.elapsed().as_millis() >= 1000 {
+                self.load_mix();
+            }
+            for a in &mut self.mix {
+                let was = a.peak;
+                a.measure();
+                // вниз — плавно, вверх — сразу
+                a.peak = a.peak.max(was * 0.8);
+                dirty |= (a.peak - was).abs() > 0.004;
+            }
+        }
         if self.lyrics.poll() {
             self.apply_lyrics();
             dirty = true;
@@ -461,6 +647,14 @@ impl Home {
         dirty
     }
 
+    /// Строки текущей песни — для чёлки: сеть спрашивает только «Главная».
+    pub fn song(&mut self) -> Option<Lines> {
+        if self.lyrics.poll() {
+            self.apply_lyrics();
+        }
+        self.lyrics.lines.clone()
+    }
+
     /// Текст из состояния поиска — в колонку.
     fn apply_lyrics(&mut self) {
         if self.lyrics.loading {
@@ -493,6 +687,7 @@ impl Home {
         let Some(lines) = self.lyr_lines.clone() else { return };
         let gap = |start: f64| LyrItem {
             start,
+            times: Vec::new(),
             layout: None,
             h: 0.0,
             op: 0.0,
@@ -505,7 +700,7 @@ impl Home {
         }
         // текст: ширина колонки − поля строки 6+6 − запас справа 4
         let tw = LYR_W - 16.0;
-        for l in lines.iter() {
+        for (n, l) in lines.iter().enumerate() {
             if l.text.trim().is_empty() {
                 self.items.push(gap(l.at));
                 continue;
@@ -521,6 +716,7 @@ impl Home {
                 .unwrap_or(LYR_FONT * LH);
             self.items.push(LyrItem {
                 start: l.at,
+                times: l.times(lines.get(n + 1).map(|x| x.at)),
                 layout,
                 h: th + 3.0 + 4.0 + 5.0,
                 op: 0.3,
@@ -528,8 +724,46 @@ impl Home {
                 gh: 0.0,
             });
         }
+        self.sign(tw);
         // текущая строка — сразу, чтобы первый кадр поставил список на место без «въезда»
         self.cur = self.item_at(self.info.live_pos());
+    }
+
+    /// Подпись под текстом: авторы песни и чья разметка (условие Spicy Lyrics).
+    fn sign(&mut self, tw: f32) {
+        let Some(c) = self.lyrics.credit.clone() else { return };
+        let mut v = Vec::new();
+        for (what, who) in [("Авторы", &c.writers), ("Загрузил", &c.uploader), ("Разметка", &c.maker)] {
+            if !who.is_empty() {
+                v.push(format!("{what}: {who}"));
+            }
+        }
+        v.push("Текст: Spicy Lyrics".into());
+        let wide: Vec<u16> = v.join("\n").encode_utf16().collect();
+        let all = DWRITE_TEXT_RANGE {
+            startPosition: 0,
+            length: wide.len() as u32,
+        };
+        let made = unsafe {
+            self.dwrite.CreateTextLayout(&wide, &self.f.lyr, tw, 10_000.0).and_then(|l| {
+                l.SetFontSize(11.0, all)?;
+                l.SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, all)?;
+                let mut m = DWRITE_TEXT_METRICS::default();
+                l.GetMetrics(&mut m)?;
+                Ok((l, m.height))
+            })
+        };
+        if let Ok((l, h)) = made {
+            self.items.push(LyrItem {
+                start: f64::INFINITY,
+                times: Vec::new(),
+                layout: Some(l),
+                h: h + 12.0,
+                op: 0.3,
+                sc: LYR_DIM,
+                gh: 0.0,
+            });
+        }
     }
 
     /// Какая строка поётся: последняя начавшаяся (−1 — ещё ни одна).
@@ -642,6 +876,16 @@ impl Home {
 
     /// Колесо над текстом песни — листать; через 3 с тишины список вернётся к текущей строке.
     pub fn wheel(&mut self, x: f32, y: f32, delta: i32) -> bool {
+        // колесо над громкостью — на 2 %
+        if (0.0..CARD_W).contains(&x) && (VOL_T..VOL_T + VOL_H).contains(&y) {
+            self.audio.set_level(self.audio.level + delta as f32 / 120.0 * 0.02);
+            return true;
+        }
+        if self.mixer {
+            let max = self.mix.len().saturating_sub(MIX_ROWS);
+            self.mix_top = (self.mix_top as i32 - delta.signum()).clamp(0, max as i32) as usize;
+            return true;
+        }
         if self.nothing() || !self.lyr_col() || self.items.is_empty() {
             return false;
         }
@@ -688,7 +932,27 @@ impl Home {
         if inr(LAUNCH_R - vw, LAUNCH_IN_T, vw, 38.0) {
             return Some(Hit::Voice);
         }
+        if inr(57.0, LAUNCH_IN_T, self.shortcuts_r() - 57.0, 38.0) {
+            let i = ((x - 57.0) / SHORT_STEP) as usize;
+            return (i < self.shortcuts.len() && (x - 57.0) % SHORT_STEP < 38.0).then_some(Hit::Shortcut(i as u8));
+        }
         if !(0.0..CARD_W).contains(&x) || !(0.0..CARD_H).contains(&y) {
+            return None;
+        }
+        if self.mixer {
+            if inr(IN, IN, 28.0, 28.0) {
+                return Some(Hit::MixerBack);
+            }
+            for (n, i) in (self.mix_top..self.mix.len()).take(MIX_ROWS).enumerate() {
+                let t = MIX_T + n as f32 * MIX_ROW;
+                if inr(MIX_L - 6.0, t, MIX_R - MIX_L + 12.0, 38.0) {
+                    let f = ((x - MIX_L) / (MIX_R - MIX_L)).clamp(0.0, 1.0);
+                    return Some(Hit::MixVol(i as u8, (f * 1000.0) as u16));
+                }
+                if inr(IN + INNER_W - 30.0, t + 4.0, 30.0, 30.0) {
+                    return Some(Hit::MixMute(i as u8));
+                }
+            }
             return None;
         }
         if self.nothing() {
@@ -726,6 +990,9 @@ impl Home {
                 }
             }
         }
+        if self.lyr_col() && self.lyrics.credit.is_some() && inr(LYR_X, INNER_B - 14.0, LYR_W, 20.0) {
+            return Some(Hit::LyricsSite);
+        }
         if self.lyr_col() && inr(LYR_X, LYR_T, LYR_W, LYR_VIEW_H) {
             let mut top = LYR_T + self.y;
             for (i, it) in self.items.iter().enumerate() {
@@ -739,21 +1006,59 @@ impl Home {
         None
     }
 
+    /// Подсказка у курсора.
+    pub fn tip(&self, h: Hit) -> String {
+        match h {
+            Hit::LyricsSite => "Открыть spicylyrics.org".into(),
+            Hit::Source => "Откуда играет музыка".into(),
+            Hit::Mixer => "Громкость программ".into(),
+            Hit::Devices => "Куда выводить звук".into(),
+            Hit::Mute => if self.audio.muted {
+                "Включить звук"
+            } else {
+                "Выключить звук"
+            }
+            .into(),
+            Hit::LauncherAdd => "Добавить ярлык программы, папки или файла".into(),
+            Hit::MixerBack => "Назад к плееру (Esc)".into(),
+            Hit::Shuffle => "Перемешивание".into(),
+            Hit::Repeat => "Повтор".into(),
+            Hit::AllHistory => "Вся история буфера".into(),
+            Hit::Shortcut(i) => self
+                .shortcuts
+                .get(i as usize)
+                .map(|p| format!("{} · правый клик — убрать", crate::homeacts::stem(p)))
+                .unwrap_or_default(),
+            Hit::MixMute(i) => match self.mix.get(i as usize) {
+                Some(a) if a.muted => "Включить звук".into(),
+                _ => "Выключить звук".into(),
+            },
+            _ => String::new(),
+        }
+    }
+
     /// Щелчок по вкладке: своё делаем сами, остальное — наружу.
     pub fn press(&mut self, h: Hit) -> Act {
-        let stub = |what: &str| crate::journal::debug("home", &format!("{what}: пока не перенесено"));
         match h {
             Hit::Play => Act::Media(Cmd::Toggle),
             Hit::Prev => Act::Media(Cmd::Prev),
             Hit::Next => Act::Media(Cmd::Next),
             Hit::Shuffle => Act::Media(Cmd::Shuffle),
             Hit::Repeat => Act::Media(Cmd::Repeat),
-            Hit::Progress(f) => Act::Media(Cmd::Seek(self.info.dur * f as f64 / 1000.0)),
+            Hit::Progress(f) => {
+                self.drag = Some(h);
+                self.seek_to = Some(self.info.dur * f as f64 / 1000.0);
+                Act::None
+            }
+            Hit::LyricsSite => Act::Site(crate::spicy::SITE),
             Hit::Lyric(i) => {
                 // перемотка на начало строки; список снова следит за песней
+                let at = self.items.get(i as usize).map_or(0.0f64, |it| it.start);
+                if at.is_infinite() {
+                    return Act::Site(crate::spicy::SITE);
+                }
                 self.browsing = false;
                 self.anim = true;
-                let at = self.items.get(i as usize).map_or(0.0f64, |it| it.start);
                 Act::Media(Cmd::Seek(at.max(0.0)))
             }
             Hit::Recent(i) => Act::Paste(i as usize),
@@ -765,33 +1070,40 @@ impl Home {
             }
             Hit::Volume(f) => {
                 self.audio.set_level(f as f32 / 1000.0);
+                self.drag = Some(h);
                 Act::None
             }
-            Hit::Source => {
-                stub("выбор источника музыки");
-                Act::None
-            }
+            Hit::Source => Act::Sources,
             Hit::Mixer => {
-                stub("микшер громкости программ");
+                if !self.close_mixer() {
+                    self.mixer = true;
+                    self.mix_top = 0;
+                    self.load_mix();
+                }
                 Act::None
             }
-            Hit::Devices => {
-                stub("список устройств вывода");
+            Hit::MixerBack => {
+                self.close_mixer();
                 Act::None
             }
-            Hit::LauncherAdd => {
-                stub("ярлыки");
+            Hit::MixVol(i, f) => {
+                if let Some(a) = self.mix.get_mut(i as usize) {
+                    a.set_volume(f as f32 / 1000.0);
+                    self.drag = Some(h);
+                }
                 Act::None
             }
-            Hit::Voice => {
-                stub("голос в текст");
+            Hit::MixMute(i) => {
+                if let Some(a) = self.mix.get_mut(i as usize) {
+                    a.toggle_mute();
+                }
                 Act::None
             }
-            Hit::Tool(i) => {
-                // снимки и запись делает отдельный модуль; здесь только кнопки
-                stub(&format!("инструмент {i}"));
-                Act::None
-            }
+            Hit::Devices => Act::Devices,
+            Hit::LauncherAdd => Act::LauncherAdd,
+            Hit::Voice => Act::Voice,
+            Hit::Tool(i) => Act::Tool(i),
+            Hit::Shortcut(i) => self.shortcuts.get(i as usize).map_or(Act::None, |p| Act::Launch(p.clone())),
         }
     }
 
@@ -805,7 +1117,10 @@ impl Home {
             radiusY: 16.0,
         };
         unsafe { g.ctx.FillRoundedRectangle(&card, k.color(g, theme::CARD, alpha)) };
-        if self.nothing() {
+        if self.mixer {
+            k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
+            self.draw_mixer(g, k, ox, oy, hover, alpha);
+        } else if self.nothing() {
             k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
             self.draw_recent(g, k, ox, oy, hover, alpha, hist);
         } else {
@@ -813,10 +1128,15 @@ impl Home {
                 crate::journal::debug("media", &format!("фон плеера: {e}"));
             }
             k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
+            // под плеером размытая обложка, а не чёрное: полупрозрачные подписи и кнопки считаются под неё
+            if self.player == Player::Glow || self.player != Player::Compact && self.info.cover.is_some() {
+                g.ground.set(0.35);
+            }
             self.draw_player(g, k, ox, oy, hover, alpha);
             if self.lyr_col() {
                 self.draw_lyrics(g, k, ox, oy, hover, alpha);
             }
+            g.ground.set(gfx::DARK);
         }
         self.draw_volume(g, k, ox, oy, hover, alpha);
         self.draw_tools(g, k, ox, oy, hover, alpha);
@@ -860,14 +1180,20 @@ impl Home {
             g.ctx
                 .PushAxisAlignedClip(&gfx::rect(ox + IN, oy + IN, ox + IN + cw, oy + HEAD_B), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE)
         };
-        let (cl, ct) = (cx - 42.0, top);
+        let small = self.player == Player::Compact;
+        let side = if small { 72.0 } else { 84.0 };
+        let (cl, ct) = if small {
+            (ox + IN, oy + IN + (HEAD_B - IN - side) / 2.0)
+        } else {
+            (cx - 42.0, top)
+        };
         // тень: размытие 24, сдвиг 6 вниз, 50 %
         for s in 1..=8 {
             let e = s as f32 * 1.5;
-            k.fill_round(g, cl - e, ct + 6.0 - e, 84.0 + 2.0 * e, 84.0 + 2.0 * e, 14.0 + e, BLACK, alpha * 0.05);
+            k.fill_round(g, cl - e, ct + 6.0 - e, side + 2.0 * e, side + 2.0 * e, 14.0 + e, BLACK, alpha * 0.05);
         }
         let rr = D2D1_ROUNDED_RECT {
-            rect: gfx::rect(cl, ct, cl + 84.0, ct + 84.0),
+            rect: gfx::rect(cl, ct, cl + side, ct + side),
             radiusX: 14.0,
             radiusY: 14.0,
         };
@@ -876,39 +1202,45 @@ impl Home {
             Some((b, br)) => unsafe {
                 // как UniformToFill: короткая сторона во всю обложку, лишнее обрезается по центру
                 let sz = b.GetSize();
-                let s = 84.0 / sz.width.min(sz.height);
+                let s = side / sz.width.min(sz.height);
                 let m = Matrix3x2 {
                     m11: s,
                     m12: 0.0,
                     m21: 0.0,
                     m22: s,
-                    m31: cl + (84.0 - sz.width * s) / 2.0,
-                    m32: ct + (84.0 - sz.height * s) / 2.0,
+                    m31: cl + (side - sz.width * s) / 2.0,
+                    m32: ct + (side - sz.height * s) / 2.0,
                 };
                 br.SetTransform(&m);
                 br.SetOpacity(alpha);
                 g.ctx.FillRoundedRectangle(&rr, br);
             },
-            None => self.icon(g, k, I_WAVE, cl + 29.0, ct + 29.0, 26.0, 1.75, theme::MUTED, alpha),
+            None => self.icon(g, k, I_WAVE, cl + side / 2.0 - 13.0, ct + side / 2.0 - 13.0, 26.0, 1.75, theme::MUTED, alpha),
         }
-        let tw = cw.min(330.0) / 2.0;
-        let mut y = ct + 84.0 + 10.0;
-        k.text(g, &i.title, &self.f.title, gfx::rect(cx - tw, y, cx + tw, y + 15.0 * LH), theme::FG, alpha);
+        // компактный — подписи справа от обложки, остальные — под ней
+        let (l, r, mut y, fonts) = if small {
+            let l = cl + side + 14.0;
+            (l, ox + IN + cw, ct + 9.0, (&self.f.lyr_head, &self.f.body12, &self.f.head))
+        } else {
+            let tw = cw.min(330.0) / 2.0;
+            (cx - tw, cx + tw, ct + side + 10.0, (&self.f.title, &self.f.artist, &self.f.source))
+        };
+        k.text(g, &i.title, fonts.0, gfx::rect(l, y, r, y + 15.0 * LH), theme::FG, alpha);
         y += 15.0 * LH + 2.0;
-        k.text(g, &i.artist, &self.f.artist, gfx::rect(cx - tw, y, cx + tw, y + 12.0 * LH), theme::MUTED, alpha);
+        k.text(g, &i.artist, fonts.1, gfx::rect(l, y, r, y + 12.0 * LH), rgb(0xFFFFFF, 0.78), alpha);
         y += 12.0 * LH + 3.0;
         k.text(
             g,
             &i.source.to_uppercase(),
-            &self.f.source,
-            gfx::rect(cx - cw / 2.0, y, cx + cw / 2.0, y + 9.0 * LH),
-            theme::MUTED,
+            fonts.2,
+            gfx::rect(l, y, r, y + 9.0 * LH),
+            rgb(0xFFFFFF, 0.6),
             alpha,
         );
         unsafe { g.ctx.PopAxisAlignedClip() };
 
         // прогресс: тонкая полоска 4, без ручки
-        let pos = i.live_pos();
+        let pos = self.pos();
         let frac = if i.dur > 0.0 { (pos / i.dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
         let (l, r, ty) = (ox + IN, ox + IN + cw, oy + TRACK_Y);
         k.fill_round(g, l, ty - 2.0, r - l, 4.0, 2.0, theme::TRACK, alpha);
@@ -966,17 +1298,27 @@ impl Home {
         self.icon(g, k, ic, cx - 8.0, by - 8.0, 16.0, 2.4, BLACK, pa);
     }
 
-    /// Фон карточки («живое свечение»): обложка, сильно размытая на всю карточку, и лёгкая тень сверху.
-    /// В C# фон ещё медленно переливается; здесь — неподвижный кадр, процессор в покое спит.
+    /// Фон карточки по виду плеера: живой или обложка, сильно размытая, и лёгкая тень сверху.
     fn backdrop(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, alpha: f32) -> Result<()> {
-        let Some((b, _)) = &self.cover else { return Ok(()) };
+        if self.player == Player::Glow {
+            return self.glow(g, k, ox, oy, alpha);
+        }
+        let Some((b, _)) = self.cover.as_ref().filter(|_| self.player != Player::Compact) else {
+            return Ok(());
+        };
+        // «Зеркало» — только под плеером, текст песни остаётся на ровном фоне
+        let cover_w = if self.player == Player::Mirror && self.lyr_col() {
+            LYR_X - 15.0
+        } else {
+            CARD_W
+        };
         // обрезка по скруглению карточки внутри рамки (отступ 2, радиус 15)
         let clip = D2D1_ROUNDED_RECT {
-            rect: gfx::rect(ox + 2.0, oy + 2.0, ox + CARD_W - 2.0, oy + CARD_H - 2.0),
+            rect: gfx::rect(ox + 2.0, oy + 2.0, ox + cover_w - 2.0, oy + CARD_H - 2.0),
             radiusX: 15.0,
             radiusY: 15.0,
         };
-        let (gl, gt, gw, gh) = (ox + 1.0, oy + 1.0, CARD_W - 2.0, CARD_H - 2.0);
+        let (gl, gt, gw, gh) = (ox + 1.0, oy + 1.0, cover_w - 2.0, CARD_H - 2.0);
         unsafe {
             let sz = b.GetSize();
             let s0 = (gw / sz.width).max(gh / sz.height);
@@ -1016,11 +1358,71 @@ impl Home {
             g.ctx
                 .DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             g.ctx.SetTransform(&old);
-            // FillShade #30000000
+            // затемнение: на светлой обложке подписи должны читаться (в C# было #30)
             let shade = gfx::rect(gl, gt, gl + gw, gt + gh);
-            g.ctx.FillRectangle(&shade, k.color(g, rgb(0x000000, 0x30 as f32 / 255.0), 1.0));
+            g.ctx
+                .FillRectangle(&shade, k.color(g, rgb(0x000000, if self.player == Player::Fill { 0.35 } else { 0.5 }), 1.0));
             g.ctx.PopLayer();
             drop(ManuallyDrop::into_inner(params.geometricMask));
+        }
+        Ok(())
+    }
+
+    /// Живой фон: маленький кадр, плавно растянутый на карточку, и лёгкая тень под белый текст.
+    fn glow(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, alpha: f32) -> Result<()> {
+        let b = self.aurora.bitmap(g)?;
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_CUBIC,
+        };
+        let card = D2D1_ROUNDED_RECT {
+            rect: gfx::rect(ox + 1.0, oy + 1.0, ox + CARD_W - 1.0, oy + CARD_H - 1.0),
+            radiusX: 15.0,
+            radiusY: 15.0,
+        };
+        unsafe {
+            let br = g.ctx.CreateBitmapBrush(&b, Some(&props), None)?;
+            let sz = b.GetSize();
+            br.SetTransform(&Matrix3x2 {
+                m11: CARD_W / sz.width,
+                m12: 0.0,
+                m21: 0.0,
+                m22: CARD_H / sz.height,
+                m31: ox,
+                m32: oy,
+            });
+            br.SetOpacity(alpha);
+            g.ctx.FillRoundedRectangle(&card, &br);
+            g.ctx.FillRoundedRectangle(&card, k.color(g, BLACK, alpha * 0.28));
+        }
+        Ok(())
+    }
+
+    /// Поющаяся строка: спетое — белое, дальше — приглушённое, граница мягко едет по буквам.
+    unsafe fn karaoke(&self, g: &Gfx, k: &Kit, it: &LyrItem, lay: &IDWriteTextLayout, x: f32, y: f32) -> Result<()> {
+        let plain = |a: f32| unsafe { g.ctx.DrawTextLayout(gfx::pt(x, y), lay, k.color(g, theme::FG, a), D2D1_DRAW_TEXT_OPTIONS_NONE) };
+        let n = lyrics::sung(&it.times, self.info.live_pos());
+        if it.times.is_empty() || n >= it.times.len() as f32 - 0.01 {
+            plain(it.op);
+            return Ok(());
+        }
+        plain(it.op.min(0.45));
+        let Some((ex, top, h)) = lyrics::edge(lay, n).filter(|_| n > 0.0) else {
+            return Ok(());
+        };
+        let clip = |t: f32, b: f32| gfx::rect(x - 4.0, t, x + LYR_W, b);
+        unsafe {
+            if top > 0.5 {
+                g.ctx.PushAxisAlignedClip(&clip(y - 4.0, y + top), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                plain(it.op);
+                g.ctx.PopAxisAlignedClip();
+            }
+            let stops = [(0.0, theme::FG, it.op), (1.0, theme::FG, 0.0)];
+            let b = crate::weather_view::linear(g, &stops, (x + ex - 9.0, 0.0), (x + ex + 9.0, 0.0))?;
+            g.ctx.PushAxisAlignedClip(&clip(y + top, y + top + h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            g.ctx.DrawTextLayout(gfx::pt(x, y), lay, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            g.ctx.PopAxisAlignedClip();
         }
         Ok(())
     }
@@ -1041,14 +1443,19 @@ impl Home {
         if self.items.is_empty() {
             return;
         }
+        let src = match &self.lyrics.credit {
+            Some(c) if !c.by.is_empty() => format!("Spicy Lyrics · {}", c.by),
+            Some(_) => "Spicy Lyrics".into(),
+            None => "LRCLIB".to_string(),
+        };
         let src_t = oy + CARD_H - 1.0 - 10.0 - 9.0 * LH;
         k.text(
             g,
-            "LRCLIB",
+            &src,
             &self.f.lyr_src,
             gfx::rect(vx, src_t, vx + LYR_W, src_t + 9.0 * LH),
             theme::MUTED,
-            alpha * 0.6,
+            alpha * if hover == Some(Hit::LyricsSite) { 1.0 } else { 0.7 },
         );
         unsafe {
             self.edge.SetStartPoint(Vector2 { x: 0.0, y: vt });
@@ -1102,8 +1509,12 @@ impl Home {
                         if hov && i as i32 != self.cur {
                             op = (op + 0.22).min(1.0);
                         }
-                        g.ctx
-                            .DrawTextLayout(gfx::pt(vx + 6.0, top + 3.0), lay, k.color(g, theme::FG, op), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        if i as i32 == self.cur {
+                            let _ = self.karaoke(g, k, it, lay, vx + 6.0, top + 3.0);
+                        } else {
+                            g.ctx
+                                .DrawTextLayout(gfx::pt(vx + 6.0, top + 3.0), lay, k.color(g, theme::FG, op), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        }
                         g.ctx.SetTransform(&old);
                     }
                 }
@@ -1169,6 +1580,63 @@ impl Home {
         (IN, IN + 28.0 + 8.0 + 20.0 + 12.0 * LH + 8.0, w, 28.0)
     }
 
+    fn draw_mixer(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32) {
+        let (l, t) = (ox + IN, oy + IN);
+        if hover == Some(Hit::MixerBack) {
+            k.fill_round(g, l, t, 28.0, 28.0, 10.0, CARD_HOVER, alpha);
+        }
+        let br = k.color(g, theme::FG, alpha);
+        unsafe {
+            g.ctx.DrawLine(gfx::pt(l + 16.0, t + 8.5), gfx::pt(l + 10.5, t + 14.0), br, 2.0, None);
+            g.ctx.DrawLine(gfx::pt(l + 10.5, t + 14.0), gfx::pt(l + 16.0, t + 19.5), br, 2.0, None);
+        }
+        let r = gfx::rect(l + 34.0, t, l + 300.0, t + 28.0);
+        k.text(g, "Громкость программ", &self.f.lyr_head, r, theme::FG, alpha);
+        if self.mix.is_empty() {
+            let r = gfx::rect(l + 4.0, t + 48.0, l + INNER_W, t + 70.0);
+            k.text(g, "Сейчас ни одна программа не выводит звук", &self.f.body12, r, theme::MUTED, alpha);
+        }
+        for (n, i) in (self.mix_top..self.mix.len()).take(MIX_ROWS).enumerate() {
+            let a = &self.mix[i];
+            let y = oy + MIX_T + n as f32 * MIX_ROW;
+            let dim = alpha
+                * if a.muted {
+                    0.5
+                } else if a.active {
+                    1.0
+                } else {
+                    0.7
+                };
+            if a.exe.is_empty() || !self.icons_sys.draw(g, &a.exe, l, y + 8.0, 22.0, dim) {
+                self.icon(g, k, I_VOLUME, l + 3.0, y + 11.0, 16.0, 1.75, theme::MUTED, dim);
+            }
+            k.text(g, &a.name, &self.f.item, gfx::rect(l + 34.0, y, l + 160.0, y + 38.0), theme::FG, dim);
+            let (sl, sr, cy) = (ox + MIX_L, ox + MIX_R, y + 17.0);
+            k.fill_round(g, sl, cy - 2.0, sr - sl, 4.0, 2.0, theme::TRACK, dim);
+            let vx = sl + (sr - sl) * a.volume;
+            if a.volume > 0.0 {
+                k.fill_round(g, sl, cy - 2.0, vx - sl, 4.0, 2.0, theme::ACCENT, dim);
+            }
+            if matches!(hover, Some(Hit::MixVol(h, _)) if h as usize == i) || matches!(self.drag, Some(Hit::MixVol(h, _)) if h as usize == i) {
+                k.circle(g, vx, cy, 6.0, theme::FG, dim);
+            }
+            // живой уровень звука — тонкая полоска под ползунком
+            let live = (sr - sl) * a.peak.min(1.0) * if a.muted { 0.0 } else { 1.0 };
+            k.fill_round(g, sl, y + 29.0, sr - sl, 2.0, 1.0, theme::PLATE, dim);
+            if live > 1.0 {
+                k.fill_round(g, sl, y + 29.0, live, 2.0, 1.0, theme::status::SUCCESS, dim * 0.8);
+            }
+            let txt = format!("{}\u{a0}%", (a.volume * 100.0).round() as i32);
+            k.text(g, &txt, &self.f.vol, gfx::rect(sr + 4.0, y, sr + 44.0, y + 38.0), theme::MUTED, dim);
+            let ml = ox + IN + INNER_W - 30.0;
+            if hover == Some(Hit::MixMute(i as u8)) {
+                k.fill_round(g, ml, y + 4.0, 30.0, 30.0, 10.0, CARD_HOVER, alpha);
+            }
+            let ic = if a.muted || a.volume < 0.005 { I_MUTE } else { I_VOLUME };
+            self.icon(g, k, ic, ml + 7.5, y + 11.5, 15.0, 1.75, theme::FG, dim);
+        }
+    }
+
     fn draw_volume(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32) {
         let t = oy + VOL_T;
         k.fill_round(g, ox, t, CARD_W, VOL_H, 16.0, theme::CARD, alpha);
@@ -1185,6 +1653,9 @@ impl Home {
         k.fill_round(g, sl, cy - 2.0, sr - sl, 4.0, 2.0, theme::TRACK, alpha);
         if a.level > 0.0 {
             k.fill_round(g, sl, cy - 2.0, (sr - sl) * a.level, 4.0, 2.0, theme::ACCENT, alpha);
+        }
+        if matches!(hover, Some(Hit::Volume(_))) || matches!(self.drag, Some(Hit::Volume(_))) {
+            k.circle(g, sl + (sr - sl) * a.level, cy, 6.5, theme::FG, alpha);
         }
         let txt = format!("{}\u{a0}%", (a.level * 100.0).round() as i32);
         k.text(
@@ -1283,6 +1754,21 @@ impl Home {
                 k.text(g, clk, &self.f.body12, gfx::rect(x, it, pl + pw, it + 38.0), theme::MUTED, alpha);
             }
             fill_r = pl - 10.0;
+        }
+        for (i, p) in self.shortcuts.iter().enumerate() {
+            let l = ox + 57.0 + i as f32 * SHORT_STEP;
+            if l + 38.0 > fill_r {
+                break;
+            }
+            if hover == Some(Hit::Shortcut(i as u8)) {
+                k.fill_round(g, l, it, 38.0, 38.0, 12.0, CARD_HOVER, alpha);
+            }
+            if !self.icons_sys.draw(g, p, l + 6.0, it + 6.0, 26.0, alpha) {
+                k.fill_round(g, l + 6.0, it + 6.0, 26.0, 26.0, 8.0, theme::PLATE, alpha);
+            }
+        }
+        if !self.shortcuts.is_empty() {
+            return;
         }
         let hint = "Нажми + или перетащи сюда ярлыки программ, папки и файлы · правый клик по значку — убрать";
         let r = gfx::rect(ox + 9.0 + 38.0 + 10.0, it, fill_r, it + 38.0);
@@ -1409,7 +1895,7 @@ fn clock(s: f64) -> String {
 }
 
 /// f32 → половинная точность (для неотрицательных конечных чисел, как здесь).
-fn half(v: f32) -> u16 {
+pub fn half(v: f32) -> u16 {
     let b = v.to_bits();
     let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
     let mant = b & 0x7f_ffff;
@@ -1426,6 +1912,11 @@ fn half(v: f32) -> u16 {
 }
 
 /// Обложка в кадр: sRGB → линейный свет × уровень белого SDR, половинная точность (как весь кадр в HDR).
+/// Значок инструмента сетки — по порядку кнопок.
+pub fn tool_icon(i: usize) -> &'static str {
+    ICONS[I_TOOLS + i]
+}
+
 pub fn cover_bitmap(g: &Gfx, c: &Cover) -> Result<ID2D1Bitmap1> {
     let lut: Vec<u16> = (0..256).map(|v| half(hdr::linear(v as f32 / 255.0) * g.white)).collect();
     let mut px = Vec::with_capacity((c.w * c.h * 4) as usize);
@@ -1500,6 +1991,6 @@ mod tests {
         assert_eq!(l + w, 868.0);
         assert_eq!(tool_rect(7).1 + h, TOOLS_H);
         // ползунок громкости между кнопкой звука и подписью
-        assert!(SLIDER_L < SLIDER_R);
+        const { assert!(SLIDER_L < SLIDER_R) };
     }
 }

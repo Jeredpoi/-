@@ -1,0 +1,436 @@
+//! Клик по уведомлению открывает то самое место: нужный чат, письмо, страницу.
+//! Аргумент запуска Windows чужим программам не отдаёт, но он лежит в её базе уведомлений (`wpndatabase.db`).
+//! Базу держит система, поэтому читаем копию; SQLite — системный `winsqlite3.dll`. Содержимое нигде не сохраняем и не пишем в журнал.
+
+use std::ffi::{CString, c_char, c_int, c_void};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use crate::journal;
+use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HMODULE, PROPERTYKEY};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::Notifications::INotificationActivationCallback;
+use windows::Win32::UI::Shell::{AO_NONE, ApplicationActivationManager, IApplicationActivationManager, IShellItem2, SHCreateItemFromParsingName};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+use windows::core::{GUID, HSTRING, PCSTR, w};
+
+/// Аргумент запуска: None внутри — искали и не нашли; пусто — ещё ищем.
+pub type Launch = Arc<OnceLock<Option<String>>>;
+
+// ---------- база уведомлений ----------
+
+type Db = *mut c_void;
+type Stmt = *mut c_void;
+
+/// Нужные функции SQLite из системной библиотеки.
+pub struct Sqlite {
+    lib: HMODULE,
+    open: unsafe extern "C" fn(*const c_char, *mut Db, c_int, *const c_char) -> c_int,
+    prepare: unsafe extern "C" fn(Db, *const c_char, c_int, *mut Stmt, *mut *const c_char) -> c_int,
+    bind_text: unsafe extern "C" fn(Stmt, c_int, *const c_char, c_int, isize) -> c_int,
+    step: unsafe extern "C" fn(Stmt) -> c_int,
+    int64: unsafe extern "C" fn(Stmt, c_int) -> i64,
+    blob: unsafe extern "C" fn(Stmt, c_int) -> *const c_void,
+    bytes: unsafe extern "C" fn(Stmt, c_int) -> c_int,
+    finalize: unsafe extern "C" fn(Stmt) -> c_int,
+    close: unsafe extern "C" fn(Db) -> c_int,
+}
+
+impl Sqlite {
+    // тип каждой функции виден по полю структуры
+    #[allow(clippy::missing_transmute_annotations)]
+    pub fn load() -> Option<Sqlite> {
+        unsafe {
+            let lib = LoadLibraryExW(w!("winsqlite3.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+            macro_rules! f {
+                ($n:literal) => {
+                    match GetProcAddress(lib, PCSTR(concat!($n, "\0").as_ptr())) {
+                        // подпись каждой функции — из документации SQLite
+                        Some(p) => std::mem::transmute(p),
+                        None => {
+                            let _ = FreeLibrary(lib);
+                            return None;
+                        }
+                    }
+                };
+            }
+            Some(Sqlite {
+                lib,
+                open: f!("sqlite3_open_v2"),
+                prepare: f!("sqlite3_prepare_v2"),
+                bind_text: f!("sqlite3_bind_text"),
+                step: f!("sqlite3_step"),
+                int64: f!("sqlite3_column_int64"),
+                blob: f!("sqlite3_column_blob"),
+                bytes: f!("sqlite3_column_bytes"),
+                finalize: f!("sqlite3_finalize"),
+                close: f!("sqlite3_close"),
+            })
+        }
+    }
+
+    /// (номер, время прихода, XML) последних уведомлений приложения.
+    fn rows(&self, file: &str, aumid: &str) -> Option<Vec<(i64, i64, String)>> {
+        const SQL: &str = "SELECT n.Id, n.ArrivalTime, n.Payload FROM Notification n JOIN NotificationHandler h \
+                           ON n.HandlerId = h.RecordId WHERE h.PrimaryId = ?1 ORDER BY n.ArrivalTime DESC LIMIT 40";
+        self.query(file, SQL, Some(aumid), |r| (r.int(0), r.int(1), r.text(2)))
+    }
+
+    /// Строки запроса; `file` — путь или адрес `file:///…`, `arg` — значение для `?1`. Не прочиталось — None.
+    pub fn query<T>(&self, file: &str, sql: &str, arg: Option<&str>, row: impl Fn(&Cells) -> T) -> Option<Vec<T>> {
+        const READONLY_URI: c_int = 1 | 0x40;
+        const ROW: c_int = 100;
+        const DONE: c_int = 101;
+        let (file, sql) = (CString::new(file).ok()?, CString::new(sql).ok()?);
+        let arg = arg.map(CString::new).transpose().ok()?;
+        unsafe {
+            let (mut db, mut st): (Db, Stmt) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let mut out = None;
+            if (self.open)(file.as_ptr(), &mut db, READONLY_URI, std::ptr::null()) == 0
+                && (self.prepare)(db, sql.as_ptr(), -1, &mut st, std::ptr::null_mut()) == 0
+                // −1 (SQLITE_TRANSIENT): библиотека снимет копию строки
+                && arg.is_none_or(|a| (self.bind_text)(st, 1, a.as_ptr(), -1, -1) == 0)
+            {
+                let mut v = Vec::new();
+                let end = loop {
+                    match (self.step)(st) {
+                        ROW => v.push(row(&Cells(self, st))),
+                        r => break r,
+                    }
+                };
+                out = (end == DONE).then_some(v);
+            }
+            (self.finalize)(st);
+            (self.close)(db);
+            out
+        }
+    }
+}
+
+/// Текущая строка запроса.
+pub struct Cells<'a>(&'a Sqlite, Stmt);
+
+impl Cells<'_> {
+    pub fn int(&self, i: i32) -> i64 {
+        unsafe { (self.0.int64)(self.1, i) }
+    }
+
+    pub fn text(&self, i: i32) -> String {
+        unsafe {
+            let (p, n) = ((self.0.blob)(self.1, i).cast::<u8>(), (self.0.bytes)(self.1, i));
+            if p.is_null() || n <= 0 {
+                return String::new();
+            }
+            String::from_utf8_lossy(std::slice::from_raw_parts(p, n as usize)).into_owned()
+        }
+    }
+}
+
+impl Drop for Sqlite {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = FreeLibrary(self.lib);
+        }
+    }
+}
+
+/// Значение атрибута `launch` корневого `<toast …>`.
+fn launch_attr(xml: &str) -> Option<String> {
+    let start = xml.find("<toast")?;
+    let tag = &xml[start..];
+    let bytes = tag.as_bytes();
+    let mut i = 6;
+    while i < bytes.len() && bytes[i] != b'>' {
+        // имя атрибута
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        let from = i;
+        while i < bytes.len() && !matches!(bytes[i], b'=' | b'>') {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b'=') {
+            return None;
+        }
+        let name = tag[from..i].trim();
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let q = *bytes.get(i)?;
+        if q != b'"' && q != b'\'' {
+            return None;
+        }
+        let end = i + 1 + tag[i + 1..].find(q as char)?;
+        if name == "launch" {
+            return Some(unescape(&tag[i + 1..end])).filter(|s| !s.is_empty());
+        }
+        i = end + 1;
+    }
+    None
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let known = rest.find(';').filter(|&e| e <= 10).and_then(|e| {
+            let c = match &rest[1..e] {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                n => {
+                    let n = n.strip_prefix('#')?;
+                    let v = match n.strip_prefix(['x', 'X']) {
+                        Some(h) => u32::from_str_radix(h, 16).ok()?,
+                        None => n.parse().ok()?,
+                    };
+                    char::from_u32(v)?
+                }
+            };
+            Some((c, e + 1))
+        });
+        let (c, n) = known.unwrap_or(('&', 1));
+        out.push(c);
+        rest = &rest[n..];
+    }
+    out + rest
+}
+
+/// Аргумент уведомления `id`, пришедшего в `created` (FILETIME): по номеру, иначе ближайшее по времени, не дальше 5 с.
+fn read_launch(id: u32, aumid: &str, created: i64) -> Option<String> {
+    let src = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db");
+    let tmp = std::env::temp_dir().join(format!("isle-wpn-{}-{id}", std::process::id()));
+    std::fs::create_dir_all(&tmp).ok()?;
+    let dst = tmp.join("w.db");
+    let copied = std::fs::copy(&src, &dst).is_ok();
+    for ext in ["-wal", "-shm"] {
+        let with = |p: &PathBuf| PathBuf::from(format!("{}{ext}", p.display()));
+        let _ = std::fs::copy(with(&src), with(&dst));
+    }
+    let rows = if copied {
+        Sqlite::load().and_then(|s| s.rows(&dst.to_string_lossy(), aumid))
+    } else {
+        None
+    };
+    let _ = std::fs::remove_dir_all(&tmp);
+    pick(rows?, id, created)
+}
+
+fn pick(rows: Vec<(i64, i64, String)>, id: u32, created: i64) -> Option<String> {
+    const NEAR: u64 = 5 * 10_000_000;
+    let mut best: Option<(u64, String)> = None;
+    for (n, at, xml) in rows {
+        let Some(l) = launch_attr(&xml) else { continue };
+        if n == id as i64 {
+            return Some(l);
+        }
+        let d = at.abs_diff(created);
+        if d <= NEAR && best.as_ref().is_none_or(|b| d < b.0) {
+            best = Some((d, l));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Искать аргумент в фоне. Запись в базе опаздывает на доли секунды, а при потоке сообщений — и дольше.
+pub fn find(id: u32, aumid: String, created: i64, to: Launch) {
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let waits: &[u64] = if is_telegram(&aumid) || activator(&aumid).is_some() {
+            &[0, 250, 500, 1000, 1500]
+        } else {
+            &[0, 400]
+        };
+        let found = waits.iter().enumerate().find_map(|(i, ms)| {
+            std::thread::sleep(Duration::from_millis(*ms));
+            read_launch(id, &aumid, created).map(|l| (i + 1, l))
+        });
+        journal::debug(
+            "notify",
+            &match &found {
+                Some((n, _)) => format!("аргумент запуска найден, попытка {n}"),
+                None => "аргумента запуска в базе нет".into(),
+            },
+        );
+        let _ = to.set(found.map(|f| f.1));
+    });
+}
+
+// ---------- открыть ----------
+
+fn is_telegram(aumid: &str) -> bool {
+    let a = aumid.to_lowercase();
+    a.contains("telegram") && !a.contains("phone")
+}
+
+/// Ссылка на чат из аргумента Telegram Desktop («…&peer=…&msg=…»). В старших битах peer — тип: 0 — человек, 2 — канал или
+/// супергруппа; у обычной группы ссылки нет.
+fn telegram_link(launch: &str) -> Option<String> {
+    let get = |k: &str| launch.split('&').find_map(|p| p.strip_prefix(k)).and_then(|v| v.parse::<u64>().ok());
+    let peer = get("peer=")?;
+    let id = peer & 0xFFFF_FFFF_FFFF;
+    match peer >> 48 {
+        _ if id == 0 => None,
+        0 => Some(format!("tg://openmessage?user_id={id}")),
+        2 => Some(match get("msg=") {
+            Some(m) if m > 0 => format!("tg://privatepost?channel={id}&post={m}"),
+            _ => format!("tg://privatepost?channel={id}"),
+        }),
+        _ => None,
+    }
+}
+
+/// Жив ли процесс, показавший уведомление: чужой `pid=…` Telegram не поймёт.
+fn same_process(launch: &str) -> bool {
+    let Some(pid) = launch.split('&').find_map(|p| p.strip_prefix("pid=")).and_then(|v| v.parse().ok()) else {
+        return true;
+    };
+    unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            .map(|h| {
+                let _ = CloseHandle(h);
+            })
+            .is_ok()
+    }
+}
+
+/// CLSID, которым Windows «нажимает» уведомление приложения: из реестра или из ярлыка «Пуска».
+fn activator(aumid: &str) -> Option<GUID> {
+    if aumid.is_empty() {
+        return None;
+    }
+    unsafe {
+        let mut buf = [0u16; 64];
+        let mut n = size_of_val(&buf) as u32;
+        let key = HSTRING::from(format!(r"Software\Classes\AppUserModelId\{aumid}"));
+        let r = RegGetValueW(
+            HKEY_CURRENT_USER,
+            &key,
+            w!("CustomActivator"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut n),
+        );
+        if r.is_ok()
+            && let Ok(g) = CLSIDFromString(windows::core::PCWSTR(buf.as_ptr()))
+        {
+            return Some(g);
+        }
+        // System.AppUserModel.ToastActivatorCLSID
+        let pkey = PROPERTYKEY {
+            fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+            pid: 26,
+        };
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(format!(r"shell:AppsFolder\{aumid}")), None).ok()?;
+        item.GetCLSID(&pkey).ok().filter(|g| *g != GUID::zeroed())
+    }
+}
+
+fn press_toast(aumid: &str, launch: &str) -> bool {
+    if is_telegram(aumid) && !same_process(launch) {
+        return false;
+    }
+    let Some(clsid) = activator(aumid) else { return false };
+    let r = unsafe {
+        CoCreateInstance::<_, INotificationActivationCallback>(&clsid, None, CLSCTX_LOCAL_SERVER)
+            .and_then(|cb| cb.Activate(&HSTRING::from(aumid), &HSTRING::from(launch), &[]))
+    };
+    if let Err(e) = &r {
+        journal::debug("notify", &format!("активатор отказал: {:08X}", e.code().0));
+    }
+    r.is_ok()
+}
+
+/// Запуск приложения из пакета с аргументом — так его запускает и сама Windows.
+fn activate_package(aumid: &str, launch: &str) -> bool {
+    unsafe {
+        CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
+            .and_then(|m| m.ActivateApplication(&HSTRING::from(aumid), &HSTRING::from(launch), AO_NONE))
+            .is_ok()
+    }
+}
+
+/// Открыть уведомление приложения. Не ждёт: внешние программы бывают медленными.
+pub fn open(aumid: String, launch: Launch) {
+    unsafe {
+        // пока остров — активное окно, разрешаем приложению выйти вперёд
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        // кликнули раньше, чем нашёлся аргумент, — чуть подождём
+        for _ in 0..15 {
+            if launch.get().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let how = match launch.get().and_then(|l| l.as_deref()) {
+            Some(l) if is_telegram(&aumid) && telegram_link(l).is_some_and(|u| crate::cliptab::shell(&u, None)) => "ссылка на чат",
+            Some(l) if press_toast(&aumid, l) => "активатор приложения",
+            Some(l) if crate::notify::find_url(l).is_some_and(|u| crate::cliptab::shell(&u, None)) => "ссылка из уведомления",
+            Some(l) if aumid.contains('!') && activate_package(&aumid, l) => "пакет с аргументом",
+            _ => {
+                crate::cliptab::shell("explorer.exe", Some(&format!("shell:AppsFolder\\{aumid}")));
+                "приложение"
+            }
+        };
+        journal::info("notify", &format!("клик по уведомлению: {how}"));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn аргумент_из_xml() {
+        let x = r#"<?xml version="1.0"?><toast scenario="default" launch="a=1&amp;peer=5&#38;b='&lt;" duration="long"><visual/></toast>"#;
+        assert_eq!(launch_attr(x).as_deref(), Some("a=1&peer=5&b='<"));
+        assert_eq!(launch_attr("<toast><visual launch=\"x\"/></toast>"), None);
+        assert_eq!(launch_attr("<toast launch=\"\"/>"), None);
+        assert_eq!(launch_attr("мусор"), None);
+        assert_eq!(unescape("a & b &что; &amp;"), "a & b &что; &");
+    }
+
+    #[test]
+    fn выбор_записи() {
+        let row = |id, at: i64, l: &str| (id, at, format!("<toast launch=\"{l}\"/>"));
+        let rows = || vec![row(1, 100, "первый"), row(2, 40_000_000, "второй")];
+        assert_eq!(pick(rows(), 1, 0).as_deref(), Some("первый"));
+        assert_eq!(pick(rows(), 9, 39_000_000).as_deref(), Some("второй"));
+        assert_eq!(pick(rows(), 9, 900_000_000), None);
+    }
+
+    #[test]
+    fn ссылка_на_чат() {
+        assert_eq!(telegram_link("session=1&peer=12345&msg=7").as_deref(), Some("tg://openmessage?user_id=12345"));
+        let channel = (2u64 << 48) + 77;
+        assert_eq!(
+            telegram_link(&format!("peer={channel}&msg=7")).as_deref(),
+            Some("tg://privatepost?channel=77&post=7")
+        );
+        assert_eq!(telegram_link(&format!("peer={}", (1u64 << 48) + 77)), None);
+        assert_eq!(telegram_link("msg=7"), None);
+    }
+
+    #[test]
+    #[ignore = "нужна Windows; запускается вместе со снимками"]
+    fn snapshots_sqlite() {
+        assert!(Sqlite::load().is_some(), "winsqlite3.dll не загрузилась");
+    }
+}

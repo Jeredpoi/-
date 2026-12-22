@@ -2,18 +2,20 @@
 //! Всё общение с Windows — в отдельном потоке: вызовы WinRT бывают медленными, интерфейс не ждёт.
 //! Поток кладёт снимок состояния в общую ячейку и будит окно сообщением.
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::journal;
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{AsyncStatus, IAsyncOperation, TypedEventHandler};
 use windows::Graphics::Imaging::*;
 use windows::Media::Control::*;
 use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::Result;
 
@@ -48,6 +50,19 @@ pub struct Info {
     pub cover: Option<Arc<Cover>>,
     /// Сколько всего медиасессий в системе (значок источника на «Главной»).
     pub sources: u32,
+    /// Все источники — для меню выбора.
+    pub list: Arc<Vec<Source>>,
+    /// Выбранный вручную источник (None — сам, по тому, что играет).
+    pub preferred: Option<String>,
+}
+
+/// Источник музыки в меню «Главной».
+#[derive(Clone, Default)]
+pub struct Source {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub playing: bool,
 }
 
 impl Info {
@@ -69,6 +84,10 @@ pub enum Cmd {
     Seek(f64),
     Shuffle,
     Repeat,
+    /// перейти к n-му треку очереди (1 — следующий)
+    Skip(u32),
+    /// выбрать источник (None — автоматически)
+    Choose(Option<String>),
 }
 
 pub struct Media {
@@ -79,6 +98,7 @@ pub struct Media {
 impl Media {
     /// Запустить поток. `msg` придёт окну `hwnd`, когда состояние изменилось.
     pub fn start(hwnd: HWND, msg: u32) -> Self {
+        crate::spotify::owner(hwnd, msg);
         let (tx, rx) = channel();
         let shared = Arc::new(Mutex::new(Info::default()));
         let (s, t, h) = (shared.clone(), tx.clone(), hwnd.0 as isize);
@@ -113,6 +133,41 @@ struct Worker {
     key: String,
     // оптимистичное состояние после нажатия: Windows сообщает о паузе с опозданием и на миг вернула бы старое
     hold: Option<(Instant, bool)>,
+    preferred: Option<String>,
+    /// названия треков остальных источников — для меню
+    titles: std::collections::HashMap<String, String>,
+}
+
+/// Сколько ждать ответа плеера. Зависший плеер не отвечает вовсе: ждать его без предела — значит
+/// остановить весь поток музыки (кнопки не нажимаются, пауза не замечается).
+const WAIT: Duration = Duration::from_millis(1500);
+
+/// Дождаться операции Windows, но не дольше `limit`.
+pub fn wait<T: windows::core::RuntimeType + 'static>(op: &IAsyncOperation<T>, limit: Duration) -> Result<T> {
+    let t0 = Instant::now();
+    while op.Status()? == AsyncStatus::Started {
+        if t0.elapsed() >= limit {
+            let _ = op.Cancel();
+            return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::RPC_E_TIMEOUT));
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    op.GetResults()
+}
+
+/// Медиа-клавиша — запасной путь, когда плеер не принял команду напрямую.
+fn media_key(vk: VIRTUAL_KEY) {
+    let key = |up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                ..Default::default()
+            },
+        },
+    };
+    unsafe { SendInput(&[key(false), key(true)], size_of::<INPUT>() as i32) };
 }
 
 fn secs(t: windows::Foundation::TimeSpan) -> f64 {
@@ -171,6 +226,8 @@ impl Worker {
             msg,
             key: String::new(),
             hold: None,
+            preferred: None,
+            titles: Default::default(),
         };
         w.refresh();
         loop {
@@ -194,7 +251,18 @@ impl Worker {
     }
 
     fn pick(&self) -> Option<GlobalSystemMediaTransportControlsSession> {
-        // играющий сейчас → системный текущий
+        // выбранный вручную → играющий сейчас → системный текущий
+        if let Some(id) = &self.preferred
+            && let Ok(all) = self.mgr.GetSessions()
+        {
+            for i in 0..all.Size().unwrap_or(0) {
+                if let Ok(s) = all.GetAt(i)
+                    && s.SourceAppUserModelId().is_ok_and(|a| a.to_string_lossy() == *id)
+                {
+                    return Some(s);
+                }
+            }
+        }
         let cur = self.mgr.GetCurrentSession().ok();
         let playing = |s: &GlobalSystemMediaTransportControlsSession| {
             s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).ok() == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
@@ -214,6 +282,33 @@ impl Worker {
             }
         }
         cur
+    }
+
+    /// Все источники для меню. Названия чужих треков спрашиваем коротко: меню важнее, чем медленный плеер.
+    fn sources(&mut self) -> Vec<Source> {
+        let Ok(all) = self.mgr.GetSessions() else { return Vec::new() };
+        let mut out: Vec<Source> = Vec::new();
+        let n = all.Size().unwrap_or(0);
+        for i in 0..n {
+            let Ok(s) = all.GetAt(i) else { continue };
+            let id = s.SourceAppUserModelId().map(|h| h.to_string_lossy()).unwrap_or_default();
+            if out.iter().any(|o| o.id == id) {
+                continue;
+            }
+            if n > 1
+                && let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|a| wait(&a, Duration::from_millis(250)))
+            {
+                self.titles.insert(id.clone(), p.Title().map(|h| h.to_string_lossy()).unwrap_or_default());
+            }
+            out.push(Source {
+                name: pretty_app(&id),
+                title: self.titles.get(&id).cloned().unwrap_or_default(),
+                playing: s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).ok() == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing),
+                id,
+            });
+        }
+        self.titles.retain(|k, _| out.iter().any(|o| o.id == *k));
+        out
     }
 
     fn attach(&mut self, s: Option<GlobalSystemMediaTransportControlsSession>) {
@@ -246,12 +341,15 @@ impl Worker {
         let s = self.pick();
         self.attach(s);
         let mut info = Info::default();
+        crate::spotify::PLAYING.store(false, Relaxed);
         let mut thumb = None;
-        info.sources = self.mgr.GetSessions().and_then(|a| a.Size()).unwrap_or(0);
+        info.list = Arc::new(self.sources());
+        info.sources = info.list.len() as u32;
+        info.preferred = self.preferred.clone();
         if let Some(s) = &self.session {
             info.has_session = true;
             info.source = pretty_app(&s.SourceAppUserModelId().map(|h| h.to_string_lossy()).unwrap_or_default());
-            if let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|a| a.join()) {
+            if let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|a| wait(&a, WAIT)) {
                 info.title = p.Title().map(|h| h.to_string_lossy()).unwrap_or_default();
                 info.artist = p.Artist().map(|h| h.to_string_lossy()).unwrap_or_default();
                 thumb = p.Thumbnail().ok();
@@ -272,6 +370,11 @@ impl Worker {
                         _ => Repeat::Off,
                     });
                 }
+            }
+            // повтор и перемешивание точнее знает сам Spotify
+            crate::spotify::PLAYING.store(info.source == "Spotify", Relaxed);
+            if let Some((on, r)) = crate::spotify::modes() {
+                (info.shuffle, info.repeat) = (Some(on), Some(r));
             }
             if let Ok(tl) = s.GetTimelineProperties() {
                 info.dur = (secs(tl.EndTime().unwrap_or_default()) - secs(tl.StartTime().unwrap_or_default())).max(0.0);
@@ -316,6 +419,12 @@ impl Worker {
             );
         }
         self.key = key;
+        if info.source == "Spotify" && (changed || info.playing) {
+            let tx = self.tx.clone();
+            crate::spotify::sync(changed, move || {
+                let _ = tx.send(Cmd::Refresh);
+            });
+        }
         if need_cover && let Some(t) = thumb {
             match load_cover(&t) {
                 Ok(c) => {
@@ -345,9 +454,23 @@ impl Worker {
     }
 
     fn command(&mut self, c: Cmd) -> Result<()> {
-        let Some(s) = self.session.clone() else { return Ok(()) };
+        if let Cmd::Choose(id) = c {
+            self.preferred = id;
+            return Ok(());
+        }
+        let Some(s) = self.session.clone() else {
+            // Windows не видит плеер — остаются медиа-клавиши
+            match c {
+                Cmd::Toggle => media_key(VK_MEDIA_PLAY_PAUSE),
+                Cmd::Next => media_key(VK_MEDIA_NEXT_TRACK),
+                Cmd::Prev => media_key(VK_MEDIA_PREV_TRACK),
+                _ => {}
+            }
+            return Ok(());
+        };
+        let short = Duration::from_millis(700);
         match c {
-            Cmd::Refresh => {}
+            Cmd::Refresh | Cmd::Choose(_) => {}
             Cmd::Toggle => {
                 // интерфейс меняется сразу, Windows догонит
                 let playing = !self.shared.lock().map(|i| i.playing).unwrap_or(false);
@@ -358,13 +481,32 @@ impl Worker {
                     cur.playing = playing;
                 }
                 self.notify();
-                s.TryTogglePlayPauseAsync()?.join()?;
+                if !wait(&s.TryTogglePlayPauseAsync()?, short)? {
+                    // отказал явно (а не промолчал: иначе пауза могла бы нажаться дважды)
+                    journal::debug("media", "плеер не принял паузу — нажата медиа-клавиша");
+                    media_key(VK_MEDIA_PLAY_PAUSE);
+                }
             }
             Cmd::Next => {
-                s.TrySkipNextAsync()?.join()?;
+                if !wait(&s.TrySkipNextAsync()?, short)? {
+                    media_key(VK_MEDIA_NEXT_TRACK);
+                }
+            }
+            Cmd::Skip(n) => {
+                // Spotify умеет только «дальше»
+                for k in 0..n {
+                    if k > 0 {
+                        std::thread::sleep(Duration::from_millis(350));
+                    }
+                    if !wait(&s.TrySkipNextAsync()?, short)? {
+                        break;
+                    }
+                }
             }
             Cmd::Prev => {
-                s.TrySkipPreviousAsync()?.join()?;
+                if !wait(&s.TrySkipPreviousAsync()?, short)? {
+                    media_key(VK_MEDIA_PREV_TRACK);
+                }
             }
             Cmd::Seek(sec) => {
                 if let Ok(mut cur) = self.shared.lock() {
@@ -372,11 +514,11 @@ impl Worker {
                     cur.stamp = Some(Instant::now());
                 }
                 self.notify();
-                s.TryChangePlaybackPositionAsync((sec * 1e7) as i64)?.join()?;
+                wait(&s.TryChangePlaybackPositionAsync((sec * 1e7) as i64)?, short)?;
             }
             Cmd::Shuffle => {
                 let on = self.shared.lock().ok().and_then(|i| i.shuffle).unwrap_or(false);
-                let ok = s.TryChangeShuffleActiveAsync(!on)?.join()?;
+                let ok = crate::spotify::set_shuffle(!on) || wait(&s.TryChangeShuffleActiveAsync(!on)?, short)?;
                 journal::info(
                     "media",
                     &format!("перемешивание: {}{}", if on { "выкл" } else { "вкл" }, if ok { "" } else { " — плеер отказал" }),
@@ -384,12 +526,12 @@ impl Worker {
             }
             Cmd::Repeat => {
                 let cur = self.shared.lock().ok().and_then(|i| i.repeat).unwrap_or_default();
-                let (next, mode) = match cur {
-                    Repeat::Off => ("все", MediaPlaybackAutoRepeatMode::List),
-                    Repeat::All => ("один", MediaPlaybackAutoRepeatMode::Track),
-                    Repeat::One => ("выкл", MediaPlaybackAutoRepeatMode::None),
+                let (next, mode, to) = match cur {
+                    Repeat::Off => ("все", MediaPlaybackAutoRepeatMode::List, Repeat::All),
+                    Repeat::All => ("один", MediaPlaybackAutoRepeatMode::Track, Repeat::One),
+                    Repeat::One => ("выкл", MediaPlaybackAutoRepeatMode::None, Repeat::Off),
                 };
-                let ok = s.TryChangeAutoRepeatModeAsync(mode)?.join()?;
+                let ok = crate::spotify::set_repeat(to) || wait(&s.TryChangeAutoRepeatModeAsync(mode)?, short)?;
                 journal::info("media", &format!("повтор: {next}{}", if ok { "" } else { " — плеер отказал" }));
             }
         }
@@ -406,8 +548,8 @@ fn load_cover(r: &windows::Storage::Streams::IRandomAccessStreamReference) -> Re
 
 /// Картинка из потока WinRT, уменьшенная так, чтобы короткая сторона стала не больше `side` пикселей.
 pub fn load_image(r: &windows::Storage::Streams::IRandomAccessStreamReference, side: u32) -> Result<Cover> {
-    let stream = r.OpenReadAsync()?.join()?;
-    let dec = BitmapDecoder::CreateAsync(&stream)?.join()?;
+    let stream = wait(&r.OpenReadAsync()?, WAIT)?;
+    let dec = wait(&BitmapDecoder::CreateAsync(&stream)?, WAIT)?;
     let (w, h) = (dec.OrientedPixelWidth()?.max(1), dec.OrientedPixelHeight()?.max(1));
     // уменьшаем так, чтобы короткая сторона стала side (обложка потом обрезается по квадрату)
     let k = (side as f64 / w.min(h) as f64).min(1.0);
@@ -416,15 +558,16 @@ pub fn load_image(r: &windows::Storage::Streams::IRandomAccessStreamReference, s
     t.SetScaledWidth(sw)?;
     t.SetScaledHeight(sh)?;
     t.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
-    let px = dec
-        .GetPixelDataTransformedAsync(
+    let px = wait(
+        &dec.GetPixelDataTransformedAsync(
             BitmapPixelFormat::Bgra8,
             BitmapAlphaMode::Premultiplied,
             &t,
             ExifOrientationMode::RespectExifOrientation,
             ColorManagementMode::DoNotColorManage,
-        )?
-        .join()?;
+        )?,
+        WAIT,
+    )?;
     let data = px.DetachPixelData()?;
     Ok(Cover {
         w: sw,

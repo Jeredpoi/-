@@ -2,11 +2,84 @@
 //! Опрашивается только пока «Главная» на экране — в покое ничего не работает.
 
 use windows::Win32::Foundation::PROPERTYKEY;
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
+use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ};
-use windows::core::GUID;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, interface};
+
+/// Недокументированный, но неизменный с Windows 7 интерфейс смены устройства по умолчанию (им же пользуется C#-версия).
+/// Нужен один метод, остальные держат его на своём месте.
+#[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+unsafe trait IPolicyConfig: IUnknown {
+    fn m0(&self) -> HRESULT;
+    fn m1(&self) -> HRESULT;
+    fn m2(&self) -> HRESULT;
+    fn m3(&self) -> HRESULT;
+    fn m4(&self) -> HRESULT;
+    fn m5(&self) -> HRESULT;
+    fn m6(&self) -> HRESULT;
+    fn m7(&self) -> HRESULT;
+    fn m8(&self) -> HRESULT;
+    fn m9(&self) -> HRESULT;
+    fn set_default_endpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
+}
+const POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+/// Программа со звуком в микшере: все её звуковые сессии вместе.
+pub struct App {
+    pub key: String,
+    pub name: String,
+    /// путь к программе — для значка; у системных звуков пусто
+    pub exe: String,
+    pub active: bool,
+    pub volume: f32,
+    pub muted: bool,
+    pub peak: f32,
+    vols: Vec<ISimpleAudioVolume>,
+    meters: Vec<IAudioMeterInformation>,
+}
+
+impl App {
+    pub fn set_volume(&mut self, v: f32) {
+        self.volume = v.clamp(0.0, 1.0);
+        for s in &self.vols {
+            unsafe {
+                let _ = s.SetMasterVolume(self.volume, std::ptr::null());
+            }
+        }
+        // подняли громкость у выключенной программы — снимаем «выключено»
+        if self.muted && self.volume > 0.0 {
+            self.toggle_mute();
+        }
+    }
+
+    pub fn toggle_mute(&mut self) {
+        self.muted = !self.muted;
+        for s in &self.vols {
+            unsafe {
+                let _ = s.SetMute(self.muted, std::ptr::null());
+            }
+        }
+    }
+
+    pub fn measure(&mut self) {
+        self.peak = self.meters.iter().filter_map(|m| unsafe { m.GetPeakValue().ok() }).fold(0.0, f32::max);
+    }
+}
+
+pub fn exe_of(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n);
+        let _ = windows::Win32::Foundation::CloseHandle(h);
+        r.ok()?;
+        Some(String::from_utf16_lossy(&buf[..n as usize]))
+    }
+}
 
 /// PKEY_Device_FriendlyName — «Динамики (Realtek…)».
 const FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
@@ -58,20 +131,134 @@ impl Audio {
         }
     }
 
+    /// Устройства вывода: (id, имя).
+    pub fn devices(&self) -> Vec<(String, String)> {
+        let Some(en) = &self.en else { return Vec::new() };
+        unsafe {
+            let Ok(all) = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+                return Vec::new();
+            };
+            (0..all.GetCount().unwrap_or(0))
+                .filter_map(|i| all.Item(i).ok())
+                .map(|d| (device_id(&d), friendly_name(&d)))
+                .collect()
+        }
+    }
+
+    pub fn device(&self) -> &str {
+        &self.id
+    }
+
+    /// Сделать устройство основным для всего (музыка, система, звонки).
+    pub fn set_device(&mut self, id: &str) -> bool {
+        let id = HSTRING::from(id);
+        let ok = unsafe {
+            CoCreateInstance::<_, IPolicyConfig>(&POLICY_CONFIG, None, CLSCTX_ALL)
+                .map(|p| {
+                    [eConsole, eMultimedia, eCommunications]
+                        .into_iter()
+                        .all(|r| p.set_default_endpoint(PCWSTR(id.as_ptr()), r).is_ok())
+                })
+                .unwrap_or(false)
+        };
+        self.refresh();
+        ok
+    }
+
+    /// Программы, у которых сейчас есть звук, — для микшера.
+    pub fn apps(&self) -> Vec<App> {
+        let mut out: Vec<App> = Vec::new();
+        let read = || -> windows::core::Result<Vec<(IAudioSessionControl2, bool)>> {
+            let en = self.en.as_ref().ok_or_else(windows::core::Error::empty)?;
+            unsafe {
+                let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                let list = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+                let mut v = Vec::new();
+                for i in 0..list.GetCount()? {
+                    let s = list.GetSession(i)?;
+                    let st = s.GetState()?;
+                    if st != AudioSessionStateExpired {
+                        v.push((s.cast()?, st == AudioSessionStateActive));
+                    }
+                }
+                Ok(v)
+            }
+        };
+        for (s, active) in read().unwrap_or_default() {
+            // S_OK — системные звуки
+            let system = unsafe { s.IsSystemSoundsSession() }.0 == 0;
+            let pid = unsafe { s.GetProcessId() }.unwrap_or(0);
+            let (key, name, exe) = if system {
+                ("system".to_string(), "Системные звуки".to_string(), String::new())
+            } else {
+                if pid == 0 || pid == std::process::id() {
+                    continue;
+                }
+                let Some(exe) = exe_of(pid) else { continue };
+                let name = crate::media::pretty_app(&exe);
+                (name.to_lowercase(), name, exe)
+            };
+            let i = out.iter().position(|a| a.key == key).unwrap_or_else(|| {
+                out.push(App {
+                    key,
+                    name,
+                    exe,
+                    active: false,
+                    volume: 0.0,
+                    muted: true,
+                    peak: 0.0,
+                    vols: Vec::new(),
+                    meters: Vec::new(),
+                });
+                out.len() - 1
+            });
+            let a = &mut out[i];
+            a.active |= active;
+            if let Ok(v) = s.cast::<ISimpleAudioVolume>() {
+                unsafe {
+                    a.volume = a.volume.max(v.GetMasterVolume().unwrap_or(0.0));
+                    a.muted &= v.GetMute().map(|m| m.as_bool()).unwrap_or(false);
+                }
+                a.vols.push(v);
+            }
+            a.meters.extend(s.cast::<IAudioMeterInformation>());
+        }
+        out.sort_by_key(|a| (a.key == "system", !a.active, a.name.to_lowercase()));
+        out
+    }
+
     pub fn set_level(&mut self, v: f32) {
         let v = v.clamp(0.0, 1.0);
         if let Some(vol) = &self.vol {
             unsafe {
-                let _ = vol.SetMasterVolumeLevelScalar(v, std::ptr::null());
+                let _ = vol.SetMasterVolumeLevelScalar(v, &crate::volume::OURS);
             }
             self.level = v;
+        }
+    }
+
+    fn mic(&self) -> Option<IAudioEndpointVolume> {
+        let dev = unsafe { self.en.as_ref()?.GetDefaultAudioEndpoint(eCapture, eCommunications).ok()? };
+        unsafe { dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok() }
+    }
+
+    /// Микрофон выключен? Нет микрофона — считаем, что включён, как в C#-версии.
+    pub fn mic_muted(&self) -> bool {
+        self.mic().and_then(|m| unsafe { m.GetMute().ok() }).is_some_and(|b| b.as_bool())
+    }
+
+    pub fn set_mic_muted(&self, on: bool) {
+        if let Some(m) = self.mic() {
+            unsafe {
+                let _ = m.SetMute(on, std::ptr::null());
+            }
         }
     }
 
     pub fn toggle_mute(&mut self) {
         if let Some(vol) = &self.vol {
             unsafe {
-                let _ = vol.SetMute(!self.muted, std::ptr::null());
+                let _ = vol.SetMute(!self.muted, &crate::volume::OURS);
             }
             self.muted = !self.muted;
         }

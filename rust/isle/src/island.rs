@@ -3,18 +3,25 @@
 
 use crate::gfx::{self, Gfx};
 use crate::look::{Frame, Look};
+use crate::motion;
 use crate::panel::Panel;
+use crate::pill::{self, Pill, PillHit};
 use crate::spring::Spring;
+use crate::theme::{self, Rgba};
 use crate::toast::Toasts;
+use crate::ui::Kit;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::{Interface, Result};
+
+/// Точек на дюйм у острова вместе с размером из настроек (`Scale`): нужен полёту снимка в чёлку.
+pub static DPI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(96);
 
 pub const FULL_W: f64 = 1010.0;
 pub const FULL_H: f64 = 660.0;
-const PILL: (f64, f64) = (210.0, 34.0);
 const PANEL: (f64, f64) = (900.0, 470.0);
+const RED: Rgba = theme::hex(0x5A1418, 1.0);
+const GREY: Rgba = theme::hex(0x2A2A30, 1.0);
 const PILL_R: f64 = 18.0;
 const PANEL_R: f64 = 40.0;
 
@@ -30,41 +37,55 @@ pub struct Island {
     pub state: State,
     w: Spring,
     h: Spring,
+    /// проявление содержимого панели и чёлки, 0…1
+    show: f32,
+    pill_a: f32,
     frames: u32, // кадров с начала текущей анимации
     /// чёлка «тянется» к курсору: шире на 16 и выше до 38
     pub grown: bool,
     brush: ID2D1SolidColorBrush,
-    clock_fmt: IDWriteTextFormat,
     pub panel: Panel,
     pub toasts: Toasts,
-    pub clock: String,
+    /// содержимое чёлки: Клоди, часы, музыка, таймер
+    pub pill: Pill,
     /// тень, обводка, подкраска обложкой, свечение статуса
     pub look: Look,
+    /// впереди полноэкранное окно: чёлка спрятана, пока к ней не подвели курсор
+    pub hidden: bool,
+    pub peek: bool,
+    /// непрозрачность чёрного (`IslandOpacity`)
+    pub opacity: f32,
+    /// над чёлкой держат файлы
+    pub drop_hint: bool,
+    kit: Kit,
 }
 
 impl Island {
     pub fn new(g: &Gfx) -> Result<Self> {
         let brush = unsafe { g.ctx.CreateSolidColorBrush(&g.srgb(1.0, 1.0, 1.0, 1.0), None)? };
-        let clock_fmt = g.text_format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let panel = Panel::new(g)?;
         let toasts = Toasts::new(g)?;
         let look = Look::new(g)?;
-        unsafe {
-            clock_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            clock_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-        }
+        let pill = Pill::new(g)?;
+        let (w, h) = pill.size();
         Ok(Self {
             state: State::Collapsed,
-            w: Spring::new(PILL.0),
-            h: Spring::new(PILL.1),
+            w: Spring::new(w),
+            h: Spring::new(h),
+            show: 0.0,
+            pill_a: 1.0,
             frames: 0,
             grown: false,
             brush,
-            clock_fmt,
             panel,
             toasts,
-            clock: String::new(),
+            pill,
             look,
+            hidden: false,
+            peek: false,
+            opacity: 1.0,
+            drop_hint: false,
+            kit: Kit::new(g)?,
         })
     }
 
@@ -73,12 +94,13 @@ impl Island {
             return;
         }
         self.state = State::Expanded;
+        self.panel.opened();
         self.look.glow(None); // панель раскрывается — цветная подсветка всплывашки не нужна
-        // поверх открытой панели уведомления не показываем — они остаются в центре уведомлений Windows
-        self.toasts.clear();
-        // раскрытие — мягкая пружина с заметным перелётом
-        self.w.retarget(PANEL.0, 760.0, 0.9, 16.0);
-        self.h.retarget(PANEL.1, 760.0, 0.9, 7.0);
+        // поверх открытой панели уведомления не показываем — подождут, пока она свернётся
+        self.toasts.hide();
+        // раскрытие — мягкая пружина: остров разливается, высота чуть отстаёт от ширины
+        self.w.retarget(PANEL.0, 250.0, 1.0, 9.0);
+        self.h.retarget(PANEL.1, 215.0, 1.0, 5.0);
         self.frames = 0;
     }
 
@@ -87,18 +109,18 @@ impl Island {
             return;
         }
         self.state = State::Collapsed;
-        // сворачивание в чёлку — жёстче и с меньшим перелётом
+        // сворачивание в чёлку — чуть быстрее и почти без перелёта
         let (w, h) = self.pill_size();
-        self.w.retarget(w, 950.0, 0.8, 8.0);
-        self.h.retarget(h, 950.0, 0.8, 4.0);
+        self.w.retarget(w, 300.0, 1.0, 5.0);
+        self.h.retarget(h, 330.0, 1.0, 2.5);
         self.frames = 0;
     }
 
     /// Показать плашку уведомления размера `w`×`h` (или сменить на следующую).
     pub fn show_toast(&mut self, w: f64, h: f64) {
         self.state = State::Toast;
-        self.w.retarget(w, 700.0, 0.82, 6.0);
-        self.h.retarget(h, 700.0, 0.82, 3.0);
+        self.w.retarget(w, 290.0, 0.95, 7.0);
+        self.h.retarget(h, 290.0, 0.95, 3.0);
         self.frames = 0;
     }
 
@@ -107,13 +129,73 @@ impl Island {
         if self.state != State::Toast {
             return;
         }
-        self.toasts.clear();
+        self.toasts.hide();
         self.look.glow(None);
         self.collapse();
     }
 
     fn pill_size(&self) -> (f64, f64) {
-        if self.grown { (PILL.0 + 16.0, PILL.1.max(38.0)) } else { PILL }
+        let (w, h) = self.pill.size();
+        if self.grown { (w + 16.0, h.max(38.0)) } else { (w, h) }
+    }
+
+    // ---------- чёлка ----------
+
+    /// Содержимое чёлки могло смениться: сверить таймер и подогнать ширину. `true` — нужен кадр.
+    pub fn pill_tick(&mut self) -> bool {
+        let changed = self.pill.set_timer(&self.panel.notes.timer);
+        self.pill
+            .listen(self.state != State::Expanded || (self.panel.current == 0 && self.panel.home.alive()));
+        if self.state != State::Collapsed {
+            return false;
+        }
+        let (w, h) = self.pill_size();
+        if (self.w.target - w).abs() > 0.5 || (self.h.target - h).abs() > 0.5 {
+            self.w.retarget(w, 460.0, 0.85, 4.0);
+            self.h.retarget(h, 460.0, 0.85, 2.0);
+            self.frames = 0;
+        }
+        changed
+    }
+
+    /// Жизнь в чёлке: Клоди, полоски, строка песни. Идёт, только пока чёлка видна.
+    pub fn live(&mut self, dt: f64) {
+        if self.state == State::Collapsed {
+            self.pill.step(dt);
+        } else if self.state == State::Expanded && self.panel.current == crate::panel::CHAT {
+            self.panel.chat.world = self.pill.world();
+            self.panel.chat.live(dt);
+        } else if self.state == State::Expanded && self.panel.current == crate::panel::WEATHER {
+            self.panel.weather.live(dt);
+        } else if self.state == State::Expanded && self.panel.current == 0 {
+            self.panel.home.live(dt, &self.pill.ear());
+        }
+    }
+
+    /// Через сколько секунд после прошлого кадра чёлке нужен следующий.
+    pub fn pill_wait(&self) -> Option<f64> {
+        if self.away() {
+            None
+        } else if self.state == State::Collapsed && !self.drop_hint {
+            self.pill.wait()
+        } else if self.state == State::Expanded && self.panel.current == crate::panel::CHAT {
+            self.panel.chat.wait()
+        } else if self.state == State::Expanded && self.panel.current == crate::panel::WEATHER {
+            self.panel.weather.wait(self.pill.max_fps)
+        } else if self.state == State::Expanded && self.panel.current == 0 {
+            self.panel.home.alive().then(|| 1.0 / self.pill.max_fps.clamp(1.0, 60.0))
+        } else {
+            None
+        }
+    }
+
+    /// Что под курсором в чёлке (DIP внутри окна).
+    pub fn pill_hit(&self, px: f64, py: f64) -> Option<PillHit> {
+        if self.state != State::Collapsed || !self.hit(px, py, 0.0) {
+            return None;
+        }
+        let (x, y, w, h) = self.bounds();
+        self.pill.hit(px as f32, py as f32, x as f32, y as f32, w as f32, h as f32)
     }
 
     /// Курсор пришёл на чёлку или ушёл с неё. Мелкая смена размера — почти без перелёта.
@@ -143,12 +225,24 @@ impl Island {
             || self.h.x != self.h.target
             || self.panel.animating()
             || self.look.animating(self.state == State::Collapsed)
+            || self.toasts.animating()
+            || self.show != self.show_to()
+            || self.pill_a != self.pill_to()
     }
 
     /// Левый верхний угол содержимого панели: оно фиксированного размера и стоит по центру острова,
     /// поэтому, пока остров растёт, раскладка не пересчитывается (как FixedCenter в C#-версии).
     pub fn panel_origin(&self) -> (f32, f32) {
         (((FULL_W - PANEL.0) / 2.0) as f32, 0.0)
+    }
+
+    fn show_to(&self) -> f32 {
+        (self.state == State::Expanded) as u8 as f32
+    }
+
+    /// Часы и прочее в чёлке проявляются, когда остров уже почти сжался.
+    fn pill_to(&self) -> f32 {
+        (self.state == State::Collapsed && self.h.x < self.pill.size().1 + 40.0) as u8 as f32
     }
 
     pub fn step(&mut self, dt: f64) {
@@ -161,6 +255,16 @@ impl Island {
         self.w.step(dt);
         self.h.step(dt);
         self.panel.step(dt);
+        self.toasts.step(dt as f32);
+        let go = |x: f32, to: f32, up: f32, down: f32| {
+            if x < to {
+                (x + dt as f32 / up).min(to)
+            } else {
+                (x - dt as f32 / down).max(to)
+            }
+        };
+        self.show = go(self.show, self.show_to(), 0.40, 0.15);
+        self.pill_a = go(self.pill_a, self.pill_to(), 0.24, 0.09);
         self.look.step(dt, self.state == State::Collapsed);
         if self.w.settled() && self.h.settled() {
             self.w.snap();
@@ -177,7 +281,7 @@ impl Island {
 
     fn radius(&self) -> f64 {
         // углы растут вместе с высотой: от 18 у чёлки до 40 у панели, но не больше половины высоты
-        let k = ((self.h.x - PILL.1) / (PANEL.1 - PILL.1)).clamp(0.0, 1.0);
+        let k = ((self.h.x - pill::H) / (PANEL.1 - pill::H)).clamp(0.0, 1.0);
         (PILL_R + (PANEL_R - PILL_R) * k).min(self.h.x / 2.0).max(1.0)
     }
 
@@ -223,26 +327,39 @@ impl Island {
         }
     }
 
-    fn text(&self, g: &Gfx, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, alpha: f32) {
-        if alpha <= 0.01 {
-            return;
-        }
-        let wide: Vec<u16> = s.encode_utf16().collect();
-        unsafe {
-            self.brush.SetColor(&g.srgb(1.0, 1.0, 1.0, alpha));
-            g.ctx
-                .DrawText(&wide, fmt, &r, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-        }
-    }
-
     pub fn draw(&self, g: &Gfx) -> Result<()> {
         let (x, y, w, h) = self.bounds();
         let shape = self.shape(g)?;
         unsafe {
             g.ctx.BeginDraw();
             g.ctx.Clear(Some(&gfx::clear()));
-            self.brush.SetColor(&g.srgb(0.0, 0.0, 0.0, 1.0));
+            if self.away() {
+                return g.ctx.EndDraw(None, None);
+            }
+            // звенит будильник — фон переливается от тёмно-красного к серому
+            let bg = if self.state == State::Toast && self.toasts.ringing() {
+                let p = self.toasts.pulse();
+                let mix = |a: f32, b: f32| b + (a - b) * p;
+                (mix(RED.0, GREY.0), mix(RED.1, GREY.1), mix(RED.2, GREY.2))
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+            self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, 1.0));
             self.look.shadow(g, &shape)?;
+            // ждут ещё уведомления — под плашкой видна «стопка»
+            for i in (0..2).rev() {
+                let p = (self.toasts.stack() - i as f32).clamp(0.0, 1.0);
+                if p > 0.01 && self.state == State::Toast {
+                    let n = (i + 1) as f32;
+                    let (inset, down) = (13.0 * n, 6.0 * n * p);
+                    let c = if i == 0 { 0x1C1C21 } else { 0x131317 };
+                    let r = (self.radius() as f32 - 2.0 * n).max(6.0);
+                    let (hx, hh) = (x as f32 + inset, h as f32 * 0.5);
+                    self.kit
+                        .fill_round(g, hx, h as f32 - hh + down, w as f32 - inset * 2.0, hh, r, theme::hex(c, 1.0), p);
+                }
+            }
+            self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, self.opacity));
             g.ctx.FillGeometry(&shape, &self.brush, None);
             let r = self.radius() as f32;
             let f = Frame {
@@ -255,35 +372,58 @@ impl Island {
             };
             self.look.under(g, &shape, f)?;
 
-            // свёрнутое содержимое гаснет, как только остров начал расти, раскрытое — проявляется ближе к концу
             let toast = self.state == State::Toast;
-            let pill_a = if toast { 0.0 } else { (1.0 - (h - PILL.1) / 50.0).clamp(0.0, 1.0) as f32 };
-            let panel_a = ((h - 220.0) / 200.0).clamp(0.0, 1.0) as f32;
+            // свёрнутое содержимое гаснет, как только остров начал расти; содержимое панели всплывает следом за краем
+            let pill_a = motion::both(self.pill_a);
+            let panel_a = motion::both(motion::span(self.show, 0.2, 0.8));
             let (xf, yf, wf, hf) = (x as f32, y as f32, w as f32, h as f32);
-            self.text(g, &self.clock, &self.clock_fmt, gfx::rect(xf, yf, xf + wf, yf + PILL.1 as f32), pill_a * 0.92);
-            if toast {
-                // плашка проявляется, пока чёлка дорастает до её размера
-                let a = ((h - PILL.1 - 8.0) / 16.0).clamp(0.0, 1.0) as f32;
+            let hint = self.drop_hint && self.state != State::Expanded;
+            let pill_a = if hint { 0.0 } else { pill_a };
+            let ph = hf.min(self.pill_size().1 as f32);
+            self.pill.draw(g, &self.kit, &self.panel.weather, xf, yf, wf, ph, pill_a);
+            if toast || self.toasts.visible() {
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
-                self.toasts.draw(g, xf, yf, wf, hf, a);
+                self.toasts.draw(g, xf + wf / 2.0, yf, wf, 1.0);
                 g.ctx.PopAxisAlignedClip();
             }
             if panel_a > 0.01 {
                 // содержимое не вылезает за остров, пока он ещё не дорос до панели
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
                 let (ox, oy) = self.panel_origin();
-                self.panel.draw(g, ox, oy, PANEL.1 as f32, panel_a);
-                self.panel.draw_vpn_card(g, ox, oy, panel_a);
+                let s = 0.95 + 0.05 * motion::out(self.show);
+                motion::placed(g, s, 0.0, (xf + wf / 2.0, yf), (0.0, 0.0), || {
+                    self.panel.draw(g, ox, oy, panel_a);
+                    self.panel.draw_vpn_card(g, ox, oy, panel_a);
+                });
                 g.ctx.PopAxisAlignedClip();
             }
+            if hint {
+                self.brush.SetColor(&g.srgb(0.0, 0.0, 0.0, 0.9));
+                g.ctx.FillGeometry(&shape, &self.brush, None);
+                self.panel.draw_drop_hint(g, xf, yf, wf, hf);
+            }
             self.look.over(g, f)?;
+            self.pill.draw_tip(g, &self.kit, xf + wf / 2.0, yf + hf, pill_a);
+            // подсказка может выходить за нижний край острова
+            if panel_a > 0.01 {
+                let (ox, oy) = self.panel_origin();
+                self.panel.draw_tip(g, ox, oy, panel_a);
+            }
             g.ctx.EndDraw(None, None)?;
         }
         Ok(())
     }
 
     /// Курсор над островом? Координаты — DIP внутри окна, `m` — запас вокруг края в точках.
+    /// Чёлки сейчас не видно.
+    pub fn away(&self) -> bool {
+        self.hidden && !self.peek && self.state == State::Collapsed
+    }
+
     pub fn hit(&self, px: f64, py: f64, m: f64) -> bool {
+        if self.away() {
+            return false;
+        }
         let (x, y, w, h) = self.bounds();
         if px < x - m || px > x + w + m || py < y - m || py > y + h + m {
             return false;

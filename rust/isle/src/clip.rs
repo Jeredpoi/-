@@ -152,6 +152,11 @@ impl Item {
     pub fn time(&self) -> Option<Dt> {
         self.str("Time").and_then(caldata::parse_json_dt)
     }
+    /// Та же запись: время, закрепление и папка могли поменяться.
+    fn same(&self, o: &Item) -> bool {
+        let own = |k: &&String| !matches!(k.as_str(), "Time" | "Pinned" | "Folder");
+        self.0.keys().chain(o.0.keys()).filter(own).all(|k| self.0.get(k) == o.0.get(k))
+    }
     fn touch(&mut self) {
         self.0.insert("Time".into(), Value::String(stamp(caldata::now())));
     }
@@ -185,7 +190,7 @@ pub fn images_dir() -> PathBuf {
 pub struct FolderUndo {
     pub name: String,
     pos: usize,
-    members: Vec<usize>,
+    members: Vec<Item>,
     active: bool,
     apps: Option<Value>,
 }
@@ -261,6 +266,34 @@ impl History {
         }
     }
 
+    /// В какую папку сами идут снимки этого приложения.
+    pub fn folder_for(&self, app: &str) -> Option<String> {
+        self.folders().into_iter().find(|f| self.apps_of(f).iter().any(|a| a.eq_ignore_ascii_case(app)))
+    }
+
+    /// Включить или выключить «снимки из приложения → в папку». У приложения — только одна папка.
+    pub fn set_folder_app(&mut self, folder: &str, app: &str, on: bool) {
+        if on && !self.folders().iter().any(|f| f == folder) {
+            return;
+        }
+        let m = self.folder_apps_mut();
+        for v in m.values_mut() {
+            if let Value::Array(a) = v {
+                a.retain(|x| x.as_str().is_none_or(|x| !x.eq_ignore_ascii_case(app)));
+            }
+        }
+        if on {
+            match m.get_mut(folder) {
+                Some(Value::Array(a)) => a.push(json!(app)),
+                _ => {
+                    m.insert(folder.into(), json!([app]));
+                }
+            }
+        }
+        m.retain(|_, v| v.as_array().is_some_and(|a| !a.is_empty()));
+        self.save();
+    }
+
     fn folder_apps_mut(&mut self) -> &mut Map<String, Value> {
         let e = self.rest.entry("FolderApps").or_insert_with(|| Value::Object(Map::new()));
         if !e.is_object() {
@@ -311,9 +344,11 @@ impl History {
         let pos = f.iter().position(|x| x == name)?;
         f.remove(pos);
         self.set_folders(&f);
-        let members: Vec<usize> = (0..self.items.len()).filter(|&i| self.items[i].folder() == Some(name)).collect();
-        for &i in &members {
-            self.items[i].set_folder(None);
+        // запоминаем сами записи: номера съедут, если за время отмены что-то скопируют
+        let mut members = Vec::new();
+        for it in self.items.iter_mut().filter(|x| x.folder() == Some(name)) {
+            members.push(it.clone());
+            it.set_folder(None);
         }
         let active = self.active_folder().as_deref() == Some(name);
         if active {
@@ -336,8 +371,8 @@ impl History {
             f.insert(u.pos.min(f.len()), u.name.clone());
             self.set_folders(&f);
         }
-        for i in u.members {
-            if let Some(it) = self.items.get_mut(i) {
+        for it in self.items.iter_mut().filter(|x| x.folder().is_none()) {
+            if u.members.iter().any(|m| m.same(it)) {
                 it.set_folder(Some(&u.name));
             }
         }
@@ -476,10 +511,26 @@ impl History {
         }
     }
 
+    /// Пришло мимо буфера обмена (с телефона): текст или файлы — в историю.
+    pub fn add_outside(&mut self, source: &str, text: Option<&str>, files: &[String], settings: &crate::settings::Settings) {
+        if !history_on(settings) {
+            return;
+        }
+        let limit = settings.rest.get("ClipboardLimit").and_then(Value::as_u64).unwrap_or(50) as usize;
+        let time = stamp(caldata::now());
+        let item = match text {
+            Some(t) => json!({"Text": t, "Source": source, "Time": time, "Pinned": false, "Folder": null, "Kind": classify(t, "").name()}),
+            None => json!({"Text": files.join("\n"), "Source": source, "Time": time, "Pinned": false, "Folder": null, "Files": files, "Kind": "Files"}),
+        };
+        if let Value::Object(m) = item {
+            self.insert(None, Some(Item(m)), limit);
+        }
+    }
+
     /// Буфер изменился (WM_CLIPBOARDUPDATE): забрать файлы, текст или картинку (как `HandleChangeAsync` в C#).
     /// Картинку отдаёт наружу — её кодирует фоновый поток.
     pub fn capture(&mut self, hwnd: HWND, settings: &crate::settings::Settings) -> Option<PendingImage> {
-        if !history_on(settings) {
+        if !history_on(settings) || unsafe { GetTickCount64() } < IGNORE_UNTIL.load(Ordering::Relaxed) {
             return None;
         }
         let limit = settings.rest.get("ClipboardLimit").and_then(Value::as_u64).unwrap_or(50) as usize;
@@ -569,7 +620,7 @@ fn delete_image_files(it: &Item) {
 
 // ---------- что лежит в буфере ----------
 
-enum Got {
+pub enum Got {
     Text(String),
     Files(Vec<String>),
     /// BGRA сверху вниз
@@ -608,7 +659,7 @@ fn secret() -> bool {
 
 /// Открыть буфер (другая программа может держать его мгновение — несколько попыток).
 fn with_clipboard<T>(hwnd: Option<HWND>, f: impl FnOnce() -> T) -> Option<T> {
-    for i in 0..5 {
+    for i in 0..8 {
         if unsafe { OpenClipboard(hwnd) }.is_ok() {
             let r = f();
             let _ = unsafe { CloseClipboard() };
@@ -618,6 +669,30 @@ fn with_clipboard<T>(hwnd: Option<HWND>, f: impl FnOnce() -> T) -> Option<T> {
     }
     crate::journal::debug("clipboard", "буфер занят другой программой");
     None
+}
+
+/// Текст из памяти буфера (до нулевого символа).
+unsafe fn global_text(g: HGLOBAL) -> Option<String> {
+    unsafe {
+        let p = GlobalLock(g) as *const u16;
+        if p.is_null() {
+            return None;
+        }
+        let max = GlobalSize(g) / 2;
+        let len = (0..max).take_while(|&i| *p.add(i) != 0).count();
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+        let _ = GlobalUnlock(g);
+        Some(s)
+    }
+}
+
+/// Текст из буфера обмена (для вставки в поля ввода).
+pub fn paste_text(hwnd: HWND) -> Option<String> {
+    with_clipboard(Some(hwnd), || unsafe {
+        let h = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+        global_text(HGLOBAL(h.0))
+    })
+    .flatten()
 }
 
 fn read(hwnd: HWND, images: bool) -> Option<Got> {
@@ -644,38 +719,45 @@ fn read(hwnd: HWND, images: bool) -> Option<Got> {
         if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok()
             && let Ok(h) = GetClipboardData(CF_UNICODETEXT.0 as u32)
         {
-            let g = HGLOBAL(h.0);
-            let p = GlobalLock(g) as *const u16;
-            if p.is_null() {
-                return None;
-            }
-            let max = GlobalSize(g) / 2;
-            let len = (0..max).take_while(|&i| *p.add(i) != 0).count();
-            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
-            let _ = GlobalUnlock(g);
+            let s = global_text(HGLOBAL(h.0))?;
             return Some(Got::Text(s));
         }
-        if images {
-            for f in [CF_DIBV5.0 as u32, CF_DIB.0 as u32] {
-                if IsClipboardFormatAvailable(f).is_ok()
-                    && let Ok(h) = GetClipboardData(f)
-                {
-                    let g = HGLOBAL(h.0);
-                    let p = GlobalLock(g) as *const u8;
-                    if p.is_null() {
-                        continue;
-                    }
-                    let img = parse_dib(std::slice::from_raw_parts(p, GlobalSize(g)));
-                    let _ = GlobalUnlock(g);
-                    if let Some((px, w, h)) = img {
-                        return Some(Got::Image(px, w, h));
-                    }
+        if images { image() } else { None }
+    })
+    .flatten()
+}
+
+/// Картинка из открытого буфера.
+fn image() -> Option<Got> {
+    unsafe {
+        for f in [CF_DIBV5.0 as u32, CF_DIB.0 as u32] {
+            if IsClipboardFormatAvailable(f).is_ok()
+                && let Ok(h) = GetClipboardData(f)
+            {
+                let g = HGLOBAL(h.0);
+                let p = GlobalLock(g) as *const u8;
+                if p.is_null() {
+                    continue;
+                }
+                let img = parse_dib(std::slice::from_raw_parts(p, GlobalSize(g)));
+                let _ = GlobalUnlock(g);
+                if let Some((px, w, h)) = img {
+                    return Some(Got::Image(px, w, h));
                 }
             }
         }
         None
-    })
-    .flatten()
+    }
+}
+
+/// Что прикрепить к сообщению по Ctrl+V: файлы или картинку. Текст важнее картинки (Excel кладёт и то и другое),
+/// но не ссылка: её Firefox добавляет к «Копировать изображение».
+pub fn for_chat(hwnd: HWND) -> Option<Got> {
+    match read(hwnd, true)? {
+        Got::Text(t) if !(t.trim().starts_with("http") && t.trim().contains("://") && !t.trim().contains(char::is_whitespace)) => None,
+        Got::Text(_) => with_clipboard(Some(hwnd), image).flatten(),
+        g => Some(g),
+    }
 }
 
 fn u32_at(b: &[u8], o: usize) -> Option<u32> {
@@ -748,7 +830,7 @@ fn owner_app() -> String {
 
 // ---------- запись в буфер ----------
 
-fn global_of(bytes: &[u8]) -> Result<HGLOBAL> {
+pub fn global_of(bytes: &[u8]) -> Result<HGLOBAL> {
     unsafe {
         let mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len())?;
         let p = GlobalLock(mem) as *mut u8;
@@ -776,20 +858,7 @@ pub fn copy_text(hwnd: HWND, text: &str) -> bool {
 
 /// Файлы в буфер — как «Копировать» в Проводнике (CF_HDROP + «копировать, а не перемещать»).
 pub fn copy_files(hwnd: HWND, files: &[String]) -> bool {
-    let alive: Vec<&String> = files.iter().filter(|f| std::path::Path::new(f.as_str()).exists()).collect();
-    if alive.is_empty() {
-        return false;
-    }
-    let head = DROPFILES {
-        pFiles: size_of::<DROPFILES>() as u32,
-        fWide: true.into(),
-        ..Default::default()
-    };
-    let mut bytes = unsafe { std::slice::from_raw_parts((&head as *const DROPFILES).cast::<u8>(), size_of::<DROPFILES>()) }.to_vec();
-    for f in &alive {
-        bytes.extend(f.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    }
-    bytes.extend([0, 0]);
+    let Some(bytes) = hdrop(files) else { return false };
     let effect = fmt("Preferred DropEffect");
     with_clipboard(Some(hwnd), || unsafe {
         let _ = EmptyClipboard();
@@ -802,19 +871,74 @@ pub fn copy_files(hwnd: HWND, files: &[String]) -> bool {
     .unwrap_or(false)
 }
 
+/// Файл — как файл (в папку, чат, письмо), а фото — ещё и пикселями (в редактор). Пиксели — с прямой альфой.
+pub fn copy_file(hwnd: HWND, path: &str, pixels: Option<&crate::media::Cover>) -> bool {
+    let Some(files) = hdrop(&[path.to_string()]) else { return false };
+    let effect = fmt("Preferred DropEffect");
+    let dib = pixels.map(|c| dib_of(&c.bgra, c.w, c.h));
+    IGNORE_IMAGE_UNTIL.store(unsafe { GetTickCount64() } + 1500, Ordering::Relaxed);
+    with_clipboard(Some(hwnd), || unsafe {
+        let _ = EmptyClipboard();
+        let put = |f: u32, b: &[u8]| global_of(b).and_then(|m| SetClipboardData(f, Some(HANDLE(m.0)))).is_ok();
+        let ok = put(CF_HDROP.0 as u32, &files);
+        if ok {
+            put(effect, &1u32.to_le_bytes());
+            if let Some(d) = &dib {
+                put(CF_DIB.0 as u32, d);
+            }
+        }
+        ok
+    })
+    .unwrap_or(false)
+}
+
+/// Содержимое CF_HDROP для файлов, которые ещё существуют; None — таких нет.
+pub fn hdrop(files: &[String]) -> Option<Vec<u8>> {
+    let alive: Vec<&String> = files.iter().filter(|f| std::path::Path::new(f.as_str()).exists()).collect();
+    if alive.is_empty() {
+        return None;
+    }
+    let head = DROPFILES {
+        pFiles: size_of::<DROPFILES>() as u32,
+        fWide: true.into(),
+        ..Default::default()
+    };
+    let mut bytes = unsafe { std::slice::from_raw_parts((&head as *const DROPFILES).cast::<u8>(), size_of::<DROPFILES>()) }.to_vec();
+    for f in &alive {
+        bytes.extend(f.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    }
+    bytes.extend([0, 0]);
+    Some(bytes)
+}
+
 static IGNORE_IMAGE_UNTIL: AtomicU64 = AtomicU64::new(0);
 
-/// Картинку в буфер: пиксели (CF_DIB, 32 бита) и сам PNG (формат «PNG» — с прозрачностью для браузеров и мессенджеров).
-/// `bgra` — непрозрачные или с прямой альфой, сверху вниз.
-pub fn copy_image(hwnd: HWND, bgra: &[u8], w: u32, h: u32, png: Option<&[u8]>) -> bool {
+/// CF_DIB: 32 бита, строки снизу вверх — так его ждут все (перевёрнутую высоту часть программ, и Telegram тоже,
+/// не понимает), прозрачное — на белом: альфу в этом формате почти никто не читает.
+fn dib_of(bgra: &[u8], w: u32, h: u32) -> Vec<u8> {
     let mut dib = Vec::with_capacity(40 + bgra.len());
-    for v in [40u32, w, (-(h as i32)) as u32] {
+    for v in [40u32, w, h] {
         dib.extend(v.to_le_bytes());
     }
     dib.extend(1u16.to_le_bytes());
     dib.extend(32u16.to_le_bytes());
-    dib.extend([0u8; 24]); // BI_RGB, размер, разрешение, палитра — нули
-    dib.extend_from_slice(bgra);
+    dib.extend(0u32.to_le_bytes()); // BI_RGB
+    dib.extend((w * h * 4).to_le_bytes());
+    dib.extend([0u8; 16]); // разрешение, палитра
+    for row in bgra.chunks_exact((w * 4) as usize).rev() {
+        for p in row.as_chunks::<4>().0 {
+            let a = p[3] as u32;
+            let on_white = |v: u8| ((v as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+            dib.extend([on_white(p[0]), on_white(p[1]), on_white(p[2]), 255]);
+        }
+    }
+    dib
+}
+
+/// Картинку в буфер: пиксели (CF_DIB, 32 бита) и сам PNG (формат «PNG» — с прозрачностью для браузеров и мессенджеров).
+/// `bgra` — непрозрачные или с прямой альфой, сверху вниз.
+pub fn copy_image(hwnd: HWND, bgra: &[u8], w: u32, h: u32, png: Option<&[u8]>) -> bool {
+    let dib = dib_of(bgra, w, h);
     IGNORE_IMAGE_UNTIL.store(unsafe { GetTickCount64() } + 1500, Ordering::Relaxed);
     let png_fmt = fmt("PNG");
     with_clipboard(Some(hwnd), || unsafe {
@@ -828,20 +952,95 @@ pub fn copy_image(hwnd: HWND, bgra: &[u8], w: u32, h: u32, png: Option<&[u8]>) -
     .unwrap_or(false)
 }
 
-/// Нажать Ctrl+V в активном окне.
-pub fn send_ctrl_v() {
+/// Дождаться, пока окно `target` станет активным, а Ctrl, Shift, Alt и Win отпустят, и нажать Ctrl+V.
+/// `false` — окно так и не вышло вперёд: запись лежит в буфере, вставлять её некуда.
+pub fn paste_into(target: isize) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId};
+    let step = std::time::Duration::from_millis(15);
+    let target = HWND(target as *mut _);
+    let pid = |h: HWND| unsafe {
+        let mut p = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut p));
+        p
+    };
+    let ready = |_| unsafe {
+        let fg = GetForegroundWindow();
+        let ok = !fg.is_invalid() && (fg == target || GetAncestor(fg, GA_ROOTOWNER) == target || pid(fg) == pid(target));
+        if !ok {
+            std::thread::sleep(step);
+        }
+        ok
+    };
+    if !(0..80).any(ready) {
+        crate::journal::debug("clipboard", "окно не вышло вперёд — не вставлено");
+        return false;
+    }
+    // окно уже впереди, но поле ввода получает фокус чуть позже (Telegram, Electron)
+    std::thread::sleep(std::time::Duration::from_millis(90));
+    let held = || {
+        [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+            .iter()
+            .any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+    };
+    for _ in 0..60 {
+        if !held() {
+            break;
+        }
+        std::thread::sleep(step);
+    }
+    press_ctrl(VK_V);
+    true
+}
+
+/// Вставить туда, где сейчас курсор, — когда отпустят клавиши сочетания.
+pub fn paste_here() {
+    let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+    if fg != 0 {
+        std::thread::spawn(move || paste_into(fg));
+    }
+}
+
+static IGNORE_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// Не записывать в историю то, что Isle сам делает с буфером ближайшие `ms`.
+pub fn ignore(ms: u64) {
+    IGNORE_UNTIL.store(unsafe { GetTickCount64() } + ms, Ordering::Relaxed);
+}
+
+/// Нажать Ctrl+C в активном окне и дождаться текста. `None` — ничего не скопировалось.
+pub fn grab(hwnd: HWND) -> Option<String> {
+    ignore(4000);
+    let before = unsafe { GetClipboardSequenceNumber() };
+    press_ctrl(windows::Win32::UI::Input::KeyboardAndMouse::VK_C);
+    // программы отдают буфер не мгновенно
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        if unsafe { GetClipboardSequenceNumber() } != before
+            && let Some(t) = paste_text(hwnd).filter(|t| !t.trim().is_empty())
+        {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// Нажать Ctrl и клавишу в активном окне.
+pub fn press_ctrl(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
+                // и аппаратный код: без него Qt-программы путают нажатия в русской раскладке
+                wScan: unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16,
                 dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
                 ..Default::default()
             },
         },
     };
-    let seq = [key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)];
+    let seq = [key(VK_CONTROL, false), key(vk, false), key(vk, true), key(VK_CONTROL, true)];
     unsafe { SendInput(&seq, size_of::<INPUT>() as i32) };
 }
 
@@ -969,6 +1168,23 @@ mod tests {
     }
 
     #[test]
+    fn отмена_удаления_папки_возвращает_свои_записи() {
+        let mut h = History {
+            items: vec![mk("а"), mk("моя"), mk("б")],
+            rest: Map::new(),
+        };
+        h.set_folders(&["Работа".to_string()]);
+        h.items[1].set_folder(Some("Работа"));
+        let u = h.delete_folder("Работа").unwrap();
+        // за время отмены скопировали новое, а свою запись подняли наверх
+        h.insert(None, Some(mk("новая")), 100);
+        h.insert(Some(2), None, 100);
+        h.undo_delete_folder(u);
+        let inside: Vec<_> = h.items.iter().filter(|x| x.folder() == Some("Работа")).map(Item::text).collect();
+        assert_eq!(inside, ["моя"]);
+    }
+
+    #[test]
     fn типы_записей() {
         assert_eq!(classify("https://example.com/a?b=1", ""), Kind::Link);
         assert_eq!(classify("www.example.com", ""), Kind::Link);
@@ -1027,6 +1243,15 @@ mod tests {
         let (px, w, h) = parse_dib(&b).unwrap();
         assert_eq!((w, h), (2, 1));
         assert_eq!(px, vec![1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    #[test]
+    fn картинка_снизу_вверх_и_без_прозрачности() {
+        // верхняя строка — красный, нижняя — прозрачный
+        let d = dib_of(&[0, 0, 255, 255, 10, 20, 30, 0], 1, 2);
+        assert_eq!(d.len(), 48);
+        assert_eq!(&d[40..], &[255, 255, 255, 255, 0, 0, 255, 255]);
+        assert_eq!(parse_dib(&d).map(|p| (p.1, p.2)), Some((1, 2)));
     }
 
     #[test]

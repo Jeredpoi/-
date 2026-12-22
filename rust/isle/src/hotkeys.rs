@@ -4,6 +4,12 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 pub const HK_TOGGLE: i32 = 1;
+pub const HK_BAR: i32 = 2;
+pub const HK_CLIPBOARD: i32 = 3;
+pub const HK_SHOT: i32 = 4;
+pub const HK_VOICE: i32 = 5;
+pub const HK_COMMAND: i32 = 6;
+pub const HK_RECORD: i32 = 8;
 
 /// Разобрать сочетание: (модификаторы, виртуальная клавиша). Без модификатора допускаются только Esc и F1–F24
 /// (`allow_single`): буква или пробел мешали бы печатать.
@@ -82,8 +88,27 @@ fn vk(name: &str) -> Option<u32> {
     Some(k.0 as u32)
 }
 
+/// Сочетания, которые держит другая программа, — настройки помечают их.
+static TAKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn taken(id: i32) -> bool {
+    (0..32).contains(&id) && TAKEN.load(std::sync::atomic::Ordering::Relaxed) & (1 << id) != 0
+}
+
+fn mark(id: i32, on: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if (0..32).contains(&id) {
+        _ = if on {
+            TAKEN.fetch_or(1 << id, Relaxed)
+        } else {
+            TAKEN.fetch_and(!(1 << id), Relaxed)
+        };
+    }
+}
+
 /// Зарегистрировать глобальное сочетание. Занято другой программой — пишем в журнал и живём дальше.
 pub fn register(hwnd: HWND, id: i32, name: &str, gesture: &str) {
+    mark(id, false);
     let Some((mods, key)) = parse(gesture, false) else {
         if !gesture.trim().is_empty() {
             crate::journal::warn("hotkey", &format!("{name}: не разобрать сочетание {gesture}"));
@@ -92,7 +117,10 @@ pub fn register(hwnd: HWND, id: i32, name: &str, gesture: &str) {
     };
     match unsafe { RegisterHotKey(Some(hwnd), id, mods | MOD_NOREPEAT, key) } {
         Ok(()) => crate::journal::info("hotkey", &format!("{name}: {gesture}")),
-        Err(e) => crate::journal::warn("hotkey", &format!("{name}: {gesture} занято ({})", e.code())),
+        Err(e) => {
+            mark(id, true);
+            crate::journal::warn("hotkey", &format!("{name}: {gesture} занято ({})", e.code()));
+        }
     }
 }
 

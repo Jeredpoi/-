@@ -8,9 +8,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{HSTRING, Result};
+use windows::core::{GUID, HSTRING, Result, w};
 
 /// Готовая картинка из фона: ключ запроса и пиксели (или None — файла нет / не прочитался).
 pub struct Done {
@@ -116,13 +117,93 @@ impl Worker {
     }
 }
 
+/// Маленькая картинка из файла; не читается — None. Поток должен быть с COM.
+pub fn thumb(path: &Path, side: u32) -> Option<Cover> {
+    let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    load(&f, path, side, side, false).ok()
+}
+
+/// Картинка целиком, с прямой альфой — для буфера обмена. Для потока без COM.
+pub fn whole(path: &Path) -> Option<Cover> {
+    alone(path, 0, true)
+}
+
+/// Маленький квадрат из середины картинки — значок плашки. Для потока без COM.
+pub fn square(path: &Path, side: u32) -> Option<Cover> {
+    let c = alone(path, side * 2, false)?;
+    let n = c.w.min(c.h);
+    let (x, y) = ((c.w - n) / 2, (c.h - n) / 2);
+    let line = |row: u32| {
+        let from = ((row * c.w + x) * 4) as usize;
+        c.bgra[from..from + (n * 4) as usize].iter().copied()
+    };
+    Some(Cover {
+        w: n,
+        h: n,
+        bgra: (y..y + n).flat_map(line).collect(),
+    })
+}
+
+fn alone(path: &Path, side: u32, straight: bool) -> Option<Cover> {
+    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let f: Result<IWICImagingFactory> = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) };
+    let c = f.and_then(|f| load(&f, path, side, side, straight)).ok();
+    if com {
+        unsafe { CoUninitialize() };
+    }
+    c
+}
+
+/// Повернуть пиксели так, как телефон держали при съёмке (EXIF, 1–8).
+fn turned(c: Cover, how: u16) -> Cover {
+    if !(2..=8).contains(&how) {
+        return c;
+    }
+    let (w, h) = (c.w, c.h);
+    let (nw, nh) = if how >= 5 { (h, w) } else { (w, h) };
+    let mut bgra = Vec::with_capacity(c.bgra.len());
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = match how {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            };
+            let i = ((sy * w + sx) * 4) as usize;
+            bgra.extend_from_slice(&c.bgra[i..i + 4]);
+        }
+    }
+    Cover { w: nw, h: nh, bgra }
+}
+
+fn orientation(frame: &IWICBitmapFrameDecode) -> u16 {
+    let read = || unsafe {
+        let mut v = PROPVARIANT::default();
+        frame.GetMetadataQueryReader()?.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut v)?;
+        u16::try_from(&v)
+    };
+    read().unwrap_or(1)
+}
+
 fn load(f: &IWICImagingFactory, path: &Path, max_w: u32, max_h: u32, straight: bool) -> Result<Cover> {
     unsafe {
         let dec = f.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
         let frame = dec.GetFrame(0)?;
+        let how = orientation(&frame);
+        let (max_w, max_h) = if how >= 5 { (max_h, max_w) } else { (max_w, max_h) };
+        Ok(turned(fitted(f, frame.into(), max_w, max_h, straight)?, how))
+    }
+}
+
+/// Пиксели картинки, вписанной в рамку (0 — как есть).
+fn fitted(f: &IWICImagingFactory, src: IWICBitmapSource, max_w: u32, max_h: u32, straight: bool) -> Result<Cover> {
+    unsafe {
         let (mut w, mut h) = (0u32, 0u32);
-        frame.GetSize(&mut w, &mut h)?;
-        let src: IWICBitmapSource = frame.into();
+        src.GetSize(&mut w, &mut h)?;
         let (src, w, h) = if max_w > 0 && (w > max_w || h > max_h) {
             let k = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
             let (nw, nh) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
@@ -145,6 +226,47 @@ fn load(f: &IWICImagingFactory, path: &Path, max_w: u32, max_h: u32, straight: b
     }
 }
 
+/// Что уменьшить для чата.
+pub enum Source {
+    File(PathBuf),
+    /// BGRA сверху вниз, альфа не умножена
+    Pixels(Vec<u8>, u32, u32),
+}
+
+/// Копия картинки для ИИ: не больше 1568 точек по стороне, JPEG на белом. Возвращает путь.
+pub fn shrink(src: Source, dir: &Path) -> Option<String> {
+    const MAX: u32 = 1568;
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let made = || -> Result<PathBuf> {
+        unsafe {
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let c = match src {
+                Source::File(p) => load(&f, &p, MAX, MAX, true)?,
+                Source::Pixels(px, w, h) => {
+                    let b = f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGRA, w * 4, &px)?;
+                    fitted(&f, b.into(), MAX, MAX, true)?
+                }
+            };
+            let mut bgr = Vec::with_capacity((c.w * c.h * 3) as usize);
+            for p in c.bgra.as_chunks::<4>().0 {
+                let a = p[3] as u32;
+                bgr.extend(p[..3].iter().map(|&v| ((v as u32 * a + 255 * (255 - a)) / 255) as u8));
+            }
+            let _ = std::fs::create_dir_all(dir);
+            let path = dir.join(format!("{}.jpg", new_id()));
+            write(&f, &GUID_ContainerFormatJpeg, &GUID_WICPixelFormat24bppBGR, &bgr, c.w, c.h, 3, &path)?;
+            Ok(path)
+        }
+    };
+    match made() {
+        Ok(p) => Some(p.to_string_lossy().into_owned()),
+        Err(e) => {
+            crate::journal::debug("chat", &format!("картинка не уменьшилась: {:#x}", e.code().0));
+            None
+        }
+    }
+}
+
 fn save(f: &IWICImagingFactory, bgra: &[u8], w: u32, h: u32, dir: &Path, source: String) -> Option<Saved> {
     let hash = sha1_hex(bgra)?;
     let _ = std::fs::create_dir_all(dir);
@@ -160,19 +282,24 @@ fn save(f: &IWICImagingFactory, bgra: &[u8], w: u32, h: u32, dir: &Path, source:
 }
 
 unsafe fn write_png(f: &IWICImagingFactory, bgra: &[u8], w: u32, h: u32, path: &Path) -> Result<()> {
+    unsafe { write(f, &GUID_ContainerFormatPng, &GUID_WICPixelFormat32bppBGRA, bgra, w, h, 4, path) }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn write(f: &IWICImagingFactory, kind: &GUID, pixel: &GUID, px: &[u8], w: u32, h: u32, bytes: u32, path: &Path) -> Result<()> {
     unsafe {
         let stream = f.CreateStream()?;
         stream.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
-        let enc = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        let enc = f.CreateEncoder(kind, std::ptr::null())?;
         enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
         let mut frame = None;
         enc.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
         let frame = frame.ok_or_else(windows::core::Error::empty)?;
         frame.Initialize(None)?;
         frame.SetSize(w, h)?;
-        let mut fmt = GUID_WICPixelFormat32bppBGRA;
+        let mut fmt = *pixel;
         frame.SetPixelFormat(&mut fmt)?;
-        frame.WritePixels(h, w * 4, bgra)?;
+        frame.WritePixels(h, w * bytes, px)?;
         frame.Commit()?;
         enc.Commit()
     }
@@ -186,7 +313,7 @@ pub fn sha1_hex(data: &[u8]) -> Option<String> {
 }
 
 /// Имя файла как `Guid.NewGuid().ToString("N")`: 32 шестнадцатеричных знака.
-fn new_id() -> String {
+pub fn new_id() -> String {
     let mut g = windows::core::GUID::zeroed();
     if let Ok(n) = windows::core::GUID::new() {
         g = n;
@@ -203,6 +330,25 @@ fn new_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn поворот_по_exif() {
+        // 3×2: первый байт точки — её номер
+        let c = || Cover {
+            w: 3,
+            h: 2,
+            bgra: (0..6u8).flat_map(|i| [i, 0, 0, 255]).collect(),
+        };
+        let see = |how| {
+            let t = turned(c(), how);
+            (t.w, t.bgra.iter().step_by(4).copied().collect::<Vec<_>>())
+        };
+        assert_eq!(see(1), (3, vec![0, 1, 2, 3, 4, 5]));
+        assert_eq!(see(3), (3, vec![5, 4, 3, 2, 1, 0]));
+        // 6 — повернуть по часовой, 8 — против
+        assert_eq!(see(6), (2, vec![3, 0, 4, 1, 5, 2]));
+        assert_eq!(see(8), (2, vec![2, 5, 1, 4, 0, 3]));
+    }
 
     #[test]
     fn хэш_как_в_csharp() {

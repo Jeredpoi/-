@@ -23,6 +23,8 @@ Isle — «динамический остров» (чёлка) для Windows �
 
 ## Переезд на Rust (идёт с 21 декабря 2026)
 
+Текущее состояние и список дел: `docs/HANDOFF-RUST.md`.
+
 Isle переписывается целиком на Rust, вместе с интерфейсом: вместо WPF своя отрисовка через Direct2D/DirectWrite поверх DirectComposition. Код лежит в `rust/` (cargo workspace, крейт `isle`, exe `Isle.exe`), CI — `.github/workflows/rust.yml`. C#-версия продолжает выходить, пока Rust-версия не догонит её по возможностям.
 
 - Сборка: `cd rust && cargo build --release`. Нужны Rust (rustup, stable) и Visual Studio Build Tools (C++).

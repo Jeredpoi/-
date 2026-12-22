@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crate::journal;
 use crate::media::{Cover, load_image};
+use crate::noteopen::Launch;
 use windows::Foundation::Size;
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
@@ -28,11 +29,13 @@ pub struct Note {
     /// повтор того же уведомления (обновился текст) — заменяет плашку, а не встаёт в очередь
     pub updated: bool,
     pub logo: Option<Arc<Cover>>,
+    /// аргумент запуска — ищется в фоне
+    pub launch: Launch,
 }
 
 pub enum Cmd {
     /// убрать уведомление из центра уведомлений Windows («только в острове»)
-    Remove(u32),
+    Remove(u32, Launch),
 }
 
 pub struct Notify {
@@ -120,20 +123,32 @@ fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u
     }
     journal::info("notify", &format!("работает, уже в центре уведомлений: {}", seen.len()));
     // значки приложений грузим один раз на приложение
+    // убрать у Windows можно только после поиска аргумента: вместе с уведомлением пропадёт и запись в базе
+    let mut leaving: Vec<(u32, Launch)> = Vec::new();
     let mut logos: HashMap<String, Option<Arc<Cover>>> = HashMap::new();
     loop {
         let wait = Duration::from_millis(if ONLY_IN_ISLAND.load(Ordering::Relaxed) { 400 } else { 1500 });
         match rx.recv_timeout(wait) {
-            Ok(Cmd::Remove(id)) => {
-                if let Err(e) = listener.RemoveNotification(id) {
-                    journal::debug("notify", &format!("не убрать у Windows: {e}"));
-                }
+            Ok(Cmd::Remove(id, launch)) => {
+                leaving.push((id, launch));
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Err(RecvTimeoutError::Timeout) => {}
         }
-        let list = match listener.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op| op.join()) {
+        leaving.retain(|(id, launch)| {
+            if launch.get().is_none() {
+                return true;
+            }
+            if let Err(e) = listener.RemoveNotification(*id) {
+                journal::debug("notify", &format!("не убрать у Windows: {e}"));
+            }
+            false
+        });
+        let list = match listener
+            .GetNotificationsAsync(NotificationKinds::Toast)
+            .and_then(|op| crate::media::wait(&op, Duration::from_secs(3)))
+        {
             Ok(l) => l,
             Err(e) => {
                 journal::debug("notify", &format!("опрос: {e}"));
@@ -171,6 +186,16 @@ fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u
             let created = n.CreationTime().map(|t| t.universal_time).unwrap_or(0);
             let logo = logos.entry(app_id.clone()).or_insert_with(|| logo(&n)).clone();
             let title = t.first().cloned().unwrap_or_else(|| app.clone());
+            // «Ножницы» сообщают о снимке, который остров уже показал сам
+            if crate::shots::just_taken() && is_snip(&app) {
+                continue;
+            }
+            let launch = Launch::default();
+            if app_id.is_empty() {
+                let _ = launch.set(None);
+            } else {
+                crate::noteopen::find(id, app_id.clone(), created, launch.clone());
+            }
             let body = t.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
             fresh.push((
                 created,
@@ -182,6 +207,7 @@ fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u
                     body,
                     updated,
                     logo,
+                    launch,
                 },
             ));
         }
@@ -260,30 +286,46 @@ pub fn find_url(text: &str) -> Option<String> {
     Some(rest[..end].trim_end_matches(['.', ',', ')', ';', '!', '?']).to_string())
 }
 
-/// Сообщение-заглушка без текста (стикер, фото) — подпись курсивом.
-pub fn placeholder(body: &str) -> bool {
-    let b = body.trim().to_lowercase();
-    matches!(
-        b.as_str(),
-        "стикер"
-            | "sticker"
-            | "фотография"
-            | "фото"
-            | "photo"
-            | "видео"
-            | "video"
-            | "голосовое сообщение"
-            | "voice message"
-            | "gif"
-            | "файл"
-            | "file"
-    )
+/// Сообщение без текста или только «🖼 Photo», «[Стикер]» — аккуратная подпись. None — обычный текст.
+pub fn placeholder(body: &str) -> Option<&'static str> {
+    const KINDS: [(&str, &[&str]); 8] = [
+        ("Стикер", &["sticker", "стикер", "animated sticker", "video sticker"]),
+        ("Фото", &["photo", "фото", "фотография", "image", "picture", "изображение", "картинка"]),
+        ("Видео", &["video", "видео", "video message", "видеосообщение"]),
+        (
+            "Голосовое сообщение",
+            &["voice message", "голосовое сообщение", "voice", "голосовое", "audio", "аудио", "аудиосообщение"],
+        ),
+        ("GIF", &["gif", "гиф"]),
+        ("Файл", &["file", "файл", "document", "документ"]),
+        ("Геопозиция", &["location", "геопозиция", "местоположение"]),
+        ("Контакт", &["contact", "контакт"]),
+    ];
+    let b = body.trim();
+    if b.is_empty() {
+        return Some("Новое сообщение");
+    }
+    // длинный текст — это текст, даже если в нём есть слово «фото»
+    if b.chars().count() > 32 {
+        return None;
+    }
+    let w: String = b.chars().filter(|c| c.is_alphabetic() || *c == ' ').flat_map(char::to_lowercase).collect();
+    let w = w.trim();
+    let is = |k: &str| w == k || w.strip_prefix(k).is_some_and(|r| r.starts_with(' ')) || w.strip_suffix(k).is_some_and(|r| r.ends_with(' '));
+    KINDS.iter().find(|(_, keys)| keys.iter().any(|k| is(k))).map(|(name, _)| *name)
 }
 
-/// «новое», «новых» — для «3 новых · Telegram».
-pub fn new_word(n: u32) -> &'static str {
-    let (m10, m100) = (n % 10, n % 100);
-    if m10 == 1 && m100 != 11 { "новое" } else { "новых" }
+/// «Загрузка завершена» — по клику откроются «Загрузки».
+pub fn is_download(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["загрузка завершена", "download complete", "загрузка файла", "downloaded"]
+        .iter()
+        .any(|k| t.contains(k))
+}
+
+fn is_snip(app: &str) -> bool {
+    let a = app.to_lowercase();
+    ["ножниц", "snip", "набросок"].iter().any(|k| a.contains(k))
 }
 
 #[cfg(test)]
@@ -304,6 +346,17 @@ mod tests {
         assert_eq!(find_code("code 12-3456"), None);
         assert_eq!(find_code("Verification code 1234."), Some("1234".into()));
         assert_eq!(find_code("Проверка Isle Ваш код подтверждения: 482913.").as_deref(), Some("482913"));
+    }
+
+    #[test]
+    fn подписи_вместо_пустоты() {
+        assert_eq!(placeholder(""), Some("Новое сообщение"));
+        assert_eq!(placeholder("🖼 Photo"), Some("Фото"));
+        assert_eq!(placeholder("[Стикер]"), Some("Стикер"));
+        assert_eq!(placeholder("😀"), None);
+        assert_eq!(placeholder("Фотоаппарат купил"), None);
+        assert_eq!(placeholder("посмотри, какое длинное сообщение про фото"), None);
+        assert!(is_download("Загрузка завершена: файл.zip") && is_snip("Ножницы"));
     }
 
     #[test]

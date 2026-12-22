@@ -1,13 +1,13 @@
 //! Данные календаря — те же файлы, что у C#-версии (`CalendarService`): `calendar\events.json` (свои события),
-//! `calendar\feeds.json` и `calendar\feed-<id>.ics` (подключённые календари, уже скачанные C#-версией).
-//! Здесь только чтение и развёртка повторов; запись, синхронизация по ссылке и напоминания — пока в C#.
+//! `calendar\feeds.json` и `calendar\feed-<id>.ics` (подключённые календари).
+//! Здесь чтение и развёртка повторов; запись и обновление по ссылке — в `calsync.rs`, напоминания — в `agenda.rs`.
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -22,7 +22,7 @@ pub struct Dt(pub i64);
 pub const DAY: i64 = 86_400;
 
 /// Номер дня от 1970-01-01 по году, месяцу, дню (григорианский календарь).
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -171,6 +171,19 @@ pub fn utc_to_local(t: Dt) -> Dt {
     }
 }
 
+/// Местное время для JSON — со сдвигом от UTC, как пишет C#: «2026-11-05T09:00:00+03:00».
+pub fn to_json_dt(t: Dt) -> String {
+    let (y, mo, d) = t.ymd_parts();
+    let (h, mi) = t.hm();
+    let s = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{:02}", t.secs_of_day() % 60);
+    let mut utc = SYSTEMTIME::default();
+    if unsafe { TzSpecificLocalTimeToSystemTime(None, &t.to_st(), &mut utc) }.is_err() {
+        return s;
+    }
+    let off = (t.0 - Dt::from_st(&utc).0) / 60;
+    format!("{s}{}{:02}:{:02}", if off < 0 { '-' } else { '+' }, off.abs() / 60, off.abs() % 60)
+}
+
 /// Время в поясе `z` → местное.
 fn zone_to_local(t: Dt, z: &DYNAMIC_TIME_ZONE_INFORMATION) -> Option<Dt> {
     if !(1601..=30827).contains(&t.year()) {
@@ -227,6 +240,19 @@ pub enum Freq {
     Other,
 }
 
+impl Freq {
+    /// Имя из iCalendar — так частота записана в `events.json`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Freq::Daily => "DAILY",
+            Freq::Weekly => "WEEKLY",
+            Freq::Monthly => "MONTHLY",
+            Freq::Yearly => "YEARLY",
+            Freq::Other => "",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Rule {
     pub freq: Freq,
@@ -252,6 +278,8 @@ pub struct Event {
     /// «local» — своё событие, иначе id подключённого календаря.
     pub source: String,
     pub color: Option<String>,
+    /// За сколько минут напомнить; `None` — только в момент начала.
+    pub reminder: Option<i64>,
 }
 
 impl Event {
@@ -406,12 +434,32 @@ struct JEvent {
     recurrence_id: Option<String>,
     source: Option<String>,
     color: Option<String>,
+    reminder: Option<i64>,
 }
 
-#[derive(Deserialize, Default)]
+/// Подключённый календарь — строка `feeds.json` (`CalFeed`).
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(rename_all = "PascalCase", default)]
-struct JFeed {
-    id: Option<String>,
+pub struct Feed {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub color: Option<String>,
+    pub last_sync: Option<String>,
+    pub error: Option<String>,
+    pub count: i64,
+}
+
+impl Feed {
+    /// Когда календарь последний раз скачался.
+    pub fn synced(&self) -> Option<Dt> {
+        parse_json_dt(self.last_sync.as_deref()?)
+    }
+}
+
+#[cfg(test)]
+pub fn from_value(v: Value, n: usize) -> Option<Event> {
+    from_json(serde_json::from_value(v).ok()?, n)
 }
 
 fn freq(s: &str) -> Freq {
@@ -462,19 +510,18 @@ fn from_json(j: JEvent, n: usize) -> Option<Event> {
         rid: j.recurrence_id.as_deref().and_then(parse_json_dt),
         source: j.source.unwrap_or_else(|| "local".into()),
         color: j.color,
+        reminder: j.reminder,
     })
 }
 
-/// Разобрать JSON. Ошибку пишем только местом в файле: в тексте ошибки serde бывают куски названий событий.
-fn read_json<T: serde::de::DeserializeOwned + Default>(path: &PathBuf, what: &str) -> T {
-    let Ok(text) = fs::read_to_string(path) else { return T::default() };
-    match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
-        Ok(v) => v,
-        Err(e) => {
-            crate::journal::warn("calendar", &format!("{what} не прочитался: строка {}, столбец {}", e.line(), e.column()));
-            T::default()
-        }
+/// Прочитать список. Здесь файл только показывается: битый `calsync` не перезапишет.
+fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path, what: &str) -> T {
+    let Ok(text) = crate::storage::read(path) else { return T::default() };
+    let (v, whole) = crate::storage::parse(&text);
+    if !whole {
+        crate::journal::warn("calendar", &format!("{what} повреждён, показано то, что читается"));
     }
+    v.unwrap_or_default()
 }
 
 // ---------- хранилище ----------
@@ -483,12 +530,12 @@ pub struct Store {
     pub events: Vec<Event>,
     /// Группы «мастер + изменённые повторы»: (источник, UID или Id) — в порядке первого появления, как `GroupBy` в C#.
     groups: Vec<Vec<usize>>,
-    /// Сколько подключённых календарей.
-    pub feeds: usize,
+    /// Подключённые календари.
+    pub feeds: Vec<Feed>,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
 }
 
-fn dir() -> PathBuf {
+pub fn dir() -> PathBuf {
     crate::storage::dir().join("calendar")
 }
 
@@ -509,7 +556,7 @@ impl Store {
             }
         }
         let local = events.len();
-        let feeds: Vec<JFeed> = read_json(&feeds_path, "feeds.json");
+        let feeds: Vec<Feed> = read_json(&feeds_path, "feeds.json");
         let mut stamps = vec![(local_path.clone(), mtime(&local_path)), (feeds_path.clone(), mtime(&feeds_path))];
         let mut n = 0usize;
         for f in &feeds {
@@ -543,12 +590,7 @@ impl Store {
                 events.len() - local
             ),
         );
-        Store {
-            events,
-            groups,
-            feeds: feeds.len(),
-            stamps,
-        }
+        Store { events, groups, feeds, stamps }
     }
 
     /// Файлы поменялись (C#-версия или синхронизация записали новое).
@@ -585,6 +627,12 @@ impl Store {
 
     pub fn on(&self, day: Dt) -> Vec<Occ> {
         self.between(day.date(), day.date().add_days(1))
+    }
+
+    /// Цвета событий этого дня, кроме события `but`.
+    pub fn colors_on(&self, day: Dt, but: Option<&str>) -> Vec<String> {
+        let list = self.on(day).into_iter().map(|o| &self.events[o.ev]);
+        list.filter(|e| but != Some(e.id.as_str())).map(|e| color_of(e).to_string()).collect()
     }
 }
 
@@ -634,6 +682,10 @@ pub mod ics {
                     if e.end < e.start {
                         e.end = e.start;
                     }
+                    // своего напоминания в календаре нет — за 10 минут
+                    if !e.all_day && e.reminder.is_none() {
+                        e.reminder = Some(10);
+                    }
                     list.push(e);
                 }
                 cur = None;
@@ -641,6 +693,12 @@ pub mod ics {
                 continue;
             }
             if in_alarm {
+                if name == "TRIGGER"
+                    && !prms.contains_key("VALUE")
+                    && let Some(d) = parse_duration(&value).filter(|d| *d <= 0)
+                {
+                    e.reminder = Some(e.reminder.unwrap_or(0).max((-d + 30) / 60));
+                }
                 continue;
             }
             match name.as_str() {
@@ -940,6 +998,12 @@ mod tests {
         assert_eq!(Dt::ymd(2026, 1, 31).add_months(1), Some(Dt::ymd(2026, 2, 28)));
         assert_eq!(Dt::ymd(2024, 2, 29).add_years(1), Some(Dt::ymd(2025, 2, 28)));
         assert_eq!(Dt::ymd(2026, 12, 1).add_months(1), Some(Dt::ymd(2027, 1, 1)));
+    }
+
+    #[test]
+    fn json_дата_туда_и_обратно() {
+        let t = Dt::new(2026, 11, 5, 9, 30, 15);
+        assert_eq!(parse_json_dt(&to_json_dt(t)), Some(t));
     }
 
     #[test]
