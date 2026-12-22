@@ -740,7 +740,10 @@ impl App {
             }
             // правый клик по плашке — убрать её
             Ev::Right if self.island.toasts.listening() => self.voice_cancel(),
-            Ev::Right if self.island.state == State::Toast && !self.island.toasts.ringing() => self.next_toast(),
+            Ev::Right if self.island.state == State::Toast && !self.island.toasts.ringing() => {
+                self.island.toasts.seen();
+                self.next_toast()
+            }
             // правый клик по таймеру в чёлке — отменить
             Ev::Right if self.over_timer() => self.cancel_timer(),
             Ev::Right => {
@@ -795,6 +798,7 @@ impl App {
                 if self.island.toasts.ringing() {
                     self.alarm_off();
                 } else if self.island.state == State::Toast {
+                    self.island.toasts.seen();
                     self.next_toast();
                 } else if self.over_timer() {
                     // по таймеру в чёлке — пауза или дальше
@@ -824,7 +828,13 @@ impl App {
                 self.power_tick();
                 self.phone_tick();
                 self.winter_tick();
-                if self.island.state == State::Toast && self.island.toasts.expired() {
+                // поверх полноэкранной игры пропущенное напоминание не висит — вернётся после неё
+                self.island.toasts.quiet = self.island.hidden;
+                if match self.island.state {
+                    State::Toast => self.island.toasts.expired(),
+                    State::Collapsed => self.island.toasts.owes(),
+                    State::Expanded => false,
+                } {
                     self.next_toast();
                 }
                 if self.island.panel.shelf.tick() {
@@ -1057,6 +1067,13 @@ impl App {
 
     /// Клик по плашке: ссылка из текста или само приложение-источник.
     fn toast_click(&mut self) {
+        if self.island.toasts.missed() {
+            if self.toast_btn() == Some(toast::Btn::Later) {
+                self.snooze();
+            }
+            self.island.toasts.seen();
+            return self.next_toast();
+        }
         if self.toast_btn() == Some(toast::Btn::Close) {
             if self.island.toasts.listening() {
                 return self.voice_cancel();
@@ -1186,7 +1203,16 @@ impl App {
         if let Some((title, text)) = self.island.panel.notes.reminders.due(caldata::now()) {
             self.ring(&title, &text, None);
         }
-        alarm::tick();
+        // никто не подошёл: напоминание остаётся на экране, таймер уходит
+        if alarm::tick()
+            && let Some((w, h)) = self.island.toasts.miss(&self.gfx)
+        {
+            journal::info("alarm", "напоминание пропущено — плашка осталась");
+            self.wake();
+            self.island.show_toast(w, h);
+            self.begin_anim();
+            self.dirty = true;
+        }
         // звонок замолчал (сам, кнопкой на вкладке) — плашка уходит вместе с ним
         if !alarm::ringing() {
             self.island.toasts.drop_alarms();
@@ -1215,7 +1241,8 @@ impl App {
                 "звонок: напоминание"
             },
         );
-        self.island.toasts.alarm(&self.gfx, title, sub, repeat);
+        let at = remind::time(caldata::now(), h24(&self.settings));
+        self.island.toasts.alarm(&self.gfx, title, sub, repeat, &at);
         alarm::ring();
         // будильник важнее открытой панели; закреплённую не трогаем — звонок выключит Esc
         if self.island.state == State::Expanded && !self.island.panel.pinned {
@@ -1237,9 +1264,23 @@ impl App {
         self.dirty = true;
     }
 
-    /// Клик по звенящей чёлке: «Ещё раз» заводит таймер заново, любое другое место выключает.
+    /// «+10 мин» на напоминании: то же самое ещё раз.
+    fn snooze(&mut self) {
+        let Some((text, _)) = self.island.toasts.cur.as_ref().and_then(|c| c.later.clone()) else {
+            return;
+        };
+        let when = self.island.panel.notes.reminders.again(&text, 600);
+        journal::info("alarm", "напоминание отложено на 10 минут");
+        let sub = format!("Снова в {}", remind::time(when, h24(&self.settings)));
+        self.status("Напомню через 10 минут", &sub, toast::DONE, 2500);
+    }
+
+    /// Клик по звенящей чёлке: «Ещё раз» заводит таймер заново, «+10 мин» откладывает, любое другое место выключает.
     fn alarm_click(&mut self) {
         let btn = self.toast_btn();
+        if btn == Some(toast::Btn::Later) {
+            self.snooze();
+        }
         self.alarm_off();
         if let Some(toast::Btn::Again(t)) = btn {
             self.island.panel.notes.timer.start_new(t);
@@ -1976,6 +2017,8 @@ impl App {
         }
         let what = match self.island.state {
             State::Expanded => oled::Now::Open,
+            // пропущенное напоминание висит долго — на OLED оно прячется, как сама чёлка
+            State::Toast if self.island.toasts.missed() => oled::Now::Pill(over || at_edge),
             State::Toast => oled::Now::Toast,
             State::Collapsed => oled::Now::Pill(over || self.island.drop_hint || at_edge),
         };

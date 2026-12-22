@@ -800,12 +800,33 @@ fn snapshots() -> Result<()> {
             ("alarm-timer", "Таймер на 5:00", Some(std::time::Duration::from_secs(300))),
             ("alarm-reminder", "Выключить плиту", None),
         ] {
-            isle.toasts.alarm(&g, if again.is_some() { "Время вышло" } else { "Напоминание" }, sub, again);
+            isle.toasts
+                .alarm(&g, if again.is_some() { "Время вышло" } else { "Напоминание" }, sub, again, "14:05");
             if let Some((w, h)) = isle.toasts.next(&g) {
                 isle.show_toast(w, h);
             }
             save(&g, &mut isle, &dir, name)?;
         }
+        // никто не подошёл: осталось тихой плашкой, уступило уведомлению и вернулось
+        if let Some((w, h)) = isle.toasts.miss(&g) {
+            isle.show_toast(w, h);
+        }
+        assert!(isle.toasts.missed() && !isle.toasts.ringing() && !isle.toasts.expired());
+        save(&g, &mut isle, &dir, "alarm-missed")?;
+        isle.toasts.alarm(&g, "Напоминание", "Позвонить маме и спросить про выходные", None, "14:20");
+        isle.toasts.next(&g);
+        assert!(isle.toasts.ringing() && isle.toasts.waiting() == 1, "новый звонок не стёр прежнее");
+        isle.toasts.drop_alarms();
+        isle.toasts.next(&g);
+        assert!(isle.toasts.missed(), "после звонка пропущенное вернулось");
+        isle.toasts.quiet = true;
+        assert!(isle.toasts.next(&g).is_none(), "поверх игры не висит");
+        assert!(!isle.toasts.owes());
+        isle.toasts.quiet = false;
+        assert!(isle.toasts.owes());
+        isle.toasts.next(&g);
+        isle.toasts.seen();
+        assert!(isle.toasts.next(&g).is_none(), "закрыли — не возвращается");
         let _ = DestroyWindow(hwnd);
     }
     // снимок экрана: выделение, лупа, пометки, готовая картинка

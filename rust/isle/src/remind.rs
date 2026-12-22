@@ -103,6 +103,21 @@ impl Reminders {
         true
     }
 
+    /// Напомнить то же самое ещё раз через `secs` секунд. Возвращает, когда.
+    pub fn again(&mut self, text: &str, secs: i64) -> Dt {
+        let when = caldata::now().add_secs(secs);
+        self.sync();
+        self.items.push(Reminder {
+            id: crate::clipimg::new_id(),
+            text: text.into(),
+            when,
+            daily: false,
+        });
+        self.items.sort_by_key(|r| r.when);
+        self.save();
+        when
+    }
+
     pub fn remove(&mut self, i: usize) {
         let Some(gone) = self.items.get(i).cloned() else { return };
         self.sync();

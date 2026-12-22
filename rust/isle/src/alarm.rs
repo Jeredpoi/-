@@ -36,12 +36,14 @@ pub fn stop() {
     }
 }
 
-/// Звонит уже минуту — за компьютером никого, замолкаем.
-pub fn tick() {
+/// Звонит уже минуту — за компьютером никого, замолкаем. `true` — замолчали только что.
+pub fn tick() -> bool {
     let old = SINCE.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() >= MAX);
-    if ringing() && old {
+    let quit = ringing() && old;
+    if quit {
         stop();
     }
+    quit
 }
 
 /// Мягкий двухтональный сигнал «пи-пи … пи-пи», WAV 22 кГц моно.
