@@ -377,7 +377,7 @@ impl Island {
                 let (ox, oy) = self.panel_origin();
                 let s = 0.95 + 0.05 * motion::out(self.show);
                 motion::placed(g, s, 0.0, (xf + wf / 2.0, yf), (0.0, 0.0), || {
-                    self.panel.draw(g, ox, oy, PANEL.1 as f32, panel_a);
+                    self.panel.draw(g, ox, oy, panel_a);
                     self.panel.draw_vpn_card(g, ox, oy, panel_a);
                 });
                 g.ctx.PopAxisAlignedClip();

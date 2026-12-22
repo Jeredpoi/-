@@ -504,6 +504,22 @@ impl History {
         }
     }
 
+    /// Пришло мимо буфера обмена (с телефона): текст или файлы — в историю.
+    pub fn add_outside(&mut self, source: &str, text: Option<&str>, files: &[String], settings: &crate::settings::Settings) {
+        if !history_on(settings) {
+            return;
+        }
+        let limit = settings.rest.get("ClipboardLimit").and_then(Value::as_u64).unwrap_or(50) as usize;
+        let time = stamp(caldata::now());
+        let item = match text {
+            Some(t) => json!({"Text": t, "Source": source, "Time": time, "Pinned": false, "Folder": null, "Kind": classify(t, "").name()}),
+            None => json!({"Text": files.join("\n"), "Source": source, "Time": time, "Pinned": false, "Folder": null, "Files": files, "Kind": "Files"}),
+        };
+        if let Value::Object(m) = item {
+            self.insert(None, Some(Item(m)), limit);
+        }
+    }
+
     /// Буфер изменился (WM_CLIPBOARDUPDATE): забрать файлы, текст или картинку (как `HandleChangeAsync` в C#).
     /// Картинку отдаёт наружу — её кодирует фоновый поток.
     pub fn capture(&mut self, hwnd: HWND, settings: &crate::settings::Settings) -> Option<PendingImage> {
@@ -842,6 +858,27 @@ pub fn copy_files(hwnd: HWND, files: &[String]) -> bool {
         let ok = global_of(&bytes).and_then(|m| SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(m.0)))).is_ok();
         if ok {
             let _ = global_of(&1u32.to_le_bytes()).and_then(|m| SetClipboardData(effect, Some(HANDLE(m.0))));
+        }
+        ok
+    })
+    .unwrap_or(false)
+}
+
+/// Файл — как файл (в папку, чат, письмо), а фото — ещё и пикселями (в редактор). Пиксели — с прямой альфой.
+pub fn copy_file(hwnd: HWND, path: &str, pixels: Option<&crate::media::Cover>) -> bool {
+    let Some(files) = hdrop(&[path.to_string()]) else { return false };
+    let effect = fmt("Preferred DropEffect");
+    let dib = pixels.map(|c| dib_of(&c.bgra, c.w, c.h));
+    IGNORE_IMAGE_UNTIL.store(unsafe { GetTickCount64() } + 1500, Ordering::Relaxed);
+    with_clipboard(Some(hwnd), || unsafe {
+        let _ = EmptyClipboard();
+        let put = |f: u32, b: &[u8]| global_of(b).and_then(|m| SetClipboardData(f, Some(HANDLE(m.0)))).is_ok();
+        let ok = put(CF_HDROP.0 as u32, &files);
+        if ok {
+            put(effect, &1u32.to_le_bytes());
+            if let Some(d) = &dib {
+                put(CF_DIB.0 as u32, d);
+            }
         }
         ok
     })

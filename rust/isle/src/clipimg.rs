@@ -8,9 +8,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{GUID, HSTRING, Result};
+use windows::core::{GUID, HSTRING, Result, w};
 
 /// Готовая картинка из фона: ключ запроса и пиксели (или None — файла нет / не прочитался).
 pub struct Done {
@@ -122,10 +123,79 @@ pub fn thumb(path: &Path, side: u32) -> Option<Cover> {
     load(&f, path, side, side, false).ok()
 }
 
+/// Картинка целиком, с прямой альфой — для буфера обмена. Для потока без COM.
+pub fn whole(path: &Path) -> Option<Cover> {
+    alone(path, 0, true)
+}
+
+/// Маленький квадрат из середины картинки — значок плашки. Для потока без COM.
+pub fn square(path: &Path, side: u32) -> Option<Cover> {
+    let c = alone(path, side * 2, false)?;
+    let n = c.w.min(c.h);
+    let (x, y) = ((c.w - n) / 2, (c.h - n) / 2);
+    let line = |row: u32| {
+        let from = ((row * c.w + x) * 4) as usize;
+        c.bgra[from..from + (n * 4) as usize].iter().copied()
+    };
+    Some(Cover {
+        w: n,
+        h: n,
+        bgra: (y..y + n).flat_map(line).collect(),
+    })
+}
+
+fn alone(path: &Path, side: u32, straight: bool) -> Option<Cover> {
+    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let f: Result<IWICImagingFactory> = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) };
+    let c = f.and_then(|f| load(&f, path, side, side, straight)).ok();
+    if com {
+        unsafe { CoUninitialize() };
+    }
+    c
+}
+
+/// Повернуть пиксели так, как телефон держали при съёмке (EXIF, 1–8).
+fn turned(c: Cover, how: u16) -> Cover {
+    if !(2..=8).contains(&how) {
+        return c;
+    }
+    let (w, h) = (c.w, c.h);
+    let (nw, nh) = if how >= 5 { (h, w) } else { (w, h) };
+    let mut bgra = Vec::with_capacity(c.bgra.len());
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = match how {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            };
+            let i = ((sy * w + sx) * 4) as usize;
+            bgra.extend_from_slice(&c.bgra[i..i + 4]);
+        }
+    }
+    Cover { w: nw, h: nh, bgra }
+}
+
+fn orientation(frame: &IWICBitmapFrameDecode) -> u16 {
+    let read = || unsafe {
+        let mut v = PROPVARIANT::default();
+        frame.GetMetadataQueryReader()?.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut v)?;
+        u16::try_from(&v)
+    };
+    read().unwrap_or(1)
+}
+
 fn load(f: &IWICImagingFactory, path: &Path, max_w: u32, max_h: u32, straight: bool) -> Result<Cover> {
     unsafe {
         let dec = f.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-        fitted(f, dec.GetFrame(0)?.into(), max_w, max_h, straight)
+        let frame = dec.GetFrame(0)?;
+        let how = orientation(&frame);
+        let (max_w, max_h) = if how >= 5 { (max_h, max_w) } else { (max_w, max_h) };
+        Ok(turned(fitted(f, frame.into(), max_w, max_h, straight)?, how))
     }
 }
 
@@ -260,6 +330,25 @@ pub fn new_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn поворот_по_exif() {
+        // 3×2: первый байт точки — её номер
+        let c = || Cover {
+            w: 3,
+            h: 2,
+            bgra: (0..6u8).flat_map(|i| [i, 0, 0, 255]).collect(),
+        };
+        let see = |how| {
+            let t = turned(c(), how);
+            (t.w, t.bgra.iter().step_by(4).copied().collect::<Vec<_>>())
+        };
+        assert_eq!(see(1), (3, vec![0, 1, 2, 3, 4, 5]));
+        assert_eq!(see(3), (3, vec![5, 4, 3, 2, 1, 0]));
+        // 6 — повернуть по часовой, 8 — против
+        assert_eq!(see(6), (2, vec![3, 0, 4, 1, 5, 2]));
+        assert_eq!(see(8), (2, vec![2, 5, 1, 4, 0, 3]));
+    }
 
     #[test]
     fn хэш_как_в_csharp() {

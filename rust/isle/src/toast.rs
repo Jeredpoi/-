@@ -146,6 +146,8 @@ pub struct Status {
 
 pub struct Toasts {
     pub cur: Option<Shown>,
+    /// картинка вместо значка у следующей плашки `status`
+    pub face: Option<Arc<Cover>>,
     queue: VecDeque<Shown>,
     /// повторы от того же отправителя подряд — «3 новых», а не очередь одинаковых
     repeats: HashMap<String, (u32, Instant)>,
@@ -205,6 +207,7 @@ impl Toasts {
         };
         Ok(Self {
             cur: None,
+            face: None,
             queue: VecDeque::new(),
             repeats: HashMap::new(),
             until: None,
@@ -330,6 +333,7 @@ impl Toasts {
             action: s.action,
             glyph: ui::geo(g, s.icon).ok().map(|i| (i, s.accent)),
             swatch,
+            logo: self.face.take(),
             dur: Duration::from_millis(s.ms),
             ..blank()
         };

@@ -41,7 +41,7 @@ fn size(b: u64) -> String {
 
 impl App {
     /// Одно поле — поверх свежего файла настроек.
-    fn put_setting(&mut self, key: &str, v: Value) {
+    pub fn put_setting(&mut self, key: &str, v: Value) {
         self.settings.rest.insert(key.into(), v.clone());
         let mut map: Map<String, Value> = crate::storage::load("settings.json");
         map.insert(key.into(), v);

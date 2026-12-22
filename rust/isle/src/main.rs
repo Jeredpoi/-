@@ -52,7 +52,12 @@ mod notesview;
 mod notify;
 mod obs;
 mod panel;
+mod phoneacts;
+mod phonelink;
+mod phonetls;
+mod phoneview;
 mod pill;
+mod qr;
 mod recacts;
 mod recorder;
 mod recpick;
@@ -155,6 +160,8 @@ enum Ev {
     Rec,
     /// загрузки: новости
     Loads,
+    /// новости от телефона
+    Phone,
     /// раскладка или Caps Lock
     Keys,
     /// действие из командной строки
@@ -224,6 +231,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         downloads::WM_LOADS => push(Ev::Loads),
         keys::WM_KEYS => push(Ev::Keys),
         launcher::WM_BAR => push(Ev::Bar),
+        phonelink::WM_PHONE => push(Ev::Phone),
         WM_RBUTTONUP => push(Ev::Right),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
@@ -293,6 +301,9 @@ struct App {
     rec_frame: Option<recpick::Frame>,
     rec_picking: bool,
     loads: loadacts::Loads,
+    /// вкладка «Телефон» открыта; когда телефон был нужен в последний раз
+    phone_open: bool,
+    phone_used: Instant,
     power: keys::Power,
     last_tick_draw: Instant,
     /// ИИ только что поставил таймер: «и напомни» без времени — на то же время
@@ -381,6 +392,8 @@ impl App {
                     self.clip_act(act);
                     self.dirty = true;
                 }
+                let act = self.island.panel.phone.up();
+                self.phone_act(act);
                 if let Some(cmd) = self.island.panel.home.up() {
                     self.media_cmd(cmd);
                     self.dirty = true;
@@ -391,6 +404,7 @@ impl App {
                 self.wake();
                 self.island.set_grown(on);
                 self.island.panel.shelf.over = on && self.island.panel.current == panel::SHELF;
+                self.island.panel.phone.over = on && self.island.panel.current == panel::PHONE;
                 self.island.panel.chat.over = on && self.island.panel.current == panel::CHAT;
                 self.dirty = true;
             }
@@ -428,6 +442,9 @@ impl App {
                 self.begin_anim();
             }
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP && self.island.panel.clip.escape() => {
+                self.dirty = true;
+            }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::PHONE && self.island.panel.phone.escape() => {
                 self.dirty = true;
             }
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == 0 && self.island.panel.home.close_mixer() => {
@@ -472,6 +489,7 @@ impl App {
             Ev::Loads => self.on_loads(),
             Ev::Keys => self.on_keys(),
             Ev::Bar => self.on_bar(),
+            Ev::Phone => self.on_phone(),
             Ev::Hotkey(_) => {}
             Ev::TrayClick => {
                 if self.island.state == State::Collapsed {
@@ -574,6 +592,12 @@ impl App {
                     self.shelf_act(act);
                 }
             }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Phone(_))) => {
+                if let Some(panel::Target::Phone(h)) = self.panel_target() {
+                    let act = self.island.panel.phone.right(h, self.hwnd);
+                    self.phone_act(act);
+                }
+            }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Chat(_))) => {
                 if let Some(panel::Target::Chat(h)) = self.panel_target() {
                     self.island.panel.chat.menu(h, self.hwnd);
@@ -667,6 +691,7 @@ impl App {
                 self.rec_chip();
                 self.loads_tick();
                 self.power_tick();
+                self.phone_tick();
                 if self.island.state == State::Toast && self.island.toasts.expired() {
                     self.next_toast();
                 }
@@ -709,6 +734,7 @@ impl App {
                 self.island.toasts.rebuild(&self.gfx);
                 self.island.panel.clip.rebuild();
                 self.island.panel.shelf.rebuild();
+                self.island.panel.phone.rebuild();
                 self.island.panel.chat.rebuild();
                 self.dirty = true;
             }
@@ -742,6 +768,7 @@ impl App {
         self.island.panel.chat.apply(&s);
         self.sync_pill();
         self.settings = s;
+        self.phone_apply();
         self.sync_banners();
         self.dirty = true;
     }
@@ -753,6 +780,7 @@ impl App {
         let only = self.settings.notifications_only_in_island;
         notify::ONLY_IN_ISLAND.store(only, std::sync::atomic::Ordering::Relaxed);
         for note in notes {
+            self.phone_notice(&note);
             if !self.settings.notification_toasts || dnd {
                 // не показали — оставляем уведомление Windows, чтобы не потерялось
                 journal::debug("notify", "плашка не показана (выключено, «Не беспокоить»)");
@@ -1060,6 +1088,12 @@ impl App {
                 unsafe { SetCapture(self.hwnd) };
                 self.shelf_act(act);
             }
+            Some(Target::Phone(h)) => {
+                let (x, y) = self.body_xy();
+                let act = self.island.panel.phone.press(h, x, y);
+                unsafe { SetCapture(self.hwnd) };
+                self.phone_act(act);
+            }
             Some(Target::Text(h)) => {
                 let (x, y) = self.body_xy();
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -1204,6 +1238,18 @@ impl App {
             }
             return;
         }
+        if self.island.panel.current == panel::PHONE {
+            let (moved, file) = self.island.panel.phone.drag(x, y);
+            self.dirty |= moved;
+            if let Some(path) = file.filter(|p| std::path::Path::new(p).is_file()) {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                dragdrop::drag_clip(self.hwnd, &[path], "");
+                self.after_drag();
+            }
+            return;
+        }
         if self.island.panel.current != panel::SHELF {
             return;
         }
@@ -1234,6 +1280,10 @@ impl App {
         // на нижнюю строку «Главной» — ярлыки, в остальных местах — полка
         if self.island.state == State::Expanded && self.island.panel.current == 0 && self.body_xy().1 >= home::LAUNCH_T {
             self.add_shortcuts(files);
+            return;
+        }
+        if self.island.state == State::Expanded && self.island.panel.current == panel::PHONE {
+            self.phone_offer(&files);
             return;
         }
         if self.island.state == State::Expanded && self.island.panel.current == panel::CHAT {
@@ -1718,6 +1768,8 @@ fn run() -> Result<()> {
             rec_frame: None,
             rec_picking: false,
             loads: Default::default(),
+            phone_open: false,
+            phone_used: Instant::now(),
             power: Default::default(),
             last_tick_draw: Instant::now(),
             ai_timer: None,
@@ -1729,6 +1781,7 @@ fn run() -> Result<()> {
         downloads::start(hwnd);
         keys::apply(&app.settings);
         keys::start(hwnd);
+        app.phone_boot();
         clip::listen(hwnd);
         dragdrop::accept(hwnd);
         app.island.panel.clip.attach(hwnd, WM_CLIPIMG);

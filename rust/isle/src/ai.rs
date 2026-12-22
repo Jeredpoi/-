@@ -62,7 +62,7 @@ pub fn protect(v: &str) -> Option<String> {
     }
 }
 
-fn unbase64(s: &str) -> Option<Vec<u8>> {
+pub fn unbase64(s: &str) -> Option<Vec<u8>> {
     let (mut acc, mut bits, mut out) = (0u32, 0, Vec::new());
     for c in s.trim().trim_end_matches('=').bytes() {
         let v = match c {

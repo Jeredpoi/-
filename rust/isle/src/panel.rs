@@ -10,6 +10,7 @@ use crate::gfx::{self, Gfx};
 use crate::home::{self, Home};
 use crate::motion;
 use crate::notesview::{self, NotesView};
+use crate::phoneview::{self, PhoneView};
 use crate::shelf::{self, Shelf};
 use crate::spring::Spring;
 use crate::textview::{self, TextView};
@@ -104,6 +105,7 @@ pub enum Target {
     Calendar(calendar::Hit),
     Clip(cliptab::Hit),
     Shelf(shelf::Hit),
+    Phone(phoneview::Hit),
     Text(textview::Hit),
     Chat(chatview::Hit),
     Notes(notesview::Hit),
@@ -152,13 +154,13 @@ pub struct Panel {
     chip_icons: Vec<ID2D1PathGeometry>,
     label_w: Vec<f32>,
     label_fmt: IDWriteTextFormat,
-    body_fmt: IDWriteTextFormat,
     kit: Kit,
     pub home: Home,
     pub weather: WeatherView,
     pub calendar: Calendar,
     pub clip: ClipTab,
     pub shelf: Shelf,
+    pub phone: PhoneView,
     pub text: TextView,
     pub chat: ChatView,
     pub notes: NotesView,
@@ -178,6 +180,7 @@ const CALENDAR: usize = 7;
 /// Индекс вкладки «Буфер» в `TABS`.
 pub const CLIP: usize = 1;
 pub const SHELF: usize = 2;
+pub const PHONE: usize = 3;
 pub const TEXT: usize = 4;
 pub const CHAT: usize = 5;
 pub const NOTES: usize = 6;
@@ -186,11 +189,8 @@ pub const CONTROLS: usize = 9;
 impl Panel {
     pub fn new(g: &Gfx) -> Result<Self> {
         let label_fmt = g.text_format(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let body_fmt = g.text_format(13.0, DWRITE_FONT_WEIGHT_NORMAL)?;
         unsafe {
             label_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            body_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            body_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
         }
         let geo = |d: &str| ui::geo(g, d);
         let tab_icons = TABS.iter().map(|t| geo(t.icon)).collect::<Result<Vec<_>>>()?;
@@ -222,13 +222,13 @@ impl Panel {
             chip_icons,
             label_w,
             label_fmt,
-            body_fmt,
             kit,
             home,
             weather,
             calendar,
             clip,
             shelf: Shelf::new(g)?,
+            phone: PhoneView::new(g)?,
             text: TextView::new(g)?,
             chat: ChatView::new(g)?,
             notes: NotesView::new(g)?,
@@ -332,6 +332,7 @@ impl Panel {
             || self.calendar.animating()
             || self.clip.animating()
             || self.shelf.animating()
+            || (self.current == PHONE && self.phone.animating())
             || (self.current == 0 && self.home.animating())
             || (self.current == CHAT && self.chat.animating())
             || (self.current == CONTROLS && self.controls.animating())
@@ -347,6 +348,7 @@ impl Panel {
         self.calendar.step(dt);
         self.clip.step(dt);
         self.shelf.step(dt);
+        self.phone.step(dt);
         self.home.step(dt);
         self.controls.step(dt);
         self.chat.step(dt);
@@ -362,6 +364,7 @@ impl Panel {
             CALENDAR => self.calendar.wheel(px - PAD_L, py - BODY_T, delta),
             CLIP => self.clip.wheel(px - PAD_L, py - BODY_T, delta),
             SHELF => self.shelf.wheel(delta),
+            PHONE => self.phone.wheel(px - PAD_L, py - BODY_T, delta),
             CHAT => self.chat.wheel(px - PAD_L, py - BODY_T, delta),
             TEXT => self.text.wheel(px - PAD_L, py - BODY_T, delta),
             NOTES => self.notes.wheel(px - PAD_L, py - BODY_T, delta),
@@ -433,6 +436,7 @@ impl Panel {
             Target::Chip(Chip::Settings) => "Настройки".into(),
             Target::Home(h) => self.home.tip(h),
             Target::Shelf(h) => self.shelf.tip(h),
+            Target::Phone(h) => self.phone.tip(h),
             Target::Text(h) => TextView::tip(h).into(),
             Target::Chat(h) => self.chat.tip(h),
             Target::Notes(h) => self.notes.tip(h),
@@ -485,6 +489,7 @@ impl Panel {
         }
         match self.current {
             CHAT => self.chat.tick(),
+            PHONE => self.phone.tick(),
             TEXT => self.text.edit.tick(),
             0 => self.home.tick(),
             CALENDAR => self.calendar.tick(),
@@ -503,6 +508,7 @@ impl Panel {
                 CALENDAR => self.calendar.hit(px - PAD_L, py - BODY_T).map(Target::Calendar),
                 CLIP => self.clip.hit(px - PAD_L, py - BODY_T).map(Target::Clip),
                 SHELF => self.shelf.hit(px - PAD_L, py - BODY_T).map(Target::Shelf),
+                PHONE => self.phone.hit(px - PAD_L, py - BODY_T).map(Target::Phone),
                 CHAT => self.chat.hit(px - PAD_L, py - BODY_T).map(Target::Chat),
                 TEXT => self.text.hit(px - PAD_L, py - BODY_T).map(Target::Text),
                 NOTES => self.notes.hit(px - PAD_L, py - BODY_T).map(Target::Notes),
@@ -536,7 +542,7 @@ impl Panel {
     }
 
     /// Нарисовать панель. (ox, oy) — левый верхний угол острова, `alpha` — проявление при раскрытии.
-    pub fn draw(&self, g: &Gfx, ox: f32, oy: f32, h: f32, alpha: f32) {
+    pub fn draw(&self, g: &Gfx, ox: f32, oy: f32, alpha: f32) {
         if alpha <= 0.01 {
             return;
         }
@@ -601,17 +607,17 @@ impl Panel {
         let gone = motion::out(motion::span(self.tab_t, 0.0, 0.11));
         if self.tab_t < TAB_TIME && gone < 1.0 {
             motion::placed(g, 1.0, 0.0, (0.0, 0.0), (-10.0 * dir * gone, 0.0), || {
-                self.body_of(self.prev, g, (x0, top), oy + h, alpha * (1.0 - gone))
+                self.body_of(self.prev, g, (x0, top), alpha * (1.0 - gone))
             });
         }
         let p = motion::out(motion::span(self.tab_t, 0.06, TAB_TIME - 0.06));
         motion::placed(g, 1.0, 0.0, (0.0, 0.0), (26.0 * dir * (1.0 - p), 0.0), || {
-            self.body_of(self.current, g, (x0, top), oy + h, alpha * p)
+            self.body_of(self.current, g, (x0, top), alpha * p)
         });
     }
 
     /// Содержимое вкладки `tab`.
-    fn body_of(&self, tab: usize, g: &Gfx, (x0, top): (f32, f32), bottom: f32, alpha: f32) {
+    fn body_of(&self, tab: usize, g: &Gfx, (x0, top): (f32, f32), alpha: f32) {
         if alpha <= 0.01 {
             return;
         }
@@ -687,9 +693,12 @@ impl Panel {
             self.controls.draw(g, &self.kit, x0, top, hov, alpha, &self.home.audio);
             return;
         }
-        // остальные вкладки — пока заглушка: переносятся по одной
-        let msg = format!("«{}» переносится на Rust", TABS[tab].title);
-        self.kit
-            .text(g, &msg, &self.body_fmt, gfx::rect(x0, top, x0 + CONTENT_W, bottom - 16.0), theme::MUTED, alpha);
+        if tab == PHONE {
+            let hov = match self.hover {
+                Some(Target::Phone(h)) => Some(h),
+                _ => None,
+            };
+            self.phone.draw(g, &self.kit, x0, top, hov, alpha);
+        }
     }
 }

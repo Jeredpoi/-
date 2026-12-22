@@ -402,6 +402,30 @@ fn snapshots() -> Result<()> {
         isle.panel.set_hover(Some(panel::Target::Shelf(crate::shelf::Hit::Tile(2))));
         save(&g, &mut isle, &dir, "shelf")?;
 
+        // телефон: ждёт, подключился, списки, подсказка, фото
+        isle.panel.select(panel::PHONE);
+        isle.panel.set_hover(None);
+        let photo = dir.join("shelf.png");
+        isle.panel.phone.attach(HWND::default(), 0);
+        for what in ["wait", "snake", "done", "list", "help", "notes-empty", "notes", "photo"] {
+            use crate::phoneview::Hit as Ph;
+            isle.panel.phone.fake(what, &photo);
+            isle.panel.set_hover((what == "list").then_some(panel::Target::Phone(Ph::Row(1))));
+            if matches!(what, "list" | "photo") {
+                // картинки читаются в фоне: первый кадр их заказывает
+                shoot(&g, &mut isle, &dir, "phone-list")?;
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                isle.panel.phone.on_worker(&g);
+            }
+            let name = format!("phone-{what}");
+            if matches!(what, "snake" | "done") {
+                shoot(&g, &mut isle, &dir, &name)?; // время змейки стоит
+            } else {
+                save(&g, &mut isle, &dir, &name)?;
+            }
+        }
+        isle.panel.phone.hidden();
+
         isle.panel.select(panel::TEXT);
         isle.panel.set_hover(Some(panel::Target::Text(textview::Hit::Copy)));
         save(&g, &mut isle, &dir, "text-empty")?;
