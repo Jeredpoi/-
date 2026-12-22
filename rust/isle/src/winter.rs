@@ -467,7 +467,6 @@ impl Winter {
                 };
                 g.ctx.FillEllipse(&dot, brush);
             }
-            brush.SetColor(&g.srgb(1.0, 1.0, 1.0, 1.0));
         }
         for (i, b) in w.bulbs.iter().enumerate() {
             let mut v = self.bright(i, b);
@@ -479,14 +478,14 @@ impl Winter {
             let r = square(e.x + b.x, b.y, GLOW / 2.0);
             let (dim, lit) = &art.bulbs[b.color];
             put(g, dim, r, 1.0);
-            put(g, lit, r, v as f32);
+            // кадр смешивается в линейном свете: без квадрата тусклые лампочки горели бы почти как яркие
+            put(g, lit, r, (v * v) as f32);
             if spark > 0.0 {
                 let l = 2.5 + 3.5 * spark;
                 unsafe {
-                    brush.SetOpacity(spark.min(1.0) as f32 * 0.9);
+                    brush.SetColor(&g.srgb(1.0, 1.0, 1.0, spark.min(1.0) as f32 * 0.92));
                     g.ctx.DrawLine(at((b.x - l, b.y)), at((b.x + l, b.y)), brush, 0.8, None);
                     g.ctx.DrawLine(at((b.x, b.y - l)), at((b.x, b.y + l)), brush, 0.8, None);
-                    brush.SetOpacity(1.0);
                 }
             }
         }
@@ -604,7 +603,7 @@ fn layout(e: Edge) -> Wire {
 const STAR_K: f64 = 1.36;
 
 /// Картинка со стороной `n`: `at` — цвет (0…255) и прозрачность в точке от −1 до 1.
-fn paint(g: &Gfx, n: u32, at: impl Fn(f64, f64) -> ([f64; 3], f64)) -> Result<ID2D1Bitmap1> {
+fn paint(g: &Gfx, n: u32, make: fn(&Gfx, &Cover) -> Result<ID2D1Bitmap1>, at: impl Fn(f64, f64) -> ([f64; 3], f64)) -> Result<ID2D1Bitmap1> {
     let mut bgra = Vec::with_capacity((n * n * 4) as usize);
     let c = |i: u32| (i as f64 + 0.5) / n as f64 * 2.0 - 1.0;
     for y in 0..n {
@@ -614,7 +613,7 @@ fn paint(g: &Gfx, n: u32, at: impl Fn(f64, f64) -> ([f64; 3], f64)) -> Result<ID
             bgra.extend([rgb[2] * a, rgb[1] * a, rgb[0] * a, 255.0 * a].map(|v| v.round() as u8));
         }
     }
-    home::cover_bitmap(g, &Cover { w: n, h: n, bgra })
+    make(g, &Cover { w: n, h: n, bgra })
 }
 
 /// Верхний слой (цвет, прозрачность) на нижний.
@@ -659,12 +658,12 @@ fn rays(x: f64, y: f64) -> f64 {
 impl Art {
     fn new(g: &Gfx) -> Result<Self> {
         let white = [255.0; 3];
-        let flake = paint(g, 40, |x, y| {
+        let flake = paint(g, 40, home::cover_bitmap, |x, y| {
             let d = x.hypot(y);
             (white, if d < 0.55 { mix(1.0, 0.92, d / 0.55) } else { 0.92 * (1.0 - d) / 0.45 })
         })?;
-        let shade = paint(g, 40, |x, y| ([0.0; 3], 0.22 * (1.0 - x.hypot(y))))?;
-        let star = paint(g, 96, |x, y| {
+        let shade = paint(g, 40, home::cover_bitmap, |x, y| ([0.0; 3], 0.22 * (1.0 - x.hypot(y))))?;
+        let star = paint(g, 96, home::cover_bitmap, |x, y| {
             let (x, y) = (x * STAR_K, y * STAR_K);
             let line = |d: f64, half: f64, soft: f64| ((half - d) / soft + 0.5).clamp(0.0, 1.0);
             let top = line(rays(x, y), 0.11, 0.05).max(line(x.hypot(y), 0.18, 0.05));
@@ -674,13 +673,13 @@ impl Art {
         let half = GLOW / 2.0;
         let mut bulbs = Vec::new();
         for c in COLORS {
-            let dim = paint(g, n, |x, y| {
+            let dim = paint(g, n, home::glow_bitmap, |x, y| {
                 let (x, y) = (x * half, y * half);
                 let cap = if (-3.9..=-1.8).contains(&y) && x.abs() <= 1.25 { 1.0 } else { 0.0 };
                 let glass = (c.map(|v| v * 0.3), oval(x, y, 1.9, 2.5));
                 over(glass, (c.map(|v| 37.0 + v * 0.08), cap))
             })?;
-            let lit = paint(g, n, |x, y| {
+            let lit = paint(g, n, home::glow_bitmap, |x, y| {
                 let d = x.hypot(y);
                 let glow = [(0.0, 0.843), (0.26, 0.412), (0.58, 0.133), (1.0, 0.0)];
                 let a = glow

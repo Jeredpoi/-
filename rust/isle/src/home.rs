@@ -1935,6 +1935,20 @@ pub fn cover_bitmap(g: &Gfx, c: &Cover) -> Result<ID2D1Bitmap1> {
         };
         px.extend_from_slice(&[ch(p[2]), ch(p[1]), ch(p[0]), half(a as f32 / 255.0)]);
     }
+    float_bitmap(g, c.w, c.h, &px)
+}
+
+/// Картинка для чёрного фона острова: полупрозрачное свечение на нём такое же, как при обычном смешивании в sRGB.
+/// `cover_bitmap` честно смешивает в линейном свете, и слабый ореол выходит втрое ярче задуманного.
+pub fn glow_bitmap(g: &Gfx, c: &Cover) -> Result<ID2D1Bitmap1> {
+    let lut: Vec<u16> = (0..256).map(|v| half(hdr::linear(v as f32 / 255.0) * g.white)).collect();
+    let one = |p: &[u8; 4]| [lut[p[2] as usize], lut[p[1] as usize], lut[p[0] as usize], half(p[3] as f32 / 255.0)];
+    let px: Vec<u16> = c.bgra.as_chunks::<4>().0.iter().flat_map(one).collect();
+    float_bitmap(g, c.w, c.h, &px)
+}
+
+/// Картинка из линейных чисел половинной точности, RGBA с умноженной альфой.
+fn float_bitmap(g: &Gfx, w: u32, h: u32, px: &[u16]) -> Result<ID2D1Bitmap1> {
     let props = D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -1944,10 +1958,7 @@ pub fn cover_bitmap(g: &Gfx, c: &Cover) -> Result<ID2D1Bitmap1> {
         dpiY: 96.0,
         ..Default::default()
     };
-    unsafe {
-        g.ctx
-            .CreateBitmap(D2D_SIZE_U { width: c.w, height: c.h }, Some(px.as_ptr().cast()), c.w * 8, &props)
-    }
+    unsafe { g.ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr().cast()), w * 8, &props) }
 }
 
 #[cfg(test)]
