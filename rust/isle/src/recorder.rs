@@ -20,13 +20,14 @@ use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::Shell::{FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
-use windows::core::{Error, HSTRING, Interface, Result};
+use windows::core::{Error, HRESULT, HSTRING, Interface, Result};
 
 /// Главному окну: запись началась или кончилась (`take`).
 pub const WM_REC: u32 = WM_APP + 0x43;
@@ -43,6 +44,8 @@ pub const STARTING: u8 = 0;
 pub const RUNNING: u8 = 1;
 pub const SAVING: u8 = 2;
 
+const DISK_FULL: HRESULT = HRESULT(0x8007_0070_u32 as i32);
+
 /// Область в пикселях экрана.
 #[derive(Clone, Copy, Debug)]
 pub struct Area {
@@ -50,6 +53,42 @@ pub struct Area {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+}
+
+impl Area {
+    /// Часть области, попавшая на монитор (`m` — его прямоугольник): запись идёт с одного экрана.
+    fn on(self, m: RECT) -> Area {
+        let (mw, mh) = (m.right - m.left, m.bottom - m.top);
+        let cut = |a: i32, len: i32, from: i32, size: i32| {
+            let l = (a - from).clamp(0, (size - 16).max(0));
+            let r = (a + len - from).min(size);
+            // кодировщику нужны чётные размеры
+            (from + l, (r - l).max(16) & !1)
+        };
+        let ((x, w), (y, h)) = (cut(self.x, self.w, m.left, mw), cut(self.y, self.h, m.top, mh));
+        Area { x, y, w, h }
+    }
+
+    fn monitor(&self) -> Result<(HMONITOR, RECT)> {
+        let center = POINT {
+            x: self.x + self.w / 2,
+            y: self.y + self.h / 2,
+        };
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let mon = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+            GetMonitorInfoW(mon, &mut mi).ok()?;
+            Ok((mon, mi.rcMonitor))
+        }
+    }
+
+    /// То, что запишется на самом деле: рамка рисуется вокруг этого же.
+    pub fn fit(self) -> Area {
+        self.monitor().map_or(self, |(_, m)| self.on(m))
+    }
 }
 
 /// Идущая запись: сюда смотрит и отсюда управляет остров.
@@ -62,6 +101,9 @@ pub struct Rec {
     mic: AtomicBool,
     /// записано, мс
     ms: AtomicU64,
+    /// для теста: оборвать запись, как при сбое
+    #[cfg(test)]
+    fail: AtomicBool,
     /// файл закрыт (или запись не вышла)
     over: AtomicBool,
 }
@@ -121,7 +163,8 @@ pub enum News {
     /// область выбрана: место, звук компьютера, микрофон; None — отмена
     Picked(Option<(Area, bool, bool)>),
     Started,
-    Saved(PathBuf),
+    /// файл готов; если запись оборвалась сама — почему
+    Saved(PathBuf, Option<String>),
     Failed(String),
     ObsOn,
     ObsSaved(Option<PathBuf>),
@@ -159,7 +202,7 @@ pub fn start(hwnd: HWND, area: Area, sys: bool, mic: bool) -> Arc<Rec> {
         let done = run(area, &r, &videos_dir().join("Isle"), || say(News::Started));
         r.over.store(true, Relaxed);
         say(match done {
-            Ok(p) => News::Saved(p),
+            Ok((p, broke)) => News::Saved(p, broke.map(|e| why(&e))),
             Err(e) => {
                 journal::error("record", &format!("запись не удалась: {:#x}", e.code().0));
                 News::Failed(why(&e))
@@ -175,7 +218,7 @@ fn why(e: &Error) -> String {
         E_ABORT => "Ни одного кадра — Windows не дала записать экран".into(),
         MF_E_INVALIDMEDIATYPE | MF_E_TOPO_CODEC_NOT_FOUND => "Кодировщик видео не взял такой размер — выдели область поменьше".into(),
         c if c == E_FAIL => "Папка «Видео» недоступна для записи".into(),
-        c if c.0 as u32 == 0x8007_0070 => "На диске кончилось место".into(),
+        DISK_FULL => "На диске кончилось место".into(),
         c => format!("Ошибка Windows {:#x}", c.0),
     }
 }
@@ -236,15 +279,14 @@ impl Drop for Mf {
 }
 
 /// Записать область, пока не попросят остановиться; вернуть готовый файл в `dir`.
-fn run(area: Area, rec: &Rec, dir: &Path, started: impl FnOnce()) -> Result<PathBuf> {
+fn run(area: Area, rec: &Rec, dir: &Path, started: impl FnOnce()) -> Result<(PathBuf, Option<Error>)> {
     let _mf = Mf::new()?;
     std::fs::create_dir_all(dir).map_err(|_| Error::from(E_FAIL))?;
     let tmp = std::env::temp_dir().join(format!("isle-rec-{}-{}.mp4", std::process::id(), now()));
-    let r = film(area, rec, &tmp, started);
-    if r.is_err() {
+    // файл без закрытия не открывается — такой не храним; закрылся — сохраняем, даже если запись оборвалась
+    let broke = film(area, rec, &tmp, started).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
-        r?;
-    }
+    })?;
     let to = free_name(dir);
     // «Видео» может быть на другом диске: тогда переименовать нельзя, копируем
     if std::fs::rename(&tmp, &to).is_err() {
@@ -252,14 +294,24 @@ fn run(area: Area, rec: &Rec, dir: &Path, started: impl FnOnce()) -> Result<Path
             let _ = std::fs::remove_file(&to);
             // саму запись не теряем: остаётся во временной папке
             journal::warn("record", "файл не перенёсся в «Видео», остался во временной папке");
-            return Ok(tmp);
+            return Ok((tmp, broke));
         }
         let _ = std::fs::remove_file(&tmp);
     }
-    Ok(to)
+    Ok((to, broke))
 }
 
-fn film(area: Area, rec: &Rec, tmp: &Path, started: impl FnOnce()) -> Result<()> {
+/// Место на диске кончается: дописать до упора — значит не суметь закрыть файл и потерять всю запись.
+fn tight(tmp: &Path) -> bool {
+    const RESERVE: u64 = 200 << 20;
+    let Some(dir) = tmp.parent() else { return false };
+    let mut free = 0u64;
+    let ok = unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir.as_os_str()), Some(&mut free), None, None) };
+    ok.is_ok() && free < RESERVE
+}
+
+/// Записать и закрыть файл. `Some` — запись оборвалась, но всё снятое до этого в файле.
+fn film(area: Area, rec: &Rec, tmp: &Path, started: impl FnOnce()) -> Result<Option<Error>> {
     let screen = Screen::open(area)?;
     let (w, h) = (screen.w, screen.h);
     let mut out = match screen.hardware.then(|| Writer::new(tmp, w, h, Some(&screen.dev))) {
@@ -294,7 +346,8 @@ fn film(area: Area, rec: &Rec, tmp: &Path, started: impl FnOnce()) -> Result<()>
     let (mut skip, mut paused_at) = (0i64, None);
     let mut last = -SEC;
     let mut keep: Option<ID3D11Texture2D> = None;
-    loop {
+    let mut looked = begun;
+    let mut broke = loop {
         next += TICK;
         let t = now();
         if next > t {
@@ -303,9 +356,19 @@ fn film(area: Area, rec: &Rec, tmp: &Path, started: impl FnOnce()) -> Result<()>
             next = t; // не успели — не догоняем
         }
         if rec.stop.load(Relaxed) {
-            break;
+            break None;
+        }
+        #[cfg(test)]
+        if rec.fail.load(Relaxed) {
+            break Some(Error::from(E_FAIL));
         }
         let t = now();
+        if t - looked > 2 * SEC {
+            looked = t;
+            if tight(tmp) {
+                break Some(Error::from(DISK_FULL));
+            }
+        }
         let frame = screen.newest();
         mix.follow(rec);
         match (rec.paused(), paused_at) {
@@ -324,10 +387,13 @@ fn film(area: Area, rec: &Rec, tmp: &Path, started: impl FnOnce()) -> Result<()>
             let rel = at - *t0.get_or_insert(at) - skip;
             // кадр, снятый ещё до продолжения после паузы, пропускаем
             if rel > last {
-                let copy = screen.cut(&tex)?;
+                let copy = match screen.cut(&tex) {
+                    Ok(c) => c,
+                    Err(e) => break Some(e),
+                };
                 if let Err(e) = out.video(&screen, &copy, rel) {
                     if !out.gpu || last >= 0 {
-                        return Err(e);
+                        break Some(e);
                     }
                     journal::warn("record", &format!("видеокарта не взяла кадр ({:#x}), пишу процессором", e.code().0));
                     drop(out);
@@ -349,11 +415,20 @@ fn film(area: Area, rec: &Rec, tmp: &Path, started: impl FnOnce()) -> Result<()>
         if rel - last > SEC / 2
             && let Some(k) = &keep
         {
-            out.video(&screen, k, rel)?;
+            if let Err(e) = out.video(&screen, k, rel) {
+                break Some(e);
+            }
             last = rel;
         }
-        mix.step(rel * RATE / SEC, false, &mut out)?;
+        if let Err(e) = mix.step(rel * RATE / SEC, false, &mut out) {
+            break Some(e);
+        }
         rec.ms.store((rel / 10_000) as u64, Relaxed);
+    };
+    if last < 0
+        && let Some(e) = broke
+    {
+        return Err(e); // ни одного кадра — сохранять нечего
     }
     // остановили на паузе — конец там, где она началась
     let Some(t0) = t0 else { return Err(E_ABORT.into()) };
@@ -361,13 +436,18 @@ fn film(area: Area, rec: &Rec, tmp: &Path, started: impl FnOnce()) -> Result<()>
     if end - last > TICK * 2
         && let Some(k) = &keep
     {
-        out.video(&screen, k, end)?;
+        broke = broke.or(out.video(&screen, k, end).err());
     }
-    mix.step(end * RATE / SEC, true, &mut out)?;
+    broke = broke.or(mix.step(end * RATE / SEC, true, &mut out).err());
+    if let Some(e) = &broke {
+        journal::warn("record", &format!("оборвалась ({:#x}), сохраняю снятое", e.code().0));
+    }
     let t = now();
-    unsafe { out.sink.Finalize()? };
+    if let Err(e) = unsafe { out.sink.Finalize() } {
+        return Err(broke.unwrap_or(e));
+    }
     journal::info("record", &format!("записано {} с, закрыто за {} мс", end / SEC, (now() - t) / 10_000));
-    Ok(())
+    Ok(broke)
 }
 
 // ---------- экран ----------
@@ -393,21 +473,9 @@ impl Screen {
             return Err(E_NOTIMPL.into());
         }
         unsafe {
-            let center = POINT {
-                x: a.x + a.w / 2,
-                y: a.y + a.h / 2,
-            };
-            let mon = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            GetMonitorInfoW(mon, &mut mi).ok()?;
-            let m = mi.rcMonitor;
-            let (x, y) = ((a.x - m.left).max(0), (a.y - m.top).max(0));
-            // кодировщику нужны чётные размеры
-            let w = a.w.min(m.right - m.left - x).max(16) as u32 & !1;
-            let h = a.h.min(m.bottom - m.top - y).max(16) as u32 & !1;
+            let (mon, m) = a.monitor()?;
+            let a = a.on(m);
+            let (x, y, w, h) = (a.x - m.left, a.y - m.top, a.w as u32, a.h as u32);
 
             let (dev, ctx, hardware) = device()?;
             let dxgi: IDXGIDevice = dev.cast()?;
@@ -824,6 +892,32 @@ mod tests {
         d
     }
 
+    #[test]
+    fn область_на_стыке_мониторов() {
+        let m = |l, t, r, b| RECT {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        };
+        let cut = |x, y, w, h, m: RECT| {
+            let a = Area { x, y, w, h }.on(m);
+            (a.x, a.y, a.w, a.h)
+        };
+        // целиком внутри — как выделили, только чётное
+        assert_eq!(cut(100, 50, 641, 480, m(0, 0, 1920, 1080)), (100, 50, 640, 480));
+        // выделение начали на левом мониторе, а снимаем правый: ширина только его части
+        assert_eq!(cut(1820, 0, 500, 400, m(1920, 0, 3840, 1080)), (1920, 0, 400, 400));
+        // и наоборот
+        assert_eq!(cut(1520, 900, 500, 400, m(0, 0, 1920, 1080)), (1520, 900, 400, 180));
+        // монитор слева от главного
+        assert_eq!(cut(-2000, 10, 300, 100, m(-1920, 0, 0, 1080)), (-1920, 10, 220, 100));
+        // у самого края — не меньше, чем берёт кодировщик, и не за экраном
+        assert_eq!(cut(1915, 0, 5, 5, m(0, 0, 1920, 1080)), (1904, 0, 16, 16));
+        // второй раз ничего не меняет
+        assert_eq!(cut(1920, 0, 400, 400, m(1920, 0, 3840, 1080)), (1920, 0, 400, 400));
+    }
+
     /// Файл из нарисованных кадров: сверху красное, снизу синее, звук 440 Гц.
     #[test]
     #[ignore = "идёт вместе со снимками"]
@@ -850,6 +944,34 @@ mod tests {
     }
 
     /// Настоящий экран машины CI: с паузой посередине.
+    /// Запись сломалась посреди дела: снятое осталось и открывается (у MP4 есть оглавление).
+    #[test]
+    #[ignore = "нужен рабочий стол"]
+    fn snapshots_оборванная_запись_цела() {
+        let rec = Arc::new(Rec::default());
+        let r = rec.clone();
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            while r.ms.load(Relaxed) < 1000 && t.elapsed() < Duration::from_secs(15) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            r.fail.store(true, Relaxed);
+        });
+        let a = Area { x: 100, y: 50, w: 320, h: 240 };
+        let out = dir().join("broken");
+        let text = match run(a, &rec, &out, || {}) {
+            Ok((p, broke)) => {
+                let bytes = std::fs::read(&p).unwrap();
+                assert!(broke.is_some(), "обрыв замечен");
+                assert!(bytes.windows(4).any(|w| w == b"moov"), "файл закрыт как положено");
+                format!("сохранено {} байт", bytes.len())
+            }
+            // на сервере сборки экрана может не быть вовсе — тогда и кадров нет
+            Err(e) => format!("не записалось: {:#x}", e.code().0),
+        };
+        std::fs::write(dir().join("rec-broken.txt"), text).unwrap();
+    }
+
     #[test]
     #[ignore = "нужен рабочий стол"]
     fn snapshots_запись_экрана() {
@@ -871,7 +993,7 @@ mod tests {
         let (t, mut open) = (std::time::Instant::now(), 0);
         let r = run(a, &rec, &dir(), || open = t.elapsed().as_millis());
         let text = match &r {
-            Ok(p) => {
+            Ok((p, _)) => {
                 let n = std::fs::metadata(p).unwrap().len();
                 format!(
                     "открыто за {open} мс, записано {} мс, {n} байт, всего {} мс",

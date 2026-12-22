@@ -95,7 +95,11 @@ impl App {
                 }
                 News::Picked(got) => {
                     self.rec_picking = false;
-                    let Some((area, sys, mic)) = got else { continue };
+                    // вторая запись поверх идущей потеряла бы первую
+                    let Some((area, sys, mic)) = got.filter(|_| self.rec.is_none()) else {
+                        continue;
+                    };
+                    let area = area.fit();
                     self.put_setting("RecordSystemAudio", json!(sys));
                     self.put_setting("RecordMic", json!(mic));
                     // сам остров в видео не попадает
@@ -112,11 +116,17 @@ impl App {
                     };
                     self.show_status(status("Запись идёт", &sub, theme::status::ERROR, 2500, Action::None));
                 }
-                News::Saved(p) => {
+                News::Saved(p, broke) => {
                     self.rec_over();
                     let mb = std::fs::metadata(&p).map_or(0, |m| m.len());
                     journal::info("record", &format!("сохранено {} МБ", mb >> 20));
                     let sub = format!("{} · {}", name(&p), size(mb));
+                    if let Some(why) = broke {
+                        let act = Action::Reveal(p.to_string_lossy().into_owned());
+                        let sub = format!("{why}. Снятое сохранено: {sub}");
+                        self.show_status(status("Запись оборвалась", &sub, theme::status::WARNING, 10_000, act));
+                        continue;
+                    }
                     self.rec_saved(&sub, Some(&p));
                 }
                 News::Failed(why) => {
@@ -134,6 +144,8 @@ impl App {
                     let sub = p.as_deref().map_or("В папке записей OBS".into(), name);
                     self.rec_saved(&sub, p.as_deref());
                 }
+                // пока OBS молчал, запись уже начали другой кнопкой
+                News::ObsSilent(_) if self.rec.is_some() || self.rec_picking => {}
                 News::ObsSilent(why) => {
                     self.show_status(status("OBS не отвечает — пишу сам", &why, theme::status::WARNING, 4000, Action::None));
                     self.rec_pick(None);
