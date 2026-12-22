@@ -432,6 +432,7 @@ fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
 fn snapshots() -> Result<()> {
     let dir = std::path::PathBuf::from(std::env::var("ISLE_SNAPS").unwrap_or("snaps".into()));
     std::fs::create_dir_all(&dir).expect("папка снимков");
+    WALL.set(true);
     // файлы для полки
     let data = crate::storage::dir();
     let files = data.join("файлы");
