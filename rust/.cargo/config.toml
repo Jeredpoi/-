@@ -1,0 +1,3 @@
+# Библиотеки Visual C++ — внутри Isle.exe: на чистой Windows их нет, и программа не запустилась бы.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

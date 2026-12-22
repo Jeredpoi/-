@@ -19,13 +19,15 @@ pub struct Gfx {
     pub ctx: ID2D1DeviceContext,
     pub dwrite: IDWriteFactory,
     swap: IDXGISwapChain1,
-    _dcomp: IDCompositionDevice,
+    dcomp: IDCompositionDevice,
     _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    visual: IDCompositionVisual,
     pub width: u32,
     pub height: u32,
     /// множитель белого SDR (см. hdr.rs): цвета задаём в sRGB, в кадр пишем линейный scRGB
     pub white: f32,
+    /// яркость того, на чём рисуем (sRGB, 0…1): под неё пересчитывается прозрачность, см. `alpha_on`
+    pub ground: std::cell::Cell<f32>,
 }
 
 impl Gfx {
@@ -102,12 +104,13 @@ impl Gfx {
                 ctx,
                 dwrite,
                 swap,
-                _dcomp: dcomp,
+                dcomp,
                 _target: target,
-                _visual: visual,
+                visual,
                 width,
                 height,
                 white: 1.0,
+                ground: std::cell::Cell::new(DARK),
             };
             g.bind(dpi)?;
             Ok(g)
@@ -146,6 +149,14 @@ impl Gfx {
     }
 
     /// Показать кадр. Ждёт следующего обновления экрана — так кадры идут ровно в такт монитору.
+    /// Сдвинуть всю картинку окна по вертикали (точки экрана): остров уезжает за край и обратно.
+    pub fn shift(&self, y: f32) -> Result<()> {
+        unsafe {
+            self.visual.SetOffsetY2(y)?;
+            self.dcomp.Commit()
+        }
+    }
+
     pub fn present(&self) -> Result<()> {
         unsafe { self.swap.Present(1, DXGI_PRESENT(0)).ok() }
     }
@@ -175,9 +186,22 @@ impl Gfx {
             r: crate::hdr::linear(r) * k,
             g: crate::hdr::linear(g) * k,
             b: crate::hdr::linear(b) * k,
-            a,
+            a: alpha_on(self.ground.get(), 0.2126 * r + 0.7152 * g + 0.0722 * b, a),
         }
     }
+}
+
+/// Обычный фон острова и карточек.
+pub const DARK: f32 = 0.06;
+
+/// Кадр смешивается в линейном свете, а цвета задуманы для обычного смешивания в sRGB (как в WPF): белый с прозрачностью 7 %
+/// на чёрном выходил заметно ярче задуманного. Подбираем прозрачность, при которой на фоне яркости `bg` получится то же самое.
+fn alpha_on(bg: f32, c: f32, a: f32) -> f32 {
+    if a <= 0.0 || a >= 1.0 || (c - bg).abs() < 0.01 {
+        return a;
+    }
+    let lin = crate::hdr::linear;
+    ((lin(bg + (c - bg) * a) - lin(bg)) / (lin(c) - lin(bg))).clamp(0.0, 1.0)
 }
 
 pub fn clear() -> D2D1_COLOR_F {
@@ -205,4 +229,21 @@ pub fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
 /// Ошибка с пояснением, на каком шаге она случилась.
 fn at<T>(r: Result<T>, what: &str) -> Result<T> {
     r.map_err(|e| windows::core::Error::new(e.code(), format!("{what}: {}", e.message())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn прозрачность_как_в_srgb() {
+        assert_eq!((alpha_on(DARK, 1.0, 0.0), alpha_on(DARK, 1.0, 1.0)), (0.0, 1.0));
+        // тонкая белая обводка на тёмной карточке почти не видна
+        assert!(alpha_on(DARK, 1.0, 0.07) < 0.02);
+        // на светлом фоне поправка слабее, у цвета вровень с фоном её нет
+        assert!(alpha_on(0.5, 1.0, 0.5) > alpha_on(DARK, 1.0, 0.5));
+        assert_eq!(alpha_on(0.5, 0.5, 0.3), 0.3);
+        let steps: Vec<f32> = (0..=50).map(|i| alpha_on(DARK, 0.9, i as f32 / 50.0)).collect();
+        assert!(steps.windows(2).all(|w| w[1] > w[0]));
+    }
 }

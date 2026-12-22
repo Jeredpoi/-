@@ -1,40 +1,222 @@
 //! Isle на Rust — каркас: окно-остров сверху по центру, клик раскрывает панель, Esc или клик мимо — сворачивает.
 #![windows_subsystem = "windows"]
+// рисование естественно принимает много чисел (координаты, размеры, цвет) — не дробим ради правила
+#![allow(clippy::too_many_arguments)]
 
+mod agenda;
+mod ai;
+mod aiacts;
+mod aisettings;
+mod alarm;
+mod appcatalog;
+mod audio;
+mod aurora;
+mod badge;
+mod banners;
+mod caldata;
+mod calendar;
+mod calform;
+mod calsync;
+mod capture;
+mod character;
+mod chatacts;
+mod chatdata;
+mod chatview;
+mod clip;
+mod clipimg;
+mod cliptab;
+mod controls;
+mod devbat;
+mod dnd;
+mod downloads;
+mod dragdrop;
+mod edit;
+mod fileindex;
+mod flight;
+mod games;
 mod gfx;
 mod hdr;
+mod home;
+mod homeacts;
+mod hotkeys;
+mod http;
+mod icons;
+mod ink;
 mod island;
+mod journal;
+mod keys;
+mod launcher;
+mod loadacts;
+mod look;
+mod lyrics;
+mod markup;
+mod media;
+mod migrate;
+mod motion;
+mod notedata;
+mod noteopen;
+mod notesview;
+mod notify;
+mod obs;
+mod oled;
+mod panel;
+mod phoneacts;
+mod phonelink;
+mod phonetls;
+mod phoneview;
+mod pill;
+mod qr;
+mod recacts;
+mod recorder;
+mod recpick;
+mod remind;
+mod rich;
+mod richedit;
+mod running;
+mod screentools;
+mod settings;
+mod settings_list;
+mod settings_window;
+mod shelf;
+mod shots;
+#[cfg(test)]
+mod snap;
+#[cfg(test)]
+mod snap_pill;
+#[cfg(test)]
+mod snap_reel;
+mod spectrum;
+mod spicy;
+mod spotify;
 mod spring;
+mod steamlive;
+mod storage;
+mod svgpath;
+mod sysctl;
+mod textbuf;
+mod texttools;
+mod textview;
+mod theme;
+mod timer;
+mod toast;
+mod tray;
+mod ui;
+mod update;
+mod voice;
+mod voiceacts;
+mod voicecmd;
+mod volume;
+mod vpn;
+mod wardrobe;
+mod watch;
+mod weather;
+mod weather_view;
+mod welcome;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::Instant;
 
 use island::{FULL_H, FULL_W, Island, State};
+use pill::PillHit;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, INFINITE};
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateMutexW, CreateWaitableTimerExW, GetCurrentProcess, INFINITE, SetWaitableTimer, TIMER_ALL_ACCESS,
+};
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
 /// Что произошло в оконной процедуре. Обрабатывается в главном цикле, а не внутри неё:
 /// так нет повторного входа (SetForegroundWindow сам шлёт WM_ACTIVATE).
 enum Ev {
+    /// новости обновления; `true` — нажали «Установить»
+    Update(bool),
     Click,
+    Press,
+    Release,
+    /// над окном держат файлы / унесли
+    DragOver(bool),
+    /// файлы бросили на остров
+    Dropped(Vec<String>),
+    Mouse,
+    CtrlKey(u16),
     Quit,
     Deactivated,
     Escape,
     Dpi(u32),
     Display,
     Tick,
+    Leaving,
+    /// приветствие: показать заново или уже долетело до чёлки
+    Welcome(bool),
+    Hotkey(i32),
+    TrayClick,
+    TrayMenu,
+    Media,
+    /// индикатор VPN: состояние или плашки
+    Vpn,
+    /// правая кнопка мыши над окном
+    Right,
+    Weather,
+    Calendar,
+    Key(u16),
+    Wheel(i16),
+    Notify,
+    Middle,
+    Clipboard,
+    Settings,
+    /// напечатанный символ (поиск в буфере, имя папки)
+    Char(char),
+    ClipImg,
+    PasteFail,
+    /// диктовка: есть новости
+    Voice,
+    /// новости чата: ответ ИИ, картинка, вложение
+    Chat,
+    /// запись экрана: новости
+    Rec,
+    /// загрузки: новости
+    Loads,
+    /// новости от телефона
+    Phone,
+    /// раскладка или Caps Lock
+    Keys,
+    Devices,
+    /// действие из командной строки
+    Bar,
+    /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
+    Shot(usize),
 }
 
+/// Медиа-поток сообщает: состояние плеера изменилось.
+const WM_MEDIA: u32 = WM_APP + 2;
+/// Поток погоды сообщает: прогноз обновился.
+const WM_WEATHER: u32 = WM_APP + 7;
+/// Поток календарей закончил: подключил, перенёс файл или обновил.
+const WM_CALENDAR: u32 = WM_APP + 8;
+/// Поток уведомлений сообщает: пришли новые.
+const WM_NOTIFY: u32 = WM_APP + 3;
+/// Поток VPN сообщает: состояние поменялось или есть плашка.
+const WM_VPN: u32 = WM_APP + 0x40;
+/// поток диктовки что-то сказал
+const WM_VOICE: u32 = WM_APP + 0x41;
+const WM_CHAT: u32 = WM_APP + 0x42;
+/// фоновый поток картинок буфера закончил работу
+const WM_CLIPIMG: u32 = WM_APP + 0x60;
+/// вставить не вышло: окно не стало активным
+const WM_PASTE_FAIL: u32 = WM_APP + 0x61;
+
 thread_local! {
+    /// вид курсора над островом
+    static CURSOR: Cell<windows::core::PCWSTR> = const { Cell::new(IDC_ARROW) };
+    /// первая половина эмодзи из WM_CHAR
+    static HIGH: Cell<u16> = const { Cell::new(0) };
     static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
 }
 
@@ -42,18 +224,83 @@ fn push(e: Ev) {
     EVENTS.with(|q| q.borrow_mut().push_back(e));
 }
 
+const INFO: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 11v5M12 8h.01";
+const CLOCK: &str = "M12 7.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M12 11v3l2 1.5M10 3.5h4M18.5 7l1-1";
+const DOWNLOAD: &str = "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14";
+
 const TIMER_CLOCK: usize = 1;
 const TIMER_HIT: usize = 2;
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_LBUTTONDOWN => push(Ev::Click),
-        WM_RBUTTONUP => push(Ev::Quit), // пока нет трея: правый клик по острову — выход
+        WM_LBUTTONDOWN => push(Ev::Press),
+        WM_LBUTTONUP => push(Ev::Release),
+        WM_MOUSEMOVE => push(Ev::Mouse),
+        WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+            let id = CURSOR.get();
+            unsafe {
+                if let Ok(c) = LoadCursorW(None, id) {
+                    SetCursor(Some(c));
+                }
+            }
+            return LRESULT(1);
+        }
+        WM_KEYDOWN if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => push(Ev::CtrlKey(wp.0 as u16)),
+        WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
+        WM_MEDIA => push(Ev::Media),
+        WM_WEATHER => push(Ev::Weather),
+        WM_CALENDAR => push(Ev::Calendar),
+        WM_NOTIFY => push(Ev::Notify),
+        WM_VPN => push(Ev::Vpn),
+        settings_window::WM_EXIT => push(Ev::Quit),
+        WM_VOICE => push(Ev::Voice),
+        WM_CHAT => push(Ev::Chat),
+        recorder::WM_REC => push(Ev::Rec),
+        downloads::WM_LOADS => push(Ev::Loads),
+        keys::WM_KEYS => push(Ev::Keys),
+        devbat::WM_DEVBAT => push(Ev::Devices),
+        launcher::WM_BAR => push(Ev::Bar),
+        phonelink::WM_PHONE => push(Ev::Phone),
+        WM_RBUTTONUP => push(Ev::Right),
+        WM_MBUTTONUP => push(Ev::Middle),
+        WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
+        WM_CLIPIMG => push(Ev::ClipImg),
+        WM_PASTE_FAIL => push(Ev::PasteFail),
+        WM_CHAR => {
+            // эмодзи приходит двумя половинками
+            let u = wp.0 as u16;
+            let pair = [HIGH.replace(0), u];
+            if (0xD800..0xDC00).contains(&u) {
+                HIGH.set(u);
+            } else if let Some(Ok(c)) = char::decode_utf16(pair.into_iter().skip_while(|&x| x == 0)).next() {
+                push(Ev::Char(c));
+            }
+        }
+        settings_window::WM_SETTINGS => push(Ev::Settings),
+        update::WM_UPDATE => push(Ev::Update(wp.0 == 1)),
+        welcome::WM_WELCOME => push(Ev::Welcome(wp.0 == 1)),
+        shots::WM_SHOT => push(Ev::Shot(wp.0)),
+        tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
+            WM_LBUTTONUP => push(Ev::TrayClick),
+            WM_RBUTTONUP | WM_CONTEXTMENU => push(Ev::TrayMenu),
+            _ => {}
+        },
         WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => push(Ev::Escape),
+        WM_KEYDOWN => push(Ev::Key(wp.0 as u16)),
+        WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16) as u16 as i16)),
         WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE => push(Ev::Deactivated),
         WM_TIMER => push(Ev::Tick),
         WM_DPICHANGED => push(Ev::Dpi((wp.0 & 0xFFFF) as u32)),
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => push(Ev::Display),
+        WM_QUERYENDSESSION => {
+            push(Ev::Leaving);
+            return LRESULT(1);
+        }
+        // после этого сообщения процесс могут снять сразу — баннеры Windows возвращаем прямо здесь
+        WM_ENDSESSION if wp.0 != 0 => {
+            recorder::finish(std::time::Duration::from_secs(3));
+            banners::restore();
+        }
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         WM_MOUSEACTIVATE => return LRESULT(MA_ACTIVATE as isize),
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -63,12 +310,21 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 
 struct App {
     hwnd: HWND,
+    oled: oled::Oled,
+    /// сдвиг картинки, который уже стоит
+    shifted: f64,
+    settings: settings::Settings,
     gfx: gfx::Gfx,
     island: Island,
+    /// точек на дюйм с учётом размера острова из настроек
     dpi: u32,
+    /// как у Windows
+    real_dpi: u32,
     origin: (i32, i32),
     click_through: bool,
     last: Instant,
+    /// прошлый кадр чёлки: у неё свой темп
+    pill_last: Instant,
     dirty: bool,
     // замер плавности последней анимации
     anim_frames: u32,
@@ -78,10 +334,57 @@ struct App {
     push_block: bool,
     away_since: Option<Instant>, // курсор ушёл с раскрытой панели (для автозакрытия)            // остров только что свернули — новый толчок засчитаем, когда курсор уйдёт от края
     last_fps: f64,
+    media: Option<media::Media>,
+    weather: Option<weather::Weather>,
+    calsync: calsync::Sync,
+    notify: Option<notify::Notify>,
+    vpn: Option<vpn::Vpn>,
+    voice: voice::Voice,
+    wave: voice::SharedWave,
+    /// последние голосовые команды и ответы
+    said_before: Vec<(Instant, chatdata::Msg)>,
+    /// идёт своя запись экрана, рамка вокруг неё, открыт выбор области
+    rec: Option<std::sync::Arc<recorder::Rec>>,
+    rec_frame: Option<recpick::Frame>,
+    rec_picking: bool,
+    loads: loadacts::Loads,
+    /// вкладка «Телефон» открыта; когда телефон был нужен в последний раз
+    phone_open: bool,
+    phone_used: Instant,
+    power: keys::Power,
+    last_tick_draw: Instant,
+    agenda: agenda::Agenda,
+    /// о каком явлении уже предупредили: вид и час
+    weather_told: Option<(&'static str, i64)>,
+    /// ИИ только что поставил таймер: «и напомни» без времени — на то же время
+    ai_timer: Option<(Instant, std::time::Duration)>,
+    /// окно, где работали до острова: туда вставляется запись из буфера
+    prev_fg: HWND,
+    /// последнее замеченное активное окно (чтобы не узнавать о нём каждый раз заново)
+    seen_fg: HWND,
+    /// баннеры Windows сейчас выключены нами (None — ещё не решали)
+    banners: Option<bool>,
 }
 
 fn scale(dpi: u32) -> f64 {
     dpi as f64 / 96.0
+}
+
+/// DPI острова: системный × размер из настроек (`Scale`, 70–200 %), но так, чтобы окно влезло в монитор.
+fn sized(hwnd: HWND, dpi: u32, s: &settings::Settings) -> u32 {
+    let k = s.rest.get("Scale").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.7, 2.0);
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+    }
+    let m = mi.rcMonitor;
+    let fit = ((m.right - m.left) as f64 / FULL_W).min((m.bottom - m.top) as f64 / FULL_H) * 96.0;
+    // без увеличения — как раньше, даже если монитор совсем мал
+    let max = if fit > 0.0 { fit.max(dpi as f64) } else { f64::MAX };
+    (dpi as f64 * k).min(max).round() as u32
 }
 
 /// Место окна: сверху по центру монитора, на котором оно сейчас (или основного).
@@ -114,29 +417,86 @@ fn memory_mb() -> f64 {
     }
 }
 
-fn clock_text() -> String {
-    let t = unsafe { GetLocalTime() };
-    format!("{:02}:{:02}", t.wHour, t.wMinute)
+/// Часы 24-часовые (`Use24h` в settings.json)?
+fn h24(s: &settings::Settings) -> bool {
+    s.rest.get("Use24h").and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+/// Сочетание диктовки (`HotkeyVoice`): пустая строка — выключено.
+fn voice_key(s: &settings::Settings) -> String {
+    let k = s.rest.get("HotkeyVoice").and_then(|v| v.as_str());
+    k.unwrap_or("Ctrl+Alt+D").into()
 }
 
 impl App {
-    fn info_text(&self) -> String {
-        let fps = if self.last_fps > 0.0 {
-            format!("{:.0} кадров/с", self.last_fps)
-        } else {
-            "—".into()
-        };
-        format!(
-            "Каркас на Rust: Direct2D + DirectComposition, без WPF и .NET.\n\n\
-             Память: {:.1} МБ\nПлавность последней анимации: {fps}\nМасштаб: {:.0} %\n\n\
-             Клик по острову или Esc — свернуть. Правый клик — выход (трей будет позже).",
-            memory_mb(),
-            scale(self.dpi) * 100.0
-        )
-    }
-
     fn handle(&mut self, e: Ev) {
         match e {
+            Ev::Press => {
+                if alarm::ringing() && self.island.state != State::Expanded {
+                    self.alarm_click();
+                } else if let Some(h) = self.pill_hit() {
+                    self.pill_press(h);
+                } else if self.island.state == State::Toast {
+                    self.toast_click();
+                } else if self.island.state == State::Expanded {
+                    let t = self.panel_target();
+                    self.press(t);
+                } else {
+                    self.handle(Ev::Click);
+                }
+            }
+            Ev::Mouse => {
+                self.update_hit();
+                self.mouse_drag();
+            }
+            Ev::Release => {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                self.dirty |= self.island.panel.mouse_up();
+                if self.island.panel.clip.pressed() {
+                    let act = self.island.panel.clip.up();
+                    self.clip_act(act);
+                    self.dirty = true;
+                }
+                let act = self.island.panel.phone.up();
+                self.phone_act(act);
+                if let Some(cmd) = self.island.panel.home.up() {
+                    self.media_cmd(cmd);
+                    self.dirty = true;
+                }
+            }
+            Ev::DragOver(on) => {
+                self.island.drop_hint = on;
+                self.wake();
+                self.island.set_grown(on);
+                self.island.panel.shelf.over = on && self.island.panel.current == panel::SHELF;
+                self.island.panel.phone.over = on && self.island.panel.current == panel::PHONE;
+                self.island.panel.chat.over = on && self.island.panel.current == panel::CHAT;
+                self.dirty = true;
+            }
+            Ev::Dropped(files) => self.dropped(files),
+            Ev::CtrlKey(k) if self.edit_key(k, true) => {}
+            Ev::Key(k) if self.edit_key(k, false) => {}
+            // Ctrl+I и подобные приходят управляющими символами — это не набор текста
+            Ev::Char(c) if c.is_control() && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => {}
+            Ev::Char(c) if self.island.state == State::Expanded && self.island.panel.type_char(c) => self.dirty = true,
+            Ev::CtrlKey(k) => {
+                // Ctrl+1…9 — вкладка по номеру, Ctrl+Tab — следующая (Shift — предыдущая)
+                let next = match k {
+                    k if (b'1' as u16..=b'9' as u16).contains(&k) => self.island.panel.nth((k - b'1' as u16) as usize),
+                    k if k == VK_TAB.0 => {
+                        let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                        Some(self.island.panel.beside(back))
+                    }
+                    _ => None,
+                };
+                if let Some(i) = next {
+                    self.wake();
+                    self.island.panel.select(i);
+                    self.dirty = true;
+                }
+            }
             Ev::Click => {
                 if self.island.state == State::Collapsed {
                     unsafe {
@@ -146,30 +506,370 @@ impl App {
                 self.island.toggle();
                 self.begin_anim();
             }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP && self.island.panel.clip.escape() => {
+                self.dirty = true;
+            }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::PHONE && self.island.panel.phone.escape() => {
+                self.dirty = true;
+            }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == 0 && self.island.panel.home.close_mixer() => {
+                self.dirty = true;
+            }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CONTROLS && self.island.panel.controls.escape() => {
+                self.dirty = true;
+            }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CHAT && self.island.panel.chat.recording() => {
+                self.chat_mic_cancel();
+            }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CHAT && self.island.panel.chat.escape() => {
+                self.dirty = true;
+            }
+            Ev::Escape if alarm::ringing() => self.alarm_off(),
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::WEATHER && self.island.panel.weather.escape() => {
+                self.dirty = true;
+            }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CALENDAR && self.island.panel.calendar.escape() => {
+                self.dirty = true;
+            }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::NOTES && self.island.panel.notes.escape() => {
+                self.dirty = true;
+            }
             Ev::Escape | Ev::Deactivated => {
-                if self.island.state == State::Expanded {
+                self.island.panel.notes.flush();
+                // закреплённую панель потеря фокуса не сворачивает, Esc — сворачивает (как в C#-версии)
+                let pinned_skip = matches!(e, Ev::Deactivated) && self.island.panel.pinned;
+                if self.island.state == State::Expanded && !pinned_skip {
                     self.island.collapse();
                     self.begin_anim();
                 }
             }
+            Ev::Hotkey(hotkeys::HK_TOGGLE) => {
+                journal::info("island", "горячая клавиша: открыть/свернуть");
+                if alarm::ringing() {
+                    self.alarm_off(); // звонок выключается той же клавишей
+                } else {
+                    self.handle(Ev::Click);
+                }
+            }
+            Ev::Hotkey(hotkeys::HK_BAR) => launcher::toggle(),
+            Ev::Hotkey(hotkeys::HK_SHOT) => self.handle(Ev::Shot(0)),
+            Ev::Hotkey(hotkeys::HK_CLIPBOARD) => {
+                // повторное нажатие на открытом буфере сворачивает
+                if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP {
+                    self.island.collapse();
+                    self.begin_anim();
+                } else {
+                    self.show_tab(panel::CLIP);
+                }
+            }
+            Ev::Hotkey(hotkeys::HK_VOICE) => self.voice_toggle(),
+            Ev::Hotkey(hotkeys::HK_COMMAND) => self.command_key(),
+            Ev::Voice => self.on_voice(),
+            Ev::Chat => self.on_chat(),
+            Ev::Hotkey(hotkeys::HK_RECORD) => self.record(),
+            Ev::Rec => self.on_rec(),
+            Ev::Loads => self.on_loads(),
+            Ev::Keys => self.on_keys(),
+            Ev::Devices => self.on_devices(),
+            Ev::Bar => self.on_bar(),
+            Ev::Phone => self.on_phone(),
+            Ev::Hotkey(_) => {}
+            Ev::TrayClick => {
+                if self.island.state == State::Collapsed {
+                    self.handle(Ev::Click);
+                }
+            }
+            Ev::TrayMenu => match tray::menu(self.hwnd) {
+                tray::CMD_OPEN => self.handle(Ev::TrayClick),
+                tray::CMD_SETTINGS => settings_window::open(self.hwnd),
+                tray::CMD_EXIT => self.handle(Ev::Quit),
+                _ => {}
+            },
+            // Windows завершает работу: сохранить то, что ещё не на диске
+            Ev::Leaving => {
+                self.park_timer();
+                self.island.panel.notes.flush();
+                recorder::finish(std::time::Duration::from_secs(4));
+            }
             Ev::Quit => unsafe {
+                self.park_timer();
+                self.island.panel.notes.flush();
+                recorder::finish(std::time::Duration::from_secs(20));
+                alarm::stop();
+                tray::remove(self.hwnd);
                 let _ = DestroyWindow(self.hwnd);
             },
-            Ev::Tick => {
-                let c = clock_text();
-                if c != self.island.clock {
-                    self.island.clock = c;
+            Ev::Media => {
+                for (k, v) in spotify::unsaved() {
+                    self.put_setting(k, v.into());
+                }
+                if let Some(m) = &self.media {
+                    let info = m.info();
+                    self.island.look.set_media(info.playing, info.cover.as_ref());
+                    self.island.pill.set_media(&self.gfx, info.clone());
+                    self.island.panel.home.set(&self.gfx, info);
+                    self.sync_pill();
                     self.dirty = true;
+                }
+            }
+            Ev::Key(k) if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP => {
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let (done, act) = self.island.panel.clip.key(k, shift, &self.settings);
+                self.dirty |= done;
+                self.clip_act(act);
+            }
+            Ev::Char(c) => {
+                if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP && self.island.panel.clip.char(c) {
+                    self.dirty = true;
+                }
+            }
+            Ev::ClipImg => {
+                if let Some((c, path, only)) = self.island.panel.clip.on_worker(&self.gfx, &self.settings) {
+                    let png = std::fs::read(&path).ok();
+                    if clip::copy_image(self.hwnd, &c.bgra, c.w, c.h, png.as_deref()) {
+                        self.after_put(only);
+                    } else {
+                        journal::debug("clipboard", "картинка не легла в буфер");
+                        self.clip_busy();
+                    }
+                }
+                self.dirty |= self.island.state == State::Expanded && self.island.panel.current == panel::CLIP;
+            }
+            Ev::PasteFail => self.status("Скопировано", "Окно не открылось — вставь сам: Ctrl+V", textview::COPY, 3000),
+            Ev::Weather => {
+                if let Some(w) = &self.weather {
+                    let (snap, found) = (w.snap(), w.take_found());
+                    let now = snap.primary();
+                    self.island.pill.set_weather(now.clone());
+                    self.island.panel.weather.set(snap);
+                    if let Some(f) = found {
+                        self.island.panel.weather.found(f);
+                    }
+                    self.weather_alert(now.as_deref());
+                    self.sync_pill();
+                    self.dirty = true;
+                }
+            }
+            Ev::Calendar => {
+                for d in self.calsync.take() {
+                    self.island.panel.calendar.synced(d);
+                }
+                self.dirty = true;
+            }
+            Ev::Key(k) => {
+                if self.island.state == State::Expanded && self.island.panel.key(k) {
+                    self.dirty = true;
+                }
+            }
+            Ev::Wheel(d) => {
+                if self.island.state == State::Expanded {
+                    let (dx, dy) = self.cursor_dip();
+                    let (ox, oy) = self.island.panel_origin();
+                    self.wake();
+                    if self.island.panel.wheel(dx as f32 - ox, dy as f32 - oy, d as i32) {
+                        self.dirty = true;
+                    }
+                }
+            }
+            Ev::Notify => self.on_notes(),
+            Ev::Clipboard => {
+                if let Some(p) = self.island.panel.clip.history.capture(self.hwnd, &self.settings)
+                    && let Some(w) = self.island.panel.clip.worker()
+                {
+                    w.save(p.bgra, p.w, p.h, clip::images_dir(), p.source);
+                }
+                self.dirty |= self.island.state == State::Expanded && self.island.panel.current == panel::CLIP;
+            }
+            Ev::Vpn => self.on_vpn(),
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Clip(_))) => {
+                if let Some(panel::Target::Clip(h)) = self.panel_target() {
+                    self.island.panel.clip.right(h, self.hwnd, &self.settings);
+                    self.dirty = true;
+                }
+            }
+            Ev::Right if self.island.state == State::Expanded && self.panel_target() == Some(panel::Target::Text(textview::Hit::Edit)) => {
+                self.island.panel.text.edit.menu(self.hwnd);
+                self.dirty = true;
+            }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Calendar(_))) => {
+                if let Some(panel::Target::Calendar(h)) = self.panel_target() {
+                    self.island.panel.calendar.right(h, self.hwnd);
+                    self.dirty = true;
+                }
+            }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Weather(_))) => {
+                if let Some(panel::Target::Weather(h)) = self.panel_target() {
+                    self.island.panel.weather.right(h, self.hwnd);
+                    self.dirty = true;
+                }
+            }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Shelf(_))) => {
+                if let Some(panel::Target::Shelf(h)) = self.panel_target() {
+                    let act = self.island.panel.shelf.right(h, self.hwnd);
+                    self.shelf_act(act);
+                }
+            }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Phone(_))) => {
+                if let Some(panel::Target::Phone(h)) = self.panel_target() {
+                    let act = self.island.panel.phone.right(h, self.hwnd);
+                    self.phone_act(act);
+                }
+            }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Chat(_))) => {
+                if let Some(panel::Target::Chat(h)) = self.panel_target() {
+                    self.island.panel.chat.menu(h, self.hwnd);
+                    self.dirty = true;
+                }
+            }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Notes(_))) => {
+                if let Some(panel::Target::Notes(h)) = self.panel_target() {
+                    self.island.panel.notes.menu(h, self.hwnd);
+                    self.dirty = true;
+                }
+            }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Home(home::Hit::Shortcut(_)))) => {
+                if let Some(panel::Target::Home(home::Hit::Shortcut(i))) = self.panel_target() {
+                    self.remove_shortcut(i as usize);
+                }
+            }
+            // правый клик по плашке — убрать её
+            Ev::Right if self.island.toasts.listening() => self.voice_cancel(),
+            Ev::Right if self.island.state == State::Toast && !self.island.toasts.ringing() => self.next_toast(),
+            // правый клик по таймеру в чёлке — отменить
+            Ev::Right if self.over_timer() => self.cancel_timer(),
+            Ev::Right => {
+                if self.island.state == State::Expanded
+                    && self.panel_target() == Some(panel::Target::Vpn)
+                    && let Some(v) = &self.vpn
+                {
+                    v.recheck();
+                }
+            }
+            Ev::Settings => self.apply_settings(),
+            Ev::Shot(0) => {
+                let open = self.island.state == State::Expanded;
+                if open {
+                    self.handle(Ev::Escape);
+                }
+                shots::start_tool(shots::Tool::Area(capture::Mode::Region), if open { 420 } else { 0 });
+            }
+            Ev::Shot(_) => {
+                for d in shots::take() {
+                    let o = match d {
+                        shots::Done::Shot(o) => {
+                            self.island.pill.cheer();
+                            o
+                        }
+                        shots::Done::Said(s) => {
+                            match s.swatch {
+                                Some((r, g, b)) => self.show_status(toast::Status {
+                                    title: s.title,
+                                    sub: s.sub,
+                                    icon: "",
+                                    accent: (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0),
+                                    action: toast::Action::None,
+                                    ms: 3500,
+                                    important: true,
+                                }),
+                                None => self.said(&s.title, &s.sub, s.icon, s.ok),
+                            }
+                            continue;
+                        }
+                    };
+                    if self.island.state == State::Expanded {
+                        continue;
+                    }
+                    self.wake();
+                    if self.island.toasts.push_shot(&self.gfx, o) && self.island.state != State::Toast {
+                        self.next_toast();
+                    }
+                    self.dirty = true;
+                }
+            }
+            Ev::Middle => {
+                // средняя кнопка — скрыть плашку, к следующей
+                if self.island.toasts.ringing() {
+                    self.alarm_off();
+                } else if self.island.state == State::Toast {
+                    self.next_toast();
+                } else if self.over_timer() {
+                    // по таймеру в чёлке — пауза или дальше
+                    let t = &mut self.island.panel.notes.timer;
+                    if t.running() {
+                        t.pause()
+                    } else if t.paused() {
+                        t.start()
+                    }
+                    self.dirty = true;
+                }
+            }
+            Ev::Update(true) => self.update_install(),
+            Ev::Update(false) => self.on_update(),
+            Ev::Welcome(false) => welcome::open(self.hwnd, &self.settings.hotkey),
+            Ev::Welcome(true) => {
+                self.island.pill.cheer();
+                self.warn_old();
+                self.dirty = true;
+            }
+            Ev::Tick => {
+                welcome::tick(self.hwnd, &self.settings.hotkey);
+                self.alarms();
+                self.agenda_tick();
+                self.rec_chip();
+                self.loads_tick();
+                self.power_tick();
+                self.phone_tick();
+                if self.island.state == State::Toast && self.island.toasts.expired() {
+                    self.next_toast();
+                }
+                if self.island.panel.shelf.tick() {
+                    self.dirty |= self.island.state == State::Expanded;
+                }
+                if self.island.panel.clip.tick(&self.settings) {
+                    self.dirty |= self.island.state == State::Expanded;
+                }
+                if self.island.state == State::Expanded && self.island.panel.tick() {
+                    self.dirty = true;
+                }
+                if let Some((title, sub)) = self.island.panel.controls.said.take() {
+                    self.status(&title, &sub, controls::WIFI, 3000);
+                }
+                // пока играет музыка, полоса и время бегут — 4 кадра в секунду хватает
+                if self.island.state == State::Expanded
+                    && self.island.panel.current == 0
+                    && self.island.panel.home.ticking()
+                    && self.last_tick_draw.elapsed().as_millis() >= 250
+                {
+                    self.last_tick_draw = Instant::now();
+                    self.dirty = true;
+                }
+                let (w, h) = self.screen();
+                let (cx, cy) = self.cursor_dip();
+                if self.island.pill.poll((cx as f32, cy as f32), (w, h)) {
+                    self.sync_pill();
+                    self.dirty |= self.island.state == State::Collapsed;
                 }
                 self.update_hit();
             }
             Ev::Display => {
                 // включили или выключили HDR, сдвинули яркость SDR, переставили мониторы
                 self.gfx.white = hdr::sdr_white(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY) });
+                journal::debug("display", &format!("белый SDR: {:.2}", self.gfx.white));
+                self.island.panel.home.rebuild(&self.gfx);
+                self.island.pill.rebuild(&self.gfx);
+                self.island.pill.hz = refresh_rate(self.hwnd);
+                self.island.toasts.rebuild(&self.gfx);
+                self.island.panel.clip.rebuild();
+                self.island.panel.shelf.rebuild();
+                self.island.panel.phone.rebuild();
+                self.island.panel.chat.rebuild();
                 self.dirty = true;
             }
-            Ev::Dpi(dpi) => {
+            Ev::Dpi(real) => {
+                self.real_dpi = real;
+                let dpi = sized(self.hwnd, real, &self.settings);
                 self.dpi = dpi;
+                island::DPI.store(dpi, std::sync::atomic::Ordering::Relaxed);
                 let (x, y, w, h) = placement(Some(self.hwnd), dpi);
                 self.origin = (x, y);
                 unsafe {
@@ -183,6 +883,438 @@ impl App {
         }
     }
 
+    /// Пришли уведомления: в очередь плашек (или мимо — «Не беспокоить», открыта панель, показ выключен).
+    /// Окно настроек записало settings.json — перечитать и применить то, что уже перенесено.
+    fn apply_settings(&mut self) {
+        let s = settings::load();
+        self.island.panel.dnd = s.do_not_disturb;
+        notify::ONLY_IN_ISLAND.store(s.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
+        register_keys(self.hwnd, &s);
+        shots::apply(&s);
+        keys::apply(&s);
+        devbat::apply(&s);
+        steamlive::apply(&s);
+        games::apply(&s.rest);
+        self.island.panel.notes.h24 = h24(&s);
+        self.island.panel.home.set_shortcuts(homeacts::shortcuts_of(&s));
+        self.island.pill.apply(&s);
+        self.island.panel.chat.apply(&s);
+        self.sync_pill();
+        // другой город или формат часов — погоде надо пересчитаться
+        self.island.panel.weather.set_cities(weather::cities(&s.rest));
+        let place = ["City", "Latitude", "Longitude", "Cities", "Use24h"]
+            .iter()
+            .any(|k| s.rest.get(*k) != self.settings.rest.get(*k));
+        let vpn = s.vpn_status != self.settings.vpn_status;
+        self.settings = s;
+        launcher::apply(&self.settings);
+        self.look_apply();
+        if sized(self.hwnd, self.real_dpi, &self.settings) != self.dpi {
+            self.handle(Ev::Dpi(self.real_dpi));
+        }
+        if place && let Some(w) = &self.weather {
+            w.send(weather::Cmd::Refresh);
+        }
+        if vpn && let Some(v) = &self.vpn {
+            v.recheck();
+        }
+        self.phone_apply();
+        self.sync_banners();
+        self.dirty = true;
+    }
+
+    /// Вид и вкладки из настроек.
+    fn look_apply(&mut self) {
+        let s = &self.settings;
+        let on = |k: &str| ai::flag(s, k, true);
+        self.island.look.tint_on = on("CoverTint");
+        self.island.opacity = s.rest.get("IslandOpacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 1.0) as f32;
+        self.island.panel.set_tabs(s);
+        let stay = s.rest.get("OledRevealSeconds").and_then(|v| v.as_f64()).unwrap_or(10.0);
+        self.oled.apply(ai::flag(s, "OledMode", false), stay, Instant::now());
+        self.island.panel.home.set_lyrics_on(on("LyricsEnabled") && on("LyricsOnHome"));
+        // прежнее «Зеркало» по умолчанию C#-версия один раз меняет на «Свечение»
+        let mode = ai::text(s, "HomePlayer", "glow");
+        let old = mode == "mirror" && !ai::flag(s, "HomePlayerGlowMigrated", false);
+        self.island.panel.home.set_player(if old { "glow" } else { &mode });
+        self.island.panel.clip.history_on = clip::history_on(s);
+        vpn::set_enabled(s.vpn_status);
+    }
+
+    fn on_notes(&mut self) {
+        let Some(n) = &self.notify else { return };
+        let notes = n.take();
+        let dnd = self.island.panel.dnd;
+        let only = self.settings.notifications_only_in_island;
+        notify::ONLY_IN_ISLAND.store(only, std::sync::atomic::Ordering::Relaxed);
+        for note in notes {
+            self.phone_notice(&note);
+            if !self.settings.notification_toasts || dnd {
+                // не показали — оставляем уведомление Windows, чтобы не потерялось
+                journal::debug("notify", "плашка не показана (выключено, «Не беспокоить»)");
+                continue;
+            }
+            if only {
+                // следующие от этого приложения — без баннера Windows
+                banners::suppress(&note.app_id);
+            }
+            self.wake();
+            self.island.pill.noticed();
+            if self.island.toasts.push(&self.gfx, note) && self.island.state == State::Collapsed {
+                self.next_toast();
+            } else {
+                self.toast_shown();
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Следующая плашка из очереди, а если её нет — обратно в чёлку.
+    fn next_toast(&mut self) {
+        self.wake();
+        match self.island.toasts.next(&self.gfx) {
+            Some((w, h)) => {
+                journal::debug("notify", &format!("плашка, в очереди ещё {}", self.island.toasts.waiting()));
+                self.island.show_toast(w, h);
+                self.toast_shown();
+            }
+            None => self.island.end_toast(),
+        }
+        self.begin_anim();
+        self.dirty = true;
+    }
+
+    /// Плашка на экране. «Только в острове» — у Windows её можно убирать; непоказанные остаются там, чтобы не потерялись.
+    /// Сменился текст от того же отправителя — остров подстраивается под новый размер.
+    fn toast_shown(&mut self) {
+        if self.island.state != State::Toast {
+            return;
+        }
+        let only = self.settings.notifications_only_in_island;
+        let Some(c) = &mut self.island.toasts.cur else { return };
+        let (w, h) = (c.w, c.h);
+        if only
+            && let Some(id) = c.id.take()
+            && let Some(n) = &self.notify
+        {
+            n.send(notify::Cmd::Remove(id, c.launch.clone()));
+        }
+        self.island.show_toast(w, h);
+    }
+
+    /// Баннеры Windows выключены, только пока уведомления показывает один остров.
+    fn sync_banners(&mut self) {
+        let s = &self.settings;
+        let want = s.notifications_only_in_island && s.notification_toasts && !self.island.panel.dnd;
+        if self.banners != Some(want) {
+            self.banners = Some(want);
+            if want { banners::suppress_all() } else { banners::restore() }
+        }
+    }
+
+    fn toast_btn(&self) -> Option<toast::Btn> {
+        if self.island.state != State::Toast {
+            return None;
+        }
+        let ((cx, cy), (x, y, w, _)) = (self.cursor_dip(), self.island.bounds());
+        self.island.toasts.btn_at((cx - x - w / 2.0) as f32, (cy - y) as f32)
+    }
+
+    /// Клик по плашке: ссылка из текста или само приложение-источник.
+    fn toast_click(&mut self) {
+        if self.toast_btn() == Some(toast::Btn::Close) {
+            if self.island.toasts.listening() {
+                return self.voice_cancel();
+            }
+            self.next_toast();
+            return;
+        }
+        if self.toast_btn() == Some(toast::Btn::Edit)
+            && let Some((shot, path)) = self.island.toasts.cur.as_ref().and_then(|c| c.edit.clone())
+        {
+            shots::edit(shot, path);
+            self.next_toast();
+            return;
+        }
+        // клик по «Слушаю…» — готово, распознаём
+        if self.island.toasts.listening() {
+            return self.voice_toggle();
+        }
+        let launch = self.island.toasts.cur.as_ref().map(|c| c.launch.clone()).unwrap_or_default();
+        let action = self.island.toasts.cur.as_ref().map(|c| c.action.clone());
+        // код подтверждения — сразу в буфер, его ради этого и открывают
+        if let Some(code) = self.island.toasts.cur.as_ref().and_then(|c| c.code.clone()) {
+            let ok = clip::copy_text(self.hwnd, &code);
+            journal::debug(
+                "notify",
+                if ok {
+                    "клик: код скопирован"
+                } else {
+                    "клик: код не скопировать"
+                },
+            );
+            self.next_toast();
+            return;
+        }
+        match action {
+            Some(toast::Action::Url(u)) => {
+                journal::debug("notify", "клик: открыта ссылка");
+                shell_open(&u, None);
+            }
+            Some(toast::Action::App(id)) => {
+                noteopen::open(id, launch);
+            }
+            Some(toast::Action::Folder(p)) => {
+                shell_open(&p, None);
+            }
+            Some(toast::Action::Reveal(p)) => {
+                shell_open("explorer.exe", Some(&format!("/select,\"{p}\"")));
+            }
+            Some(toast::Action::Shelf(paths)) => {
+                self.island.panel.shelf.add(paths);
+            }
+            Some(toast::Action::Update) => return self.update_install(),
+            Some(toast::Action::Chat(s)) => self.island.panel.chat.restore(&s),
+            Some(toast::Action::Note(i, n)) => self.island.panel.notes.restore(i, *n),
+            _ => {}
+        }
+        self.next_toast();
+    }
+
+    /// Содержимое чёлки могло смениться: подогнать ширину, пружина стартует из покоя.
+    fn sync_pill(&mut self) {
+        if self.island.pill.wants_lines() {
+            let lines = self.island.panel.home.song();
+            self.island.pill.set_lines(lines);
+        }
+        let was = self.island.animating();
+        if self.island.pill_tick() {
+            self.dirty = true;
+        }
+        if !was && self.island.animating() {
+            self.last = Instant::now();
+        }
+    }
+
+    /// Размер экрана в DIP.
+    fn screen(&self) -> (f32, f32) {
+        let s = scale(self.dpi) as f32;
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        (w as f32 / s, h as f32 / s)
+    }
+
+    /// Нажали в чёлке: Клоди откликается, кнопки работают, клик по таймеру открывает «Заметки».
+    fn pill_press(&mut self, h: PillHit) {
+        match h {
+            PillHit::Cancel => self.cancel_timer(),
+            PillHit::Clawd => self.island.pill.clawd.poke(),
+            PillHit::Prev => self.media_cmd(media::Cmd::Prev),
+            PillHit::Play => self.media_cmd(media::Cmd::Toggle),
+            PillHit::Next => self.media_cmd(media::Cmd::Next),
+            PillHit::Timer => {
+                self.island.panel.select(panel::NOTES);
+                self.handle(Ev::Click);
+            }
+            PillHit::RecSys | PillHit::RecMic | PillHit::RecResume | PillHit::RecStop => self.rec_press(h),
+            PillHit::Folder => self.load_folder(),
+        }
+        self.dirty = true;
+    }
+
+    /// Курсор над чёлкой с таймером: правый клик отменяет, средний — пауза.
+    fn over_timer(&self) -> bool {
+        matches!(self.pill_hit(), Some(PillHit::Timer | PillHit::Cancel))
+    }
+
+    /// Что под курсором в чёлке.
+    fn pill_hit(&self) -> Option<PillHit> {
+        let (x, y) = self.cursor_dip();
+        self.island.pill_hit(x, y)
+    }
+
+    /// Таймер и напоминания: время вышло — звонок и плашка поверх всего, даже при «Не беспокоить».
+    fn alarms(&mut self) {
+        let total = self.island.panel.notes.timer.total;
+        if self.island.panel.notes.timer.finished() {
+            self.island.pill.timer_finished();
+            let sub = format!("Таймер на {}", timer::format(total.as_secs()));
+            self.ring("Время вышло", &sub, Some(total));
+        }
+        if let Some((title, text)) = self.island.panel.notes.reminders.due(caldata::now()) {
+            self.ring(&title, &text, None);
+        }
+        alarm::tick();
+        // звонок замолчал (сам, кнопкой на вкладке) — плашка уходит вместе с ним
+        if !alarm::ringing() {
+            self.island.toasts.drop_alarms();
+            if self.island.toasts.ringing() {
+                self.next_toast();
+            }
+        }
+        self.sync_pill();
+        // на вкладке время идёт по секундам, кольцо — плавнее
+        let open = self.island.state == State::Expanded && self.island.panel.current == panel::NOTES;
+        if open && self.island.panel.notes.timer.running() && self.last_tick_draw.elapsed().as_millis() >= 100 {
+            self.last_tick_draw = Instant::now();
+            self.dirty = true;
+        }
+        if self.island.panel.notes.tick(open) {
+            self.dirty |= open;
+        }
+    }
+
+    fn ring(&mut self, title: &str, sub: &str, repeat: Option<std::time::Duration>) {
+        journal::info(
+            "alarm",
+            if repeat.is_some() {
+                "звонок: таймер"
+            } else {
+                "звонок: напоминание"
+            },
+        );
+        self.island.toasts.alarm(&self.gfx, title, sub, repeat);
+        alarm::ring();
+        // будильник важнее открытой панели; закреплённую не трогаем — звонок выключит Esc
+        if self.island.state == State::Expanded && !self.island.panel.pinned {
+            self.island.panel.notes.flush();
+            self.island.collapse();
+            self.begin_anim();
+        }
+        if self.island.state != State::Expanded {
+            self.next_toast();
+        }
+    }
+
+    fn alarm_off(&mut self) {
+        alarm::stop();
+        self.island.toasts.drop_alarms();
+        if self.island.toasts.ringing() {
+            self.next_toast();
+        }
+        self.dirty = true;
+    }
+
+    /// Клик по звенящей чёлке: «Ещё раз» заводит таймер заново, любое другое место выключает.
+    fn alarm_click(&mut self) {
+        let btn = self.toast_btn();
+        self.alarm_off();
+        if let Some(toast::Btn::Again(t)) = btn {
+            self.island.panel.notes.timer.start_new(t);
+        }
+    }
+
+    /// Напоминания о событиях календаря: плашка, а в момент начала ещё и звук.
+    fn agenda_tick(&mut self) {
+        let on = |k: &str| self.settings.rest.get(k).and_then(|v| v.as_bool()).unwrap_or(true);
+        let (show, sound) = (on("CalendarReminders"), on("CalendarSound"));
+        for n in self.agenda.tick(show, h24(&self.settings)) {
+            journal::info("calendar", &format!("напоминание ({:?})", n.kind));
+            let start = n.kind == agenda::Kind::Start;
+            self.status(&n.title, &n.sub, calendar::CAL, if start { 15_000 } else { 6_000 });
+            // звонок таймера важнее: второй звук его бы заглушил
+            if start && sound && !alarm::ringing() {
+                agenda::chime();
+            }
+        }
+    }
+
+    /// Предупредить о грозе, дожде, ветре, морозе заранее — один раз на явление.
+    fn weather_alert(&mut self, d: Option<&weather::Data>) {
+        let Some(a) = d.and_then(|d| d.alert.clone()).filter(weather::Alert::due) else {
+            return;
+        };
+        let key = Some((a.kind, a.at));
+        if std::mem::replace(&mut self.weather_told, key) == key {
+            return;
+        }
+        journal::info("weather", &format!("предупреждение ({})", a.kind));
+        let severe = a.severe();
+        self.show_status(toast::Status {
+            title: a.title,
+            sub: weather::cities(&self.settings.rest)[0].name.clone(),
+            icon: weather_view::alert_icon(a.kind),
+            accent: theme::ACCENT,
+            action: toast::Action::None,
+            ms: if severe { 7000 } else { 5000 },
+            important: severe,
+        });
+    }
+
+    /// Что попросил «Календарь»: подключить ссылку, выбрать файл, запомнить вид.
+    fn calendar_acts(&mut self) {
+        use calendar::Act;
+        for act in self.island.panel.calendar.take_acts() {
+            match act {
+                Act::Mode(m) => self.put_setting("CalendarMode", serde_json::json!(m)),
+                Act::Connect(url) => self.calsync.connect(url),
+                Act::Import => {
+                    let filter = "Календарь (*.ics)\0*.ics\0Все файлы\0*.*\0\0";
+                    for f in homeacts::pick_files(self.hwnd, filter, "Импорт календаря\0") {
+                        self.calsync.import(f);
+                    }
+                    self.after_drag(); // пока выбирали, остров терял фокус
+                }
+                Act::Collapse => {
+                    self.island.collapse();
+                    self.begin_anim();
+                }
+            }
+        }
+    }
+
+    /// Что попросила вкладка «Погода»: сменить город, обновить, сохранить список.
+    fn weather_acts(&mut self) {
+        use weather_view::Act;
+        for act in self.island.panel.weather.take_acts() {
+            let send = |c| {
+                if let Some(w) = &self.weather {
+                    w.send(c);
+                }
+            };
+            match act {
+                Act::Show(c) => send(weather::Cmd::Show(c)),
+                Act::Refresh => send(weather::Cmd::Refresh),
+                Act::Find(name) => {
+                    if let Some(w) = &self.weather {
+                        w.find(name);
+                    }
+                }
+                Act::Save(list) => {
+                    // первый в списке — основной: его поля читает и C#-версия
+                    let c = &list[0];
+                    for (k, v) in [
+                        ("City", serde_json::json!(c.name)),
+                        ("Latitude", serde_json::json!(c.lat)),
+                        ("Longitude", serde_json::json!(c.lon)),
+                        ("Cities", weather::cities_json(&list)),
+                    ] {
+                        self.put_setting(k, v);
+                    }
+                }
+                Act::OpenApp => {
+                    // подробный прогноз — в системном приложении «Погода», если оно есть
+                    let r = unsafe { ShellExecuteW(None, w!("open"), w!("bingweather:"), None, None, SW_SHOWNORMAL) };
+                    if r.0 as isize > 32 {
+                        self.island.collapse();
+                        self.begin_anim();
+                    } else {
+                        journal::debug("weather", "приложение «Погода» не открылось");
+                    }
+                }
+                Act::Settings => settings_window::open_at(self.hwnd, "Общее"),
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn cancel_timer(&mut self) {
+        if self.island.panel.notes.timer.active() {
+            self.island.panel.notes.timer.reset();
+            self.status("Таймер отменён", "", CLOCK, 2000);
+            self.dirty = true;
+        }
+    }
+
     fn begin_anim(&mut self) {
         self.last = Instant::now();
         self.anim_start = Some(self.last);
@@ -190,14 +1322,488 @@ impl App {
         if self.island.state == State::Collapsed {
             self.push_block = true;
         }
-        if self.island.state == State::Expanded {
-            self.island.info = self.info_text();
+    }
+
+    /// Элемент панели под курсором.
+    fn panel_target(&self) -> Option<panel::Target> {
+        let (dx, dy) = self.cursor_dip();
+        let (ox, oy) = self.island.panel_origin();
+        self.island.panel.hit(dx as f32 - ox, dy as f32 - oy)
+    }
+
+    fn cursor_dip(&self) -> (f64, f64) {
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        let s = scale(self.dpi);
+        ((p.x - self.origin.0) as f64 / s, (p.y - self.origin.1) as f64 / s)
+    }
+
+    fn press(&mut self, t: Option<panel::Target>) {
+        use panel::{Chip, Target};
+        match t {
+            Some(Target::Tab(i)) => {
+                self.wake();
+                self.island.panel.select(i);
+                journal::debug("panel", &format!("вкладка {}", panel::TABS[i].id));
+            }
+            Some(Target::Chip(Chip::Dnd)) => {
+                dnd::toggle(&mut self.island.panel.dnd, &mut self.settings);
+                self.sync_banners();
+            }
+            Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
+            Some(Target::Clip(h)) => {
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let at = self.body_xy();
+                let act = self.island.panel.clip.press(h, at, self.hwnd, shift, &mut self.settings);
+                if self.island.panel.clip.pressed() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
+                self.clip_act(act);
+            }
+            Some(Target::Shelf(h)) => {
+                let (x, y) = self.body_xy();
+                let act = self.island.panel.shelf.press(h, x, y);
+                unsafe { SetCapture(self.hwnd) };
+                self.shelf_act(act);
+            }
+            Some(Target::Phone(h)) => {
+                let (x, y) = self.body_xy();
+                let act = self.island.panel.phone.press(h, x, y);
+                unsafe { SetCapture(self.hwnd) };
+                self.phone_act(act);
+            }
+            Some(Target::Text(h)) => {
+                let (x, y) = self.body_xy();
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                match self.island.panel.text.press(h, x, y, shift, self.hwnd) {
+                    textview::Act::None => {}
+                    textview::Act::Copied => self.status("Скопировано", "", textview::COPY, 1200),
+                    textview::Act::Ask(t) => self.chat_ask(&t),
+                }
+                if self.island.panel.text.edit.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
+            }
+            Some(Target::Chat(h)) => self.chat_press(h),
+            Some(Target::Notes(h)) => {
+                let (x, y) = self.body_xy();
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                match self.island.panel.notes.press(h, x, y, shift, self.hwnd) {
+                    notesview::Act::None => {}
+                    notesview::Act::Copied(n) => self.status("Заметка скопирована", &format!("{n} симв."), textview::COPY, 1600),
+                    notesview::Act::Deleted(i, n) => self.show_status(toast::Status {
+                        title: "Заметка удалена".into(),
+                        sub: "Нажми, чтобы вернуть".into(),
+                        icon: INFO,
+                        accent: theme::ACCENT,
+                        action: toast::Action::Note(i, Box::new(n)),
+                        ms: 6000,
+                        important: true,
+                    }),
+                }
+                if self.island.panel.notes.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
+            }
+            Some(Target::Controls(h)) => {
+                let at = self.body_xy();
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let p = &mut self.island.panel;
+                let act = p.controls.press(h, at, shift, &mut p.home.audio);
+                if p.controls.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
+                match act {
+                    controls::Act::None => {}
+                    controls::Act::Output => self.devices_menu(),
+                    controls::Act::Say(t, icon) => self.status(t, "", icon, 1600),
+                    controls::Act::Power(i) => {
+                        self.collapse();
+                        sysctl::power(i);
+                    }
+                }
+            }
+            Some(Target::Chip(Chip::Settings)) => settings_window::open(self.hwnd),
+            Some(Target::Calendar(h)) => {
+                self.wake();
+                let (x, y) = self.body_xy();
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                self.island.panel.calendar.press(h, x, y, shift);
+                if self.island.panel.calendar.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
+            }
+            Some(Target::Home(h)) => {
+                let act = self.island.panel.home.press(h);
+                if self.island.panel.home.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
+                self.home_act(act);
+            }
+            Some(Target::Vpn) => {
+                if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 {
+                    // Shift+клик — выключить VPN, итог придёт плашкой
+                    if let Some(v) = &self.vpn {
+                        v.disconnect();
+                    }
+                    self.island.panel.vpn.set_busy(&self.gfx);
+                } else {
+                    self.island.collapse();
+                    self.begin_anim();
+                    if let Some(e) = self.vpn.as_ref().and_then(|v| v.open_client()) {
+                        self.vpn_toast(e.into(), String::new());
+                    }
+                }
+            }
+            Some(Target::Weather(h)) => {
+                let (x, y) = self.body_xy();
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                self.island.panel.weather.press(h, x, y, shift);
+                if self.island.panel.weather.edit.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
+            }
+            None => {}
+        }
+        self.dirty = true;
+    }
+
+    /// Курсор мыши в координатах содержимого вкладки.
+    pub fn body_xy(&self) -> (f32, f32) {
+        let (dx, dy) = self.cursor_dip();
+        let (ox, oy) = self.island.panel_origin();
+        panel::Panel::body(dx as f32 - ox, dy as f32 - oy)
+    }
+
+    /// Клавиша — полю ввода, если курсор в нём.
+    fn edit_key(&mut self, vk: u16, ctrl: bool) -> bool {
+        let hwnd = self.hwnd;
+        let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+        // Ctrl+Alt — это AltGr, им набирают символы
+        let done = self.island.state == State::Expanded && !(ctrl && down(VK_MENU)) && self.island.panel.type_key(vk, ctrl, down(VK_SHIFT), hwnd);
+        self.dirty |= done;
+        done
+    }
+
+    /// Мышь двигается с нажатой кнопкой: выделение текста или вынос файла с полки.
+    fn mouse_drag(&mut self) {
+        if self.island.state != State::Expanded || unsafe { GetKeyState(VK_LBUTTON.0 as i32) } >= 0 {
+            return;
+        }
+        let (x, y) = self.body_xy();
+        self.dirty |= self.island.panel.select_drag(x, y);
+        self.dirty |= self.island.panel.home.drag(x);
+        if self.island.panel.current == panel::CLIP {
+            let (moved, out) = self.island.panel.clip.drag(x, y);
+            self.dirty |= moved;
+            if let Some((files, text)) = out {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                dragdrop::drag_clip(self.hwnd, &files, &text);
+                self.after_drag();
+            }
+            return;
+        }
+        if self.island.panel.current == panel::PHONE {
+            let (moved, file) = self.island.panel.phone.drag(x, y);
+            self.dirty |= moved;
+            if let Some(path) = file.filter(|p| std::path::Path::new(p).is_file()) {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                dragdrop::drag_clip(self.hwnd, &[path], "");
+                self.after_drag();
+            }
+            return;
+        }
+        if self.island.panel.current != panel::SHELF {
+            return;
+        }
+        if let Some(path) = self.island.panel.shelf.drag(x, y) {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            dragdrop::drag_out(self.hwnd, &path);
+            self.after_drag();
+            self.island.panel.shelf.dragged(path);
+            self.dirty = true;
         }
     }
 
-    /// Пропускать клики сквозь прозрачную часть окна: над островом окно ловит мышь, вне его — нет.
+    /// Пока тащили, остров терял фокус и копил таймеры — это не повод сворачиваться.
+    pub fn after_drag(&mut self) {
+        EVENTS.with(|q| {
+            q.borrow_mut()
+                .retain(|e| !matches!(e, Ev::Deactivated | Ev::Tick | Ev::Mouse | Ev::Press | Ev::Release))
+        });
+        self.away_since = None;
+        self.last = Instant::now();
+        self.dirty = true;
+    }
+
+    /// Файлы бросили на остров — на полку.
+    fn dropped(&mut self, files: Vec<String>) {
+        // на нижнюю строку «Главной» — ярлыки, в остальных местах — полка
+        if self.island.state == State::Expanded && self.island.panel.current == 0 && self.body_xy().1 >= home::LAUNCH_T {
+            self.add_shortcuts(files);
+            return;
+        }
+        if self.island.state == State::Expanded && self.island.panel.current == panel::PHONE {
+            self.phone_offer(&files);
+            return;
+        }
+        if self.island.state == State::Expanded && self.island.panel.current == panel::CHAT {
+            self.island.panel.chat.attach(files);
+            self.dirty = true;
+            return;
+        }
+        let one = (files.len() == 1).then(|| shelf::name_of(&files[0]).to_string());
+        let n = files.len();
+        let added = self.island.panel.shelf.add(files);
+        journal::debug("shelf", &format!("брошено файлов: {n}, новых: {added}"));
+        self.island.pill.cheer();
+        if self.island.state == State::Expanded {
+            // подтверждение видно после сворачивания; бросили мимо самой полки — хватает того, что плитка появилась
+            if self.island.panel.current == panel::SHELF {
+                let title = match added {
+                    0 => "Уже на полке".to_string(),
+                    1 => "Положено на полку".into(),
+                    n => format!("На полке: +{n}"),
+                };
+                self.status(&title, "", DOWNLOAD, 1400);
+            }
+        } else {
+            let total = self.island.panel.shelf.items.len();
+            self.show_status(toast::Status {
+                title: format!("На полке: {total}"),
+                sub: one.unwrap_or_else(|| format!("Добавлено файлов: {n}")),
+                icon: shelf::TRAY,
+                accent: theme::hex(0xFFB547, 1.0),
+                action: toast::Action::None,
+                ms: 2200,
+                important: false,
+            });
+        }
+        self.dirty = true;
+    }
+
+    fn shelf_act(&mut self, act: shelf::Act) {
+        match act {
+            shelf::Act::None => {}
+            shelf::Act::Removed(title, paths) => self.show_status(toast::Status {
+                title: title.into(),
+                sub: "Нажми, чтобы вернуть".into(),
+                icon: INFO,
+                accent: theme::ACCENT,
+                action: toast::Action::Shelf(paths),
+                ms: 5000,
+                important: true,
+            }),
+            shelf::Act::Missing => self.show_status(toast::Status {
+                title: "Файл не найден".into(),
+                sub: "Его переместили или удалили. Убери его с полки".into(),
+                icon: INFO,
+                accent: theme::status::ERROR,
+                action: toast::Action::None,
+                ms: 3000,
+                important: true,
+            }),
+            shelf::Act::CopyPath(p) => {
+                if clip::copy_text(self.hwnd, &p) {
+                    self.status("Путь скопирован", "", textview::COPY, 1200);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Короткая плашка-подтверждение самого Isle.
+    fn status(&mut self, title: &str, sub: &str, icon: &'static str, ms: u64) {
+        self.show_status(toast::Status {
+            title: title.into(),
+            sub: sub.into(),
+            icon,
+            accent: theme::ACCENT,
+            action: toast::Action::None,
+            ms,
+            important: true,
+        });
+    }
+
+    /// При открытой панели важная плашка ждёт в очереди и показывается, когда панель свернётся.
+    pub fn show_status(&mut self, s: toast::Status) {
+        if self.island.state == State::Expanded && !s.important {
+            return;
+        }
+        if self.island.toasts.status(&self.gfx, s) && self.island.state == State::Collapsed {
+            self.next_toast();
+        }
+    }
+
+    fn on_update(&mut self) {
+        for n in update::take() {
+            let (title, sub, accent, action, ms) = match n {
+                update::News::Found(v, size) => (
+                    format!("Новая версия Isle {v}"),
+                    format!("Нажми — скачаю и установлю · {size}"),
+                    theme::status::SUCCESS,
+                    toast::Action::Update,
+                    12_000,
+                ),
+                update::News::Failed(e) => (
+                    "Не удалось обновить".into(),
+                    format!("{e}. Нажми, чтобы повторить"),
+                    theme::status::ERROR,
+                    toast::Action::Update,
+                    10_000,
+                ),
+                update::News::Ready => return self.handle(Ev::Quit),
+            };
+            self.show_status(toast::Status {
+                title,
+                sub,
+                icon: DOWNLOAD,
+                accent,
+                action,
+                ms,
+                important: true,
+            });
+        }
+    }
+
+    fn update_install(&mut self) {
+        // установщик закрывает Isle — запись экрана оборвалась бы
+        if self.rec.is_some() {
+            self.status("Сначала останови запись", "Потом поставлю обновление", INFO, 5000);
+        } else if update::install() {
+            self.status("Скачиваю обновление", "Isle перезапустится сам", DOWNLOAD, 60_000);
+        }
+        if self.island.state == State::Toast {
+            self.next_toast();
+        }
+    }
+
+    /// Идущий таймер — на диск: обновление и перезагрузка ПК его не сбросят.
+    fn park_timer(&self) {
+        if let Some(p) = self.island.panel.notes.timer.park(epoch()) {
+            storage::save(TIMER_FILE, &p);
+        }
+    }
+
+    fn unpark_timer(&mut self) {
+        if storage::dir().join(TIMER_FILE).exists() {
+            let p: (u64, u64, u64) = storage::load(TIMER_FILE);
+            let _ = std::fs::remove_file(storage::dir().join(TIMER_FILE));
+            self.island.panel.notes.timer.unpark(p, epoch());
+        }
+    }
+
+    /// Рядом работает прежняя версия: два острова пишут в одни файлы и могут стереть правки друг друга.
+    fn warn_old(&mut self) {
+        if migrate::old_running() {
+            journal::warn("app", "запущена и прежняя версия");
+            self.status("Запущена и старая Isle", "Закрой её через значок у часов", INFO, 12000);
+        }
+    }
+
+    fn clip_act(&mut self, act: cliptab::Act) {
+        match act {
+            cliptab::Act::None => {}
+            cliptab::Act::Use(i, only) => self.paste_clip(i, only),
+            cliptab::Act::Collapse => {
+                self.island.collapse();
+                self.begin_anim();
+            }
+        }
+    }
+
+    /// Запись истории — в буфер и вставка (Ctrl+V) в окно, где работали до острова, как в C#.
+    /// `only` — только скопировать (Shift+клик).
+    fn paste_clip(&mut self, i: usize, only: bool) {
+        let Some(it) = self.island.panel.clip.history.items.get(i).cloned() else {
+            return;
+        };
+        let ok = match it.kind() {
+            clip::Kind::Image => {
+                // пиксели читаются в фоне, вставка — когда придут
+                self.island.panel.clip.put_image(i, only);
+                return;
+            }
+            clip::Kind::Files => clip::copy_files(self.hwnd, &it.files()),
+            _ => clip::copy_text(self.hwnd, it.text()),
+        };
+        if !ok {
+            journal::debug("clipboard", "запись не легла в буфер");
+            self.clip_busy();
+            return;
+        }
+        self.after_put(only);
+    }
+
+    fn clip_busy(&mut self) {
+        self.said(
+            "Буфер обмена занят",
+            "Другая программа его не отпускает — попробуй ещё раз",
+            textview::COPY,
+            false,
+        );
+    }
+
+    /// Запись легла в буфер: свернуться и вставить в прежнее окно (или только скопировать).
+    fn after_put(&mut self, only: bool) {
+        self.island.collapse();
+        self.begin_anim();
+        if only {
+            self.status("Скопировано", "", textview::COPY, 1200);
+            return;
+        }
+        let target = self.prev_fg;
+        if target.is_invalid() {
+            return;
+        }
+        unsafe {
+            let _ = SetForegroundWindow(target);
+        }
+        // нажимаем, только когда окно действительно вышло вперёд, иначе Ctrl+V уйдёт в никуда
+        let (target, me) = (target.0 as isize, self.hwnd.0 as isize);
+        std::thread::spawn(move || {
+            if !clip::paste_into(target) {
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(me as *mut _)), WM_PASTE_FAIL, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
+    }
+
+    /// Поток VPN: новое состояние чипа и плашки «VPN подключён/отключён».
+    fn on_vpn(&mut self) {
+        let Some(v) = &self.vpn else { return };
+        let (info, toasts) = v.take();
+        if self.island.panel.vpn.set(&self.gfx, info) {
+            self.dirty = true;
+        }
+        for (title, body) in toasts {
+            self.vpn_toast(title, body);
+        }
+    }
+
+    fn vpn_toast(&mut self, title: String, body: String) {
+        if self.island.panel.dnd || self.island.state == State::Expanded {
+            journal::debug("vpn", "плашка не показана («Не беспокоить» или открыта панель)");
+            return;
+        }
+        self.wake();
+        if self.island.toasts.push(&self.gfx, vpn::note(title, body)) && self.island.state != State::Toast {
+            self.next_toast();
+        }
+        self.dirty = true;
+    }
+
     /// Пружина стартует из покоя — отсчёт времени кадра с этого момента, иначе первый шаг будет огромным.
-    fn wake(&mut self) {
+    pub fn wake(&mut self) {
         if !self.island.animating() {
             self.last = Instant::now();
         }
@@ -205,6 +1811,13 @@ impl App {
 
     /// Мышь: сквозные клики вне острова, «вытягивание» чёлки под курсором, раскрытие толчком в верхний край.
     fn update_hit(&mut self) {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg != self.hwnd && fg != self.seen_fg {
+            self.seen_fg = fg;
+            if worked_in(fg) {
+                self.prev_fg = fg;
+            }
+        }
         let mut p = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut p);
@@ -221,6 +1834,54 @@ impl App {
                 SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if through { ex | t } else { ex & !t });
             }
         }
+
+        // подсветка элемента панели под курсором
+        let hov = if self.island.state == State::Expanded && over {
+            self.panel_target()
+        } else {
+            None
+        };
+        // курсор над плашкой — не гасим её
+        if self.island.state == State::Toast {
+            let was = self.island.toasts.animating();
+            if let Some((w, h)) = self.island.toasts.hold(&self.gfx, over) {
+                self.wake();
+                self.island.show_toast(w, h);
+            }
+            let btn = if over { self.toast_btn() } else { None };
+            if btn != self.island.toasts.hover || was != self.island.toasts.animating() {
+                self.island.toasts.hover = btn;
+                self.dirty = true;
+            }
+            CURSOR.set(IDC_HAND);
+        }
+        let (ox, oy) = self.island.panel_origin();
+        self.island.panel.cursor = (dx as f32 - ox, dy as f32 - oy);
+        if hov != self.island.panel.hover {
+            self.island.panel.set_hover(hov);
+            CURSOR.set(match hov {
+                Some(panel::Target::Text(textview::Hit::Edit)) => IDC_IBEAM,
+                Some(panel::Target::Weather(weather_view::Hit::Field)) => IDC_IBEAM,
+                Some(panel::Target::Calendar(calendar::Hit::Side(h))) if h.is_text() => IDC_IBEAM,
+                Some(panel::Target::Notes(h)) if h.is_text() => IDC_IBEAM,
+                Some(panel::Target::Chat(h)) if h.is_text() => IDC_IBEAM,
+                Some(panel::Target::Chat(h)) if h.is_blank() => IDC_ARROW,
+                Some(_) => IDC_HAND,
+                None => IDC_ARROW,
+            });
+            self.dirty = true;
+        }
+
+        // кнопки в чёлке подсвечиваются
+        let hov = if self.island.state == State::Collapsed { self.pill_hit() } else { None };
+        if self.island.state == State::Collapsed {
+            CURSOR.set(if hov.is_some() { IDC_HAND } else { IDC_ARROW });
+        }
+        if hov != self.island.pill.hover {
+            self.island.pill.set_hover(hov);
+            self.dirty = true;
+        }
+        self.dirty |= self.island.pill.tip_tick();
 
         let now = Instant::now();
         if self.island.state == State::Collapsed {
@@ -244,7 +1905,7 @@ impl App {
         // панель открыта наведением (окно не в фокусе): курсор ушёл от неё — сворачиваем, как в C#-версии
         if self.island.state == State::Expanded {
             let focused = unsafe { GetForegroundWindow() } == self.hwnd;
-            if focused || self.island.hit(dx, dy, 14.0) {
+            if focused || self.island.panel.pinned || self.island.hit(dx, dy, 14.0) {
                 self.away_since = None;
             } else {
                 let t0 = *self.away_since.get_or_insert(now);
@@ -259,7 +1920,30 @@ impl App {
 
         // курсор упёрся в верхний край экрана над островом (чуть шире чёлки) и держится 0,2 с — раскрываем
         let (ix, _, iw, _) = self.island.bounds();
-        let at_top = p.y <= self.origin.1 + 1 && dx >= ix - 12.0 && dx <= ix + iw + 12.0;
+        let at_edge = p.y <= self.origin.1 + 1 && p.y >= self.origin.1 && dx >= ix - 12.0 && dx <= ix + iw + 12.0;
+        let at_top = self.settings.expand_on_hover && at_edge;
+        // поверх полноэкранного окна чёлка сначала выглядывает; уйдёт, когда уйдёт курсор
+        let near = p.y <= self.origin.1 + if self.island.peek { (60.0 * s) as i32 } else { 1 };
+        let peek = self.island.hidden && near && dx >= ix - 12.0 && dx <= ix + iw + 12.0;
+        if peek != self.island.peek {
+            self.island.peek = peek;
+            self.push_block |= peek;
+            self.dirty = true;
+        }
+        let what = match self.island.state {
+            State::Expanded => oled::Now::Open,
+            State::Toast => oled::Now::Toast,
+            State::Collapsed => oled::Now::Pill(over || self.island.drop_hint || at_edge),
+        };
+        if self.oled.tick(now, what) {
+            self.wake();
+            self.island.slide(self.oled.hidden);
+            // в игре спрятанную чёлку зовут посмотреть нагрузку, а не ради панели
+            self.push_block |= at_edge && self.loads.front.front.game.is_some();
+            self.dirty = true;
+        }
+        // тянулись к кнопкам записи — не раскрываем
+        let at_top = at_top && !(self.rec.is_some() && self.pill_hit().is_some_and(|h| h != PillHit::Clawd));
         if !at_top {
             self.push_since = None;
             self.push_block = false;
@@ -267,6 +1951,7 @@ impl App {
             let t0 = *self.push_since.get_or_insert(now);
             if now.duration_since(t0).as_millis() >= 200 {
                 self.push_since = None;
+                journal::debug("island", "раскрыт: курсор у верхнего края");
                 // раскрываем без фокуса: панель, открытая наведением, сама закроется, когда курсор уйдёт
                 self.island.expand();
                 self.begin_anim();
@@ -283,19 +1968,39 @@ impl App {
             self.island.step(dt);
             self.anim_frames += 1;
         }
+        // диктуют — Клоди слушает и кивает
+        self.island.pill.listening = self.voice.recording();
+        let busy = ai::busy();
+        if std::mem::replace(&mut self.island.pill.ai_busy, busy) && !busy {
+            self.island.pill.cheer();
+        }
+        let live = now.duration_since(self.pill_last).as_secs_f64();
+        // громкость спрашиваем один раз за кадр: вопрос сбрасывает пик
+        self.island.pill.voice = self.voice.level();
+        if self.island.pill.listening
+            && let Ok(mut w) = self.wave.lock()
+        {
+            w.step(self.island.pill.voice, live as f32);
+        }
+        self.island.live(live);
+        self.pill_last = now;
+        let shift = self.island.shift();
+        if shift != self.shifted {
+            self.shifted = shift;
+            self.gfx.shift((shift * scale(self.dpi)) as f32)?;
+        }
         self.island.draw(&self.gfx)?;
         self.gfx.present()?;
-        if was && !self.island.animating() {
-            if let Some(t0) = self.anim_start.take() {
+        if was
+            && !self.island.animating()
+            && let Some(t0) = self.anim_start.take()
+        {
+            {
                 let secs = t0.elapsed().as_secs_f64();
                 if secs > 0.0 {
                     self.last_fps = self.anim_frames as f64 / secs;
+                    journal::debug("anim", &format!("{:.0} кадров/с, память {:.0} МБ", self.last_fps, memory_mb()));
                 }
-            }
-            if self.island.state == State::Expanded {
-                self.island.info = self.info_text();
-                self.island.draw(&self.gfx)?;
-                self.gfx.present()?;
             }
         }
         self.update_hit();
@@ -303,14 +2008,70 @@ impl App {
     }
 }
 
+/// Окно, в котором человек работал: не панель задач, не рабочий стол и не наши собственные окна.
+fn worked_in(h: HWND) -> bool {
+    if h.is_invalid() {
+        return false;
+    }
+    let mut pid = 0u32;
+    let mut buf = [0u16; 64];
+    let class = unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let n = GetClassNameW(h, &mut buf);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    };
+    pid != std::process::id()
+        && !matches!(
+            class.as_str(),
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland"
+        )
+}
+
+const TIMER_FILE: &str = "timer.json";
+
+/// Секунды с 1970 года.
+fn epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 fn run() -> Result<()> {
     unsafe {
+        // перетаскивание файлов требует OLE в потоке окна
+        let _ = windows::Win32::System::Ole::OleInitialize(None);
+        // установщик просит уйти по-хорошему: вернуть баннеры Windows и дописать файлы
+        let mine = || FindWindowW(w!("IsleRustIsland"), None).ok();
+        if std::env::args().any(|a| a == "--quit") {
+            let Some(h) = mine() else {
+                banners::restore();
+                return Ok(());
+            };
+            let _ = PostMessageW(Some(h), settings_window::WM_EXIT, WPARAM(0), LPARAM(0));
+            for _ in 0..200 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if !migrate::running(w!("Local\\IsleRust.SingleInstance")) {
+                    break;
+                }
+            }
+            return Ok(());
+        }
         // единственный экземпляр
         let _mutex = CreateMutexW(None, true, w!("Local\\IsleRust.SingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // уже работает — пусть откроется
+            if let Some(h) = mine() {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let _ = PostMessageW(Some(h), tray::WM_TRAY, WPARAM(0), LPARAM(WM_LBUTTONUP as isize));
+            }
             return Ok(());
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        journal::start();
+        migrate::backup(); // до первого чтения и записи
+        let settings = settings::load();
+        vpn::set_enabled(settings.vpn_status);
+        journal::info("app", &format!("Isle на Rust {} запущен", update::VERSION));
 
         let hinst = GetModuleHandleW(None)?;
         let class = w!("IsleRustIsland");
@@ -330,7 +2091,7 @@ fn run() -> Result<()> {
             let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
             dx
         };
-        let (x, y, w, h) = placement(None, dpi0);
+        let (x, y, w, h) = placement(None, sized(HWND::default(), dpi0, &settings));
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             class,
@@ -347,19 +2108,37 @@ fn run() -> Result<()> {
         )?;
         // слоистое окно нужно ради сквозных кликов (WS_EX_TRANSPARENT); содержимое рисует композиция
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
-        let dpi = GetDpiForWindow(hwnd).max(96);
+        let real_dpi = GetDpiForWindow(hwnd).max(96);
+        let dpi = sized(hwnd, real_dpi, &settings);
+        island::DPI.store(dpi, std::sync::atomic::Ordering::Relaxed);
         let mut gfx = gfx::Gfx::new(hwnd, w as u32, h as u32, dpi as f32)?;
         gfx.white = hdr::sdr_white(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY));
         let mut island = Island::new(&gfx)?;
-        island.clock = clock_text();
+        island.panel.dnd = settings.do_not_disturb;
+        notify::ONLY_IN_ISLAND.store(settings.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
+        island.pill.apply(&settings);
+        island.panel.chat.apply(&settings);
+        island.panel.chat.attach_to(hwnd, WM_CHAT);
+        island.pill.hz = refresh_rate(hwnd);
+        island.panel.notes.h24 = h24(&settings);
+        island.panel.home.set_shortcuts(homeacts::shortcuts_of(&settings));
+        register_keys(hwnd, &settings);
+        tray::add(hwnd, &settings.hotkey);
+        shots::start(hwnd, &settings);
+        launcher::start(&settings, hwnd);
         let mut app = App {
             hwnd,
+            oled: Default::default(),
+            shifted: 0.0,
+            settings,
             gfx,
             island,
             dpi,
+            real_dpi,
             origin: (x, y),
             click_through: true,
             last: Instant::now(),
+            pill_last: Instant::now(),
             dirty: true,
             anim_frames: 0,
             anim_start: None,
@@ -368,15 +2147,64 @@ fn run() -> Result<()> {
             push_block: false,
             away_since: None,
             last_fps: 0.0,
+            media: Some(media::Media::start(hwnd, WM_MEDIA)),
+            weather: Some(weather::Weather::start(hwnd, WM_WEATHER)),
+            calsync: calsync::Sync::start(hwnd, WM_CALENDAR),
+            notify: Some(notify::Notify::start(hwnd, WM_NOTIFY)),
+            vpn: Some(vpn::Vpn::start(hwnd, WM_VPN)),
+            voice: voice::Voice::new(hwnd, WM_VOICE),
+            wave: Default::default(),
+            said_before: Vec::new(),
+            rec: None,
+            rec_frame: None,
+            rec_picking: false,
+            loads: Default::default(),
+            phone_open: false,
+            phone_used: Instant::now(),
+            power: Default::default(),
+            last_tick_draw: Instant::now(),
+            agenda: agenda::Agenda::new(),
+            weather_told: None,
+            ai_timer: None,
+            prev_fg: HWND::default(),
+            seen_fg: HWND::default(),
+            banners: None,
         };
+        update::start(hwnd);
+        std::thread::spawn(settings_window::tidy_autostart);
+        obs::watch(hwnd);
+        downloads::start(hwnd);
+        keys::apply(&app.settings);
+        keys::start(hwnd);
+        devbat::apply(&app.settings);
+        steamlive::apply(&app.settings);
+        devbat::start(hwnd);
+        games::apply(&app.settings.rest);
+        games::scan(std::time::Duration::from_secs(6));
+        app.phone_boot();
+        app.unpark_timer();
+        clip::listen(hwnd);
+        dragdrop::accept(hwnd);
+        app.island.panel.clip.attach(hwnd, WM_CLIPIMG);
+        app.look_apply();
+        app.island.panel.weather.set_cities(weather::cities(&app.settings.rest));
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);
         SetTimer(Some(hwnd), TIMER_HIT, 33, None); // пока клики идут сквозь окно, мышь над островом видна только опросом
 
+        app.sync_banners();
+        welcome::boot();
+        if !migrate::greet() {
+            app.warn_old();
+        }
+        let pause = Pause::new()?;
         let mut msg = MSG::default();
         loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
+                    banners::restore();
+                    journal::info("app", "выход");
+                    journal::flush();
                     return Ok(());
                 }
                 let _ = TranslateMessage(&msg);
@@ -385,15 +2213,98 @@ fn run() -> Result<()> {
             while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
                 app.handle(e);
             }
-            if app.island.animating() || app.dirty {
+            app.weather_acts();
+            app.calendar_acts();
+            // панель свернулась — показываем плашки, которые ждали
+            if app.island.state == State::Collapsed && app.island.toasts.waiting() > 0 {
+                app.next_toast();
+            }
+            let window = settings_window::step() | welcome::step();
+            // чёлке пора показать следующий кадр (Клоди, полоски)?
+            let left = app.island.pill_wait().map(|s| s - app.pill_last.elapsed().as_secs_f64());
+            if app.island.animating() || app.dirty || left.is_some_and(|s| s < 0.0015) {
                 app.dirty = false;
                 app.frame()?;
+            } else if window {
+                app.last = Instant::now(); // движется только другое окно, темп держит его кадр
             } else {
-                // покой: процессор спит до сообщения (клик, таймер)
-                MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                // покой: процессор спит до сообщения (клик, таймер) или до следующего кадра чёлки
+                match left {
+                    Some(s) => pause.sleep(s - 0.001),
+                    None => _ = MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE),
+                }
                 app.last = Instant::now();
             }
         }
+    }
+}
+
+/// Частота обновления монитора, на котором остров.
+fn refresh_rate(h: HWND) -> f64 {
+    unsafe {
+        let dc = GetDC(Some(h));
+        let hz = GetDeviceCaps(Some(dc), VREFRESH);
+        ReleaseDC(Some(h), dc);
+        // 0 и 1 — «частота по умолчанию»
+        if hz > 1 { hz as f64 } else { 60.0 }
+    }
+}
+
+/// Точное ожидание до кадра: обычные таймеры Windows ходят шагом 15,6 мс, и движение было бы рваным.
+struct Pause(HANDLE);
+
+impl Pause {
+    fn new() -> Result<Self> {
+        unsafe {
+            let all = TIMER_ALL_ACCESS.0;
+            CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, all)
+                .or_else(|_| CreateWaitableTimerExW(None, None, 0, all))
+                .map(Self)
+        }
+    }
+
+    /// Спать `secs` секунд или до сообщения окну.
+    fn sleep(&self, secs: f64) {
+        let due = -((secs.max(0.0005) * 1e7) as i64);
+        unsafe {
+            let _ = SetWaitableTimer(self.0, &due, 0, None, None, false);
+            MsgWaitForMultipleObjectsEx(Some(&[self.0]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+    }
+}
+
+/// Открыть файл, ссылку или программу через оболочку Windows.
+/// Все сочетания — заново из настроек.
+fn register_keys(hwnd: HWND, s: &settings::Settings) {
+    let key = |k: &str, or: &str| s.rest.get(k).and_then(|v| v.as_str()).unwrap_or(or).to_string();
+    for (id, name, key) in [
+        (hotkeys::HK_TOGGLE, "остров", s.hotkey.clone()),
+        (hotkeys::HK_VOICE, "голос в текст", voice_key(s)),
+        (hotkeys::HK_COMMAND, "голосовая команда", voicecmd::key(s)),
+        (hotkeys::HK_RECORD, "запись экрана", recacts::key(s)),
+        (hotkeys::HK_BAR, "командная строка", key("HotkeyCommand", "Ctrl+Alt+K")),
+        (hotkeys::HK_CLIPBOARD, "буфер", key("HotkeyClipboard", "Ctrl+Alt+V")),
+        (hotkeys::HK_SHOT, "снимок", key("HotkeyScreenshot", "Ctrl+Alt+S")),
+    ] {
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(hwnd), id);
+        }
+        hotkeys::register(hwnd, id, name, &key);
+    }
+}
+
+fn shell_open(file: &str, args: Option<&str>) {
+    let f: Vec<u16> = file.encode_utf16().chain([0]).collect();
+    let a: Option<Vec<u16>> = args.map(|a| a.encode_utf16().chain([0]).collect());
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            w!("open"),
+            windows::core::PCWSTR(f.as_ptr()),
+            a.as_ref().map_or(windows::core::PCWSTR::null(), |a| windows::core::PCWSTR(a.as_ptr())),
+            windows::core::PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
