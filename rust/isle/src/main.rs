@@ -585,10 +585,12 @@ impl App {
             },
             // Windows завершает работу: сохранить то, что ещё не на диске
             Ev::Leaving => {
+                self.park_timer();
                 self.island.panel.notes.flush();
                 recorder::finish(std::time::Duration::from_secs(4));
             }
             Ev::Quit => unsafe {
+                self.park_timer();
                 self.island.panel.notes.flush();
                 recorder::finish(std::time::Duration::from_secs(20));
                 alarm::stop();
@@ -1682,6 +1684,21 @@ impl App {
         }
     }
 
+    /// Идущий таймер — на диск: обновление и перезагрузка ПК его не сбросят.
+    fn park_timer(&self) {
+        if let Some(p) = self.island.panel.notes.timer.park(epoch()) {
+            storage::save(TIMER_FILE, &p);
+        }
+    }
+
+    fn unpark_timer(&mut self) {
+        if storage::dir().join(TIMER_FILE).exists() {
+            let p: (u64, u64, u64) = storage::load(TIMER_FILE);
+            let _ = std::fs::remove_file(storage::dir().join(TIMER_FILE));
+            self.island.panel.notes.timer.unpark(p, epoch());
+        }
+    }
+
     /// Рядом работает прежняя версия: два острова пишут в одни файлы и могут стереть правки друг друга.
     fn warn_old(&mut self) {
         if migrate::old_running() {
@@ -2008,6 +2025,15 @@ fn worked_in(h: HWND) -> bool {
         )
 }
 
+const TIMER_FILE: &str = "timer.json";
+
+/// Секунды с 1970 года.
+fn epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 fn run() -> Result<()> {
     unsafe {
         // перетаскивание файлов требует OLE в потоке окна
@@ -2154,6 +2180,7 @@ fn run() -> Result<()> {
         games::apply(&app.settings.rest);
         games::scan(std::time::Duration::from_secs(6));
         app.phone_boot();
+        app.unpark_timer();
         clip::listen(hwnd);
         dragdrop::accept(hwnd);
         app.island.panel.clip.attach(hwnd, WM_CLIPIMG);

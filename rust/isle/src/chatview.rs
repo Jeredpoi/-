@@ -813,6 +813,9 @@ impl ChatView {
                 {
                     l.worker.load(p.clone(), PathBuf::from(&p), 720, 480, false);
                 }
+                if !chatdata::is_image(&p) && !chatdata::is_text(&p) {
+                    self.say_note("Такой файл ИИ не прочитает — увидит только название. Скопируй из него текст");
+                }
                 self.files.push(p);
             }
         }

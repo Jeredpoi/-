@@ -301,7 +301,8 @@ fn answer(s: &Settings, history: &[Msg], warn: &impl Fn(String, String)) -> std:
         let body = json!({"model": model(s), "max_tokens": 2048, "system": system, "messages": chatdata::body(history, s, true)});
         let r = claude(s, &http, &body)?;
         check(&r);
-        claude_text(&parse(&r)?)
+        let v = parse(&r)?;
+        claude_text(&v) + cut_note(&v)
     } else {
         let mut msgs = chatdata::body(chatdata::fit(history), s, false);
         let mut max = 800;
@@ -313,7 +314,7 @@ fn answer(s: &Settings, history: &[Msg], warn: &impl Fn(String, String)) -> std:
             let r = openai(s, &http, &json!({"model": model(s), "messages": list, "max_tokens": max}))?;
             check(&r);
             match parse(&r) {
-                Ok(v) => break openai_text(&v),
+                Ok(v) => break openai_text(&v) + cut_note(&v),
                 // «Request too large … Limit 1000» — короче ответ и короче история
                 Err(e) if tries < 2 => {
                     let Some(limit) = limit_of(&e) else { return Err(e) };
@@ -329,6 +330,15 @@ fn answer(s: &Settings, history: &[Msg], warn: &impl Fn(String, String)) -> std:
     let (ms, n) = (began.elapsed().as_millis(), out.chars().count());
     crate::journal::debug("ai", &format!("ответ за {ms} мс: {n} симв."));
     Ok(out)
+}
+
+/// Сервис оборвал ответ на пределе длины — об этом надо сказать.
+fn cut_note(v: &Value) -> &'static str {
+    if v["stop_reason"] == "max_tokens" || v["choices"][0]["finish_reason"] == "length" {
+        "\n\n… Ответ длинный и оборвался. Напиши «продолжи»."
+    } else {
+        ""
+    }
 }
 
 /// «… Limit 6000, Requested 9000 …» → 6000.
@@ -583,6 +593,9 @@ mod tests {
 
     #[test]
     fn ошибки_сервиса() {
+        assert!(cut_note(&json!({"stop_reason": "max_tokens"})).contains("продолжи"));
+        assert!(cut_note(&json!({"choices": [{"finish_reason": "length"}]})).contains("продолжи"));
+        assert_eq!(cut_note(&json!({"choices": [{"finish_reason": "stop"}]})), "");
         assert_eq!(error_text(&json!({"error": {"message": "нет"}}), 400), "нет");
         assert_eq!(error_text(&json!([{"error": "нет"}]), 400), "нет");
         assert!(error_text(&json!({}), 401).contains("ключ"));

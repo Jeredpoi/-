@@ -80,6 +80,27 @@ impl Timer {
         self.left0 = Duration::ZERO;
     }
 
+    /// Чтобы пережить перезапуск: всего, осталось и время конца (секунды; у паузы — 0).
+    pub fn park(&self, now: u64) -> Option<(u64, u64, u64)> {
+        let left = self.secs_up();
+        self.active().then(|| (self.total.as_secs(), left, if self.running() { now + left } else { 0 }))
+    }
+
+    /// Обратно после перезапуска. Время вышло, пока Isle не работал, — звоним сразу, если это было недавно.
+    pub fn unpark(&mut self, (total, left, end): (u64, u64, u64), now: u64) {
+        if self.active() || total == 0 || left == 0 || left > total || end > now + total {
+            return;
+        }
+        let left = match end {
+            0 => left,
+            _ if now > end + 3600 => return,
+            _ => end.saturating_sub(now).max(1),
+        };
+        self.total = Duration::from_secs(total);
+        self.left0 = Duration::from_secs(left);
+        self.since = (end > 0).then(Instant::now);
+    }
+
     /// `true` — время только что вышло (один раз).
     pub fn finished(&mut self) -> bool {
         let done = self.running() && self.left().is_zero();
@@ -218,5 +239,26 @@ mod tests {
         assert!(t.finished());
         assert!(!t.finished() && !t.active());
         assert_eq!(t.left(), Duration::from_millis(40));
+    }
+
+    #[test]
+    fn переживает_перезапуск() {
+        let mut t = Timer::new();
+        assert_eq!(t.park(1000), None);
+        t.start_new(Duration::from_secs(300));
+        let p = t.park(1000).unwrap();
+        assert_eq!(p, (300, 300, 1300));
+        let back = |p, now| {
+            let mut t = Timer::new();
+            t.unpark(p, now);
+            t
+        };
+        assert_eq!(back(p, 1100).secs_up(), 200);
+        assert_eq!(back(p, 1400).secs_up(), 1, "вышел без нас — звонит сразу");
+        assert!(!back(p, 9000).active(), "давно прошло — молчим");
+        t.pause();
+        let p = t.park(1000).unwrap();
+        assert!(p.2 == 0 && back(p, 99_000).paused());
+        assert!(!back((0, 5, 0), 1).active() && !back((10, 50, 0), 1).active());
     }
 }
