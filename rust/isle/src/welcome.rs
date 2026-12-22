@@ -352,6 +352,10 @@ impl Win {
         }
         let mut aurora = Aurora::new();
         aurora.set_cover(Some(&cover(Scene::Hello.colors())));
+        // первый кадр — сразу в своих цветах, без перетекания
+        while aurora.fading() {
+            aurora.step(0.1, &Heard::SILENCE);
+        }
         let mut clawd = Character::new(7);
         clawd.force_act(Act::Wave);
         Ok(Self {
@@ -666,7 +670,7 @@ impl Win {
             if p <= 0.0 || p >= 1.0 {
                 continue;
             }
-            let (x, y) = (118.0 + (W - 236.0) * p, 200.0 - 92.0 * (p * std::f32::consts::PI).sin());
+            let (x, y) = (118.0 + (W - 236.0) * p, 202.0 - 70.0 * (p * std::f32::consts::PI).sin());
             let size = 1.0 - 0.5 * span(p, 0.86, 0.14);
             placed(g, size, (p - 0.5) * 2.4, (x, y), (0.0, 0.0), || {
                 let a = a * span(p, 0.0, 0.1);
