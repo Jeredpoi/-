@@ -253,6 +253,17 @@ fn create(owner: HWND, key: &str, found: Found) -> Result<()> {
             ..Default::default()
         };
         let _ = GetMonitorInfoW(mon, &mut mi);
+        // снимки — как на 4K при 125 %: экран у проверочной машины маленький
+        if cfg!(test) {
+            (dx, mi.rcMonitor) = (
+                120,
+                RECT {
+                    right: 3840,
+                    bottom: 2160,
+                    ..Default::default()
+                },
+            );
+        }
         let m = mi.rcMonitor;
         let real = dx.max(96) as f32 / 96.0;
         let zoom = zoom((m.right - m.left) as f32 / real, (m.bottom - m.top) as f32 / real);
