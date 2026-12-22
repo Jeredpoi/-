@@ -16,6 +16,7 @@ mod gfx;
 mod hdr;
 mod home;
 mod hotkeys;
+mod http;
 mod island;
 mod journal;
 mod launcher;
@@ -35,6 +36,8 @@ mod toast;
 mod tray;
 mod ui;
 mod vpn;
+mod weather;
+mod weather_view;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -49,6 +52,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, INFINITE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE, VK_SHIFT, VK_TAB};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
@@ -73,6 +77,7 @@ enum Ev {
     Vpn,
     /// правая кнопка мыши над окном
     Right,
+    Weather,
     Key(u16),
     Wheel(i16),
     Notify,
@@ -88,6 +93,8 @@ enum Ev {
 
 /// Медиа-поток сообщает: состояние плеера изменилось.
 const WM_MEDIA: u32 = WM_APP + 2;
+/// Поток погоды сообщает: прогноз обновился.
+const WM_WEATHER: u32 = WM_APP + 7;
 /// Поток уведомлений сообщает: пришли новые.
 const WM_NOTIFY: u32 = WM_APP + 3;
 /// Поток VPN сообщает: состояние поменялось или есть плашка.
@@ -113,6 +120,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_KEYDOWN if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => push(Ev::CtrlKey(wp.0 as u16)),
         WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
         WM_MEDIA => push(Ev::Media),
+        WM_WEATHER => push(Ev::Weather),
         WM_NOTIFY => push(Ev::Notify),
         WM_VPN => push(Ev::Vpn),
         WM_RBUTTONUP => push(Ev::Right),
@@ -164,6 +172,7 @@ struct App {
     away_since: Option<Instant>, // курсор ушёл с раскрытой панели (для автозакрытия)            // остров только что свернули — новый толчок засчитаем, когда курсор уйдёт от края
     last_fps: f64,
     media: Option<media::Media>,
+    weather: Option<weather::Weather>,
     notify: Option<notify::Notify>,
     vpn: Option<vpn::Vpn>,
     last_tick_draw: Instant,
@@ -311,6 +320,13 @@ impl App {
                     }
                 }
                 self.dirty |= self.island.state == State::Expanded && self.island.panel.current == panel::CLIP;
+            }
+            Ev::Weather => {
+                if let Some(w) = &self.weather {
+                    let snap = w.snap();
+                    self.island.panel.weather.set(&self.gfx, snap);
+                    self.dirty = true;
+                }
             }
             Ev::Key(k) => {
                 if self.island.state == State::Expanded && self.island.panel.key(k) {
@@ -581,6 +597,27 @@ impl App {
                     if let Some(e) = self.vpn.as_ref().and_then(|v| v.open_client()) {
                         self.vpn_toast(e.into(), String::new());
                     }
+                }
+            }
+            Some(Target::Weather(h)) => {
+                use weather_view::Hit;
+                match h {
+                    Hit::Refresh | Hit::Retry => {
+                        if let Some(w) = &self.weather {
+                            w.send(weather::Cmd::Refresh);
+                        }
+                    }
+                    Hit::OpenApp => {
+                        // подробный прогноз — в системном приложении «Погода», если оно есть
+                        let r = unsafe { ShellExecuteW(None, w!("open"), w!("bingweather:"), None, None, SW_SHOWNORMAL) };
+                        if r.0 as isize > 32 {
+                            self.island.collapse();
+                            self.begin_anim();
+                        } else {
+                            journal::debug("weather", "приложение «Погода» не открылось");
+                        }
+                    }
+                    Hit::PickCity => journal::debug("weather", "выбор города — настройки ещё не перенесены"),
                 }
             }
             None => {}
@@ -871,6 +908,7 @@ fn run() -> Result<()> {
             away_since: None,
             last_fps: 0.0,
             media: Some(media::Media::start(hwnd, WM_MEDIA)),
+            weather: Some(weather::Weather::start(hwnd, WM_WEATHER)),
             notify: Some(notify::Notify::start(hwnd, WM_NOTIFY)),
             vpn: Some(vpn::Vpn::start(hwnd, WM_VPN)),
             last_tick_draw: Instant::now(),
