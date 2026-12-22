@@ -4,6 +4,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 pub const HK_TOGGLE: i32 = 1;
+pub const HK_VOICE: i32 = 5;
 
 /// Разобрать сочетание: (модификаторы, виртуальная клавиша). Без модификатора допускаются только Esc и F1–F24
 /// (`allow_single`): буква или пробел мешали бы печатать.

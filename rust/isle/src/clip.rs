@@ -934,6 +934,14 @@ pub fn paste_into(target: isize) -> bool {
     true
 }
 
+/// Вставить туда, где сейчас курсор, — когда отпустят клавиши сочетания.
+pub fn paste_here() {
+    let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+    if fg != 0 {
+        std::thread::spawn(move || paste_into(fg));
+    }
+}
+
 /// Нажать Ctrl+V в активном окне.
 fn send_ctrl_v() {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;

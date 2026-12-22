@@ -1,8 +1,8 @@
-//! Простой HTTPS GET через WinHTTP — синхронный, со своими тайм-аутами, для фоновых потоков.
+//! Простые HTTPS-запросы через WinHTTP — синхронный, со своими тайм-аутами, для фоновых потоков.
 //! WinRT `HttpClient` (он на WinINet) на части ПК отказывает в TLS (0x80072F8F), хотя .NET и curl в той же сети работают.
 
 use windows::Win32::Networking::WinHttp::*;
-use windows::core::{Error, HSTRING, PCWSTR, Result, w};
+use windows::core::{Error, HSTRING, PCWSTR, Result};
 
 pub struct Session(*mut core::ffi::c_void);
 
@@ -48,24 +48,35 @@ impl Session {
 
     /// GET по адресу `https://хост/путь?запрос`; тело ответа строкой. Не 2xx — ошибка с кодом.
     pub fn get(&self, url: &str) -> Result<String> {
-        let rest = url
-            .strip_prefix("https://")
-            .ok_or_else(|| Error::new(windows::Win32::Foundation::E_INVALIDARG, "нужен https"))?;
-        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-        let path = if path.is_empty() { "/" } else { path };
-        let (host, path) = (HSTRING::from(host), HSTRING::from(path));
+        let r = self.send("GET", url, &[], &[])?;
+        if !(200..300).contains(&r.status) {
+            return Err(Error::new(windows::Win32::Foundation::E_FAIL, format!("HTTP {}", r.status)));
+        }
+        Ok(r.body)
+    }
+
+    /// Любой запрос; ответ отдаётся как есть, с кодом и заголовками. `http://` — для своих серверов (Ollama).
+    pub fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Reply> {
+        let bad = || Error::new(windows::Win32::Foundation::E_INVALIDARG, "нужен адрес https:// или http://");
+        let (secure, host, port, path) = split(url).ok_or_else(bad)?;
+        let (host, path, method) = (HSTRING::from(host), HSTRING::from(path), HSTRING::from(method));
+        // перенос строки в значении (криво вставленный ключ) добавил бы чужой заголовок
+        let head: String = headers.iter().map(|(k, v)| format!("{k}: {}\r\n", v.replace(['\r', '\n'], ""))).collect();
+        let head: Vec<u16> = head.encode_utf16().collect();
         unsafe {
-            let conn = check(WinHttpConnect(self.0, &host, INTERNET_DEFAULT_HTTPS_PORT, 0))?;
+            let conn = check(WinHttpConnect(self.0, &host, port, 0))?;
             let req = check(WinHttpOpenRequest(
                 conn.0,
-                w!("GET"),
+                &method,
                 &path,
                 PCWSTR::null(),
                 PCWSTR::null(),
                 std::ptr::null(),
-                WINHTTP_FLAG_SECURE,
+                if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) },
             ))?;
-            WinHttpSendRequest(req.0, None, None, 0, 0, 0)?;
+            let data = (!body.is_empty()).then_some(body.as_ptr().cast());
+            let head = (!head.is_empty()).then_some(head.as_slice());
+            WinHttpSendRequest(req.0, head, data, body.len() as u32, body.len() as u32, 0)?;
             WinHttpReceiveResponse(req.0, std::ptr::null_mut())?;
             let mut status = 0u32;
             let mut len = size_of::<u32>() as u32;
@@ -77,26 +88,92 @@ impl Session {
                 &mut len,
                 std::ptr::null_mut(),
             )?;
-            if !(200..300).contains(&status) {
-                return Err(Error::new(windows::Win32::Foundation::E_FAIL, format!("HTTP {status}")));
-            }
-            let mut body = Vec::new();
+            let mut out = Vec::new();
             loop {
                 let mut avail = 0u32;
                 WinHttpQueryDataAvailable(req.0, &mut avail)?;
                 if avail == 0 {
                     break;
                 }
-                let start = body.len();
-                body.resize(start + avail as usize, 0u8);
+                let start = out.len();
+                out.resize(start + avail as usize, 0u8);
                 let mut read = 0u32;
-                WinHttpReadData(req.0, body[start..].as_mut_ptr().cast(), avail, &mut read)?;
-                body.truncate(start + read as usize);
+                WinHttpReadData(req.0, out[start..].as_mut_ptr().cast(), avail, &mut read)?;
+                out.truncate(start + read as usize);
                 if read == 0 {
                     break;
                 }
             }
-            Ok(String::from_utf8_lossy(&body).into_owned())
+            Ok(Reply {
+                status,
+                body: String::from_utf8_lossy(&out).into_owned(),
+                headers: raw_headers(req.0),
+            })
         }
+    }
+}
+
+pub struct Reply {
+    pub status: u32,
+    pub body: String,
+    headers: String,
+}
+
+impl Reply {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+        })
+    }
+}
+
+fn raw_headers(req: *mut core::ffi::c_void) -> String {
+    let mut len = 0u32;
+    unsafe {
+        let _ = WinHttpQueryHeaders(req, WINHTTP_QUERY_RAW_HEADERS_CRLF, PCWSTR::null(), None, &mut len, std::ptr::null_mut());
+        let mut buf = vec![0u16; (len as usize).div_ceil(2)];
+        let p = Some(buf.as_mut_ptr().cast());
+        if buf.is_empty() || WinHttpQueryHeaders(req, WINHTTP_QUERY_RAW_HEADERS_CRLF, PCWSTR::null(), p, &mut len, std::ptr::null_mut()).is_err() {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..len as usize / 2])
+    }
+}
+
+/// Адрес → (защищён, хост, порт, путь).
+fn split(url: &str) -> Option<(bool, &str, u16, &str)> {
+    let (secure, rest) = match url.strip_prefix("https://") {
+        Some(r) => (true, r),
+        None => (false, url.strip_prefix("http://")?),
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let path = if path.is_empty() { "/" } else { path };
+    let (host, port) = match host.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse().ok()?),
+        None => (host, if secure { 443 } else { 80 }),
+    };
+    (!host.is_empty()).then_some((secure, host, port, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn адреса() {
+        assert_eq!(split("https://api.groq.com/openai/v1"), Some((true, "api.groq.com", 443, "/openai/v1")));
+        assert_eq!(split("http://localhost:11434/v1"), Some((false, "localhost", 11434, "/v1")));
+        assert_eq!(split("ftp://x"), None);
+    }
+
+    #[test]
+    fn заголовки() {
+        let r = Reply {
+            status: 200,
+            body: String::new(),
+            headers: "HTTP/1.1 200 OK\r\nRetry-After: 12\r\n\r\n".into(),
+        };
+        assert_eq!(r.header("retry-after"), Some("12"));
     }
 }

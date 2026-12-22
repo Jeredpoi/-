@@ -14,6 +14,7 @@ use crate::noteopen::Launch;
 use crate::notify::{self, Note};
 use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
+use crate::voice::SharedWave;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
@@ -55,6 +56,7 @@ const SUB_ALARM: Rgba = theme::hex(0xE9C6C8, 1.0);
 const AFTER_OLD: f32 = 0.05;
 const BELL: &str = "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4";
 
+pub const DONE: &str = CHECK;
 const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
 const ALARM: Rgba = theme::status::ERROR;
 /// кнопка «Ещё раз», зазор и круглая ✓
@@ -98,6 +100,8 @@ pub struct Shown {
     glyph: Option<(ID2D1PathGeometry, Rgba)>,
     /// плитка целиком этого цвета (пипетка)
     swatch: Option<Rgba>,
+    /// волна голоса под текстом, пока идёт запись
+    wave: Option<SharedWave>,
     logo: Option<Arc<Cover>>,
     icon: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
     pub w: f64,
@@ -116,6 +120,10 @@ pub enum Btn {
     Code,
     Again(Duration),
 }
+
+const VOICE: &str = "voice";
+const WAVE_H: f32 = 34.0;
+const WAVE_W: f32 = 380.0;
 
 /// Плашка самого Isle: «Скопировано», «Положено на полку»…
 pub struct Status {
@@ -288,7 +296,12 @@ impl Toasts {
     }
 
     pub fn animating(&self) -> bool {
-        self.old.is_some() || self.ringing() || (self.cur.is_some() && self.t < ENTER) || self.cross_a != self.cross_to() || self.stack != self.stack_to()
+        self.old.is_some()
+            || self.ringing()
+            || self.listening()
+            || (self.cur.is_some() && self.t < ENTER)
+            || self.cross_a != self.cross_to()
+            || self.stack != self.stack_to()
     }
 
     /// На острове ещё есть что рисовать.
@@ -319,6 +332,33 @@ impl Toasts {
         self.queue.retain(|q| q.key != n.key);
         self.queue.push_back(n);
         self.cur.is_none()
+    }
+
+    /// Плашка диктовки: одна на всё, сменяется на месте («Слушаю…» → «Распознаю…» → текст).
+    /// `true` — показывается уже она, острову пора под новый размер.
+    pub fn voice(&mut self, g: &Gfx, s: Status, wave: Option<SharedWave>) -> bool {
+        let mut n = Shown {
+            key: VOICE.into(),
+            title: s.title,
+            sub: s.sub,
+            glyph: ui::geo(g, s.icon).ok().map(|i| (i, s.accent)),
+            dur: Duration::from_millis(s.ms),
+            wave,
+            ..blank()
+        };
+        self.measure(g, &mut n, false);
+        self.queue.retain(|q| q.key != VOICE);
+        if self.cur.as_ref().is_some_and(|c| c.key == VOICE) {
+            self.change(Some(n), true);
+            return true;
+        }
+        self.queue.push_front(n);
+        false
+    }
+
+    /// На экране плашка диктовки с идущей записью.
+    pub fn listening(&self) -> bool {
+        self.cur.as_ref().is_some_and(|c| c.wave.is_some())
     }
 
     /// Звонок таймера или напоминания: впереди всей очереди. `repeat` — длительность таймера для кнопки «Ещё раз».
@@ -414,7 +454,7 @@ impl Toasts {
     pub fn hold(&mut self, g: &Gfx, on: bool) -> Option<(f64, f64)> {
         self.over = on;
         // звонок гаснет только сам или по клику
-        if self.cur.is_none() || self.ringing() {
+        if self.cur.is_none() || self.ringing() || self.listening() {
             return None;
         }
         if on {
@@ -450,7 +490,13 @@ impl Toasts {
         let room = MAX_W - fixed - side;
         let body = measure(g, &c.sub, &self.sub_fmt).min(room);
         // короткая плашка самого Isle — без лишней ширины
-        let min = if c.id.is_none() && c.source.is_empty() { 220.0 } else { MIN_W };
+        let min = if c.wave.is_some() {
+            WAVE_W
+        } else if c.id.is_none() && c.source.is_empty() {
+            220.0
+        } else {
+            MIN_W
+        };
         let w = (fixed + head.max(body) + side).clamp(min, MAX_W).round();
         let line = |max: u32| sub_h(g, &c.sub, &self.sub_fmt, w - fixed - side, max);
         let h = |sub: f32| {
@@ -460,9 +506,10 @@ impl Toasts {
                 TILE + 18.0
             }
         };
-        c.full_h = h(line(LINES_OPEN)).ceil() as f64;
+        let wave = if c.wave.is_some() { WAVE_H + 6.0 } else { 0.0 };
+        c.full_h = (h(line(LINES_OPEN)) + wave).ceil() as f64;
         c.w = w as f64;
-        c.h = if open { c.full_h } else { h(line(LINES)).ceil() as f64 };
+        c.h = if open { c.full_h } else { (h(line(LINES)) + wave).ceil() as f64 };
         c.open = open;
     }
 
@@ -654,6 +701,14 @@ impl Toasts {
                     .DrawText(&wide, fmt, &r, k.color(g, sub, sa), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
         }
+        if let Some(w) = &c.wave
+            && let Ok(w) = w.lock()
+        {
+            let mid = y + h - PAD_Y - WAVE_H / 2.0 + sd;
+            for (bx, bw, bh, o) in w.bars(right - left, WAVE_H) {
+                k.fill_round(g, left + bx, mid - bh / 2.0, bw, bh, bw / 2.0, theme::FG, sa * o);
+            }
+        }
         if c.code.is_some() {
             let (l, t) = (right - CODE_W, y + code_y(c));
             let bg = if live && self.hover == Some(Btn::Code) { 0x3A3A43 } else { 0x2C2C33 };
@@ -744,6 +799,7 @@ fn blank() -> Shown {
         alarm: None,
         glyph: None,
         swatch: None,
+        wave: None,
         logo: None,
         icon: None,
         w: 0.0,

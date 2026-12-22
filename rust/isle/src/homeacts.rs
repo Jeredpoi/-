@@ -16,7 +16,6 @@ use windows::Win32::UI::WindowsAndMessaging::{MENU_ITEM_FLAGS, MF_CHECKED, MF_GR
 use windows::core::{GUID, PCWSTR, PWSTR};
 
 const ERASER: &str = "M9 19.5h10.5M5 13.5l8-8a1.5 1.5 0 0 1 2.1 0l3.4 3.4a1.5 1.5 0 0 1 0 2.1L11 19.5H9l-4-4a1.4 1.4 0 0 1 0-2zM9 9.5l5 5";
-const MIC: &str = "M12 3.5a3 3 0 0 0-3 3V12a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3M18 11.5a6 6 0 0 1-12 0M12 17.5v3";
 const RECORD: &str = "M4.5 6.5h9A1.5 1.5 0 0 1 15 8v8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 3 16V8a1.5 1.5 0 0 1 1.5-1.5zM15 10.5l6-3.5v10l-6-3.5";
 const SPEAKER: &str = "M4 9.5h3l4.5-4v13L7 14.5H4zM15 9a4 4 0 0 1 0 6M17.8 6.5a7.5 7.5 0 0 1 0 11";
 /// Ярлыков в нижней строке — не больше.
@@ -118,7 +117,7 @@ impl App {
                 self.collapse();
                 appcatalog::launch(&p);
             }
-            Act::Voice => self.status("Голос в текст ещё не готов", "В версии на Rust появится позже", MIC, 3000),
+            Act::Voice => self.voice_toggle(),
             Act::Tool(i) => self.tool(i),
         }
     }

@@ -346,6 +346,34 @@ fn snapshots() -> Result<()> {
         }
         save(&g, &mut isle, &dir, "toast")?;
 
+        // диктовка: волна голоса и готовый текст на той же плашке
+        let wave = crate::voice::SharedWave::default();
+        if let Ok(mut w) = wave.lock() {
+            (0..400).for_each(|i| w.step(0.02 + 0.4 * ((i as f32 * 0.13).sin() * (i as f32 * 0.031).cos()).abs().powi(2), 0.016));
+        }
+        let say = |title: &str, sub: &str, icon| crate::toast::Status {
+            title: title.into(),
+            sub: sub.into(),
+            icon,
+            accent: theme::status::SUCCESS,
+            action: crate::toast::Action::None,
+            ms: 4000,
+            important: true,
+        };
+        let mic = "M12 3.5a3 3 0 0 0-3 3V12a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3M18 11.5a6 6 0 0 1-12 0M12 17.5v3";
+        isle.toasts
+            .voice(&g, say("Слушаю…", "Говори. Ctrl+Alt+D ещё раз — вставить текст", mic), Some(wave));
+        if let Some((w, h)) = isle.toasts.next(&g) {
+            isle.show_toast(w, h);
+        }
+        save(&g, &mut isle, &dir, "voice")?;
+        isle.toasts
+            .voice(&g, say("Текст в буфере · 21 симв.", "Купи хлеб и позвони.", crate::toast::DONE), None);
+        if let Some((w, h)) = isle.toasts.cur.as_ref().map(|c| (c.w, c.h)) {
+            isle.show_toast(w, h);
+        }
+        save(&g, &mut isle, &dir, "voice-done")?;
+
         isle.end_toast();
         save(&g, &mut isle, &dir, "pill")?;
         notes(&g, &mut isle, &dir)?;

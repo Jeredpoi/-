@@ -3,6 +3,7 @@
 // рисование естественно принимает много чисел (координаты, размеры, цвет) — не дробим ради правила
 #![allow(clippy::too_many_arguments)]
 
+mod ai;
 mod alarm;
 mod appcatalog;
 mod audio;
@@ -62,6 +63,8 @@ mod timer;
 mod toast;
 mod tray;
 mod ui;
+mod voice;
+mod voiceacts;
 mod vpn;
 mod weather;
 mod weather_view;
@@ -120,6 +123,8 @@ enum Ev {
     Char(char),
     ClipImg,
     PasteFail,
+    /// диктовка: есть новости
+    Voice,
     /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
     Shot(usize),
 }
@@ -132,6 +137,8 @@ const WM_WEATHER: u32 = WM_APP + 7;
 const WM_NOTIFY: u32 = WM_APP + 3;
 /// Поток VPN сообщает: состояние поменялось или есть плашка.
 const WM_VPN: u32 = WM_APP + 0x40;
+/// поток диктовки что-то сказал
+const WM_VOICE: u32 = WM_APP + 0x41;
 /// фоновый поток картинок буфера закончил работу
 const WM_CLIPIMG: u32 = WM_APP + 0x60;
 /// вставить не вышло: окно не стало активным
@@ -176,6 +183,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_WEATHER => push(Ev::Weather),
         WM_NOTIFY => push(Ev::Notify),
         WM_VPN => push(Ev::Vpn),
+        WM_VOICE => push(Ev::Voice),
         WM_RBUTTONUP => push(Ev::Right),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
@@ -234,6 +242,8 @@ struct App {
     weather: Option<weather::Weather>,
     notify: Option<notify::Notify>,
     vpn: Option<vpn::Vpn>,
+    voice: voice::Voice,
+    wave: voice::SharedWave,
     last_tick_draw: Instant,
     /// окно, где работали до острова: туда вставляется запись из буфера
     prev_fg: HWND,
@@ -280,6 +290,12 @@ fn memory_mb() -> f64 {
 /// Часы 24-часовые (`Use24h` в settings.json)?
 fn h24(s: &settings::Settings) -> bool {
     s.rest.get("Use24h").and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+/// Сочетание диктовки (`HotkeyVoice`): пустая строка — выключено.
+fn voice_key(s: &settings::Settings) -> String {
+    let k = s.rest.get("HotkeyVoice").and_then(|v| v.as_str());
+    k.unwrap_or("Ctrl+Alt+D").into()
 }
 
 fn clock_text() -> String {
@@ -393,6 +409,8 @@ impl App {
                     self.handle(Ev::Click);
                 }
             }
+            Ev::Hotkey(hotkeys::HK_VOICE) => self.voice_toggle(),
+            Ev::Voice => self.on_voice(),
             Ev::Hotkey(_) => {}
             Ev::TrayClick => {
                 if self.island.state == State::Collapsed {
@@ -503,6 +521,7 @@ impl App {
                 }
             }
             // правый клик по плашке — убрать её
+            Ev::Right if self.island.toasts.listening() => self.voice_cancel(),
             Ev::Right if self.island.state == State::Toast && !self.island.toasts.ringing() => self.next_toast(),
             // правый клик по таймеру в чёлке — отменить
             Ev::Right if self.pill_hit().is_some() => self.cancel_timer(),
@@ -637,6 +656,10 @@ impl App {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), hotkeys::HK_TOGGLE);
         }
         hotkeys::register(self.hwnd, hotkeys::HK_TOGGLE, "остров", &s.hotkey);
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), hotkeys::HK_VOICE);
+        }
+        hotkeys::register(self.hwnd, hotkeys::HK_VOICE, "голос в текст", &voice_key(&s));
         shots::apply(&s);
         self.island.panel.notes.h24 = h24(&s);
         self.island.panel.home.set_shortcuts(homeacts::shortcuts_of(&s));
@@ -725,8 +748,15 @@ impl App {
     /// Клик по плашке: ссылка из текста или само приложение-источник.
     fn toast_click(&mut self) {
         if self.toast_btn() == Some(toast::Btn::Close) {
+            if self.island.toasts.listening() {
+                return self.voice_cancel();
+            }
             self.next_toast();
             return;
+        }
+        // клик по «Слушаю…» — готово, распознаём
+        if self.island.toasts.listening() {
+            return self.voice_toggle();
         }
         let launch = self.island.toasts.cur.as_ref().map(|c| c.launch.clone()).unwrap_or_default();
         let action = self.island.toasts.cur.as_ref().map(|c| c.action.clone());
@@ -1386,6 +1416,11 @@ impl App {
         self.last = now;
         let was = self.island.animating();
         if was {
+            if self.voice.recording()
+                && let Ok(mut w) = self.wave.lock()
+            {
+                w.step(self.voice.level(), dt as f32);
+            }
             self.island.step(dt);
             self.anim_frames += 1;
         }
@@ -1489,6 +1524,7 @@ fn run() -> Result<()> {
         island.panel.notes.h24 = h24(&settings);
         island.panel.home.set_shortcuts(homeacts::shortcuts_of(&settings));
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
+        hotkeys::register(hwnd, hotkeys::HK_VOICE, "голос в текст", &voice_key(&settings));
         tray::add(hwnd, &settings.hotkey);
         shots::start(hwnd, &settings);
         launcher::start(&settings);
@@ -1513,6 +1549,8 @@ fn run() -> Result<()> {
             weather: Some(weather::Weather::start(hwnd, WM_WEATHER)),
             notify: Some(notify::Notify::start(hwnd, WM_NOTIFY)),
             vpn: Some(vpn::Vpn::start(hwnd, WM_VPN)),
+            voice: voice::Voice::new(hwnd, WM_VOICE),
+            wave: Default::default(),
             last_tick_draw: Instant::now(),
             prev_fg: HWND::default(),
             seen_fg: HWND::default(),
