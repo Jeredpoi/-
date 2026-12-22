@@ -37,6 +37,7 @@ mod flight;
 mod games;
 mod gfx;
 mod hdr;
+mod hdrshot;
 mod home;
 mod homeacts;
 mod hotkeys;
@@ -52,6 +53,7 @@ mod look;
 mod lyrics;
 mod markup;
 mod media;
+mod menu;
 mod migrate;
 mod motion;
 mod notedata;
@@ -637,7 +639,7 @@ impl App {
                         self.clip_busy();
                     }
                 }
-                self.dirty |= self.island.state == State::Expanded && self.island.panel.current == panel::CLIP;
+                self.dirty |= self.island.state == State::Expanded && [0, panel::CLIP].contains(&self.island.panel.current);
             }
             Ev::PasteFail => self.status("Скопировано", "Окно не открылось — вставь сам: Ctrl+V", textview::COPY, 3000),
             Ev::Weather => {
@@ -752,11 +754,8 @@ impl App {
             Ev::Settings => self.apply_settings(),
             Ev::Live => self.live_setting(),
             Ev::Shot(0) => {
-                let open = self.island.state == State::Expanded;
-                if open {
-                    self.handle(Ev::Escape);
-                }
-                shots::start_tool(shots::Tool::Area(capture::Mode::Region), if open { 420 } else { 0 });
+                // остров не сворачиваем: слой ляжет поверх него
+                shots::start_tool(shots::Tool::Area(capture::Mode::Region), 0);
             }
             Ev::Shot(_) => {
                 for d in shots::take() {

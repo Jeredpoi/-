@@ -19,7 +19,11 @@ const LOW: f64 = 60.0;
 pub struct Rim {
     /// край пляшет под музыку (`EdgeDance`)
     pub dance: bool,
+    /// громкость полос: сырая и ещё раз сглаженная — край течёт, а не дёргается
+    fast: [f64; BANDS],
     spec: [f64; BANDS],
+    /// яркость кончиков, без мигания на каждый удар
+    lit: f64,
     depth: [f64; N],
     /// край сейчас вытянут хоть где-то
     moving: bool,
@@ -49,7 +53,9 @@ impl Rim {
     pub fn new() -> Self {
         Self {
             dance: true,
+            fast: [0.0; BANDS],
             spec: [0.0; BANDS],
+            lit: 0.0,
             depth: [0.0; N],
             moving: false,
             bristle: 0.0,
@@ -130,11 +136,14 @@ impl Rim {
         self.t += dt;
         self.wobble(dt);
         let bands = bands.filter(|_| self.dance);
-        for (i, s) in self.spec.iter_mut().enumerate() {
+        for (i, (f, s)) in self.fast.iter_mut().zip(&mut self.spec).enumerate() {
             let to = bands.map_or(0.0, |b| b[i] as f64);
-            // всплеск — быстро, спад — мягче
-            *s += (to - *s) * part(if to > *s { 0.4 } else { 0.16 }, dt);
+            // всплеск — быстрее, спад — мягче
+            *f += (to - *f) * part(if to > *f { 0.36 } else { 0.14 }, dt);
+            *s += (*f - *s) * part(0.34, dt);
         }
+        let loud = self.spec.iter().fold(0.0f64, |m, v| m.max(*v));
+        self.lit += (loud - self.lit) * part(0.1, dt);
         self.bristle += (ringing as u8 as f64 - self.bristle) * part(if ringing { 0.12 } else { 0.08 }, dt);
         if self.bristle < 0.002 {
             self.bristle = 0.0;
@@ -182,7 +191,7 @@ impl Rim {
 
     /// Насколько ярко светятся кончики, 0…1, и красные ли они (будильник).
     pub fn tips(&self) -> (f64, bool) {
-        let loud = self.spec.iter().fold(0.0f64, |m, v| m.max(*v));
+        let loud = self.lit;
         ((loud.max(self.bristle) * 1.4).min(1.0), self.bristle > loud)
     }
 

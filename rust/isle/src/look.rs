@@ -243,12 +243,12 @@ impl Look {
                 let k = key(c, g.white);
                 let mut slot = self.tint_brush.borrow_mut();
                 if slot.as_ref().is_none_or(|(old, _)| *old != k) {
-                    // сверху чисто, к низу — цвет обложки; smootherstep без излома на обоих концах
+                    // сверху чисто, к низу — цвет обложки; ровно по всей высоте, без чёрной полосы и резкой границы
                     let stops: Vec<_> = (0..TINT_STOPS)
                         .map(|i| {
                             let u = i as f32 / (TINT_STOPS - 1) as f32;
-                            let a = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
-                            (0.1 + 0.9 * u, (c.0, c.1, c.2, a))
+                            let a = 0.45 * u + 0.55 * smooth(u);
+                            (u, (c.0, c.1, c.2, a))
                         })
                         .collect();
                     *slot = Some((k, gradient(g, &stops)?));
@@ -283,9 +283,9 @@ impl Look {
         } else {
             theme::accent()
         };
-        let b = gradient(g, &[(0.0, (c.0, c.1, c.2, 0.0)), (0.5, (c.0, c.1, c.2, 0.05)), (1.0, (c.0, c.1, c.2, 0.4))])?;
+        let b = gradient(g, &[(0.0, (c.0, c.1, c.2, 0.0)), (0.5, (c.0, c.1, c.2, 0.07)), (1.0, (c.0, c.1, c.2, 0.26))])?;
         unsafe {
-            b.SetStartPoint(gfx::pt(0.0, bottom - 2.0));
+            b.SetStartPoint(gfx::pt(0.0, bottom * 0.45));
             b.SetEndPoint(gfx::pt(0.0, bottom + deep.max(8.0)));
             b.SetOpacity(a);
             g.ctx.FillGeometry(shape, &b, None);

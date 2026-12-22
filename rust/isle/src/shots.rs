@@ -219,12 +219,14 @@ pub fn start_tool(tool: Tool, delay: u64) {
             if mode == Mode::Region {
                 // в буфер — сразу, не дожидаясь полёта: быстрая вставка не должна взять прошлую картинку
                 let (p, shot) = (&p, &p.shot);
+                // снимают обычно то окно, что под выделением, даже если работали в другом
+                let app = if p.app.is_empty() { &app } else { &p.app };
                 let out = std::thread::scope(|s| {
                     let work = s.spawn(|| {
                         unsafe {
                             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                         }
-                        store(shot, None, &app)
+                        store(shot, None, app)
                     });
                     // слой убран — можно снимать дальше, полёта не ждём
                     crate::flight::fly(main, shot, p.at, move || {
@@ -279,6 +281,15 @@ fn exclude(hwnd: HWND, on: bool) {
             // пока Windows не перерисует экран без окна, снимок застал бы его чёрным прямоугольником
             let _ = DwmFlush();
             let _ = DwmFlush();
+        }
+    }
+}
+
+/// Меню Isle видно на снимках тогда же, когда и сам остров.
+pub fn hide_like_island(hwnd: HWND) {
+    if !SHOW.load(Ordering::Relaxed) {
+        unsafe {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
     }
 }

@@ -122,6 +122,8 @@ pub struct Picked {
     pub shot: Arc<Shot>,
     /// место на экране (пиксели экрана)
     pub at: RECT,
+    /// программа, чьё окно под серединой выделения; пусто — рабочий стол
+    pub app: String,
     hwnd: HWND,
     prev: HWND,
 }
@@ -305,7 +307,8 @@ fn open(mode: Mode, src: Option<Arc<Shot>>) -> Option<Picked> {
             }
         };
         let full = R { l: 0, t: 0, r: vw, b: vh };
-        let wins = windows_at_shot(vx, vy, &full);
+        let owners = windows_at_shot(vx, vy, &full);
+        let wins = owners.iter().map(|w| w.0).collect();
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
@@ -382,6 +385,12 @@ fn open(mode: Mode, src: Option<Arc<Shot>>) -> Option<Picked> {
             close(hwnd, prev);
             return None;
         };
+        let mid = ((r.l + r.r) / 2, (r.t + r.b) / 2);
+        let app = owners
+            .iter()
+            .find(|w| w.0.contains(mid.0, mid.1))
+            .map(|w| crate::clip::app_name(w.1))
+            .unwrap_or_default();
         let at = RECT {
             left: r.l + vx,
             top: r.t + vy,
@@ -391,6 +400,7 @@ fn open(mode: Mode, src: Option<Arc<Shot>>) -> Option<Picked> {
         Some(Picked {
             shot: Arc::new(shot),
             at,
+            app,
             hwnd,
             prev,
         })
@@ -467,12 +477,14 @@ pub fn grab(x: i32, y: i32, w: i32, h: i32) -> Result<Shot> {
         });
         let _ = DeleteDC(mem);
         ReleaseDC(None, screen);
-        res
+        let mut shot = res?;
+        crate::hdrshot::repaint(&mut shot, x, y);
+        Ok(shot)
     }
 }
 
 /// Видимые окна других программ сверху вниз (рамка без тени — как их видно на снимке).
-fn windows_at_shot(vx: i32, vy: i32, full: &R) -> Vec<R> {
+fn windows_at_shot(vx: i32, vy: i32, full: &R) -> Vec<(R, u32)> {
     let mut out = Vec::new();
     let me = std::process::id();
     unsafe {
@@ -515,7 +527,7 @@ fn windows_at_shot(vx: i32, vy: i32, full: &R) -> Vec<R> {
                 && c.w() > 8
                 && c.h() > 8
             {
-                out.push(c);
+                out.push((c, pid));
             }
         }
     }

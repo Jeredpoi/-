@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 
 use crate::caldata::{self, Dt};
 use crate::clipimg::{Out as Loaded, Worker};
-use crate::cliptab::{measure, popup};
+use crate::cliptab::measure;
 use crate::gfx::{self, Gfx};
 use crate::home::cover_bitmap;
 use crate::media::Cover;
+use crate::menu::popup;
 use crate::panel::CONTENT_W;
 use crate::phonelink::{self, Out};
 use crate::spring::Spring;

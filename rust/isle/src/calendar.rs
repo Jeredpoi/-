@@ -8,6 +8,7 @@ use crate::caldata::{self, Dt, Event, Occ, Store};
 use crate::calform::{self, Out, Pane, Side, Twice};
 use crate::calsync;
 use crate::gfx::{self, Gfx};
+use crate::motion;
 use crate::panel::CONTENT_W;
 use crate::spring::Spring;
 use crate::theme::{self, Rgba};
@@ -194,6 +195,11 @@ struct Fonts {
 pub struct Calendar {
     store: Store,
     month: Dt,
+    /// что показано сейчас: сменилось — сетка и список проявляются
+    seen: (Dt, Dt, Mode),
+    /// доля и сторона листания месяца
+    turn: (f32, f32),
+    fresh: f32,
     day: Dt,
     pub mode: Mode,
     use24: bool,
@@ -335,6 +341,9 @@ impl Calendar {
         let mut c = Self {
             store: Store::load(),
             month: today.month_start(),
+            seen: (today.month_start(), today, mode),
+            turn: (1.0, 1.0),
+            fresh: 1.0,
             day: today,
             mode,
             use24,
@@ -399,10 +408,20 @@ impl Calendar {
     }
 
     pub fn animating(&self) -> bool {
-        !self.scroll.settled() || self.side.animating()
+        !self.scroll.settled() || self.side.animating() || self.turn.0 < 1.0 || self.fresh < 1.0
     }
 
     pub fn step(&mut self, dt: f64) {
+        self.turn.0 = (self.turn.0 + dt as f32 / 0.24).min(1.0);
+        self.fresh = (self.fresh + dt as f32 / 0.2).min(1.0);
+        let now = (self.month, self.day, self.mode);
+        let was = std::mem::replace(&mut self.seen, now);
+        if was.0 != now.0 {
+            self.turn = (0.0, if now.0 > was.0 { 1.0 } else { -1.0 });
+        }
+        if was != now {
+            self.fresh = 0.0;
+        }
         self.side.step(dt);
         self.scroll.step(dt);
         if self.scroll.settled() {
@@ -1036,6 +1055,9 @@ impl Calendar {
             let x = ox + GRID_L + i as f32 * cw;
             k.text(g, wd, &self.f.wd, gfx::rect(x, oy + GRID_T, x + cw, oy + GRID_T + 14.0), theme::MUTED, a);
         }
+        // листаем — новый месяц въезжает с той стороны, куда пошли
+        let p = motion::out(self.turn.0);
+        let (a, ox) = (a * p, ox + 10.0 * self.turn.1 * (1.0 - p));
         let today = caldata::today();
         let gy = oy + GRID_T + WD_H;
         for i in 0..42usize {
@@ -1073,13 +1095,16 @@ impl Calendar {
         k.stroke_round(g, ox + LIST_X, oy + BODY_Y, LIST_W, BODY_H, 16.0, theme::CARD_BORDER, a);
         let (ea, dy) = self.side.enter();
         let (a, oy) = (a * ea, oy + dy);
-        if self.side.pane != Pane::List {
+        if self.side.shown() != Pane::List {
             let h = match hover {
                 Some(Hit::Side(h)) => Some(h),
                 _ => None,
             };
             return self.side.draw(g, k, ox + SIDE_X, oy + SIDE_Y, h, &self.store, a);
         }
+        // другой день — список проявляется
+        let q = motion::out(self.fresh);
+        let (a, oy) = (a * q, oy + 8.0 * (1.0 - q));
         let head = match self.mode {
             Mode::Week => {
                 let ws = self.week_start();

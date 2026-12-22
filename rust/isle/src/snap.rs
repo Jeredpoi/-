@@ -346,6 +346,7 @@ fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     };
     std::fs::create_dir_all(clip::images_dir()).expect("папка картинок");
     std::fs::write(clip::images_dir().join("пример.png"), shots::encode_png(&shot)?).expect("картинка");
+    isle.panel.clip.attach(HWND::default(), windows::Win32::UI::WindowsAndMessaging::WM_USER);
     let (now, h) = (caldata::now(), &mut isle.panel.clip.history);
     for (text, source, days, more) in [
         ("Встреча в четверг в 15:00, возьми ноутбук и зарядку", "Telegram", 0, ""),
@@ -415,6 +416,17 @@ fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     let _ = isle.panel.clip.on_worker(g, &Default::default());
     isle.panel.set_hover(Some(panel::Target::Clip(cliptab::Hit::Row(1))));
     save(g, isle, dir, "clip")?;
+    // фото вырастает из миниатюры; те же картинки — в «Недавно скопировано»
+    isle.panel.set_hover(None);
+    isle.panel.clip.open_viewer(2);
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let _ = isle.panel.clip.on_worker(g, &Default::default());
+    film(g, isle, dir, "photo", 4, 3)?;
+    save(g, isle, dir, "photo")?;
+    isle.panel.clip.escape();
+    isle.panel.select(0);
+    save(g, isle, dir, "home-recent-pic")?;
+    isle.panel.select(panel::CLIP);
     // тащим запись на папку
     let (clip, mut s) = (&mut isle.panel.clip, crate::settings::Settings::default());
     clip.press(cliptab::Hit::Row(0), (400.0, 150.0), HWND::default(), false, &mut s);
@@ -470,6 +482,7 @@ fn snapshots() -> Result<()> {
         )?;
         let g = Gfx::new(hwnd, w, h, DPI)?;
         let mut isle = Island::new(&g)?;
+        crate::menu::shoot(&dir)?;
         crate::recpick::shoot(&dir)?;
         crate::launcher::shoot(&dir)?;
         crate::snap_pill::sheets(&g, &dir)?;
@@ -616,6 +629,7 @@ fn snapshots() -> Result<()> {
             },
         );
         isle.panel.set_hover(Some(panel::Target::Vpn));
+        film(&g, &mut isle, &dir, "vpn", 4, 3)?;
         save(&g, &mut isle, &dir, "vpn-card")?;
         isle.panel.set_hover(None);
         theme::apply("", true);

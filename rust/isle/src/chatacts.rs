@@ -3,7 +3,7 @@
 use crate::chatview::{Act, Hit, News};
 use crate::toast::{Action, Status};
 use crate::voice::Say;
-use crate::{App, aiacts, cliptab, homeacts, journal, panel, theme};
+use crate::{App, aiacts, homeacts, journal, panel, theme};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetCapture, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::MENU_ITEM_FLAGS;
 
@@ -44,7 +44,7 @@ impl App {
     fn chat_attach(&mut self) {
         let no = MENU_ITEM_FLAGS(0);
         let items = [(1, "Изображение…".to_string(), no), (2, "Файл…".into(), no)];
-        let filter = match cliptab::popup(self.hwnd, &items) {
+        let filter = match crate::menu::popup(self.hwnd, &items) {
             1 => "Картинки\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp\0\0",
             2 => "Все файлы\0*.*\0Текст и код\0*.txt;*.md;*.csv;*.json;*.xml;*.html;*.py;*.cs;*.js;*.ts;*.log\0\0",
             _ => return,

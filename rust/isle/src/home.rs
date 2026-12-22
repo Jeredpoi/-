@@ -10,12 +10,14 @@ use std::time::Instant;
 use crate::audio::{App, Audio};
 use crate::aurora::Aurora;
 use crate::caldata::{self, Dt};
-use crate::clip::{History, Item, Kind};
+use crate::clip::{Item, Kind};
+use crate::cliptab::ClipTab;
 use crate::gfx::{self, Gfx};
 use crate::hdr;
 use crate::icons::Icons;
 use crate::lyrics::{self, Lines, Lyrics, Times};
 use crate::media::{Cmd, Cover, Info, Repeat};
+use crate::motion;
 use crate::spectrum::Heard;
 use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
@@ -123,6 +125,8 @@ const VOL_CY: f32 = VOL_IN_T + 17.0;
 const MUTE_X: f32 = 13.0;
 const SLIDER_L: f32 = MUTE_X + 28.0 + 8.0;
 const COMBO_X: f32 = CARD_W - 13.0 - 190.0;
+/// Кнопка «Куда выводить звук» от угла вкладки: x, y, ширина, высота.
+pub const OUTPUT_AT: (f32, f32, f32, f32) = (COMBO_X, VOL_IN_T, 190.0, 34.0);
 const MIXER_X: f32 = COMBO_X - 10.0 - 28.0;
 const VOLTXT_X: f32 = MIXER_X - 6.0 - 38.0;
 const SLIDER_R: f32 = VOLTXT_X - 8.0;
@@ -295,6 +299,9 @@ pub struct Home {
     voice_w: f32,
     /// микшер громкости программ поверх плеера
     mixer: bool,
+    /// что стояло в карточке и насколько она проявилась
+    card: u8,
+    card_t: f32,
     mix: Vec<App>,
     mix_at: Instant,
     mix_top: usize,
@@ -408,6 +415,8 @@ impl Home {
             ny: None,
             voice_w,
             mixer: false,
+            card: 1,
+            card_t: 1.0,
             mix: Vec::new(),
             mix_at: Instant::now(),
             mix_top: 0,
@@ -441,7 +450,9 @@ impl Home {
             // колонку очистили: при возвращении трека текст построится заново
             self.set_lines(None);
             self.lyr_shown = false;
-        } else if self.lyrics.want(&self.info.artist, &self.info.title, self.info.dur) {
+        } else {
+            self.lyrics.want(&self.info.artist, &self.info.title, self.info.dur);
+            // и когда песня та же: после паузы колонка пуста, хотя текст давно найден
             self.apply_lyrics();
         }
     }
@@ -699,6 +710,7 @@ impl Home {
             self.items.push(gap(0.0));
         }
         // текст: ширина колонки − поля строки 6+6 − запас справа 4
+        let pace = lyrics::pace(&lines);
         let tw = LYR_W - 16.0;
         for (n, l) in lines.iter().enumerate() {
             if l.text.trim().is_empty() {
@@ -716,7 +728,7 @@ impl Home {
                 .unwrap_or(LYR_FONT * LH);
             self.items.push(LyrItem {
                 start: l.at,
-                times: l.times(lines.get(n + 1).map(|x| x.at)),
+                times: l.times(lines.get(n + 1).map(|x| x.at), pace),
                 layout,
                 h: th + 3.0 + 4.0 + 5.0,
                 op: 0.3,
@@ -807,11 +819,21 @@ impl Home {
     }
 
     pub fn animating(&self) -> bool {
-        self.anim
+        self.anim || self.card_t < 1.0 || self.card != self.card_now()
+    }
+
+    /// Что в левой карточке: плеер, недавнее, микшер.
+    fn card_now(&self) -> u8 {
+        if self.mixer { 2 } else { self.nothing() as u8 }
     }
 
     /// Шаг анимации текста: прозрачность, масштаб, проигрыши, прокрутка пружиной.
     pub fn step(&mut self, dt: f64) {
+        self.card_t = (self.card_t + dt as f32 / 0.24).min(1.0);
+        let now = self.card_now();
+        if std::mem::replace(&mut self.card, now) != now {
+            self.card_t = 0.0;
+        }
         if !self.anim {
             return;
         }
@@ -1109,7 +1131,7 @@ impl Home {
 
     // ---------- рисование ----------
 
-    pub fn draw(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32, hist: &History) {
+    pub fn draw(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32, clip: &ClipTab) {
         // карточка плеера
         let card = D2D1_ROUNDED_RECT {
             rect: gfx::rect(ox, oy, ox + CARD_W, oy + CARD_H),
@@ -1117,12 +1139,15 @@ impl Home {
             radiusY: 16.0,
         };
         unsafe { g.ctx.FillRoundedRectangle(&card, k.color(g, theme::CARD, alpha)) };
+        // карточка сменилась (плеер, недавнее, микшер) — новая въезжает и проявляется
+        let p = motion::out(self.card_t);
+        let dx = 14.0 * (1.0 - p);
         if self.mixer {
             k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
-            self.draw_mixer(g, k, ox, oy, hover, alpha);
+            self.draw_mixer(g, k, ox + dx, oy, hover, alpha * p);
         } else if self.nothing() {
             k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
-            self.draw_recent(g, k, ox, oy, hover, alpha, hist);
+            self.draw_recent(g, k, ox + dx, oy, hover, alpha * p, clip);
         } else {
             if let Err(e) = self.backdrop(g, k, ox, oy, alpha) {
                 crate::journal::debug("media", &format!("фон плеера: {e}"));
@@ -1527,7 +1552,8 @@ impl Home {
 
     /// «Недавно скопировано» — пока ничего не играет.
     #[allow(clippy::too_many_arguments)]
-    fn draw_recent(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32, hist: &History) {
+    fn draw_recent(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32, clip: &ClipTab) {
+        let hist = &clip.history;
         let (l, t) = (ox + IN, oy + IN);
         let r = l + INNER_W;
         k.text(
@@ -1560,9 +1586,9 @@ impl Home {
             if hover == Some(Hit::Recent(i as u8)) {
                 k.fill_round(g, l, rt, INNER_W, RECENT_ROW, 10.0, CARD_HOVER, alpha);
             }
-            // значок: «T» на плашке (картинки — та же плашка, миниатюры пока не перенесены)
             k.fill_round(g, l + 8.0, rt + 6.0, 28.0, 28.0, 8.0, theme::PLATE, alpha);
-            if it.kind() != Kind::Image {
+            let pic = clip.thumb(g, it, gfx::rect(l + 8.0, rt + 6.0, l + 36.0, rt + 34.0), 8.0, alpha);
+            if !pic && it.kind() != Kind::Image {
                 k.text(g, "T", &self.f.t11, gfx::rect(l + 8.0, rt + 6.0, l + 36.0, rt + 34.0), theme::MUTED, alpha);
             }
             let ago = ago(it.time());

@@ -5,9 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use crate::clip;
-use crate::cliptab::popup;
 use crate::edit::{self, BLINK, Field, SELECTION};
 use crate::gfx::{self, Gfx};
+use crate::menu::popup;
 use crate::rich::{Doc, Fragment, Mark, Para, Style};
 use crate::textbuf as tb;
 use crate::theme::{self, Rgba, hex};

@@ -196,6 +196,9 @@ pub struct Panel {
     /// когда курсор пришёл на `hover` и показана ли уже подсказка
     hover_at: Instant,
     tip_on: bool,
+    /// насколько проявились подсказка и карточка VPN
+    tip_t: f32,
+    vpn_t: f32,
     tip_at: (f32, f32),
     /// где курсор мыши (от угла острова) — у него показываем подсказку
     pub cursor: (f32, f32),
@@ -266,6 +269,8 @@ impl Panel {
             controls: Controls::new(g)?,
             hover_at: Instant::now(),
             tip_on: false,
+            tip_t: 0.0,
+            vpn_t: 0.0,
             tip_at: (0.0, 0.0),
             cursor: (0.0, 0.0),
             tip_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
@@ -310,10 +315,14 @@ impl Panel {
 
     /// Карточка VPN поверх содержимого вкладки, пока курсор на чипе.
     pub fn draw_vpn_card(&self, g: &Gfx, ox: f32, oy: f32, alpha: f32) {
-        if self.hover == Some(Target::Vpn) && alpha > 0.01 {
+        let p = motion::out(self.vpn_t);
+        if self.vpn_t > 0.0 && alpha > 0.01 {
             let (vx, vy) = self.vpn_xy();
-            let (x0, y0) = (ox + PAD_L, oy + PAD_T);
-            self.vpn.draw_card(g, x0 + vx + self.vpn.width(), y0 + vy + crate::vpn::H, x0, alpha);
+            let (right, top) = (ox + PAD_L + vx + self.vpn.width(), oy + PAD_T + vy + crate::vpn::H);
+            // карточка вырастает из чипа
+            motion::placed(g, 0.9 + 0.1 * p, 0.0, (right - 20.0, top), (0.0, -6.0 * (1.0 - p)), || {
+                self.vpn.draw_card(g, right, top, ox + PAD_L, alpha * p)
+            });
         }
     }
 
@@ -409,6 +418,10 @@ impl Panel {
         !(self.ind_x.settled() && self.ind_w.settled())
             || self.tab_t < TAB_TIME
             || self.wide.iter().enumerate().any(|(i, w)| *w != (i == self.current) as u8 as f32)
+            || self.vpn_t != (self.hover == Some(Target::Vpn)) as u8 as f32
+            || self.tip_t != self.tip_on as u8 as f32
+            || self.hover_at.elapsed().as_millis() < 150
+            || self.current == NOTES && self.notes.animating()
             || self.calendar.animating()
             || self.clip.animating()
             || self.shelf.animating()
@@ -425,6 +438,10 @@ impl Panel {
         for (i, w) in self.wide.iter_mut().enumerate() {
             motion::toward(w, (i == self.current) as u8 as f32, 13.0, dt as f32);
         }
+        let vpn = self.hover == Some(Target::Vpn);
+        let step = |t: f32, on: bool, up: f32, down: f32| (t + dt as f32 * if on { 1.0 / up } else { -1.0 / down }).clamp(0.0, 1.0);
+        self.vpn_t = step(self.vpn_t, vpn, 0.2, 0.12);
+        self.tip_t = step(self.tip_t, self.tip_on, 0.13, 0.01);
         self.calendar.step(dt);
         self.clip.step(dt);
         self.shelf.step(dt);
@@ -552,6 +569,8 @@ impl Panel {
         } else {
             cy + 24.0
         };
+        let p = motion::out(self.tip_t);
+        let (oy, alpha) = (oy + 5.0 * (1.0 - p), alpha * p);
         self.kit.fill_round(g, ox + x, oy + y, w, 30.0, 10.0, theme::CHIP_BG, alpha);
         self.kit.stroke_round(g, ox + x, oy + y, w, 30.0, 10.0, theme::CARD_BORDER, alpha);
         let r = gfx::rect(ox + x + 11.0, oy + y, ox + x + w - 9.0, oy + y + 30.0);
@@ -716,7 +735,7 @@ impl Panel {
             _ => None,
         };
         if tab == 0 {
-            self.home.draw(g, &self.kit, x0, top, hov, alpha, &self.clip.history);
+            self.home.draw(g, &self.kit, x0, top, hov, alpha, &self.clip);
             return;
         }
         if tab == CLIP {

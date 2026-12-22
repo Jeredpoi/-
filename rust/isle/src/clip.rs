@@ -819,7 +819,7 @@ pub fn app_of(h: HWND) -> Option<String> {
     if pid == std::process::id() { None } else { Some(app_name(pid)) }
 }
 
-fn app_name(pid: u32) -> String {
+pub fn app_name(pid: u32) -> String {
     if pid == 0 {
         return String::new();
     }
