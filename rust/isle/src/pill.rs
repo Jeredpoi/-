@@ -58,7 +58,7 @@ const BLACK: Rgba = theme::hex(0x000000, 1.0);
 
 const PREV: &str = "M17.5 6v12L8.5 12zM6.5 6v12";
 const NEXT: &str = "M6.5 6v12L15.5 12zM17.5 6v12";
-const FOLDER: &str = "M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2h8A1.5 1.5 0 0 1 20.5 9v9a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z";
+pub const FOLDER: &str = "M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2h8A1.5 1.5 0 0 1 20.5 9v9a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z";
 const CPU: &str = "M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM10 10h4v4h-4zM9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3";
 const RAM: &str = "M3 6.5h18v9H3zM7 10v2.5M11 10v2.5M15 10v2.5M6 15.5v3M10 15.5v3M14 15.5v3M18 15.5v3";
 const GPU: &str = "M2.5 7h19v9.5h-19zM9.5 9.8a2.7 2.7 0 1 0 0 5.4a2.7 2.7 0 1 0 0-5.4M16.5 10v3.5M5 19.5h14";

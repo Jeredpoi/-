@@ -26,6 +26,7 @@ mod dnd;
 mod downloads;
 mod dragdrop;
 mod edit;
+mod fileindex;
 mod flight;
 mod gfx;
 mod hdr;
@@ -156,6 +157,8 @@ enum Ev {
     Loads,
     /// раскладка или Caps Lock
     Keys,
+    /// действие из командной строки
+    Bar,
     /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
     Shot(usize),
 }
@@ -220,6 +223,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         recorder::WM_REC => push(Ev::Rec),
         downloads::WM_LOADS => push(Ev::Loads),
         keys::WM_KEYS => push(Ev::Keys),
+        launcher::WM_BAR => push(Ev::Bar),
         WM_RBUTTONUP => push(Ev::Right),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
@@ -467,6 +471,7 @@ impl App {
             Ev::Rec => self.on_rec(),
             Ev::Loads => self.on_loads(),
             Ev::Keys => self.on_keys(),
+            Ev::Bar => self.on_bar(),
             Ev::Hotkey(_) => {}
             Ev::TrayClick => {
                 if self.island.state == State::Collapsed {
@@ -1683,7 +1688,7 @@ fn run() -> Result<()> {
         register_keys(hwnd, &settings);
         tray::add(hwnd, &settings.hotkey);
         shots::start(hwnd, &settings);
-        launcher::start(&settings);
+        launcher::start(&settings, hwnd);
         let mut app = App {
             hwnd,
             settings,

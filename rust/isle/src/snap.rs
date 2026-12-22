@@ -333,6 +333,7 @@ fn snapshots() -> Result<()> {
         let g = Gfx::new(hwnd, w, h, DPI)?;
         let mut isle = Island::new(&g)?;
         crate::recpick::shoot(&dir)?;
+        crate::launcher::shoot(&dir)?;
         crate::snap_pill::sheets(&g, &dir)?;
         crate::snap_pill::states(&g, &mut isle, &dir)?;
         isle.pill.pose("12:34", 14, 0.0, None);

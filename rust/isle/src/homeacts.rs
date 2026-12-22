@@ -148,6 +148,20 @@ impl App {
         }
     }
 
+    /// Раскрыть остров на вкладке, с фокусом: иначе Esc и ввод до неё не дойдут.
+    pub fn show_tab(&mut self, i: usize) {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(self.hwnd);
+        }
+        self.wake();
+        if self.island.state != State::Expanded {
+            self.island.expand();
+            self.begin_anim();
+        }
+        self.island.panel.select(i);
+        self.dirty = true;
+    }
+
     pub fn media_cmd(&self, cmd: media::Cmd) {
         if let Some(m) = &self.media {
             m.send(cmd);
@@ -162,7 +176,7 @@ impl App {
     }
 
     /// Инструменты сетки — по порядку кнопок.
-    fn tool(&mut self, i: u8) {
+    pub fn tool(&mut self, i: u8) {
         let shot = |app: &mut App, t| {
             app.collapse();
             shots::start_tool(t, COLLAPSE_MS);
