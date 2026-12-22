@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::character::{Act, Character, Input};
 use crate::gfx::Gfx;
@@ -10,6 +11,7 @@ use crate::island::{FULL_H, FULL_W, Island};
 use crate::lyrics::{Credit, Line, Word};
 use crate::media::{Cover, Info};
 use crate::snap::{DPI, WALL, picture, sample};
+use crate::spectrum::Heard;
 use crate::weather::{City, Snap, sample as sky};
 use crate::{caldata, calsync, clip, panel, snap_pill, weather};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -33,8 +35,21 @@ impl Reel<'_> {
                 isle.step(1.0 / 60.0);
                 isle.live(1.0 / 60.0);
             }
+            // полосы скачут в такт выдуманной музыке
+            let beat = (self.info.pos * 2.0).fract() as f32;
+            isle.pill.pretend(Heard {
+                bands: std::array::from_fn(|i| {
+                    let wave = (self.info.pos as f32 * (3.1 + i as f32 * 0.7) + i as f32 * 1.9).sin().abs();
+                    (0.25 + 0.45 * wave + 0.3 * (1.0 - beat)).min(1.0)
+                }),
+                bpm: 120.0,
+                energy: 0.6,
+                beat_at: Some(Instant::now()),
+            });
             self.info.pos += 1.0 / FPS as f64;
             isle.panel.home.set(self.g, self.info.clone());
+            let a = &mut isle.panel.home.audio;
+            (a.name, a.level, a.muted) = ("Наушники".into(), 0.45, false);
             isle.pill.set_media(self.g, self.info.clone());
             isle.panel.tick();
             isle.pill_tick();

@@ -219,6 +219,8 @@ impl Panel {
         let label_fmt = g.text_format(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         unsafe {
             label_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            // пока вкладка раздвигается, подпись обрезается краем, а не ломается на две строки
+            label_fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         }
         let geo = |d: &str| ui::geo(g, d);
         let tab_icons = TABS.iter().map(|t| geo(t.icon)).collect::<Result<Vec<_>>>()?;
@@ -661,14 +663,10 @@ impl Panel {
                 .icon(g, &self.tab_icons[i], ix, y0 + (ROW_H - TAB_ICON) / 2.0, TAB_ICON, 1.75, fg, alpha);
             if self.wide[i] > 0.02 {
                 let lx = ix + TAB_ICON + TAB_GAP;
-                self.kit.text(
-                    g,
-                    t.title,
-                    &self.label_fmt,
-                    gfx::rect(lx, y0, lx + (self.label_w[i] + 4.0) * self.wide[i], y0 + ROW_H),
-                    fg,
-                    alpha * motion::both(self.wide[i]),
-                );
+                let r = gfx::rect(lx, y0, lx + (self.label_w[i] + 4.0) * self.wide[i], y0 + ROW_H);
+                unsafe { g.ctx.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                self.kit.text(g, t.title, &self.label_fmt, r, fg, alpha * motion::both(self.wide[i]));
+                unsafe { g.ctx.PopAxisAlignedClip() };
             }
         }
         for (k, (chip, _)) in CHIPS.iter().enumerate() {

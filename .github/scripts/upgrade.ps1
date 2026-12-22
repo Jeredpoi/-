@@ -39,9 +39,12 @@ $files = @{
   "clipboard.json" = @{ Items = @(@{ Id = "a1"; Text = "проверка буфера"; Time = "2026-12-20T10:00:00" }) }
   "notes.json" = @{ Notes = @(@{ Text = "проверка заметки" }) }
   "chats.json" = @{ Chats = @(@{ Id = "c1"; Title = "проверка чата"; Updated = "2026-12-20T10:00:00"; Messages = @(@{ Role = "user"; Text = "привет" }) }) }
-  "calendar\events.json" = @(@{ Id = "e1"; Title = "проверка события"; Start = "2027-01-10T10:00:00"; End = "2027-01-10T11:00:00" })
 }
-foreach ($n in $files.Keys) { ConvertTo-Json $files[$n] -Depth 8 -AsArray:($n -like "*events*") | Set-Content "$data\$n" -Encoding utf8NoBOM }
+foreach ($n in $files.Keys) { ConvertTo-Json $files[$n] -Depth 8 | Set-Content "$data\$n" -Encoding utf8NoBOM }
+# календарь — ровно как его пишет C#-версия: список, пустые поля как null
+$files["calendar\events.json"] = $true
+'[{"Id":"e1","Uid":null,"Title":"проверка события","Location":null,"Start":"2027-01-10T10:00:00","End":"2027-01-10T11:00:00","AllDay":false,"Reminder":15,"Rule":null,"ExDates":null,"RecurrenceId":null,"Source":"local","Color":"#4ADE80"}]' |
+  Set-Content "$data\calendar\events.json" -Encoding utf8NoBOM -NoNewline
 $hash = @{}; foreach ($n in $files.Keys) { $hash[$n] = (Get-FileHash "$data\$n").Hash }
 
 # прежняя версия могла бы переписать файлы при запуске, поэтому обновляем при закрытой программе — как и сама обновлялка
@@ -66,6 +69,10 @@ foreach ($n in @{ "clipboard.json" = "проверка буфера"; "notes.jso
   $v = (Get-Content "$data\$($n.Key)" -Raw | ConvertFrom-Json | ConvertTo-Json -Depth 9)
   Check ($v -match $n.Value) "в $($n.Key) всё на месте"
 }
+
+$log = Get-Content "$data\isle-rust.log" -Raw
+Check ($log -match "своих событий 1,") "событие календаря прочитано"
+Check ($log -notmatch "повреждён|не открылся|ERROR") "файлы данных читаются без ошибок"
 
 # второй запуск не плодит копий
 Start-Process "$app\Isle.exe"; Start-Sleep 4; Shot "second"
