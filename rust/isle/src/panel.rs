@@ -3,12 +3,16 @@
 
 use crate::calendar::{self, Calendar};
 use crate::cliptab::{self, ClipTab};
+use crate::edit::Edit;
 use crate::gfx::{self, Gfx};
 use crate::home::{self, Home};
+use crate::shelf::{self, Shelf};
 use crate::spring::Spring;
+use crate::textview::{self, TextView};
 use crate::theme;
 use crate::ui::{self, Kit};
 use crate::weather_view::{self, WeatherView};
+use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
@@ -94,12 +98,17 @@ pub enum Target {
     Weather(weather_view::Hit),
     Calendar(calendar::Hit),
     Clip(cliptab::Hit),
+    Shelf(shelf::Hit),
+    Text(textview::Hit),
     /// чип VPN
     Vpn,
 }
 
 /// Индекс вкладки «Погода» в `TABS`.
 pub const WEATHER: usize = 8;
+
+/// Через сколько показать подсказку, мс.
+const TIP_MS: u128 = 500;
 
 /// Отступ содержимого вкладки от верха панели (под полосой вкладок).
 const BODY_T: f32 = PAD_T + ROW_H + 12.0;
@@ -134,6 +143,15 @@ pub struct Panel {
     pub weather: WeatherView,
     pub calendar: Calendar,
     pub clip: ClipTab,
+    pub shelf: Shelf,
+    pub text: TextView,
+    /// когда курсор пришёл на `hover` и показана ли уже подсказка
+    hover_at: Instant,
+    tip_on: bool,
+    tip_at: (f32, f32),
+    /// где курсор мыши (от угла острова) — у него показываем подсказку
+    pub cursor: (f32, f32),
+    tip_fmt: IDWriteTextFormat,
     pub vpn: crate::vpn::View,
 }
 
@@ -141,6 +159,9 @@ pub struct Panel {
 const CALENDAR: usize = 7;
 /// Индекс вкладки «Буфер» в `TABS`.
 pub const CLIP: usize = 1;
+pub const SHELF: usize = 2;
+pub const TEXT: usize = 4;
+pub const CHAT: usize = 5;
 
 impl Panel {
     pub fn new(g: &Gfx) -> Result<Self> {
@@ -184,6 +205,13 @@ impl Panel {
             weather,
             calendar,
             clip,
+            shelf: Shelf::new(g)?,
+            text: TextView::new(g)?,
+            hover_at: Instant::now(),
+            tip_on: false,
+            tip_at: (0.0, 0.0),
+            cursor: (0.0, 0.0),
+            tip_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             vpn: crate::vpn::View::new(g)?,
         };
         let (x, w) = p.tab_rect(0);
@@ -228,6 +256,7 @@ impl Panel {
             return;
         }
         self.current = i;
+        self.text.edit.focus(false);
         if i == CALENDAR {
             self.calendar.shown();
         }
@@ -240,7 +269,11 @@ impl Panel {
     }
 
     pub fn animating(&self) -> bool {
-        !(self.ind_x.settled() && self.ind_w.settled()) || self.calendar.animating() || self.clip.animating() || (self.current == 0 && self.home.animating())
+        !(self.ind_x.settled() && self.ind_w.settled())
+            || self.calendar.animating()
+            || self.clip.animating()
+            || self.shelf.animating()
+            || (self.current == 0 && self.home.animating())
     }
 
     pub fn step(&mut self, dt: f64) {
@@ -248,6 +281,7 @@ impl Panel {
         self.ind_w.step(dt);
         self.calendar.step(dt);
         self.clip.step(dt);
+        self.shelf.step(dt);
         self.home.step(dt);
         if self.ind_x.settled() && self.ind_w.settled() {
             self.ind_x.snap();
@@ -260,9 +294,66 @@ impl Panel {
         match self.current {
             CALENDAR => self.calendar.wheel(px - PAD_L, py - BODY_T, delta),
             CLIP => self.clip.wheel(px - PAD_L, py - BODY_T, delta),
+            SHELF => self.shelf.wheel(delta),
+            TEXT => self.text.wheel(px - PAD_L, py - BODY_T, delta),
             0 => self.home.wheel(px - PAD_L, py - BODY_T, delta),
             _ => false,
         }
+    }
+
+    /// Точка острова → точка содержимого вкладки.
+    pub fn body(px: f32, py: f32) -> (f32, f32) {
+        (px - PAD_L, py - BODY_T)
+    }
+
+    /// Поле ввода, в котором сейчас курсор.
+    pub fn edit(&mut self) -> Option<&mut Edit> {
+        let e = match self.current {
+            TEXT => &mut self.text.edit,
+            _ => return None,
+        };
+        e.focused.then_some(e)
+    }
+
+    /// Курсор мыши перешёл на другой элемент (или ушёл).
+    pub fn set_hover(&mut self, t: Option<Target>) {
+        self.hover = t;
+        self.hover_at = Instant::now();
+        self.tip_on = false;
+    }
+
+    /// Текст подсказки для элемента под курсором.
+    fn tip(&self) -> Option<String> {
+        let s = match self.hover? {
+            Target::Chip(Chip::Dnd) => "Не беспокоить: уведомления приложений не показываются".into(),
+            Target::Chip(Chip::Pin) => "Закрепить: остров не сворачивается".into(),
+            Target::Chip(Chip::Settings) => "Настройки".into(),
+            Target::Shelf(h) => self.shelf.tip(h),
+            Target::Text(h) => TextView::tip(h).into(),
+            _ => return None,
+        };
+        (!s.is_empty()).then_some(s)
+    }
+
+    /// Подсказка у курсора — как `ToolTip` в `Styles.xaml`, но внутри панели.
+    pub fn draw_tip(&self, g: &Gfx, ox: f32, oy: f32, alpha: f32) {
+        if !self.tip_on {
+            return;
+        }
+        let Some(s) = self.tip() else { return };
+        let w = cliptab::measure(g, &s, &self.tip_fmt).ceil() + 22.0;
+        let (cx, cy) = self.tip_at;
+        let x = cx.min(CONTENT_W + 2.0 * PAD_L - w - 6.0).max(6.0);
+        // под курсором, а у нижнего края панели — над ним
+        let y = if cy + 50.0 > BODY_T + 400.0 { cy - 38.0 } else { cy + 20.0 };
+        self.kit.fill_round(g, ox + x, oy + y, w, 30.0, 10.0, theme::CHIP_BG, alpha);
+        self.kit.stroke_round(g, ox + x, oy + y, w, 30.0, 10.0, theme::CARD_BORDER, alpha);
+        let r = gfx::rect(ox + x + 11.0, oy + y, ox + x + w - 9.0, oy + y + 30.0);
+        self.kit.text(g, &s, &self.tip_fmt, r, theme::FG, alpha);
+    }
+
+    pub fn draw_drop_hint(&self, g: &Gfx, x: f32, y: f32, w: f32, h: f32) {
+        self.shelf.draw_hint(g, &self.kit, x, y, w, h);
     }
 
     /// Клавиша без Ctrl. `true` — вкладка её обработала.
@@ -275,7 +366,13 @@ impl Panel {
 
     /// Таймер, пока панель раскрыта. `true` — надо перерисовать.
     pub fn tick(&mut self) -> bool {
+        if !self.tip_on && self.hover_at.elapsed().as_millis() >= TIP_MS && self.tip().is_some() {
+            self.tip_on = true;
+            self.tip_at = self.cursor;
+            return true;
+        }
         match self.current {
+            TEXT => self.text.edit.tick(),
             0 => self.home.tick(),
             CALENDAR => self.calendar.tick(),
             _ => false,
@@ -291,6 +388,8 @@ impl Panel {
                 WEATHER => self.weather.hit(px - PAD_L, py - BODY_T).map(Target::Weather),
                 CALENDAR => self.calendar.hit(px - PAD_L, py - BODY_T).map(Target::Calendar),
                 CLIP => self.clip.hit(px - PAD_L, py - BODY_T).map(Target::Clip),
+                SHELF => self.shelf.hit(px - PAD_L, py - BODY_T).map(Target::Shelf),
+                TEXT => self.text.hit(px - PAD_L, py - BODY_T).map(Target::Text),
                 _ => None,
             };
         }
@@ -404,6 +503,22 @@ impl Panel {
                 _ => None,
             };
             self.calendar.draw(g, &self.kit, x0, top, hov, alpha);
+            return;
+        }
+        if self.current == SHELF {
+            let hov = match self.hover {
+                Some(Target::Shelf(h)) => Some(h),
+                _ => None,
+            };
+            self.shelf.draw(g, &self.kit, x0, top, hov, alpha);
+            return;
+        }
+        if self.current == TEXT {
+            let hov = match self.hover {
+                Some(Target::Text(h)) => Some(h),
+                _ => None,
+            };
+            self.text.draw(g, &self.kit, x0, top, hov, alpha);
             return;
         }
         // остальные вкладки — пока заглушка: переносятся по одной

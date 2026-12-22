@@ -5,6 +5,7 @@
 
 mod appcatalog;
 mod audio;
+mod badge;
 mod caldata;
 mod calendar;
 mod capture;
@@ -12,6 +13,8 @@ mod clip;
 mod clipimg;
 mod cliptab;
 mod dnd;
+mod dragdrop;
+mod edit;
 mod gfx;
 mod hdr;
 mod home;
@@ -27,10 +30,16 @@ mod notify;
 mod panel;
 mod settings;
 mod settings_window;
+mod shelf;
 mod shots;
+#[cfg(test)]
+mod snap;
 mod spring;
 mod storage;
 mod svgpath;
+mod textbuf;
+mod texttools;
+mod textview;
 mod theme;
 mod toast;
 mod tray;
@@ -39,7 +48,7 @@ mod vpn;
 mod weather;
 mod weather_view;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -51,7 +60,7 @@ use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEM
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, INFINITE};
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE, VK_SHIFT, VK_TAB};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
@@ -61,6 +70,11 @@ use windows::core::{Result, w};
 enum Ev {
     Click,
     Press,
+    Release,
+    /// над окном держат файлы / унесли
+    DragOver(bool),
+    /// файлы бросили на остров
+    Dropped(Vec<String>),
     Mouse,
     CtrlKey(u16),
     Quit,
@@ -103,6 +117,10 @@ const WM_VPN: u32 = WM_APP + 0x40;
 const WM_CLIPIMG: u32 = WM_APP + 0x60;
 
 thread_local! {
+    /// вид курсора над островом
+    static CURSOR: Cell<windows::core::PCWSTR> = const { Cell::new(IDC_ARROW) };
+    /// первая половина эмодзи из WM_CHAR
+    static HIGH: Cell<u16> = const { Cell::new(0) };
     static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
 }
 
@@ -110,13 +128,26 @@ fn push(e: Ev) {
     EVENTS.with(|q| q.borrow_mut().push_back(e));
 }
 
+const INFO: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 11v5M12 8h.01";
+const DOWNLOAD: &str = "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14";
+
 const TIMER_CLOCK: usize = 1;
 const TIMER_HIT: usize = 2;
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_LBUTTONDOWN => push(Ev::Press),
+        WM_LBUTTONUP => push(Ev::Release),
         WM_MOUSEMOVE => push(Ev::Mouse),
+        WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+            let id = CURSOR.get();
+            unsafe {
+                if let Ok(c) = LoadCursorW(None, id) {
+                    SetCursor(Some(c));
+                }
+            }
+            return LRESULT(1);
+        }
         WM_KEYDOWN if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => push(Ev::CtrlKey(wp.0 as u16)),
         WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
         WM_MEDIA => push(Ev::Media),
@@ -128,7 +159,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
         WM_CLIPIMG => push(Ev::ClipImg),
         WM_CHAR => {
-            if let Some(c) = char::from_u32(wp.0 as u32) {
+            // эмодзи приходит двумя половинками
+            let u = wp.0 as u16;
+            let pair = [HIGH.replace(0), u];
+            if (0xD800..0xDC00).contains(&u) {
+                HIGH.set(u);
+            } else if let Some(Ok(c)) = char::decode_utf16(pair.into_iter().skip_while(|&x| x == 0)).next() {
                 push(Ev::Char(c));
             }
         }
@@ -232,7 +268,28 @@ impl App {
                     self.handle(Ev::Click);
                 }
             }
-            Ev::Mouse => self.update_hit(),
+            Ev::Mouse => {
+                self.update_hit();
+                self.mouse_drag();
+            }
+            Ev::Release => {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                self.island.panel.shelf.up();
+                self.island.panel.text.edit.up();
+            }
+            Ev::DragOver(on) => {
+                self.island.drop_hint = on;
+                self.island.panel.shelf.over = on && self.island.panel.current == panel::SHELF;
+                self.dirty = true;
+            }
+            Ev::Dropped(files) => self.dropped(files),
+            Ev::CtrlKey(k) if self.edit_key(k, true) => {}
+            Ev::Key(k) if self.edit_key(k, false) => {}
+            // Ctrl+I и подобные приходят управляющими символами — это не набор текста
+            Ev::Char(c) if c.is_control() && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => {}
+            Ev::Char(c) if self.island.state == State::Expanded && self.island.panel.edit().is_some_and(|e| e.char(c)) => self.dirty = true,
             Ev::CtrlKey(k) => {
                 // Ctrl+1…9 — вкладка по номеру, Ctrl+Tab — следующая (Shift — предыдущая)
                 let n = panel::TABS.len();
@@ -359,6 +416,16 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Ev::Right if self.island.state == State::Expanded && self.panel_target() == Some(panel::Target::Text(textview::Hit::Edit)) => {
+                self.island.panel.text.edit.menu(self.hwnd);
+                self.dirty = true;
+            }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Shelf(_))) => {
+                if let Some(panel::Target::Shelf(h)) = self.panel_target() {
+                    let act = self.island.panel.shelf.right(h, self.hwnd);
+                    self.shelf_act(act);
+                }
+            }
             Ev::Right => {
                 if self.island.state == State::Expanded
                     && self.panel_target() == Some(panel::Target::Vpn)
@@ -391,6 +458,9 @@ impl App {
                 if self.island.state == State::Toast && self.island.toasts.expired() {
                     self.next_toast();
                 }
+                if self.island.panel.shelf.tick() {
+                    self.dirty |= self.island.state == State::Expanded;
+                }
                 if self.island.panel.clip.tick(&self.settings) {
                     self.dirty |= self.island.state == State::Expanded;
                 }
@@ -420,6 +490,7 @@ impl App {
                 self.island.panel.home.rebuild(&self.gfx);
                 self.island.toasts.rebuild(&self.gfx);
                 self.island.panel.clip.rebuild();
+                self.island.panel.shelf.rebuild();
                 self.dirty = true;
             }
             Ev::Dpi(dpi) => {
@@ -517,6 +588,9 @@ impl App {
                 // shell:AppsFolder открывает и пакеты, и обычные программы с AUMID из ярлыка «Пуска»
                 shell_open("explorer.exe", Some(&format!("shell:AppsFolder\\{id}")));
             }
+            Some(toast::Action::Shelf(paths)) => {
+                self.island.panel.shelf.add(paths);
+            }
             _ => {}
         }
         self.next_toast();
@@ -561,6 +635,27 @@ impl App {
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 let act = self.island.panel.clip.press(h, self.hwnd, shift, &mut self.settings);
                 self.clip_act(act);
+            }
+            Some(Target::Shelf(h)) => {
+                let (x, y) = self.body_xy();
+                let act = self.island.panel.shelf.press(h, x, y);
+                unsafe { SetCapture(self.hwnd) };
+                self.shelf_act(act);
+            }
+            Some(Target::Text(h)) => {
+                let (x, y) = self.body_xy();
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                match self.island.panel.text.press(h, x, y, shift, self.hwnd) {
+                    textview::Act::None => {}
+                    textview::Act::Copied => self.status("Скопировано", "", textview::COPY, 1200),
+                    textview::Act::Ask => {
+                        self.wake();
+                        self.island.panel.select(panel::CHAT);
+                    }
+                }
+                if self.island.panel.text.edit.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
             }
             Some(Target::Chip(Chip::Settings)) => settings_window::open(self.hwnd),
             Some(Target::Calendar(h)) => {
@@ -623,6 +718,138 @@ impl App {
             None => {}
         }
         self.dirty = true;
+    }
+
+    /// Курсор мыши в координатах содержимого вкладки.
+    fn body_xy(&self) -> (f32, f32) {
+        let (dx, dy) = self.cursor_dip();
+        let (ox, oy) = self.island.panel_origin();
+        panel::Panel::body(dx as f32 - ox, dy as f32 - oy)
+    }
+
+    /// Клавиша — полю ввода, если курсор в нём.
+    fn edit_key(&mut self, vk: u16, ctrl: bool) -> bool {
+        let hwnd = self.hwnd;
+        let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+        // Ctrl+Alt — это AltGr, им набирают символы
+        let done =
+            self.island.state == State::Expanded && !(ctrl && down(VK_MENU)) && self.island.panel.edit().is_some_and(|e| e.key(vk, ctrl, down(VK_SHIFT), hwnd));
+        self.dirty |= done;
+        done
+    }
+
+    /// Мышь двигается с нажатой кнопкой: выделение текста или вынос файла с полки.
+    fn mouse_drag(&mut self) {
+        if self.island.state != State::Expanded || unsafe { GetKeyState(VK_LBUTTON.0 as i32) } >= 0 {
+            return;
+        }
+        let (x, y) = self.body_xy();
+        if let Some(e) = self.island.panel.edit() {
+            self.dirty |= e.drag(x, y);
+            return;
+        }
+        if self.island.panel.current != panel::SHELF {
+            return;
+        }
+        if let Some(path) = self.island.panel.shelf.drag(x, y) {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            dragdrop::drag_out(self.hwnd, &path);
+            // пока тащили, остров терял фокус и копил таймеры — это не повод сворачиваться
+            EVENTS.with(|q| {
+                q.borrow_mut()
+                    .retain(|e| !matches!(e, Ev::Deactivated | Ev::Tick | Ev::Mouse | Ev::Press | Ev::Release))
+            });
+            self.away_since = None;
+            self.last = Instant::now();
+            self.island.panel.shelf.dragged(path);
+            self.dirty = true;
+        }
+    }
+
+    /// Файлы бросили на остров — на полку.
+    fn dropped(&mut self, files: Vec<String>) {
+        let one = (files.len() == 1).then(|| shelf::name_of(&files[0]).to_string());
+        let n = files.len();
+        let added = self.island.panel.shelf.add(files);
+        journal::debug("shelf", &format!("брошено файлов: {n}, новых: {added}"));
+        if self.island.state == State::Expanded {
+            // подтверждение видно после сворачивания; бросили мимо самой полки — хватает того, что плитка появилась
+            if self.island.panel.current == panel::SHELF {
+                let title = match added {
+                    0 => "Уже на полке".to_string(),
+                    1 => "Положено на полку".into(),
+                    n => format!("На полке: +{n}"),
+                };
+                self.status(&title, "", DOWNLOAD, 1400);
+            }
+        } else {
+            let total = self.island.panel.shelf.items.len();
+            self.show_status(toast::Status {
+                title: format!("На полке: {total}"),
+                sub: one.unwrap_or_else(|| format!("Добавлено файлов: {n}")),
+                icon: shelf::TRAY,
+                accent: theme::hex(0xFFB547, 1.0),
+                action: toast::Action::None,
+                ms: 2200,
+                important: false,
+            });
+        }
+        self.dirty = true;
+    }
+
+    fn shelf_act(&mut self, act: shelf::Act) {
+        match act {
+            shelf::Act::None => {}
+            shelf::Act::Removed(title, paths) => self.show_status(toast::Status {
+                title: title.into(),
+                sub: "Нажми, чтобы вернуть".into(),
+                icon: INFO,
+                accent: theme::ACCENT,
+                action: toast::Action::Shelf(paths),
+                ms: 5000,
+                important: true,
+            }),
+            shelf::Act::Missing => self.show_status(toast::Status {
+                title: "Файл не найден".into(),
+                sub: "Его переместили или удалили. Убери его с полки".into(),
+                icon: INFO,
+                accent: theme::status::ERROR,
+                action: toast::Action::None,
+                ms: 3000,
+                important: true,
+            }),
+            shelf::Act::CopyPath(p) => {
+                if clip::copy_text(self.hwnd, &p) {
+                    self.status("Путь скопирован", "", textview::COPY, 1200);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Короткая плашка-подтверждение самого Isle.
+    fn status(&mut self, title: &str, sub: &str, icon: &'static str, ms: u64) {
+        self.show_status(toast::Status {
+            title: title.into(),
+            sub: sub.into(),
+            icon,
+            accent: theme::ACCENT,
+            action: toast::Action::None,
+            ms,
+            important: true,
+        });
+    }
+
+    /// При открытой панели важная плашка ждёт в очереди и показывается, когда панель свернётся.
+    fn show_status(&mut self, s: toast::Status) {
+        if self.island.state == State::Expanded && !s.important {
+            return;
+        }
+        if self.island.toasts.status(&self.gfx, s) && self.island.state == State::Collapsed {
+            self.next_toast();
+        }
     }
 
     fn clip_act(&mut self, act: cliptab::Act) {
@@ -743,8 +970,15 @@ impl App {
         if self.island.state == State::Toast {
             self.island.toasts.hold(over);
         }
+        let (ox, oy) = self.island.panel_origin();
+        self.island.panel.cursor = (dx as f32 - ox, dy as f32 - oy);
         if hov != self.island.panel.hover {
-            self.island.panel.hover = hov;
+            self.island.panel.set_hover(hov);
+            CURSOR.set(match hov {
+                Some(panel::Target::Text(textview::Hit::Edit)) => IDC_IBEAM,
+                Some(_) => IDC_HAND,
+                None => IDC_ARROW,
+            });
             self.dirty = true;
         }
 
@@ -831,6 +1065,8 @@ impl App {
 
 fn run() -> Result<()> {
     unsafe {
+        // перетаскивание файлов требует OLE в потоке окна
+        let _ = windows::Win32::System::Ole::OleInitialize(None);
         // единственный экземпляр
         let _mutex = CreateMutexW(None, true, w!("Local\\IsleRust.SingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -915,6 +1151,7 @@ fn run() -> Result<()> {
             prev_fg: HWND::default(),
         };
         clip::listen(hwnd);
+        dragdrop::accept(hwnd);
         app.island.panel.clip.attach(hwnd, WM_CLIPIMG);
         app.island.panel.clip.history_on = clip::history_on(&app.settings);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -934,6 +1171,10 @@ fn run() -> Result<()> {
             }
             while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
                 app.handle(e);
+            }
+            // панель свернулась — показываем плашки, которые ждали
+            if app.island.state == State::Collapsed && app.island.toasts.waiting() > 0 {
+                app.next_toast();
             }
             if app.island.animating() || app.dirty {
                 app.dirty = false;

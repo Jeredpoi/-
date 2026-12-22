@@ -752,7 +752,7 @@ fn prob_text(p: i32) -> String {
 }
 
 /// Линейный градиент: остановки (позиция, цвет, прозрачность), от точки `a` к точке `b`.
-fn linear(g: &Gfx, stops: &[(f32, Rgba, f32)], a: (f32, f32), b: (f32, f32)) -> Result<ID2D1LinearGradientBrush> {
+pub fn linear(g: &Gfx, stops: &[(f32, Rgba, f32)], a: (f32, f32), b: (f32, f32)) -> Result<ID2D1LinearGradientBrush> {
     let st: Vec<D2D1_GRADIENT_STOP> = stops
         .iter()
         .map(|(p, c, al)| D2D1_GRADIENT_STOP {

@@ -31,6 +31,8 @@ pub enum Action {
     Url(String),
     /// открыть приложение-источник (AUMID)
     App(String),
+    /// вернуть на полку убранные файлы
+    Shelf(Vec<String>),
     None,
 }
 
@@ -42,11 +44,26 @@ pub struct Shown {
     source: String,
     pub code: Option<String>,
     pub action: Action,
+    /// значок вместо колокольчика (плашки самого Isle) и его цвет
+    glyph: Option<(ID2D1PathGeometry, Rgba)>,
     logo: Option<Arc<Cover>>,
     icon: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
     pub w: f64,
     pub h: f64,
     dur: Duration,
+}
+
+/// Плашка самого Isle: «Скопировано», «Положено на полку»…
+pub struct Status {
+    pub title: String,
+    pub sub: String,
+    /// путь значка 24×24
+    pub icon: &'static str,
+    pub accent: Rgba,
+    pub action: Action,
+    pub ms: u64,
+    /// показать, даже если открыта панель (когда она свернётся)
+    pub important: bool,
 }
 
 pub struct Toasts {
@@ -132,6 +149,27 @@ impl Toasts {
         }
         self.queue.retain(|q| q.key != s.key);
         self.queue.push_back(s);
+        self.cur.is_none()
+    }
+
+    /// Плашка самого Isle — в очередь. `true` — сейчас ничего не показывается.
+    pub fn status(&mut self, g: &Gfx, s: Status) -> bool {
+        let (w, h) = size(&s.title, "", &s.sub);
+        self.queue.push_back(Shown {
+            key: format!("isle|{}", s.title),
+            title: s.title,
+            sub: s.sub,
+            sub_placeholder: false,
+            source: String::new(),
+            code: None,
+            action: s.action,
+            glyph: ui::geo(g, s.icon).ok().map(|i| (i, s.accent)),
+            logo: None,
+            icon: None,
+            w,
+            h,
+            dur: Duration::from_millis(s.ms),
+        });
         self.cur.is_none()
     }
 
@@ -254,12 +292,12 @@ impl Toasts {
             },
             None => k.icon(
                 g,
-                &self.bell,
+                c.glyph.as_ref().map_or(&self.bell, |i| &i.0),
                 tl + (TILE - 17.0) / 2.0,
                 tt + (TILE - 17.0) / 2.0,
                 17.0,
                 1.6,
-                theme::ACCENT,
+                c.glyph.as_ref().map_or(theme::ACCENT, |i| i.1),
                 alpha,
             ),
         }
@@ -369,6 +407,7 @@ fn build(n: Note, key: String, count: u32) -> Shown {
         source,
         code,
         action,
+        glyph: None,
         logo: n.logo,
         icon: None,
         w,

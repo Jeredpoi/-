@@ -259,7 +259,7 @@ fn pictures_dir() -> PathBuf {
 }
 
 /// PNG через WIC (без альфы — снимок непрозрачный).
-fn encode_png(s: &Shot) -> Result<Vec<u8>> {
+pub fn encode_png(s: &Shot) -> Result<Vec<u8>> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let bmp = wic.CreateBitmapFromMemory(s.w, s.h, &GUID_WICPixelFormat32bppBGR, s.w * 4, &s.bgra)?;

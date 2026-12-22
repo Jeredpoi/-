@@ -200,7 +200,7 @@ pub struct ClipTab {
 }
 
 /// Ширина строки текста в DIP.
-fn measure(g: &Gfx, s: &str, f: &IDWriteTextFormat) -> f32 {
+pub fn measure(g: &Gfx, s: &str, f: &IDWriteTextFormat) -> f32 {
     let wide: Vec<u16> = s.encode_utf16().collect();
     unsafe {
         let Ok(l) = g.dwrite.CreateTextLayout(&wide, f, 4000.0, 100.0) else {
@@ -337,7 +337,7 @@ fn thumb_src(it: &Item) -> Option<std::path::PathBuf> {
 }
 
 /// Всплывающее меню Windows у курсора. Пункт: (id, текст, флаги); id 0 — разделитель. Возвращает выбранный id.
-fn popup(hwnd: HWND, items: &[(u32, String, MENU_ITEM_FLAGS)]) -> u32 {
+pub fn popup(hwnd: HWND, items: &[(u32, String, MENU_ITEM_FLAGS)]) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         for (id, text, fl) in items {
@@ -355,7 +355,7 @@ fn popup(hwnd: HWND, items: &[(u32, String, MENU_ITEM_FLAGS)]) -> u32 {
     }
 }
 
-fn shell(file: &str, args: Option<&str>) -> bool {
+pub fn shell(file: &str, args: Option<&str>) -> bool {
     let a = args.map(HSTRING::from);
     let r = unsafe {
         ShellExecuteW(

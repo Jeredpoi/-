@@ -620,6 +620,30 @@ fn with_clipboard<T>(hwnd: Option<HWND>, f: impl FnOnce() -> T) -> Option<T> {
     None
 }
 
+/// Текст из памяти буфера (до нулевого символа).
+unsafe fn global_text(g: HGLOBAL) -> Option<String> {
+    unsafe {
+        let p = GlobalLock(g) as *const u16;
+        if p.is_null() {
+            return None;
+        }
+        let max = GlobalSize(g) / 2;
+        let len = (0..max).take_while(|&i| *p.add(i) != 0).count();
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+        let _ = GlobalUnlock(g);
+        Some(s)
+    }
+}
+
+/// Текст из буфера обмена (для вставки в поля ввода).
+pub fn paste_text(hwnd: HWND) -> Option<String> {
+    with_clipboard(Some(hwnd), || unsafe {
+        let h = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+        global_text(HGLOBAL(h.0))
+    })
+    .flatten()
+}
+
 fn read(hwnd: HWND, images: bool) -> Option<Got> {
     with_clipboard(Some(hwnd), || unsafe {
         if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok()
@@ -644,15 +668,7 @@ fn read(hwnd: HWND, images: bool) -> Option<Got> {
         if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok()
             && let Ok(h) = GetClipboardData(CF_UNICODETEXT.0 as u32)
         {
-            let g = HGLOBAL(h.0);
-            let p = GlobalLock(g) as *const u16;
-            if p.is_null() {
-                return None;
-            }
-            let max = GlobalSize(g) / 2;
-            let len = (0..max).take_while(|&i| *p.add(i) != 0).count();
-            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
-            let _ = GlobalUnlock(g);
+            let s = global_text(HGLOBAL(h.0))?;
             return Some(Got::Text(s));
         }
         if images {

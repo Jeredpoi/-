@@ -40,6 +40,8 @@ pub struct Island {
     pub clock: String,
     /// тень, обводка, подкраска обложкой, свечение статуса
     pub look: Look,
+    /// над чёлкой держат файлы
+    pub drop_hint: bool,
 }
 
 impl Island {
@@ -65,6 +67,7 @@ impl Island {
             toasts,
             clock: String::new(),
             look,
+            drop_hint: false,
         })
     }
 
@@ -274,7 +277,13 @@ impl Island {
                 let (ox, oy) = self.panel_origin();
                 self.panel.draw(g, ox, oy, PANEL.1 as f32, panel_a);
                 self.panel.draw_vpn_card(g, ox, oy, panel_a);
+                self.panel.draw_tip(g, ox, oy, panel_a);
                 g.ctx.PopAxisAlignedClip();
+            }
+            if self.drop_hint && self.state != State::Expanded {
+                self.brush.SetColor(&g.srgb(0.0, 0.0, 0.0, 0.9));
+                g.ctx.FillGeometry(&shape, &self.brush, None);
+                self.panel.draw_drop_hint(g, xf, yf, wf, hf);
             }
             self.look.over(g, f)?;
             g.ctx.EndDraw(None, None)?;

@@ -32,6 +32,15 @@ jobs:
         run: cargo clippy --release -- -D warnings
       - name: Тесты
         run: cargo test --release
+      - name: Снимки вкладок
+        env:
+          ISLE_SNAPS: ${{ github.workspace }}/snaps
+        run: cargo test --release snapshots -- --ignored
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Isle-snaps
+          path: snaps
       - name: Сборка
         run: cargo build --release
       - uses: actions/upload-artifact@v4
