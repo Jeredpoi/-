@@ -533,6 +533,14 @@ impl Home {
         self.mix_top = self.mix_top.min(self.mix.len().saturating_sub(MIX_ROWS));
     }
 
+    /// Программы понарошку — для снимка: громкость и звук до ползунка.
+    #[cfg(test)]
+    pub fn fake_mix(&mut self) {
+        self.mix = [("Spotify", 0.6, 0.45), ("Discord", 1.0, 0.0), ("Firefox", 0.25, 0.2)]
+            .map(|(n, v, p)| crate::audio::App::fake(n, v, p))
+            .into();
+    }
+
     /// Мышь тянет ползунок. `true` — перерисовать.
     pub fn drag(&mut self, x: f32) -> bool {
         match self.drag {
@@ -1443,9 +1451,15 @@ impl Home {
                 plain(it.op);
                 g.ctx.PopAxisAlignedClip();
             }
-            let stops = [(0.0, theme::FG, it.op), (1.0, theme::FG, 0.0)];
-            let b = crate::weather_view::linear(g, &stops, (x + ex - 9.0, 0.0), (x + ex + 9.0, 0.0))?;
+            let stops = [(0.0, theme::FG, it.op), (0.5, theme::FG, it.op * 0.62), (1.0, theme::FG, 0.0)];
+            let b = crate::weather_view::linear(g, &stops, (x + ex - 9.0, 0.0), (x + ex + 13.0, 0.0))?;
+            // ореол у буквы, которую поют: догорает за ней и чуть опережает
+            let halo = [(0.0, theme::FG, 0.0), (0.7, theme::FG, it.op * 0.2), (1.0, theme::FG, 0.0)];
+            let halo = crate::weather_view::linear(g, &halo, (x + ex - 52.0, 0.0), (x + ex + 14.0, 0.0))?;
             g.ctx.PushAxisAlignedClip(&clip(y + top, y + top + h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            for (dx, dy) in [(-1.1, 0.0), (1.1, 0.0), (0.0, -1.1), (0.0, 1.1)] {
+                g.ctx.DrawTextLayout(gfx::pt(x + dx, y + dy), lay, &halo, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            }
             g.ctx.DrawTextLayout(gfx::pt(x, y), lay, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
             g.ctx.PopAxisAlignedClip();
         }
@@ -1637,20 +1651,19 @@ impl Home {
                 self.icon(g, k, I_VOLUME, l + 3.0, y + 11.0, 16.0, 1.75, theme::MUTED, dim);
             }
             k.text(g, &a.name, &self.f.item, gfx::rect(l + 34.0, y, l + 160.0, y + 38.0), theme::FG, dim);
-            let (sl, sr, cy) = (ox + MIX_L, ox + MIX_R, y + 17.0);
+            let (sl, sr, cy) = (ox + MIX_L, ox + MIX_R, y + 19.0);
             k.fill_round(g, sl, cy - 2.0, sr - sl, 4.0, 2.0, theme::TRACK, dim);
             let vx = sl + (sr - sl) * a.volume;
             if a.volume > 0.0 {
-                k.fill_round(g, sl, cy - 2.0, vx - sl, 4.0, 2.0, theme::accent(), dim);
+                k.fill_round(g, sl, cy - 2.0, vx - sl, 4.0, 2.0, theme::accent(), dim * 0.45);
+            }
+            // живой звук программы бежит внутри её же ползунка и дальше ручки не уходит
+            let live = (sr - sl) * a.peak.min(a.volume);
+            if live > 1.0 {
+                k.fill_round(g, sl, cy - 2.0, live, 4.0, 2.0, theme::accent(), dim);
             }
             if matches!(hover, Some(Hit::MixVol(h, _)) if h as usize == i) || matches!(self.drag, Some(Hit::MixVol(h, _)) if h as usize == i) {
                 k.circle(g, vx, cy, 6.0, theme::FG, dim);
-            }
-            // живой уровень звука — тонкая полоска под ползунком
-            let live = (sr - sl) * a.peak.min(1.0) * if a.muted { 0.0 } else { 1.0 };
-            k.fill_round(g, sl, y + 29.0, sr - sl, 2.0, 1.0, theme::PLATE, dim);
-            if live > 1.0 {
-                k.fill_round(g, sl, y + 29.0, live, 2.0, 1.0, theme::status::SUCCESS, dim * 0.8);
             }
             let txt = format!("{}\u{a0}%", (a.volume * 100.0).round() as i32);
             k.text(g, &txt, &self.f.vol, gfx::rect(sr + 4.0, y, sr + 44.0, y + 38.0), theme::MUTED, dim);

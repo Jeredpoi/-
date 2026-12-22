@@ -53,13 +53,12 @@ impl Line {
             // после строки часто проигрыш: длину берём по скорости песни, а не до самой следующей строки
             None => (text.len() as f64 * pace * 1.1).max(0.8).min((gap * 0.92).max(0.3)),
         };
-        // пробел не поётся
-        let space = |c: u16| c == 32 || c == 160;
-        let step = span / text.iter().filter(|c| !space(**c)).count().max(1) as f64;
+        // гласные тянутся, согласные коротки, пробел не поётся
+        let step = span / text.iter().map(|c| heft(*c)).sum::<f64>().max(1.0);
         let mut t = self.at;
         let mut one = |c: &u16| {
             let a = t;
-            t += if space(*c) { 0.0 } else { step };
+            t += heft(*c) * step;
             (a, t)
         };
         text.iter().map(&mut one).collect()
@@ -84,13 +83,27 @@ impl Line {
             if end <= w.at {
                 end = w.at + 0.2;
             }
-            out.resize(at, (w.at, w.at));
+            // пробел перед словом граница проезжает, а не перепрыгивает
+            let gap = (w.at - 0.08).max(out.last().map_or(w.at, |t| t.1)).min(w.at);
+            out.resize(at, (gap, w.at));
             let step = (end - w.at) / len as f64;
             out.extend((0..len).map(|i| (w.at + step * i as f64, w.at + step * (i + 1) as f64)));
         }
         let e = out.last().map_or(last, |t| t.1);
         out.resize(text.len(), (e, e));
         out
+    }
+}
+
+/// Сколько времени берёт буква рядом с другими: слог держится на гласной.
+fn heft(c: u16) -> f64 {
+    match char::from_u32(c as u32).unwrap_or(' ').to_lowercase().next().unwrap_or(' ') {
+        'а' | 'е' | 'ё' | 'и' | 'о' | 'у' | 'ы' | 'э' | 'ю' | 'я' | 'і' | 'ї' | 'є' | 'a' | 'e' | 'i' | 'o' | 'u' | 'y' => 1.7,
+        // запятая — короткий вдох
+        ',' | '.' | '!' | '?' | '…' | '—' => 0.6,
+        'ь' | 'ъ' => 0.1,
+        c if c.is_alphanumeric() => 1.0,
+        _ => 0.0,
     }
 }
 
@@ -502,6 +515,18 @@ mod tests {
         assert!((t[4].1 - 6.1).abs() < 0.01 && t[2].0 == t[2].1);
         // дальше длинный проигрыш — строка не растягивается на него
         assert_eq!(l.times(Some(30.0), 0.2), t);
+    }
+
+    #[test]
+    fn гласные_тянутся_дольше() {
+        let l = Line {
+            text: "та, т".into(),
+            ..Default::default()
+        };
+        let t = l.times(Some(60.0), 0.3);
+        let len = |i: usize| t[i].1 - t[i].0;
+        assert!(len(1) > len(0) * 1.5 && len(2) < len(0) && len(3) == 0.0);
+        assert!((len(0) - len(4)).abs() < 1e-9);
     }
 
     #[test]

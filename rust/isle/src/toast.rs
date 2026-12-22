@@ -31,7 +31,10 @@ const MAX_W: f32 = 480.0;
 const PAD_Y: f32 = 13.0;
 const HEAD_H: f32 = 20.0;
 const SRC_MAX: f32 = 170.0;
-const CODE_W: f32 = 104.0;
+/// кнопка справа: код и снимок
+const CODE_W: f32 = 94.0;
+const EDIT_W: f32 = 74.0;
+const SIDE_H: f32 = 26.0;
 /// строк текста: обычно и под курсором
 const LINES: u32 = 2;
 const LINES_OPEN: u32 = 8;
@@ -142,12 +145,12 @@ impl Shown {
         self.dur = Duration::from_secs(12);
     }
 
-    /// Кнопка справа: код — скопировать, снимок — нарисовать пометки.
-    fn side_btn(&self) -> Option<(Btn, &'static str)> {
+    /// Кнопка справа и её ширина: код — скопировать, снимок — нарисовать пометки.
+    fn side_btn(&self) -> Option<(Btn, &'static str, f32)> {
         if self.code.is_some() {
-            Some((Btn::Code, "Копировать"))
+            Some((Btn::Code, "Копировать", CODE_W))
         } else {
-            self.edit.as_ref().map(|_| (Btn::Edit, "Пометки"))
+            self.edit.as_ref().map(|_| (Btn::Edit, "Пометки", EDIT_W))
         }
     }
 }
@@ -198,6 +201,7 @@ pub struct Toasts {
     sub_fmt: IDWriteTextFormat,
     sub_italic: IDWriteTextFormat,
     btn_fmt: IDWriteTextFormat,
+    side_fmt: IDWriteTextFormat,
     check: ID2D1PathGeometry,
     since: Instant,
     bell: ID2D1PathGeometry,
@@ -258,6 +262,7 @@ impl Toasts {
             sub_fmt: sub(DWRITE_FONT_STYLE_NORMAL)?,
             sub_italic: sub(DWRITE_FONT_STYLE_ITALIC)?,
             btn_fmt: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            side_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
             check: ui::geo(g, CHECK)?,
             since: Instant::now(),
             bell: ui::geo(g, BELL)?,
@@ -578,9 +583,9 @@ impl Toasts {
         if c.alarm.is_none() && x >= w - CLOSE - 12.0 && y <= CLOSE + 10.0 {
             return Some(Btn::Close);
         }
-        let l = w - PAD - CODE_W;
-        let btn = c.side_btn()?.0;
-        ((l..l + CODE_W).contains(&x) && (y - code_y(c) - 15.0).abs() <= 16.0).then_some(btn)
+        let (btn, _, bw) = c.side_btn()?;
+        let l = w - PAD - bw;
+        ((l - 2.0..l + bw + 2.0).contains(&x) && (y - code_y(c) - SIDE_H / 2.0).abs() <= SIDE_H / 2.0 + 3.0).then_some(btn)
     }
 
     /// Доля красного в фоне звенящей чёлки: 1 → 0 → 1 за секунду.
@@ -651,7 +656,7 @@ impl Toasts {
     fn measure(&self, g: &Gfx, c: &mut Shown, open: bool) {
         let side = match (&c.alarm, c.side_btn()) {
             (Some(Some(_)), _) => BTN + BTN_GAP + AGAIN_W + 12.0,
-            (_, Some(_)) => CODE_W + 12.0,
+            (_, Some((_, _, bw))) => bw + 12.0,
             _ => 0.0,
         };
         let source = if c.source.is_empty() {
@@ -786,7 +791,7 @@ impl Toasts {
             k.text(g, "Ещё раз", &self.btn_fmt, gfx::rect(al, bt, al + AGAIN_W, bt + BTN), theme::FG, a);
             right = al - 10.0;
         }
-        let sub_right = if c.side_btn().is_some() { right - CODE_W - 12.0 } else { right };
+        let sub_right = c.side_btn().map_or(right, |b| right - b.2 - 12.0);
         let block = if c.level.is_some() {
             HEAD_H + 7.0 + LEVEL_H
         } else if c.sub.is_empty() {
@@ -899,11 +904,12 @@ impl Toasts {
                 k.fill_round(g, left, t, on.max(LEVEL_H), LEVEL_H, LEVEL_H / 2.0, theme::FG, ta);
             }
         }
-        if let Some((btn, text)) = c.side_btn() {
-            let (l, t) = (right - CODE_W, y + code_y(c));
-            let bg = if live && self.hover == Some(btn) { 0x3A3A43 } else { 0x2C2C33 };
-            k.fill_round(g, l, t + sd, CODE_W, 30.0, 15.0, theme::hex(bg, 1.0), sa);
-            k.text(g, text, &self.btn_fmt, gfx::rect(l, t + sd, l + CODE_W, t + sd + 30.0), theme::FG, sa);
+        if let Some((btn, text, bw)) = c.side_btn() {
+            let (l, t) = (right - bw, y + code_y(c) + sd);
+            // светлая, с тёмными буквами: небольшая, но на чёрном её видно сразу
+            let bg = theme::hex(if live && self.hover == Some(btn) { 0xFFFFFF } else { 0xD9D9E0 }, 1.0);
+            k.fill_round(g, l, t, bw, SIDE_H, SIDE_H / 2.0, bg, sa);
+            k.text(g, text, &self.side_fmt, gfx::rect(l, t, l + bw, t + SIDE_H), theme::hex(0x101014, 1.0), sa);
         }
     }
 
@@ -967,7 +973,7 @@ impl Toasts {
 
 /// Верх кнопки кода: посередине, а под крестиком — чуть ниже.
 fn code_y(c: &Shown) -> f32 {
-    (c.h as f32 - 30.0 - 9.0).min(c.h as f32 / 2.0 - 4.0)
+    (c.h as f32 - SIDE_H - 10.0).min(c.h as f32 / 2.0 - 3.0)
 }
 
 fn badge(c: &Shown) -> String {

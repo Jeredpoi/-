@@ -93,6 +93,7 @@ pub fn apply(s: &crate::settings::Settings) {
     let flag = |k: &str, d: bool| s.rest.get(k).and_then(serde_json::Value::as_bool).unwrap_or(d);
     ENABLED.store(flag("PrintScreenIsle", false), Ordering::Relaxed);
     SHOW.store(flag("ShowInCaptures", false), Ordering::Relaxed);
+    settle();
     SAVE.store(flag("SaveScreenshots", true), Ordering::Relaxed);
     BY_APP.store(flag("ShotsByApp", false), Ordering::Relaxed);
 }
@@ -206,9 +207,6 @@ pub fn start_tool(tool: Tool, delay: u64) {
             Tool::Area(m) => (None, crate::capture::run(m).map(|p| (m, p))),
             Tool::Full => (crate::capture::screen(), None),
         };
-        if hide && !HOLD.load(Ordering::Relaxed) {
-            exclude(main, false);
-        }
         if let Some(a) = crate::capture::video() {
             crate::recorder::push(main, crate::recorder::News::Want(a));
         }
@@ -269,18 +267,35 @@ pub fn edit(shot: Arc<Shot>, path: Option<PathBuf>) {
 /// Пока Isle пишет экран, остров спрятан от видео и снимков.
 pub fn hold(on: bool) {
     HOLD.store(on, Ordering::Relaxed);
-    exclude(HWND(MAIN.load(Ordering::Relaxed) as *mut _), on);
+    settle();
+}
+
+/// Остров спрятан от снимков и записи любой программы, пока это не разрешено настройкой.
+fn settle() {
+    let main = MAIN.load(Ordering::Relaxed);
+    if main != 0 {
+        exclude(HWND(main as *mut _), !SHOW.load(Ordering::Relaxed) || HOLD.load(Ordering::Relaxed));
+    }
 }
 
 static HOLD: AtomicBool = AtomicBool::new(false);
 
-/// Убрать остров из снимков экрана (и вернуть).
+/// Убрать остров из снимков экрана (и вернуть). Уже как надо — ничего не делаем.
 fn exclude(hwnd: HWND, on: bool) {
+    let want = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
     unsafe {
-        if SetWindowDisplayAffinity(hwnd, if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }).is_ok() && on {
-            // пока Windows не перерисует экран без окна, снимок застал бы его чёрным прямоугольником
-            let _ = DwmFlush();
-            let _ = DwmFlush();
+        let mut now = 0;
+        if GetWindowDisplayAffinity(hwnd, &mut now).is_ok() && now == want.0 {
+            return;
+        }
+        match SetWindowDisplayAffinity(hwnd, want) {
+            Ok(()) if on => {
+                // пока Windows не перерисует экран без окна, снимок застал бы его чёрным прямоугольником
+                let _ = DwmFlush();
+                let _ = DwmFlush();
+            }
+            Ok(()) => {}
+            Err(e) => crate::journal::warn("capture", &format!("остров не спрятать от снимков ({})", e.code())),
         }
     }
 }

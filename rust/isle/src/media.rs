@@ -406,6 +406,11 @@ impl Worker {
             let old = self.shared.lock().map(|i| i.clone()).unwrap_or_default();
             if !changed && key == self.key {
                 info.cover = old.cover.clone();
+                // плеер округляет время: мелкую поправку берём частями, чтобы подсветка слов не дёргалась
+                let off = old.live_pos() - info.live_pos();
+                if old.playing && info.playing && off.abs() < 0.35 {
+                    info.pos = (info.pos + off * 0.7).max(0.0);
+                }
             }
             if changed && info.pos > 3.0 && old.title != info.title {
                 // плееры иногда присылают позицию прошлого трека — новый начинается с нуля

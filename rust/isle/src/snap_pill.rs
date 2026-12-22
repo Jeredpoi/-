@@ -71,7 +71,9 @@ pub fn sheets(g: &Gfx, dir: &Path) -> Result<()> {
             dances.push((DANCE_NAMES[n as usize].to_string(), c));
         }
     }
+    let new = dances.split_off(90);
     sheet(g, dir, "clawd-dances", 9, 10, &dances)?;
+    sheet(g, dir, "clawd-dances-new", 9, 4, &new)?;
 
     let mut wear: Vec<(String, Input)> = Outfit::all().map(|(n, outfit)| (n.to_string(), Input { outfit, ..calm })).collect();
     for (n, h) in [("Новый год", Holiday::NewYear), ("Хэллоуин", Holiday::Halloween)] {
@@ -100,7 +102,7 @@ pub fn sheets(g: &Gfx, dir: &Path) -> Result<()> {
             (n, c)
         })
         .collect();
-    sheet(g, dir, "clawd-outfits", 7, 4, &wear)
+    sheet(g, dir, "clawd-outfits", 8, 5, &wear)
 }
 
 pub fn states(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {

@@ -42,6 +42,21 @@ pub struct App {
 }
 
 impl App {
+    #[cfg(test)]
+    pub fn fake(name: &str, volume: f32, peak: f32) -> Self {
+        Self {
+            key: name.into(),
+            name: name.into(),
+            exe: String::new(),
+            active: true,
+            volume,
+            muted: false,
+            peak,
+            vols: Vec::new(),
+            meters: Vec::new(),
+        }
+    }
+
     pub fn set_volume(&mut self, v: f32) {
         self.volume = v.clamp(0.0, 1.0);
         for s in &self.vols {
@@ -65,7 +80,9 @@ impl App {
     }
 
     pub fn measure(&mut self) {
-        self.peak = self.meters.iter().filter_map(|m| unsafe { m.GetPeakValue().ok() }).fold(0.0, f32::max);
+        // Windows меряет звук до ползунка программы — умножаем, чтобы видеть то, что слышно
+        let raw = self.meters.iter().filter_map(|m| unsafe { m.GetPeakValue().ok() }).fold(0.0, f32::max);
+        self.peak = if self.muted { 0.0 } else { raw.min(1.0) * self.volume };
     }
 }
 

@@ -407,6 +407,10 @@ fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     karaoke(g, isle, dir)?;
     isle.panel.home.press(home::Hit::Mixer);
     save(g, isle, dir, "home-mixer")?;
+    isle.panel.home.fake_mix();
+    crate::update::pretend(true);
+    save(g, isle, dir, "home-mixer-live")?;
+    crate::update::pretend(false);
     isle.panel.home.close_mixer();
     isle.panel.home.set(g, Default::default());
 
