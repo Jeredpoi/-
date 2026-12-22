@@ -494,8 +494,10 @@ fn snapshots() -> Result<()> {
         isle.pill.pose("12:34", 14, 0.0, None);
 
         isle.drop_hint = true;
+        isle.pill_tick();
         save(&g, &mut isle, &dir, "drop")?;
         isle.drop_hint = false;
+        isle.pill_tick();
 
         // плашка снимка с кнопкой «Пометки»
         let shot = std::sync::Arc::new(desk(640, 400));

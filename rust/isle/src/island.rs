@@ -479,7 +479,10 @@ impl Island {
             if hint {
                 self.brush.SetColor(&g.srgb(0.0, 0.0, 0.0, 0.9));
                 g.ctx.FillGeometry(&shape, &self.brush, None);
+                // пока чёлка растёт под подсказку, текст за край не вылезает
+                g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
                 self.panel.draw_drop_hint(g, xf, yf, wf, hf);
+                g.ctx.PopAxisAlignedClip();
             }
             self.look.over(g, f)?;
             self.winter.draw_lights(g, &self.brush, self.edge(), &self.rim);
