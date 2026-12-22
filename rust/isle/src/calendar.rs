@@ -1219,15 +1219,14 @@ impl Calendar {
             g.ctx.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
         let (l, rr) = (r.left + 10.0, r.right - 8.0);
-        k.text(g, self.title_of(o), &self.f.t12, gfx::rect(l, r.top + 4.0, rr, r.top + 20.0), theme::FG, a);
-        k.text(
-            g,
-            &self.time_line_short(o),
-            &self.f.tiny,
-            gfx::rect(l, r.top + 20.0, rr, r.top + 33.0),
-            theme::MUTED,
-            a,
-        );
+        // низкому блоку (короче 45 минут) вторая строка не по росту — чуть теснее, а совсем низкому и вовсе только название
+        let up = ((h - 34.0) / 2.0).clamp(1.0, 4.0);
+        let t = if h < 28.0 { r.top + ((h - 16.0) / 2.0).max(0.0) } else { r.top + up };
+        k.text(g, self.title_of(o), &self.f.t12, gfx::rect(l, t, rr, t + 16.0), theme::FG, a);
+        if h >= 28.0 {
+            let time = self.time_line_short(o);
+            k.text(g, &time, &self.f.tiny, gfx::rect(l, t + 15.0, rr, t + 28.0), theme::MUTED, a);
+        }
         unsafe { g.ctx.PopAxisAlignedClip() };
     }
 

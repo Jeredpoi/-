@@ -86,6 +86,8 @@ pub enum Kind {
     /// живой Клоди в выбранном наряде
     Buddy,
     Autostart,
+    /// игра из списка на этом месте
+    Game(usize),
     Note,
 }
 
@@ -138,7 +140,9 @@ fn press(p: Press) -> Row {
     let icon = match p {
         Press::NotifyAccess => LOCK,
         Press::Releases => GLOBE,
-        Press::DataDir => FOLDER,
+        Press::DataDir | Press::GameFile => FOLDER,
+        Press::GameRunning => MONITOR,
+        Press::GameScan => FIND,
         _ => CHECK,
     };
     row(Kind::Press(p), icon, "", "")
@@ -186,6 +190,25 @@ fn shot_key() -> Row {
     hotkey(SCAN, "HotkeyScreenshot", hotkeys::HK_SHOT, "Ctrl+Alt+S", "Снимок экрана", "Выделить область")
 }
 
+/// Раздел «Игры»: его строки зависят от того, что нашлось.
+pub const GAMES: usize = 1;
+
+pub fn games(n: usize) -> Vec<Row> {
+    let mut v = vec![
+        group("ИГРОВОЙ РЕЖИМ"),
+        flag(GAMEPAD, "LoadInGames", true, "Нагрузка в играх", "Процессор, видеокарта, память и сеть в чёлке"),
+        press(Press::GameRunning),
+        press(Press::GameFile),
+        press(Press::GameScan),
+        group("ИГРЫ НА ЭТОМ ПК"),
+    ];
+    v.extend((0..n).map(|i| row(Kind::Game(i), GAMEPAD, "", "").under("LoadInGames")));
+    if n == 0 {
+        v.push(row(Kind::Note, GAMEPAD, "Игры не найдены", "Добавь свою кнопками выше"));
+    }
+    v
+}
+
 pub fn sections() -> Vec<Section> {
     let section = |title, desc, icon, rows| Section { title, desc, icon, rows };
     let mut tabs = vec![group("ВКЛАДКИ")];
@@ -211,7 +234,6 @@ pub fn sections() -> Vec<Section> {
                     "Прятать в полноэкранных",
                     "Игры и видео — курсор вверх, и он выглянет",
                 ),
-                flag(GAMEPAD, "LoadInGames", true, "Нагрузка в играх", "Процессор, видеокарта, память и сеть в чёлке"),
                 flag(EYE, "ShowInCaptures", false, "Виден на скриншотах и записи", "Обычно остров на них не попадает"),
                 group("ЗАПУСК"),
                 row(
@@ -224,6 +246,7 @@ pub fn sections() -> Vec<Section> {
                 row(Kind::Text("City", "Например, Шымкент"), MAP_PIN, "Город", "Напиши и нажми Enter"),
             ],
         ),
+        section("Игры", "Где показывать нагрузку ПК", GAMEPAD, games(0)),
         section(
             "Внешний вид",
             "Размер, прозрачность и плавность",

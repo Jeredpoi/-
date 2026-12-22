@@ -441,7 +441,7 @@ fn shown(got: u64, total: u64, a: &App, m: Option<&Manifest>) -> f64 {
     }
 }
 
-fn steam_root() -> Option<PathBuf> {
+pub fn steam_root() -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let mut n = size_of_val(&buf) as u32;
     let r = unsafe {
@@ -568,7 +568,7 @@ fn bytes(s: &str) -> Option<(u64, u64)> {
 }
 
 /// Значение `"ключ" "значение"` из файлов Steam.
-fn vdf<'a>(text: &'a str, key: &str) -> impl Iterator<Item = &'a str> {
+pub fn vdf<'a>(text: &'a str, key: &str) -> impl Iterator<Item = &'a str> {
     let key = format!("\"{}\"", key.to_ascii_lowercase());
     text.lines().filter_map(move |l| {
         let l = l.trim();
@@ -577,7 +577,7 @@ fn vdf<'a>(text: &'a str, key: &str) -> impl Iterator<Item = &'a str> {
     })
 }
 
-fn libraries(root: &Path) -> Vec<PathBuf> {
+pub fn libraries(root: &Path) -> Vec<PathBuf> {
     let mut v = vec![root.to_path_buf()];
     if let Ok(t) = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
         for p in vdf(&t, "path") {

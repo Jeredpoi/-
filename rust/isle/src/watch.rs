@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
+use crate::games::Verdict;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::*;
@@ -74,6 +75,8 @@ pub struct Watch {
     /// игры, которые узнала сама Windows (Game Bar)
     known: HashSet<String>,
     known_at: Option<Instant>,
+    /// каким был список игр при прошлой проверке
+    list: u32,
 }
 
 impl Watch {
@@ -87,6 +90,11 @@ impl Watch {
         if fg.0 as isize != self.seen.0 {
             self.seen = (fg.0 as isize, 0);
         }
+        // список игр поменялся — смотрим заново, не дожидаясь срока
+        let list = crate::games::version();
+        if std::mem::replace(&mut self.list, list) != list {
+            self.seen.1 = 0;
+        }
         self.seen.1 += 1;
         // сменилось окно — смотрим сразу и ещё пару секунд (игра не сразу на весь экран), дальше раз в 5 секунд
         if self.seen.1 > 5 && !self.seen.1.is_multiple_of(10) {
@@ -99,14 +107,25 @@ impl Watch {
             return false;
         }
         let path = crate::audio::exe_of(pid).unwrap_or_default().to_lowercase();
-        let name = name_of(&path).to_string();
+        let name = if path.is_empty() {
+            crate::running::name_of(pid).unwrap_or_default().to_lowercase()
+        } else {
+            name_of(&path).to_string()
+        };
         let mut cls = [0u16; 128];
         let n = unsafe { GetClassNameW(fg, &mut cls) } as usize;
         let cls = String::from_utf16_lossy(&cls[..n]).to_lowercase();
         let state = unsafe { SHQueryUserNotificationState() }.unwrap_or_default();
         let d3d = state == QUNS_RUNNING_D3D_FULL_SCREEN;
         let full = d3d || state == QUNS_PRESENTATION_MODE || covers(fg, &cls, &name);
-        let game = is_game(&path, &cls, full, full && d3d, self.known_to_windows(&path));
+        let signs = is_game(&path, &cls, full, full && d3d, self.known_to_windows(&path));
+        // сначала слово пользователя, потом найденное в магазинах (кроме браузера в папке игры), потом приметы
+        let game = match crate::games::verdict(&path, &name) {
+            Verdict::Disabled => false,
+            Verdict::Manual => true,
+            Verdict::Found if !not_game(&name) => true,
+            _ => signs && !(path.is_empty() && not_game(&name)),
+        };
         let now = Front {
             full,
             game: game.then_some(name),
@@ -132,9 +151,14 @@ fn name_of(path: &str) -> &str {
     n.strip_suffix(".exe").unwrap_or(n)
 }
 
+/// Точно не игра — по имени процесса.
+pub fn not_game(name: &str) -> bool {
+    NOT_GAMES.contains(&format!(" {} ", name.to_lowercase()))
+}
+
 /// `path` и `class` — строчными буквами.
 fn is_game(path: &str, class: &str, full: bool, exclusive: bool, known: bool) -> bool {
-    if NOT_GAMES.contains(&format!(" {} ", name_of(path))) {
+    if not_game(name_of(path)) {
         return false;
     }
     exclusive || known || GAME_FOLDERS.iter().any(|f| path.contains(f)) || full && ENGINES.iter().any(|e| class.starts_with(e))

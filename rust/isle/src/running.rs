@@ -50,6 +50,33 @@ pub struct Running {
 
 /// Описание из exe («Google Chrome»); нет — None.
 fn description(exe: &str) -> Option<String> {
+    property(exe, "FileDescription")
+}
+
+/// Название программы из exe.
+pub fn product(exe: &str) -> Option<String> {
+    property(exe, "ProductName")
+}
+
+/// Имя процесса без .exe — работает и там, где путь не отдают (античит, права).
+pub fn name_of(pid: u32) -> Option<String> {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok && e.th32ProcessID != pid {
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+        ok.then(|| crate::games::process_name(&String::from_utf16_lossy(&e.szExeFile[..n])))
+    }
+}
+
+fn property(exe: &str, what: &str) -> Option<String> {
     let path = HSTRING::from(exe);
     unsafe {
         let n = GetFileVersionInfoSizeW(&path, None);
@@ -71,7 +98,7 @@ fn description(exe: &str) -> Option<String> {
             return None;
         }
         let l = std::slice::from_raw_parts(lang.cast::<u16>(), 2);
-        let (text, len) = query(&format!(r"\StringFileInfo\{:04x}{:04x}\FileDescription", l[0], l[1]))?;
+        let (text, len) = query(&format!(r"\StringFileInfo\{:04x}{:04x}\{what}", l[0], l[1]))?;
         let s = String::from_utf16_lossy(std::slice::from_raw_parts(text.cast::<u16>(), len as usize));
         let s = s.trim_end_matches('\0').trim().to_string();
         (!s.is_empty()).then_some(s)

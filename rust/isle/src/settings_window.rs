@@ -30,7 +30,7 @@ use crate::ink::Ink;
 use crate::settings_list::{self as list, Kind, OUTFITS, Row, Section};
 use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
-use crate::{hotkeys, journal, motion, panel, pill, settings, storage};
+use crate::{games, hotkeys, journal, motion, panel, pill, settings, storage};
 
 /// Главному окну: настройки изменились — перечитать и применить.
 pub const WM_SETTINGS: u32 = WM_APP + 40;
@@ -185,6 +185,9 @@ struct Win {
     nav: f32,
     last: Instant,
     clawd: Character,
+    games: std::sync::Arc<Vec<games::Game>>,
+    /// каким был список игр, когда собирали строки
+    games_at: u32,
 }
 
 thread_local! {
@@ -354,10 +357,13 @@ fn create(owner: HWND) -> Result<()> {
             nav: 0.0,
             last: Instant::now(),
             clawd: Character::new(5),
+            games: Default::default(),
+            games_at: u32::MAX,
         };
         for _ in 0..30 {
             win.dance(1.0 / 30.0);
         }
+        win.games_changed();
         win.nav = win.nav_y(0);
         win.fill();
         win.settle();
@@ -379,6 +385,8 @@ enum After {
     /// меню выбора у курсора
     Pick(Pick),
     Models(Press, Vec<String>),
+    /// выбрать программу: из запущенных или файлом
+    Game(Press),
     /// меню правой кнопки у поля
     Edit(&'static str),
 }
@@ -412,6 +420,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     match after {
         After::Pick(p) => pick(hwnd, p),
         After::Models(p, list) => pick_model(hwnd, p, list),
+        After::Game(p) => pick_game(hwnd, p),
         After::Edit(key) => edit_menu(hwnd, key),
         After::Nothing => {}
         After::Close => {
@@ -472,6 +481,36 @@ fn pick_model(hwnd: HWND, p: Press, list: Vec<String>) {
             m.insert(key.into(), Value::String(o));
         });
         w.fill();
+    });
+}
+
+/// Добавить игру: файлом или из запущенных программ.
+fn pick_game(hwnd: HWND, p: Press) {
+    let (name, path, process) = if p == Press::GameFile {
+        let Some(f) = crate::homeacts::pick_files(hwnd, "Программы\0*.exe\0", "Добавить игру").into_iter().next() else {
+            return;
+        };
+        (games::nice_name(&f), f, String::new())
+    } else {
+        let list = crate::running::list();
+        let items: Vec<_> = (1..).zip(&list).map(|(i, r)| (i, r.title.replace('&', "&&"), mark(false))).collect();
+        let n = popup(hwnd, &items) as usize;
+        let Some(r) = n.checked_sub(1).and_then(|i| list.get(i)) else { return };
+        (r.title.clone(), String::new(), r.process.clone())
+    };
+    with(|w| {
+        let mut new = false;
+        w.change(|m| new = games::add(m, &name, &path, &process));
+        w.said.clear();
+        w.tell(
+            p,
+            if new {
+                format!("Добавлено: {name}")
+            } else {
+                "Уже есть в списке — нагрузка включена".into()
+            },
+        );
+        w.games_changed();
     });
 }
 
@@ -660,7 +699,7 @@ impl Win {
                 done
             }
             WM_TIMER => {
-                if self.edits.iter().any(|e| e.1.tick()) {
+                if self.edits.iter().any(|e| e.1.tick()) | self.games_changed() {
                     self.draw();
                 }
                 done
@@ -775,6 +814,25 @@ impl Win {
 
     // ── раскладка ──
 
+    /// Список игр мог поменяться: собрать строки раздела заново.
+    fn games_changed(&mut self) -> bool {
+        games::apply(&self.data);
+        let now = games::version();
+        if self.games_at == now {
+            return false;
+        }
+        self.games_at = now;
+        let old = std::mem::replace(&mut self.games, games::list());
+        if old.len() != self.games.len() || self.sections[list::GAMES].rows.len() < 7 {
+            self.sections[list::GAMES].rows = list::games(self.games.len());
+        }
+        if self.current == list::GAMES && old.iter().map(|g| &g.key).ne(self.games.iter().map(|g| &g.key)) {
+            self.settle();
+            self.scroll_to = self.scroll_to.min(self.max_scroll());
+        }
+        true
+    }
+
     fn rows(&self) -> &[Row] {
         &self.sections[self.current].rows
     }
@@ -847,6 +905,10 @@ impl Win {
                     v.push((Part::Reset, x - 28.0, mid(26.0), 26.0, 26.0));
                 }
                 v
+            }
+            // добавленную вручную можно убрать
+            Kind::Game(n) if self.games.get(*n).is_some_and(|g| g.manual) => {
+                vec![(Part::Clear, r - SWITCH_W - 40.0, mid(28.0), 28.0, 28.0)]
             }
             Kind::Pick(_) => vec![(Part::Button, r - PICK_W, mid(FIELD_H), PICK_W, FIELD_H)],
             Kind::Press(_) => vec![(Part::Button, r - BTN_W, mid(FIELD_H), BTN_W, FIELD_H)],
@@ -954,6 +1016,7 @@ impl Win {
             Kind::Flag(key, def) => on(bool_of(&self.data, key, *def)),
             Kind::Tab(n) => on(self.tab_on(panel::tab_order(&self.data)[*n])),
             Kind::Autostart => on(self.autostart),
+            Kind::Game(n) => on(self.games.get(*n).is_some_and(|g| g.enabled)),
             Kind::Seg { key, def, opts, .. } => chosen(&self.data, key, def, opts) as f32,
             _ => 0.0,
         }
@@ -1125,7 +1188,7 @@ impl Win {
     fn whole(&self, r: &Row) -> bool {
         match r.kind {
             Kind::Tab(n) => panel::tab_order(&self.data)[n] != 0,
-            Kind::Flag(..) | Kind::Hotkey(..) | Kind::Pick(_) => self.enabled(r),
+            Kind::Flag(..) | Kind::Hotkey(..) | Kind::Pick(_) | Kind::Game(_) => self.enabled(r),
             _ => false,
         }
     }
@@ -1222,6 +1285,21 @@ impl Win {
                 }
             }
             (&Kind::Pick(p), _) => return After::Pick(p),
+            (&Kind::Press(p @ (Press::GameFile | Press::GameRunning)), Part::Button) => return After::Game(p),
+            (&Kind::Press(Press::GameScan), Part::Button) => {
+                self.said.clear();
+                games::scan(std::time::Duration::ZERO);
+            }
+            (&Kind::Game(n), part) => {
+                if let Some(g) = self.games.get(n).cloned() {
+                    self.change(|m| match part {
+                        Part::Clear => games::remove(m, &g.key),
+                        _ => games::set_enabled(m, &g.key, !g.enabled),
+                    });
+                    self.said.clear();
+                    self.games_changed();
+                }
+            }
             (&Kind::Press(p), Part::Button) => self.push(p),
             (&Kind::Text(key, _), Part::Button) => {
                 if let Some(p) = Press::beside(key, &self.data) {
@@ -1545,6 +1623,8 @@ impl Win {
         let said = |p: Press| self.said.iter().find(|s| s.0 == p).map(|s| s.1.as_str());
         match r.kind {
             Kind::Pick(p) => (p.title(), p.hint(&self.data)),
+            Kind::Press(p @ Press::GameScan) if games::searching() => (p.title(), "Ищу игры…"),
+            Kind::Game(n) => self.games.get(n).map_or(("", ""), |g| (g.name.as_str(), g.source)),
             Kind::Press(p) => (p.title(), said(p).unwrap_or(p.hint())),
             Kind::Text(key, _) => (r.title, Press::beside(key, &self.data).and_then(said).unwrap_or(r.hint)),
             Kind::Hotkey(key, ..) if self.busy == Some(key) => (r.title, "Это сочетание занято — выбери другое"),
@@ -1611,7 +1691,7 @@ impl Win {
 
         let knob = self.knobs.get(i).copied().unwrap_or(0.0);
         match &r.kind {
-            Kind::Flag(..) | Kind::Autostart => self.switch(g, knob, y + h / 2.0, a),
+            Kind::Flag(..) | Kind::Autostart | Kind::Game(_) => self.switch(g, knob, y + h / 2.0, a),
             Kind::Tab(n) => {
                 let home = panel::tab_order(&self.data)[*n] == 0;
                 self.switch(g, knob, y + h / 2.0, if home { a * 0.45 } else { a });
@@ -1875,9 +1955,13 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
         let mut w = w.borrow_mut();
         let w = w.as_mut().expect("окно настроек не открылось");
         let names = [
-            "general", "look", "buddy", "notch", "music", "notify", "clip", "record", "ai", "voice", "keys", "about",
+            "general", "games", "look", "buddy", "notch", "music", "notify", "clip", "record", "ai", "voice", "keys", "about",
         ];
         assert_eq!(names.len(), w.sections.len());
+        games::fake();
+        w.data.insert("ManualGames".into(), json!([{"Name": "Моя игра", "Path": "D:\\my\\game.exe"}]));
+        w.data.insert("DisabledGames".into(), json!(["epic:Sugar"]));
+        w.games_changed();
         let shot = |w: &mut Win, name: &str| {
             w.page = 1.0;
             w.settle();
@@ -1897,14 +1981,14 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
             }
         }
         for outfit in ["Wizard", "Winter"] {
-            w.go(2);
+            w.go(3);
             w.data.insert("BuddyOutfit".into(), json!(outfit));
             for _ in 0..90 {
                 w.dance(1.0 / 30.0);
             }
             shot(w, &format!("buddy-{}", outfit.to_lowercase()))?;
         }
-        w.go(10);
+        w.go(11);
         w.recording = Some(("HotkeyScreenshot", 0));
         w.busy = Some("HotkeyRecord");
         w.data.insert("HotkeyClipboard".into(), json!(""));
@@ -1915,7 +1999,7 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
         if let Some(e) = w.edit(FIND) {
             e.set_text("обложк");
         }
-        w.go(1);
+        w.go(2);
         shot(w, "find")
     })
 }

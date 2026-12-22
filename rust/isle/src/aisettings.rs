@@ -206,6 +206,10 @@ pub enum Press {
     NotifyAccess,
     Releases,
     DataDir,
+    /// игры: выбрать файл, выбрать из запущенных, поискать снова
+    GameFile,
+    GameRunning,
+    GameScan,
 }
 
 impl Press {
@@ -213,6 +217,8 @@ impl Press {
         match self {
             Press::GetKey => "Получить",
             Press::City => "Найти",
+            Press::GameFile | Press::GameRunning => "Выбрать",
+            Press::GameScan => "Искать",
             Press::NotifyAccess | Press::Releases | Press::DataDir => "Открыть",
             Press::DropKey | Press::VoiceDropKey => "Удалить",
             Press::Models | Press::VoiceModels => "Список",
@@ -227,6 +233,9 @@ impl Press {
             Press::DataDir => "Папка данных",
             Press::Test | Press::VoiceTest => "Проверка",
             Press::ObsTest => "Связь с OBS",
+            Press::GameFile => "Добавить файл",
+            Press::GameRunning => "Добавить из запущенных",
+            Press::GameScan => "Поискать снова",
             // эти кнопки стоят рядом с полем, своей строки у них нет
             _ => "",
         }
@@ -238,6 +247,9 @@ impl Press {
             Press::VoiceTest => "Отправит секунду тишины",
             Press::ObsTest => "Сервер WebSocket включается в самом OBS",
             Press::NotifyAccess => "Без него Windows не отдаёт уведомления",
+            Press::GameFile => "Программа .exe, которой нет в списке",
+            Press::GameRunning => "Запусти игру и выбери её здесь",
+            Press::GameScan => "Steam, Epic, GOG, Ubisoft, Riot, EA, Xbox…",
             Press::Releases => "Изменения и установщики на GitHub",
             Press::DataDir => "Настройки, заметки, история и журнал",
             _ => "",
