@@ -186,6 +186,8 @@ struct Slot {
     line: Option<usize>,
     at: f64,
     end: f64,
+    /// время букв строки
+    times: crate::lyrics::Times,
     scroll: f32,
     laid: OnceCell<Option<Laid>>,
 }
@@ -200,9 +202,17 @@ impl Slot {
         if self.line.is_none() {
             return 1.0;
         }
-        let say = 0.5 + self.text.chars().count() as f64 * 0.085;
-        let len = if self.end > self.at { say.min((self.end - self.at) * 0.94) } else { say };
-        ((pos - self.at) / len.max(0.2)).clamp(0.0, 1.0) as f32
+        crate::lyrics::sung(&self.times, pos) / self.times.len().max(1) as f32
+    }
+
+    /// Докуда спето, от начала строки.
+    fn reach(&self, lay: &IDWriteTextLayout, w: f32, pos: f64) -> f32 {
+        let n = self.sung(pos) * self.times.len() as f32;
+        match n {
+            _ if self.line.is_none() || n >= self.times.len() as f32 - 0.01 => w,
+            n if n <= 0.0 => 0.0,
+            n => crate::lyrics::edge(lay, n).map_or(w, |e| e.0),
+        }
     }
 }
 
@@ -916,6 +926,11 @@ impl Pill {
         self.heard = h;
     }
 
+    /// Что слышно сейчас — для фона плеера, пока чёлка раскрыта.
+    pub fn ear(&self) -> Heard {
+        self.listened()
+    }
+
     /// Полоски и строка песни идут к своим местам.
     fn words(&mut self, d: f32) {
         let level = if self.music() { six(&self.heard.bands) } else { [0.0; 6] };
@@ -943,10 +958,10 @@ impl Pill {
         // строка длиннее места — едет за поющимся словом
         let view = self.view_w();
         let pos = self.info.live_pos();
-        if let Some(Some((_, w))) = self.slot.laid.get()
+        if let Some(Some((lay, w))) = self.slot.laid.get()
             && self.slot.line.is_some()
         {
-            let to = (w * self.slot.sung(pos) + 28.0 - view).clamp(0.0, (w - view).max(0.0));
+            let to = (self.slot.reach(lay, *w, pos) + 28.0 - view).clamp(0.0, (w - view).max(0.0));
             toward(&mut self.slot.scroll, to, 5.0, d);
         }
     }
@@ -969,6 +984,7 @@ impl Pill {
                     line: Some(n),
                     at: lines[n].at,
                     end: lines.get(n + 1).map_or(i.dur, |l| l.at),
+                    times: lines[n].times(lines.get(n + 1).map(|l| l.at)),
                     ..Default::default()
                 };
             }
@@ -1548,7 +1564,7 @@ impl Pill {
         };
         let view = r - l;
         let sung = if gone { 1.0 } else { s.sung(self.info.live_pos()) };
-        let edge = l - s.scroll + w * sung;
+        let edge = l - s.scroll + if gone { *w } else { s.reach(lay, *w, self.info.live_pos()) };
         // одна кисть на всё: спетое — белое, впереди — серое, у обрезанных краёв текст тает
         let at = |px: f32| ((px - l) / view).clamp(0.0, 1.0);
         let over = *w > view + 0.5;
@@ -1730,8 +1746,14 @@ mod tests {
 
     #[test]
     fn строка_допевается_до_следующей() {
-        let s = Slot {
+        let l = crate::lyrics::Line {
+            at: 10.0,
             text: "Очень длинная строка песни, которую поют быстро".into(),
+            ..Default::default()
+        };
+        let s = Slot {
+            times: l.times(Some(12.0)),
+            text: l.text,
             line: Some(0),
             at: 10.0,
             end: 12.0,

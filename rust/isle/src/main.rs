@@ -10,6 +10,7 @@ mod aisettings;
 mod alarm;
 mod appcatalog;
 mod audio;
+mod aurora;
 mod badge;
 mod banners;
 mod caldata;
@@ -81,6 +82,7 @@ mod snap;
 #[cfg(test)]
 mod snap_pill;
 mod spectrum;
+mod spicy;
 mod spring;
 mod steamlive;
 mod storage;
@@ -883,6 +885,10 @@ impl App {
         self.island.opacity = s.rest.get("IslandOpacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 1.0) as f32;
         self.island.panel.set_tabs(s);
         self.island.panel.home.set_lyrics_on(on("LyricsEnabled") && on("LyricsOnHome"));
+        // прежнее «Зеркало» по умолчанию C#-версия один раз меняет на «Свечение»
+        let mode = ai::text(s, "HomePlayer", "glow");
+        let old = mode == "mirror" && !ai::flag(s, "HomePlayerGlowMigrated", false);
+        self.island.panel.home.set_player(if old { "glow" } else { &mode });
         self.island.panel.clip.history_on = clip::history_on(s);
         vpn::set_enabled(s.vpn_status);
     }

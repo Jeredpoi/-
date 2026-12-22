@@ -143,6 +143,9 @@ impl App {
                 self.collapse();
                 appcatalog::launch(&p);
             }
+            Act::Site(url) => {
+                crate::cliptab::shell(url, None);
+            }
             Act::Voice => self.voice_toggle(),
             Act::Tool(i) => self.tool(i),
         }

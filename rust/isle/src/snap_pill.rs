@@ -239,10 +239,12 @@ pub fn states(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         lyrics::Line {
             at: 60.0,
             text: "Первая строка выдуманной песни, довольно длинная для чёлки".into(),
+            ..Default::default()
         },
         lyrics::Line {
             at: 66.0,
             text: "Вторая строка".into(),
+            ..Default::default()
         },
     ]);
     for look in ["bars", "mini", "lyrics"] {

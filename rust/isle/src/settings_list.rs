@@ -308,9 +308,18 @@ pub fn sections() -> Vec<Section> {
                     "Когда играет музыка",
                 )
                 .under("MediaEnabled"),
+                seg(
+                    LAYERS,
+                    "HomePlayer",
+                    "glow",
+                    &[("glow", "Свечение"), ("mirror", "Зеркало"), ("fill", "Заливка"), ("compact", "Компакт")],
+                    "Плеер на Главной",
+                    "Свечение — живой фон",
+                ),
                 group("ТЕКСТ ПЕСНИ"),
                 flag(TEXT, "LyricsEnabled", true, "Текст песни", "Строки в такт музыке"),
                 flag(LAYERS, "LyricsOnHome", true, "На Главной", "Справа от обложки").under("LyricsEnabled"),
+                text(KEY, "SpicyKeyProtected", "Ключ Spicy Lyrics", "Можно свой, есть встроенный", "Вставь ключ").under("LyricsEnabled"),
             ],
         ),
         section(

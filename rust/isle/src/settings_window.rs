@@ -75,6 +75,7 @@ const TIMER_CARET: usize = 1;
 const TIMER_BUDDY: usize = 2;
 /// поле поиска среди полей ввода
 const FIND: &str = "?";
+const SPICY: &str = "SpicyKeyProtected";
 
 // цвета окна — как в C#-версии
 const BG: Rgba = theme::hex(0x0C0C0E, 1.0);
@@ -1134,6 +1135,11 @@ impl Win {
                 return;
             }
         }
+        if key == SPICY && !text.starts_with("sl_") {
+            self.tell(Press::SpicyKey, "Ошибка: ключ начинается с sl_".into());
+            self.tell(Press::SpicyDropKey, "Ошибка: ключ начинается с sl_".into());
+            return;
+        }
         let value = if secret { crate::ai::protect(&text) } else { Some(text.clone()) };
         // порт — число: строку на его месте C#-версия не прочитает
         if key == "ObsPort" {
@@ -1154,6 +1160,9 @@ impl Win {
         self.change(|m| {
             m.insert(key.into(), Value::String(v));
         });
+        if key == SPICY {
+            crate::spicy::key_changed();
+        }
         self.fill();
         self.said.clear();
         journal::debug("settings", &format!("{key} изменено"));
@@ -1342,11 +1351,21 @@ impl Win {
             Press::DataDir => {
                 shell(&storage::dir().to_string_lossy(), None);
             }
-            Press::DropKey | Press::VoiceDropKey => {
-                let key = if p == Press::DropKey { "AiKeyProtected" } else { "VoiceKeyProtected" };
+            Press::SpicyKey => {
+                shell(crate::spicy::KEYS, None);
+            }
+            Press::DropKey | Press::VoiceDropKey | Press::SpicyDropKey => {
+                let key = match p {
+                    Press::DropKey => "AiKeyProtected",
+                    Press::SpicyDropKey => SPICY,
+                    _ => "VoiceKeyProtected",
+                };
                 self.change(|m| {
                     m.insert(key.into(), Value::String(String::new()));
                 });
+                if p == Press::SpicyDropKey {
+                    crate::spicy::key_changed();
+                }
                 self.fill();
                 self.said.clear();
             }
@@ -1631,6 +1650,7 @@ impl Win {
             Kind::Press(p @ Press::GameScan) if games::searching() => (p.title(), "Ищу игры…"),
             Kind::Game(n) => self.games.get(n).map_or(("", ""), |g| (g.name.as_str(), g.source)),
             Kind::Press(p) => (p.title(), said(p).unwrap_or(p.hint())),
+            Kind::Text(SPICY, _) if self.said.is_empty() && crate::spicy::refused() => (r.title, "Ошибка: ключ не принят"),
             Kind::Text(key, _) => (r.title, Press::beside(key, &self.data).and_then(said).unwrap_or(r.hint)),
             Kind::Hotkey(key, ..) if self.busy == Some(key) => (r.title, "Это сочетание занято — выбери другое"),
             Kind::Hotkey(key, ..) if self.recording.is_some_and(|k| k.0 == key) => (r.title, "Esc — отмена, Backspace — убрать"),
@@ -1746,7 +1766,7 @@ impl Win {
                         _ => None,
                     };
                     self.plate(g, x, py, w, ph, hov, a);
-                    let c = if matches!(p, Some(Press::DropKey | Press::VoiceDropKey)) && hov {
+                    let c = if matches!(p, Some(Press::DropKey | Press::VoiceDropKey | Press::SpicyDropKey)) && hov {
                         theme::status::ERROR
                     } else {
                         theme::FG

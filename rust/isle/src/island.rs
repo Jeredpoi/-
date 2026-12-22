@@ -144,7 +144,8 @@ impl Island {
     /// Содержимое чёлки могло смениться: сверить таймер и подогнать ширину. `true` — нужен кадр.
     pub fn pill_tick(&mut self) -> bool {
         let changed = self.pill.set_timer(&self.panel.notes.timer);
-        self.pill.listen(self.state != State::Expanded);
+        self.pill
+            .listen(self.state != State::Expanded || (self.panel.current == 0 && self.panel.home.alive()));
         if self.state != State::Collapsed {
             return false;
         }
@@ -166,6 +167,8 @@ impl Island {
             self.panel.chat.live(dt);
         } else if self.state == State::Expanded && self.panel.current == crate::panel::WEATHER {
             self.panel.weather.live(dt);
+        } else if self.state == State::Expanded && self.panel.current == 0 {
+            self.panel.home.live(dt, &self.pill.ear());
         }
     }
 
@@ -179,6 +182,8 @@ impl Island {
             self.panel.chat.wait()
         } else if self.state == State::Expanded && self.panel.current == crate::panel::WEATHER {
             self.panel.weather.wait(self.pill.max_fps)
+        } else if self.state == State::Expanded && self.panel.current == 0 {
+            self.panel.home.alive().then(|| 1.0 / self.pill.max_fps.clamp(1.0, 60.0))
         } else {
             None
         }

@@ -210,6 +210,9 @@ pub enum Press {
     GameFile,
     GameRunning,
     GameScan,
+    /// свой ключ Spicy Lyrics: где взять и убрать
+    SpicyKey,
+    SpicyDropKey,
     /// перезапустить Steam с доступом к загрузкам
     Steam,
 }
@@ -217,13 +220,13 @@ pub enum Press {
 impl Press {
     pub fn label(self) -> &'static str {
         match self {
-            Press::GetKey => "Получить",
+            Press::GetKey | Press::SpicyKey => "Получить",
             Press::City => "Найти",
             Press::GameFile | Press::GameRunning => "Выбрать",
             Press::GameScan => "Искать",
             Press::Steam => "Подключить",
             Press::NotifyAccess | Press::Releases | Press::DataDir => "Открыть",
-            Press::DropKey | Press::VoiceDropKey => "Удалить",
+            Press::DropKey | Press::VoiceDropKey | Press::SpicyDropKey => "Удалить",
             Press::Models | Press::VoiceModels => "Список",
             Press::Test | Press::VoiceTest | Press::ObsTest => "Проверить",
         }
@@ -268,6 +271,8 @@ impl Press {
             "AiKeyProtected" if has(key) => Press::DropKey,
             "AiKeyProtected" => Press::GetKey,
             "VoiceKeyProtected" if has(key) => Press::VoiceDropKey,
+            "SpicyKeyProtected" if has(key) => Press::SpicyDropKey,
+            "SpicyKeyProtected" => Press::SpicyKey,
             "AiModel" => Press::Models,
             "VoiceModel" => Press::VoiceModels,
             "City" => Press::City,

@@ -390,6 +390,7 @@ fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     std::thread::sleep(std::time::Duration::from_secs(1));
     isle.panel.tick();
     save(g, isle, dir, "home-player")?;
+    karaoke(g, isle, dir)?;
     isle.panel.home.press(home::Hit::Mixer);
     save(g, isle, dir, "home-mixer")?;
     isle.panel.home.close_mixer();
@@ -714,4 +715,55 @@ fn snapshots() -> Result<()> {
     crate::capture::film(desk(1280, 800), |name, s| {
         std::fs::write(dir.join(format!("{name}.png")), shots::encode_png(&s).expect("png")).expect("снимок не записался");
     })
+}
+
+/// Плеер под музыку: живой фон, строка по слогам и остальные виды.
+fn karaoke(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
+    use crate::lyrics::{Credit, Line, Word};
+    let line = |at: f64, text: &str| {
+        let n = text.split(' ').count() as f64;
+        let word = |(i, t): (usize, &str)| Word {
+            at: at + i as f64 * 3.0 / n,
+            end: None,
+            text: t.into(),
+        };
+        Line {
+            at,
+            text: text.into(),
+            end: Some(at + 3.0),
+            words: text.split(' ').enumerate().map(word).collect(),
+        }
+    };
+    let mut info = isle.panel.home.info.clone();
+    (info.playing, info.pos, info.dur) = (true, 65.8, 214.0);
+    isle.panel.home.set(g, info.clone());
+    let lines = vec![
+        line(60.0, "Первая строка выдуманной песни"),
+        line(64.0, "Вторая строка подлиннее и загорается по словам"),
+        line(68.0, "Третья ждёт своей очереди"),
+        line(72.0, "Припев поют все вместе"),
+        line(76.0, "Последняя строка"),
+    ];
+    let credit = Credit {
+        by: "сообщество",
+        writers: "Автор Песни".into(),
+        maker: "участник".into(),
+        ..Default::default()
+    };
+    isle.panel.home.pretend(std::sync::Arc::new(lines), credit);
+    for i in 0..4 {
+        info.pos = 64.6 + i as f64 * 0.7;
+        isle.panel.home.set(g, info.clone());
+        for _ in 0..90 {
+            isle.panel.home.live(1.0 / 30.0, &crate::spectrum::Heard::SILENCE);
+        }
+        isle.panel.tick();
+        save(g, isle, dir, &format!("home-karaoke-{i}"))?;
+    }
+    for mode in ["mirror", "fill", "compact"] {
+        isle.panel.home.set_player(mode);
+        save(g, isle, dir, &format!("home-{mode}"))?;
+    }
+    isle.panel.home.set_player("glow");
+    Ok(())
 }
