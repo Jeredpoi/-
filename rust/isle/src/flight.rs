@@ -53,7 +53,7 @@ fn target(island: HWND, from: Spot) -> Option<Spot> {
     let mut r = RECT::default();
     let k = unsafe {
         GetWindowRect(island, &mut r).ok()?;
-        GetDpiForWindow(island).max(96) as f32 / 96.0
+        crate::island::DPI.load(std::sync::atomic::Ordering::Relaxed) as f32 / 96.0
     };
     let h = 34.0 * k;
     let th = (h * 0.8).max(20.0);

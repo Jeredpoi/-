@@ -239,6 +239,8 @@ struct Launcher {
     dpi: u32,
     stats: HashMap<String, (i32, i64)>,
     icons: Option<mpsc::Sender<String>>,
+    /// Alt+Пробел сейчас наш
+    alt_space: bool,
 }
 
 thread_local! {
@@ -254,17 +256,32 @@ pub fn start(settings: &crate::settings::Settings, main: HWND) {
             return;
         }
     };
-    if settings.rest.get("CommandBarHotkey").and_then(Value::as_bool) == Some(false) {
-        crate::journal::info("launcher", "Alt+Пробел выключен в настройках");
-    } else {
-        crate::hotkeys::register(hwnd, HK_LAUNCHER, "запускалка", "Alt+Space");
-    }
     let mut l = Launcher::new(hwnd, main, parse_stats(settings.rest.get("LaunchStats")));
     l.icons = icon_thread(hwnd);
     STATE.with(|s| *s.borrow_mut() = Some(l));
+    apply(settings);
     // каталог и индекс собираем заранее, чтобы первое открытие было мгновенным
     appcatalog::ensure(hwnd, WM_CATALOG);
     fileindex::start();
+}
+
+/// Alt+Пробел по настройке `CommandBarHotkey`.
+pub fn apply(settings: &crate::settings::Settings) {
+    let on = settings.rest.get("CommandBarHotkey").and_then(Value::as_bool).unwrap_or(true);
+    with(|l| {
+        if l.alt_space == on {
+            return;
+        }
+        l.alt_space = on;
+        if on {
+            crate::hotkeys::register(l.hwnd, HK_LAUNCHER, "запускалка", "Alt+Space");
+        } else {
+            crate::journal::info("launcher", "Alt+Пробел выключен в настройках");
+            unsafe {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(l.hwnd), HK_LAUNCHER);
+            }
+        }
+    });
 }
 
 /// Значки достаёт отдельный поток: первое извлечение бывает долгим и не должно тормозить ввод.
@@ -326,6 +343,11 @@ unsafe fn create() -> Result<HWND> {
             None,
         )
     }
+}
+
+/// Сочетание «Командная строка» (`HotkeyCommand`): открыть или закрыть.
+pub fn toggle() {
+    with(|l| l.toggle());
 }
 
 /// Открыть запускалку кнопкой «Команда». Состояние создаётся при старте, даже если Alt+Пробел выключен.
@@ -393,6 +415,7 @@ impl Launcher {
             dpi: 96,
             stats,
             icons: None,
+            alt_space: false,
         }
     }
 

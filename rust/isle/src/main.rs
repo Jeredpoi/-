@@ -67,6 +67,7 @@ mod richedit;
 mod running;
 mod screentools;
 mod settings;
+mod settings_list;
 mod settings_window;
 mod shelf;
 mod shots;
@@ -225,6 +226,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_WEATHER => push(Ev::Weather),
         WM_NOTIFY => push(Ev::Notify),
         WM_VPN => push(Ev::Vpn),
+        settings_window::WM_EXIT => push(Ev::Quit),
         WM_VOICE => push(Ev::Voice),
         WM_CHAT => push(Ev::Chat),
         recorder::WM_REC => push(Ev::Rec),
@@ -273,7 +275,10 @@ struct App {
     settings: settings::Settings,
     gfx: gfx::Gfx,
     island: Island,
+    /// точек на дюйм с учётом размера острова из настроек
     dpi: u32,
+    /// как у Windows
+    real_dpi: u32,
     origin: (i32, i32),
     click_through: bool,
     last: Instant,
@@ -318,6 +323,23 @@ struct App {
 
 fn scale(dpi: u32) -> f64 {
     dpi as f64 / 96.0
+}
+
+/// DPI острова: системный × размер из настроек (`Scale`, 70–200 %), но так, чтобы окно влезло в монитор.
+fn sized(hwnd: HWND, dpi: u32, s: &settings::Settings) -> u32 {
+    let k = s.rest.get("Scale").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.7, 2.0);
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+    }
+    let m = mi.rcMonitor;
+    let fit = ((m.right - m.left) as f64 / FULL_W).min((m.bottom - m.top) as f64 / FULL_H) * 96.0;
+    // без увеличения — как раньше, даже если монитор совсем мал
+    let max = if fit > 0.0 { fit.max(dpi as f64) } else { f64::MAX };
+    (dpi as f64 * k).min(max).round() as u32
 }
 
 /// Место окна: сверху по центру монитора, на котором оно сейчас (или основного).
@@ -416,17 +438,15 @@ impl App {
             Ev::Char(c) if self.island.state == State::Expanded && self.island.panel.type_char(c) => self.dirty = true,
             Ev::CtrlKey(k) => {
                 // Ctrl+1…9 — вкладка по номеру, Ctrl+Tab — следующая (Shift — предыдущая)
-                let n = panel::TABS.len();
-                let cur = self.island.panel.current;
                 let next = match k {
-                    k if (b'1' as u16..=b'9' as u16).contains(&k) => Some((k - b'1' as u16) as usize),
+                    k if (b'1' as u16..=b'9' as u16).contains(&k) => self.island.panel.nth((k - b'1' as u16) as usize),
                     k if k == VK_TAB.0 => {
                         let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-                        Some(if back { (cur + n - 1) % n } else { (cur + 1) % n })
+                        Some(self.island.panel.beside(back))
                     }
                     _ => None,
                 };
-                if let Some(i) = next.filter(|&i| i < n) {
+                if let Some(i) = next {
                     self.wake();
                     self.island.panel.select(i);
                     self.dirty = true;
@@ -478,6 +498,17 @@ impl App {
                     self.alarm_off(); // звонок выключается той же клавишей
                 } else {
                     self.handle(Ev::Click);
+                }
+            }
+            Ev::Hotkey(hotkeys::HK_BAR) => launcher::toggle(),
+            Ev::Hotkey(hotkeys::HK_SHOT) => self.handle(Ev::Shot(0)),
+            Ev::Hotkey(hotkeys::HK_CLIPBOARD) => {
+                // повторное нажатие на открытом буфере сворачивает
+                if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP {
+                    self.island.collapse();
+                    self.begin_anim();
+                } else {
+                    self.show_tab(panel::CLIP);
                 }
             }
             Ev::Hotkey(hotkeys::HK_VOICE) => self.voice_toggle(),
@@ -738,8 +769,11 @@ impl App {
                 self.island.panel.chat.rebuild();
                 self.dirty = true;
             }
-            Ev::Dpi(dpi) => {
+            Ev::Dpi(real) => {
+                self.real_dpi = real;
+                let dpi = sized(self.hwnd, real, &self.settings);
                 self.dpi = dpi;
+                island::DPI.store(dpi, std::sync::atomic::Ordering::Relaxed);
                 let (x, y, w, h) = placement(Some(self.hwnd), dpi);
                 self.origin = (x, y);
                 unsafe {
@@ -767,10 +801,38 @@ impl App {
         self.island.pill.apply(&s);
         self.island.panel.chat.apply(&s);
         self.sync_pill();
+        // другой город или формат часов — погоде надо пересчитаться
+        let place = ["City", "Latitude", "Longitude", "Use24h"]
+            .iter()
+            .any(|k| s.rest.get(*k) != self.settings.rest.get(*k));
+        let vpn = s.vpn_status != self.settings.vpn_status;
         self.settings = s;
+        launcher::apply(&self.settings);
+        self.look_apply();
+        if sized(self.hwnd, self.real_dpi, &self.settings) != self.dpi {
+            self.handle(Ev::Dpi(self.real_dpi));
+        }
+        if place && let Some(w) = &self.weather {
+            w.send(weather::Cmd::Refresh);
+        }
+        if vpn && let Some(v) = &self.vpn {
+            v.recheck();
+        }
         self.phone_apply();
         self.sync_banners();
         self.dirty = true;
+    }
+
+    /// Вид и вкладки из настроек.
+    fn look_apply(&mut self) {
+        let s = &self.settings;
+        let on = |k: &str| ai::flag(s, k, true);
+        self.island.look.tint_on = on("CoverTint");
+        self.island.opacity = s.rest.get("IslandOpacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 1.0) as f32;
+        self.island.panel.set_tabs(s);
+        self.island.panel.home.set_lyrics_on(on("LyricsEnabled") && on("LyricsOnHome"));
+        self.island.panel.clip.history_on = clip::history_on(s);
+        vpn::set_enabled(s.vpn_status);
     }
 
     fn on_notes(&mut self) {
@@ -1193,7 +1255,7 @@ impl App {
                             journal::debug("weather", "приложение «Погода» не открылось");
                         }
                     }
-                    Hit::PickCity => journal::debug("weather", "выбор города — настройки ещё не перенесены"),
+                    Hit::PickCity => settings_window::open_at(self.hwnd, "Общее"),
                 }
             }
             None => {}
@@ -1704,7 +1766,7 @@ fn run() -> Result<()> {
             let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
             dx
         };
-        let (x, y, w, h) = placement(None, dpi0);
+        let (x, y, w, h) = placement(None, sized(HWND::default(), dpi0, &settings));
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             class,
@@ -1721,13 +1783,13 @@ fn run() -> Result<()> {
         )?;
         // слоистое окно нужно ради сквозных кликов (WS_EX_TRANSPARENT); содержимое рисует композиция
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
-        let dpi = GetDpiForWindow(hwnd).max(96);
+        let real_dpi = GetDpiForWindow(hwnd).max(96);
+        let dpi = sized(hwnd, real_dpi, &settings);
+        island::DPI.store(dpi, std::sync::atomic::Ordering::Relaxed);
         let mut gfx = gfx::Gfx::new(hwnd, w as u32, h as u32, dpi as f32)?;
         gfx.white = hdr::sdr_white(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY));
         let mut island = Island::new(&gfx)?;
         island.panel.dnd = settings.do_not_disturb;
-        // подкраска чёлки цветом обложки (CoverTint в settings.json, по умолчанию включена)
-        island.look.tint_on = settings.rest.get("CoverTint").and_then(|v| v.as_bool()).unwrap_or(true);
         notify::ONLY_IN_ISLAND.store(settings.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
         island.pill.apply(&settings);
         island.panel.chat.apply(&settings);
@@ -1745,6 +1807,7 @@ fn run() -> Result<()> {
             gfx,
             island,
             dpi,
+            real_dpi,
             origin: (x, y),
             click_through: true,
             last: Instant::now(),
@@ -1785,7 +1848,7 @@ fn run() -> Result<()> {
         clip::listen(hwnd);
         dragdrop::accept(hwnd);
         app.island.panel.clip.attach(hwnd, WM_CLIPIMG);
-        app.island.panel.clip.history_on = clip::history_on(&app.settings);
+        app.look_apply();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);
         SetTimer(Some(hwnd), TIMER_HIT, 33, None); // пока клики идут сквозь окно, мышь над островом видна только опросом
@@ -1811,11 +1874,14 @@ fn run() -> Result<()> {
             if app.island.state == State::Collapsed && app.island.toasts.waiting() > 0 {
                 app.next_toast();
             }
+            let window = settings_window::step();
             // чёлке пора показать следующий кадр (Клоди, полоски)?
             let left = app.island.pill_wait().map(|s| s - app.pill_last.elapsed().as_secs_f64());
             if app.island.animating() || app.dirty || left.is_some_and(|s| s < 0.0015) {
                 app.dirty = false;
                 app.frame()?;
+            } else if window {
+                app.last = Instant::now(); // движется только окно настроек, темп держит его кадр
             } else {
                 // покой: процессор спит до сообщения (клик, таймер) или до следующего кадра чёлки
                 match left {
@@ -1865,11 +1931,15 @@ impl Pause {
 /// Открыть файл, ссылку или программу через оболочку Windows.
 /// Все сочетания — заново из настроек.
 fn register_keys(hwnd: HWND, s: &settings::Settings) {
+    let key = |k: &str, or: &str| s.rest.get(k).and_then(|v| v.as_str()).unwrap_or(or).to_string();
     for (id, name, key) in [
         (hotkeys::HK_TOGGLE, "остров", s.hotkey.clone()),
         (hotkeys::HK_VOICE, "голос в текст", voice_key(s)),
         (hotkeys::HK_COMMAND, "голосовая команда", voicecmd::key(s)),
         (hotkeys::HK_RECORD, "запись экрана", recacts::key(s)),
+        (hotkeys::HK_BAR, "командная строка", key("HotkeyCommand", "Ctrl+Alt+K")),
+        (hotkeys::HK_CLIPBOARD, "буфер", key("HotkeyClipboard", "Ctrl+Alt+V")),
+        (hotkeys::HK_SHOT, "снимок", key("HotkeyScreenshot", "Ctrl+Alt+S")),
     ] {
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(hwnd), id);

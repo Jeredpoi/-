@@ -154,8 +154,6 @@ const MIX_R: f32 = IN + INNER_W - 82.0;
 const SHORT_STEP: f32 = 44.0;
 /// Плеер на паузе дольше — вместо него «Недавно скопировано».
 const IDLE_SECS: u64 = 180;
-/// Колонка текста на «Главной» (LyricsEnabled && LyricsOnHome в C#; настройки пока не перенесены).
-const LYRICS_ON: bool = true;
 
 /// Кнопки и зоны вкладки.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -256,6 +254,7 @@ pub struct Home {
     lyrics: Lyrics,
     /// У текущей песни есть текст (или он ещё ищется после песни, у которой текст был).
     lyr_shown: bool,
+    lyrics_on: bool,
     lyr_lines: Option<Lines>,
     items: Vec<LyrItem>,
     cur: i32,
@@ -367,6 +366,7 @@ impl Home {
             cover: None,
             lyrics: Lyrics::default(),
             lyr_shown: true,
+            lyrics_on: true,
             lyr_lines: None,
             items: Vec::new(),
             cur: -2,
@@ -443,6 +443,11 @@ impl Home {
             }
             Err(e) => crate::journal::debug("media", &format!("обложка не легла в кадр: {e}")),
         }
+    }
+
+    /// Текст песни в карточке плеера (`LyricsEnabled` и `LyricsOnHome`).
+    pub fn set_lyrics_on(&mut self, on: bool) {
+        self.lyrics_on = on;
     }
 
     /// Ярлыки из настроек или после правки.
@@ -528,7 +533,7 @@ impl Home {
     }
 
     fn lyr_col(&self) -> bool {
-        LYRICS_ON && self.lyr_shown
+        self.lyrics_on && self.lyr_shown
     }
 
     /// Ширина колонки плеера: без текста песни — вся карточка.

@@ -187,7 +187,7 @@ fn contains(h: &[u8], n: &[u8]) -> bool {
 }
 
 /// Кодирование для адреса (RFC 3986, байты UTF-8).
-fn enc(s: &str) -> String {
+pub fn enc(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {

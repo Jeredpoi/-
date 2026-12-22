@@ -14,6 +14,9 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::core::{Interface, Result};
 
+/// Точек на дюйм у острова вместе с размером из настроек (`Scale`): нужен полёту снимка в чёлку.
+pub static DPI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(96);
+
 pub const FULL_W: f64 = 1010.0;
 pub const FULL_H: f64 = 660.0;
 const PANEL: (f64, f64) = (900.0, 470.0);
@@ -50,6 +53,8 @@ pub struct Island {
     /// впереди полноэкранное окно: чёлка спрятана, пока к ней не подвели курсор
     pub hidden: bool,
     pub peek: bool,
+    /// непрозрачность чёрного (`IslandOpacity`)
+    pub opacity: f32,
     /// над чёлкой держат файлы
     pub drop_hint: bool,
     kit: Kit,
@@ -78,6 +83,7 @@ impl Island {
             look,
             hidden: false,
             peek: false,
+            opacity: 1.0,
             drop_hint: false,
             kit: Kit::new(g)?,
         })
@@ -344,7 +350,7 @@ impl Island {
                         .fill_round(g, hx, h as f32 - hh + down, w as f32 - inset * 2.0, hh, r, theme::hex(c, 1.0), p);
                 }
             }
-            self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, 1.0));
+            self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, self.opacity));
             g.ctx.FillGeometry(&shape, &self.brush, None);
             let r = self.radius() as f32;
             let f = Frame {

@@ -117,6 +117,32 @@ pub enum Target {
 /// Индекс вкладки «Погода» в `TABS`.
 pub const WEATHER: usize = 8;
 
+/// Все вкладки в порядке из `TabOrder`; новые, которых там ещё нет, встают после своей соседки слева, как в C#.
+pub fn tab_order(m: &serde_json::Map<String, serde_json::Value>) -> Vec<usize> {
+    let mut v: Vec<usize> = Vec::new();
+    let saved = m.get("TabOrder").and_then(|v| v.as_array());
+    for id in saved.into_iter().flatten().filter_map(|v| v.as_str()) {
+        if let Some(i) = TABS.iter().position(|t| t.id == id)
+            && !v.contains(&i)
+        {
+            v.push(i);
+        }
+    }
+    for i in 0..TABS.len() {
+        if !v.contains(&i) {
+            let after = (0..i).rev().find_map(|j| v.iter().position(|&k| k == j));
+            v.insert(after.map_or(0, |p| p + 1), i);
+        }
+    }
+    v
+}
+
+pub fn tab_hidden(m: &serde_json::Map<String, serde_json::Value>, id: &str) -> bool {
+    m.get("HiddenTabs")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(id)))
+}
+
 /// Через сколько показать подсказку, мс.
 const TIP_MS: u128 = 500;
 
@@ -143,6 +169,8 @@ pub struct Panel {
     pub hover: Option<Target>,
     pub dnd: bool,
     pub pinned: bool,
+    /// видимые вкладки по порядку; «Главная» есть всегда
+    order: Vec<usize>,
     ind_x: Spring,
     ind_w: Spring,
     /// насколько выехала подпись вкладки, 0…1
@@ -213,6 +241,7 @@ impl Panel {
             hover: None,
             dnd: false,
             pinned: false,
+            order: (0..TABS.len()).collect(),
             ind_x: Spring::new(0.0),
             ind_w: Spring::new(0.0),
             wide: std::array::from_fn(|i| (i == 0) as u8 as f32),
@@ -255,12 +284,15 @@ impl Panel {
     /// Место выбранной вкладки, когда всё доедет.
     fn tab_final(&self) -> (f32, f32) {
         let base = TAB_PAD * 2.0 + TAB_ICON;
-        (self.current as f32 * (base + TAB_MARGIN), base + TAB_GAP + self.label_w[self.current])
+        (
+            self.place_of(self.current) as f32 * (base + TAB_MARGIN),
+            base + TAB_GAP + self.label_w[self.current],
+        )
     }
 
     /// (x, ширина) вкладки относительно левого края содержимого.
     fn tab_rect(&self, i: usize) -> (f32, f32) {
-        let x: f32 = (0..i).map(|k| self.tab_w(k) + TAB_MARGIN).sum();
+        let x: f32 = self.strip().take_while(|&k| k != i).map(|k| self.tab_w(k) + TAB_MARGIN).sum();
         (x, self.tab_w(i))
     }
 
@@ -281,6 +313,45 @@ impl Panel {
             let (x0, y0) = (ox + PAD_L, oy + PAD_T);
             self.vpn.draw_card(g, x0 + vx + self.vpn.width(), y0 + vy + crate::vpn::H, x0, alpha);
         }
+    }
+
+    /// Вкладки полосы слева направо: видимые по порядку и открытая, даже если она скрыта.
+    fn strip(&self) -> impl Iterator<Item = usize> + '_ {
+        let extra = (!self.order.contains(&self.current)).then_some(self.current);
+        self.order.iter().copied().chain(extra)
+    }
+
+    fn place_of(&self, i: usize) -> usize {
+        self.strip().position(|k| k == i).unwrap_or(self.order.len())
+    }
+
+    /// Порядок и скрытые вкладки из настроек.
+    pub fn set_tabs(&mut self, s: &crate::settings::Settings) {
+        let order = tab_order(&s.rest);
+        let order: Vec<usize> = order.into_iter().filter(|&i| i == 0 || !tab_hidden(&s.rest, TABS[i].id)).collect();
+        if order == self.order {
+            return;
+        }
+        self.order = order;
+        if !self.order.contains(&self.current) {
+            self.select(0);
+        }
+        let (x, w) = self.tab_final();
+        self.ind_x = Spring::new(x as f64);
+        self.ind_w = Spring::new(w as f64);
+        self.wide = std::array::from_fn(|i| (i == self.current) as u8 as f32);
+    }
+
+    /// Вкладка по номеру в полосе (Ctrl+1…9).
+    pub fn nth(&self, n: usize) -> Option<usize> {
+        self.order.get(n).copied()
+    }
+
+    /// Соседняя вкладка полосы (Ctrl+Tab).
+    pub fn beside(&self, back: bool) -> usize {
+        let n = self.order.len();
+        let p = self.place_of(self.current).min(n - 1);
+        self.order[if back { (p + n - 1) % n } else { (p + 1) % n }]
     }
 
     pub fn select(&mut self, i: usize) {
@@ -519,7 +590,7 @@ impl Panel {
         if y < 0.0 {
             return None;
         }
-        for i in 0..TABS.len() {
+        for i in self.strip() {
             let (tx, tw) = self.tab_rect(i);
             if x >= tx && x < tx + tw {
                 return Some(Target::Tab(i));
@@ -550,7 +621,8 @@ impl Panel {
         // бегущая подсветка выбранной вкладки
         self.kit
             .fill_round(g, x0 + self.ind_x.x as f32, y0, self.ind_w.x as f32, ROW_H, 16.0, theme::TAB_INDICATOR, alpha);
-        for (i, t) in TABS.iter().enumerate() {
+        for i in self.strip() {
+            let t = &TABS[i];
             let (tx, tw) = self.tab_rect(i);
             let sel = i == self.current;
             let hov = self.hover == Some(Target::Tab(i));
@@ -603,7 +675,7 @@ impl Panel {
         self.vpn.draw_chip(g, x0 + vx, y0 + vy, self.hover == Some(Target::Vpn), alpha);
         let top = oy + BODY_T;
         // прежняя вкладка гаснет и чуть отъезжает, новая въезжает следом с той стороны, куда перешли
-        let dir = if self.current >= self.prev { 1.0 } else { -1.0 };
+        let dir = if self.place_of(self.current) >= self.place_of(self.prev) { 1.0 } else { -1.0 };
         let gone = motion::out(motion::span(self.tab_t, 0.0, 0.11));
         if self.tab_t < TAB_TIME && gone < 1.0 {
             motion::placed(g, 1.0, 0.0, (0.0, 0.0), (-10.0 * dir * gone, 0.0), || {

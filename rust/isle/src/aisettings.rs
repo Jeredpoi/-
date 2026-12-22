@@ -183,6 +183,7 @@ pub fn default_of(key: &str) -> &'static str {
         "AiModel" => SERVICES[0].model,
         "VoiceModel" => VOICES[0].3,
         "ObsPort" => "4455",
+        "City" => "Москва",
         "AiBaseUrl" | "VoiceBaseUrl" => SERVICES[0].base,
         _ => "",
     }
@@ -199,42 +200,62 @@ pub enum Press {
     VoiceModels,
     VoiceTest,
     ObsTest,
+    /// найти город из поля
+    City,
+    /// страница Windows «Доступ к уведомлениям»
+    NotifyAccess,
+    Releases,
+    DataDir,
 }
 
 impl Press {
     pub fn label(self) -> &'static str {
         match self {
-            Press::GetKey => "Открыть сайт",
+            Press::GetKey => "Получить",
+            Press::City => "Найти",
+            Press::NotifyAccess | Press::Releases | Press::DataDir => "Открыть",
             Press::DropKey | Press::VoiceDropKey => "Удалить",
-            Press::Models | Press::VoiceModels => "Выбрать…",
+            Press::Models | Press::VoiceModels => "Список",
             Press::Test | Press::VoiceTest | Press::ObsTest => "Проверить",
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            Press::GetKey => "Получить ключ",
-            Press::DropKey | Press::VoiceDropKey => "Удалить сохранённый ключ",
-            Press::Models | Press::VoiceModels => "Модели сервиса",
+            Press::NotifyAccess => "Доступ к уведомлениям",
+            Press::Releases => "Все версии",
+            Press::DataDir => "Папка данных",
             Press::Test | Press::VoiceTest => "Проверка",
             Press::ObsTest => "Связь с OBS",
+            // эти кнопки стоят рядом с полем, своей строки у них нет
+            _ => "",
         }
     }
 
-    pub fn hint(self, m: &Map<String, Value>) -> &'static str {
-        let has = |k| !get(m, k, "").is_empty();
+    pub fn hint(self) -> &'static str {
         match self {
-            Press::GetKey => "Регистрация и ключ — на сайте сервиса",
-            Press::DropKey if has("AiKeyProtected") => "Ключ сохранён, хранится зашифрованным",
-            Press::DropKey => "Ключа нет",
-            Press::VoiceDropKey if has("VoiceKeyProtected") => "Свой ключ сохранён, хранится зашифрованным",
-            Press::VoiceDropKey => "Своего нет — берётся из «ИИ», если сервис тот же",
-            Press::Models => "Список доступных моделей",
-            Press::VoiceModels => "Только «голос → текст»",
             Press::Test => "Короткий вопрос выбранной модели",
             Press::VoiceTest => "Отправит секунду тишины",
             Press::ObsTest => "Сервер WebSocket включается в самом OBS",
+            Press::NotifyAccess => "Без него Windows не отдаёт уведомления",
+            Press::Releases => "Изменения и установщики на GitHub",
+            Press::DataDir => "Настройки, заметки, история и журнал",
+            _ => "",
         }
+    }
+
+    /// Кнопка рядом с полем ввода.
+    pub fn beside(key: &str, m: &Map<String, Value>) -> Option<Press> {
+        let has = |k| !get(m, k, "").is_empty();
+        Some(match key {
+            "AiKeyProtected" if has(key) => Press::DropKey,
+            "AiKeyProtected" => Press::GetKey,
+            "VoiceKeyProtected" if has(key) => Press::VoiceDropKey,
+            "AiModel" => Press::Models,
+            "VoiceModel" => Press::VoiceModels,
+            "City" => Press::City,
+            _ => return None,
+        })
     }
 
     pub fn site(m: &Map<String, Value>) -> &'static str {
@@ -246,6 +267,7 @@ impl Press {
 pub enum Ready {
     Said(Press, String),
     Models(Press, Vec<String>),
+    City { name: String, lat: f64, lon: f64 },
 }
 
 static READY: Mutex<Vec<Ready>> = Mutex::new(Vec::new());
@@ -265,6 +287,44 @@ pub fn run(p: Press, hwnd: HWND) {
             let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_READY, WPARAM(0), LPARAM(0));
         }
     });
+}
+
+/// Найти город по названию (Open-Meteo, как в C#-версии). Само название в журнал не пишем.
+pub fn find_city(name: String, hwnd: HWND) {
+    let hwnd = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let r = match city(&name) {
+            Ok(Some(c)) => c,
+            Ok(None) => Ready::Said(Press::City, "Город не найден".into()),
+            Err(e) => {
+                crate::journal::warn("settings", &format!("поиск города: {}", e.code()));
+                Ready::Said(Press::City, "Нет связи с сервисом погоды".into())
+            }
+        };
+        READY.lock().unwrap_or_else(|e| e.into_inner()).push(r);
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_READY, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+fn city(name: &str) -> windows::core::Result<Option<Ready>> {
+    let http = crate::http::Session::new(concat!("Isle/", env!("CARGO_PKG_VERSION")), 12_000)?;
+    let url = format!(
+        "https://geocoding-api.open-meteo.com/v1/search?count=1&language=ru&name={}",
+        crate::lyrics::enc(name)
+    );
+    Ok(found(&http.get(&url)?))
+}
+
+fn found(json: &str) -> Option<Ready> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let r = v.get("results")?.get(0)?;
+    Some(Ready::City {
+        name: r.get("name")?.as_str()?.to_string(),
+        lat: r.get("latitude")?.as_f64()?,
+        lon: r.get("longitude")?.as_f64()?,
+    })
 }
 
 fn work(p: Press, s: &Settings) -> Ready {
@@ -287,6 +347,13 @@ fn work(p: Press, s: &Settings) -> Ready {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn город_из_ответа() {
+        let json = r#"{"results":[{"name":"Шымкент","latitude":42.3,"longitude":69.6}]}"#;
+        assert!(matches!(found(json), Some(Ready::City { name, lat, .. }) if name == "Шымкент" && lat == 42.3));
+        assert!(found(r#"{"generationtime_ms":0.5}"#).is_none());
+    }
 
     #[test]
     fn сервис_меняет_адрес_и_модель() {

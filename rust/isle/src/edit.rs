@@ -232,6 +232,11 @@ impl Edit {
         self.buf.text()
     }
 
+    /// Текст в пустом поле.
+    pub fn set_hint(&mut self, hint: &'static str) {
+        self.hint = hint;
+    }
+
     /// Забыть всё: текст, отмену и готовую раскладку.
     pub fn wipe(&mut self) {
         self.buf = TextBuf::new();
