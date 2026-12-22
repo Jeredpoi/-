@@ -264,6 +264,15 @@ pub fn sections() -> Vec<Section> {
                 flag(CAPS, "CapsToasts", true, "Caps Lock", "Включился или выключился"),
                 flag(BATTERY, "BatteryToasts", true, "Зарядка и низкий заряд", "Подключили зарядку, ноутбук садится"),
                 flag(SHIELD, "VpnStatus", true, "VPN и страна", "При подключении VPN и смене страны"),
+                group("КАЛЕНДАРЬ"),
+                flag(
+                    crate::calendar::CAL,
+                    "CalendarReminders",
+                    true,
+                    "Напоминать о событиях",
+                    "Заранее и в момент начала",
+                ),
+                flag("", "CalendarSound", true, "Звук в начале события", "Короткий сигнал «Календаря»").under("CalendarReminders"),
                 group("УВЕДОМЛЕНИЯ ПРИЛОЖЕНИЙ"),
                 flag(
                     BELL,

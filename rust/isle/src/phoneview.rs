@@ -264,6 +264,18 @@ fn around(d: f32, s: f32) -> (f32, f32) {
     }
 }
 
+/// Высота текста с переносами в колонке ширины `w`.
+fn text_h(g: &Gfx, s: &str, f: &IDWriteTextFormat, w: f32) -> f32 {
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    let mut m = DWRITE_TEXT_METRICS::default();
+    unsafe {
+        if let Ok(l) = g.dwrite.CreateTextLayout(&wide, f, w, 1000.0) {
+            let _ = l.GetMetrics(&mut m);
+        }
+    }
+    m.height.ceil()
+}
+
 impl PhoneView {
     pub fn new(g: &Gfx) -> Result<Self> {
         let (l, c) = (DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -939,15 +951,18 @@ impl PhoneView {
             _ => "5. Ссылка по http — браузер напишет «Небезопасно». Есть интернет на телефоне — верни https.",
         };
         let mut y = 48.0;
-        for (s, h) in [
-            ("1. Одна сеть: общий Wi-Fi или интернет с телефона (точка доступа, USB).", 38.0),
-            ("2. Разреши Isle в брандмауэре Windows для частных сетей.", 38.0),
-            ("3. Несколько сетей — выбери другую над «Ссылкой» и отсканируй заново.", 54.0),
-            ("4. VPN на телефоне — выключи на время.", 38.0),
-            (last, 86.0),
+        // высоту меряем: число строк зависит от шрифта системы
+        for s in [
+            "1. Одна сеть: общий Wi-Fi или интернет с телефона (точка доступа, USB).",
+            "2. Разреши Isle в брандмауэре Windows для частных сетей.",
+            "3. Несколько сетей — выбери другую над «Ссылкой» и отсканируй заново.",
+            "4. VPN на телефоне — выключи на время.",
+            last,
         ] {
-            p.text(s, &self.f_help, [24.0, y, CARD_W - 46.0, h], theme::MUTED);
-            y += h;
+            let w = CARD_W - 46.0;
+            let h = text_h(p.g, s, &self.f_help, w);
+            p.text(s, &self.f_help, [24.0, y, w, h + 2.0], theme::MUTED);
+            y += h + 7.0;
         }
         if ready {
             let s = if self.https { "Перейти на http" } else { "Вернуть https" };

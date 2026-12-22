@@ -20,7 +20,7 @@ use windows::core::{HSTRING, Result, w};
 
 const CHEV_L: &str = "M15 5.5l-6.5 6.5 6.5 6.5";
 const CHEV_R: &str = "M9 5.5l6.5 6.5-6.5 6.5";
-const CAL: &str = "M8 2.5v4M16 2.5v4M3.5 9.5h17M5.5 4.5h13a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2z";
+pub const CAL: &str = "M8 2.5v4M16 2.5v4M3.5 9.5h17M5.5 4.5h13a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2z";
 
 // цвета из `Styles.xaml`, которых пока нет в общей теме
 const CARD_HOVER: Rgba = (0x1B as f32 / 255.0, 0x1B as f32 / 255.0, 0x20 as f32 / 255.0, 1.0);
@@ -230,7 +230,7 @@ fn day_long(d: Dt) -> String {
 }
 
 /// «Сегодня», «завтра», «вчера» или «14 дек» (с годом, если он не текущий) — `TextTools.DayName`.
-fn day_name(d: Dt) -> String {
+pub fn day_name(d: Dt) -> String {
     let today = caldata::today();
     match d.days() - today.days() {
         0 => "сегодня".into(),
@@ -242,7 +242,7 @@ fn day_name(d: Dt) -> String {
 }
 
 /// «15 мин», «1 ч», «1 ч 30 мин» — `CalendarService.Minutes`.
-fn minutes(m: i64) -> String {
+pub fn minutes(m: i64) -> String {
     if m >= 60 && m % 60 == 0 {
         format!("{} ч", m / 60)
     } else if m >= 60 {

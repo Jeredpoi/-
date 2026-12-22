@@ -265,6 +265,8 @@ pub struct Event {
     /// «local» — своё событие, иначе id подключённого календаря.
     pub source: String,
     pub color: Option<String>,
+    /// За сколько минут напомнить; `None` — только в момент начала.
+    pub reminder: Option<i64>,
 }
 
 impl Event {
@@ -419,6 +421,7 @@ struct JEvent {
     recurrence_id: Option<String>,
     source: Option<String>,
     color: Option<String>,
+    reminder: Option<i64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -475,6 +478,7 @@ fn from_json(j: JEvent, n: usize) -> Option<Event> {
         rid: j.recurrence_id.as_deref().and_then(parse_json_dt),
         source: j.source.unwrap_or_else(|| "local".into()),
         color: j.color,
+        reminder: j.reminder,
     })
 }
 
@@ -647,6 +651,10 @@ pub mod ics {
                     if e.end < e.start {
                         e.end = e.start;
                     }
+                    // своего напоминания в календаре нет — за 10 минут
+                    if !e.all_day && e.reminder.is_none() {
+                        e.reminder = Some(10);
+                    }
                     list.push(e);
                 }
                 cur = None;
@@ -654,6 +662,12 @@ pub mod ics {
                 continue;
             }
             if in_alarm {
+                if name == "TRIGGER"
+                    && !prms.contains_key("VALUE")
+                    && let Some(d) = parse_duration(&value).filter(|d| *d <= 0)
+                {
+                    e.reminder = Some(e.reminder.unwrap_or(0).max((-d + 30) / 60));
+                }
                 continue;
             }
             match name.as_str() {

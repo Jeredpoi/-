@@ -3,6 +3,7 @@
 // рисование естественно принимает много чисел (координаты, размеры, цвет) — не дробим ради правила
 #![allow(clippy::too_many_arguments)]
 
+mod agenda;
 mod ai;
 mod aiacts;
 mod aisettings;
@@ -311,6 +312,7 @@ struct App {
     phone_used: Instant,
     power: keys::Power,
     last_tick_draw: Instant,
+    agenda: agenda::Agenda,
     /// ИИ только что поставил таймер: «и напомни» без времени — на то же время
     ai_timer: Option<(Instant, std::time::Duration)>,
     /// окно, где работали до острова: туда вставляется запись из буфера
@@ -719,6 +721,7 @@ impl App {
             }
             Ev::Tick => {
                 self.alarms();
+                self.agenda_tick();
                 self.rec_chip();
                 self.loads_tick();
                 self.power_tick();
@@ -1086,6 +1089,21 @@ impl App {
         self.alarm_off();
         if let Some(toast::Btn::Again(t)) = btn {
             self.island.panel.notes.timer.start_new(t);
+        }
+    }
+
+    /// Напоминания о событиях календаря: плашка, а в момент начала ещё и звук.
+    fn agenda_tick(&mut self) {
+        let on = |k: &str| self.settings.rest.get(k).and_then(|v| v.as_bool()).unwrap_or(true);
+        let (show, sound) = (on("CalendarReminders"), on("CalendarSound"));
+        for n in self.agenda.tick(show, h24(&self.settings)) {
+            journal::info("calendar", &format!("напоминание ({:?})", n.kind));
+            let start = n.kind == agenda::Kind::Start;
+            self.status(&n.title, &n.sub, calendar::CAL, if start { 15_000 } else { 6_000 });
+            // звонок таймера важнее: второй звук его бы заглушил
+            if start && sound && !alarm::ringing() {
+                agenda::chime();
+            }
         }
     }
 
@@ -1835,6 +1853,7 @@ fn run() -> Result<()> {
             phone_used: Instant::now(),
             power: Default::default(),
             last_tick_draw: Instant::now(),
+            agenda: agenda::Agenda::new(),
             ai_timer: None,
             prev_fg: HWND::default(),
             seen_fg: HWND::default(),

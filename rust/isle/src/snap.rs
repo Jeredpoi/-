@@ -413,7 +413,7 @@ fn snapshots() -> Result<()> {
             isle.panel.set_hover((what == "list").then_some(panel::Target::Phone(Ph::Row(1))));
             if matches!(what, "list" | "photo") {
                 // картинки читаются в фоне: первый кадр их заказывает
-                shoot(&g, &mut isle, &dir, "phone-list")?;
+                shoot(&g, &mut isle, &dir, &format!("phone-{what}"))?;
                 std::thread::sleep(std::time::Duration::from_millis(1500));
                 isle.panel.phone.on_worker(&g);
             }
