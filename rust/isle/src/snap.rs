@@ -346,6 +346,7 @@ fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     };
     std::fs::create_dir_all(clip::images_dir()).expect("папка картинок");
     std::fs::write(clip::images_dir().join("пример.png"), shots::encode_png(&shot)?).expect("картинка");
+    isle.panel.clip.attach(HWND::default(), windows::Win32::UI::WindowsAndMessaging::WM_USER);
     let (now, h) = (caldata::now(), &mut isle.panel.clip.history);
     for (text, source, days, more) in [
         ("Встреча в четверг в 15:00, возьми ноутбук и зарядку", "Telegram", 0, ""),
