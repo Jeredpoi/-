@@ -268,6 +268,26 @@ pub fn states(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     isle.pill_tick();
     save(g, isle, dir, "pill-back")?;
 
+    // край пляшет под музыку, а после раскрытия панели — колышется
+    let mut h = crate::spectrum::Heard::SILENCE;
+    h.bpm = 120.0;
+    for (i, b) in h.bands.iter_mut().enumerate() {
+        *b = 0.25 + 0.6 * (i as f32 * 0.9).sin().abs() * (1.0 - i as f32 / 40.0);
+    }
+    isle.pill.pretend(h);
+    save(g, isle, dir, "edge-music")?;
+    let mut w = Settings::default();
+    w.rest.insert("GarlandMode".into(), "music".into());
+    isle.winter.apply(&w);
+    isle.winter.check(12, 31, None, false);
+    save(g, isle, dir, "edge-garland")?;
+    // чёлка уезжает, снег остаётся
+    isle.slide(true);
+    film(g, isle, dir, "slide", 8, 3)?;
+    isle.slide(false);
+    isle.pill.pretend(crate::spectrum::Heard::SILENCE);
+    save(g, isle, dir, "edge-calm")?;
+
     // Новый год: снег и гирлянда в каждом режиме, у чёлки и у панели
     let mut w = Settings::default();
     for look in ["blink", "wave"] {

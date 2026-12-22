@@ -2,7 +2,8 @@
 
 use crate::gfx::{self, Gfx};
 use crate::svgpath;
-use crate::theme::Rgba;
+use crate::theme::{self, Rgba};
+use std::cell::RefCell;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -12,7 +13,11 @@ use windows_numerics::Matrix3x2;
 pub struct Kit {
     pub brush: ID2D1SolidColorBrush,
     stroke: ID2D1StrokeStyle1,
+    /// градиент акцента: концы, белый SDR и кисть
+    accent: RefCell<Option<(Ends, ID2D1LinearGradientBrush)>>,
 }
+
+type Ends = (u32, u32, u32);
 
 /// Иконка из SVG-пути в сетке 24×24 (как `Icons` в C#-версии).
 pub fn geo(g: &Gfx, d: &str) -> Result<ID2D1PathGeometry> {
@@ -31,12 +36,37 @@ impl Kit {
         };
         let stroke = unsafe { g.factory.CreateStrokeStyle(&props, None)? };
         let brush = unsafe { g.ctx.CreateSolidColorBrush(&g.srgb(1.0, 1.0, 1.0, 1.0), None)? };
-        Ok(Self { brush, stroke })
+        Ok(Self {
+            brush,
+            stroke,
+            accent: RefCell::new(None),
+        })
     }
 
     pub fn color(&self, g: &Gfx, c: Rgba, alpha: f32) -> &ID2D1SolidColorBrush {
+        let c = theme::glass(c);
         unsafe { self.brush.SetColor(&g.srgb(c.0, c.1, c.2, c.3 * alpha)) };
         &self.brush
+    }
+
+    /// Градиент акцента вдоль длинной стороны прямоугольника. Акцент одноцветный — `None`.
+    fn blend(&self, g: &Gfx, (l, t, w, h): (f32, f32, f32, f32), alpha: f32) -> Option<ID2D1LinearGradientBrush> {
+        let (a, b) = theme::gradient()?;
+        let key = (a, b, g.white.to_bits());
+        let mut slot = self.accent.borrow_mut();
+        if slot.as_ref().is_none_or(|s| s.0 != key) {
+            let list = [(0.0, theme::hex(a, 1.0), 1.0), (1.0, theme::hex(b, 1.0), 1.0)];
+            *slot = Some((key, crate::weather_view::linear(g, &list, (0.0, 0.0), (1.0, 0.0)).ok()?));
+        }
+        let brush = slot.as_ref()?.1.clone();
+        // узкие полоски переливаются снизу вверх, остальное — слева направо
+        let (from, to) = if h > w * 1.5 { ((l, t + h), (l, t)) } else { ((l, t), (l + w, t)) };
+        unsafe {
+            brush.SetStartPoint(gfx::pt(from.0, from.1));
+            brush.SetEndPoint(gfx::pt(to.0, to.1));
+            brush.SetOpacity(alpha);
+        }
+        Some(brush)
     }
 
     pub fn fill_round(&self, g: &Gfx, l: f32, t: f32, w: f32, h: f32, r: f32, c: Rgba, alpha: f32) {
@@ -45,6 +75,11 @@ impl Kit {
             radiusX: r,
             radiusY: r,
         };
+        if c == theme::accent()
+            && let Some(b) = self.blend(g, (l, t, w, h), alpha)
+        {
+            return unsafe { g.ctx.FillRoundedRectangle(&rr, &b) };
+        }
         unsafe { g.ctx.FillRoundedRectangle(&rr, self.color(g, c, alpha)) };
     }
 

@@ -960,7 +960,7 @@ impl WeatherView {
                 if hover == Some(Hit::PickCity) {
                     k.fill_round(g, ax + RETRY_W + 4.0, ay, PICK_W, ACT_H, 8.0, theme::TAB_HOVER, alpha);
                 }
-                k.text(g, "Повторить", &self.f.btn, gfx::rect(ax, ay, ax + RETRY_W, ay + ACT_H), theme::ACCENT, alpha);
+                k.text(g, "Повторить", &self.f.btn, gfx::rect(ax, ay, ax + RETRY_W, ay + ACT_H), theme::accent(), alpha);
                 let px = ax + RETRY_W + 4.0;
                 k.text(g, "Выбрать город", &self.f.btn2, gfx::rect(px, ay, px + PICK_W, ay + ACT_H), theme::FG, alpha);
             }

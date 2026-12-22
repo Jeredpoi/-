@@ -108,18 +108,30 @@ fn mark(id: i32, on: bool) {
 
 /// Зарегистрировать глобальное сочетание. Занято другой программой — пишем в журнал и живём дальше.
 pub fn register(hwnd: HWND, id: i32, name: &str, gesture: &str) {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    // настройки применяются при каждой их смене — пишем, только когда у сочетания что-то поменялось
+    static SAID: Mutex<Option<HashMap<i32, (String, bool)>>> = Mutex::new(None);
+    let news = |ok: bool| {
+        let mut s = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (gesture.to_string(), ok);
+        s.get_or_insert_default().insert(id, now.clone()) != Some(now)
+    };
     mark(id, false);
     let Some((mods, key)) = parse(gesture, false) else {
-        if !gesture.trim().is_empty() {
+        if news(false) && !gesture.trim().is_empty() {
             crate::journal::warn("hotkey", &format!("{name}: не разобрать сочетание {gesture}"));
         }
         return;
     };
     match unsafe { RegisterHotKey(Some(hwnd), id, mods | MOD_NOREPEAT, key) } {
-        Ok(()) => crate::journal::info("hotkey", &format!("{name}: {gesture}")),
+        Ok(()) if news(true) => crate::journal::info("hotkey", &format!("{name}: {gesture}")),
+        Ok(()) => {}
         Err(e) => {
             mark(id, true);
-            crate::journal::warn("hotkey", &format!("{name}: {gesture} занято ({})", e.code()));
+            if news(false) {
+                crate::journal::warn("hotkey", &format!("{name}: {gesture} занято ({})", e.code()));
+            }
         }
     }
 }

@@ -132,7 +132,7 @@ impl App {
                     } else {
                         "Файл скопирован"
                     };
-                    self.show_status(said(what, "", textview::COPY, theme::ACCENT, 1200));
+                    self.show_status(said(what, "", textview::COPY, theme::accent(), 1200));
                 }
                 News::Copied(false, _) => self.phone_busy(),
             }
@@ -234,7 +234,7 @@ impl App {
             }
             Act::CopyLink(Some(u)) => {
                 if clip::copy_text(self.hwnd, &u) {
-                    self.show_status(said("Ссылка скопирована", "Открой её в браузере телефона", LINK, theme::ACCENT, 2000));
+                    self.show_status(said("Ссылка скопирована", "Открой её в браузере телефона", LINK, theme::accent(), 2000));
                 }
             }
             Act::Copy(it) => self.phone_copy(it),
@@ -297,7 +297,7 @@ impl App {
         clip::ignore(1500); // в истории он уже есть
         if let Some(t) = &it.text {
             if clip::copy_text(self.hwnd, t) {
-                self.show_status(said("Скопировано", "", textview::COPY, theme::ACCENT, 1200));
+                self.show_status(said("Скопировано", "", textview::COPY, theme::accent(), 1200));
             } else {
                 self.phone_busy();
             }

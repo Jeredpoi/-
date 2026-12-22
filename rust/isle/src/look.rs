@@ -25,13 +25,15 @@ const SHADOW_A: f32 = 0.35;
 
 /// Геометрия острова для отрисовки: прямоугольник, радиус нижних углов, высота «плеч» у верха.
 #[derive(Clone, Copy)]
-pub struct Frame {
+pub struct Frame<'a> {
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
     pub r: f32,
     pub s: f32,
+    /// насколько край вытянут вниз по прямому участку слева направо; пусто — ровный
+    pub dip: &'a [f64],
 }
 
 /// Плавная часть свечения статуса — отдельно от кистей, чтобы проверялась тестом.
@@ -269,6 +271,28 @@ impl Look {
         Ok(())
     }
 
+    /// Кончики вытянутого края светятся цветом обложки, у будильника — красным. `a` — яркость.
+    pub fn tips(&self, g: &Gfx, shape: &ID2D1PathGeometry, bottom: f32, deep: f32, a: f32, red: bool) -> Result<()> {
+        if a < 0.03 || deep < 0.5 {
+            return Ok(());
+        }
+        let c = if red {
+            theme::hex(0xFF5A5A, 1.0)
+        } else if self.has_col {
+            self.cur_col()
+        } else {
+            theme::accent()
+        };
+        let b = gradient(g, &[(0.0, (c.0, c.1, c.2, 0.0)), (0.5, (c.0, c.1, c.2, 0.05)), (1.0, (c.0, c.1, c.2, 0.4))])?;
+        unsafe {
+            b.SetStartPoint(gfx::pt(0.0, bottom - 2.0));
+            b.SetEndPoint(gfx::pt(0.0, bottom + deep.max(8.0)));
+            b.SetOpacity(a);
+            g.ctx.FillGeometry(shape, &b, None);
+        }
+        Ok(())
+    }
+
     /// Обводка по бокам и низу (и рамка свечения) — поверх всего содержимого.
     pub fn over(&self, g: &Gfx, f: Frame) -> Result<()> {
         unsafe {
@@ -335,7 +359,7 @@ fn gradient(g: &Gfx, stops: &[(f32, Rgba)]) -> Result<ID2D1LinearGradientBrush> 
 /// Открытый контур по бокам и низу, на `i` точек внутрь — линия не режется краем и идёт гладко.
 /// Сверху линии нет: остров «выезжает» из края экрана.
 fn edge(g: &Gfx, f: Frame, i: f32) -> Result<ID2D1PathGeometry> {
-    let Frame { x, y, w, h, r, s } = f;
+    let Frame { x, y, w, h, r, s, dip } = f;
     let ri = (r - i).max(0.0);
     let arc = |p: Vector2| D2D1_ARC_SEGMENT {
         point: p,
@@ -350,7 +374,11 @@ fn edge(g: &Gfx, f: Frame, i: f32) -> Result<ID2D1PathGeometry> {
         sink.BeginFigure(gfx::pt(x + i, y + s), D2D1_FIGURE_BEGIN_HOLLOW);
         sink.AddLine(gfx::pt(x + i, y + h - r));
         sink.AddArc(&arc(gfx::pt(x + r, y + h - i)));
-        sink.AddLine(gfx::pt(x + w - r, y + h - i));
+        if dip.is_empty() {
+            sink.AddLine(gfx::pt(x + w - r, y + h - i));
+        } else {
+            sink.AddBeziers(&crate::edge::curve(dip, x + r, x + w - r, y + h - i));
+        }
         sink.AddArc(&arc(gfx::pt(x + w - i, y + h - r)));
         sink.AddLine(gfx::pt(x + w - i, y + s));
         sink.EndFigure(D2D1_FIGURE_END_OPEN);

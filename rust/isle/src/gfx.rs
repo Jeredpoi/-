@@ -19,9 +19,9 @@ pub struct Gfx {
     pub ctx: ID2D1DeviceContext,
     pub dwrite: IDWriteFactory,
     swap: IDXGISwapChain1,
-    dcomp: IDCompositionDevice,
+    _dcomp: IDCompositionDevice,
     _target: IDCompositionTarget,
-    visual: IDCompositionVisual,
+    _visual: IDCompositionVisual,
     pub width: u32,
     pub height: u32,
     /// множитель белого SDR (см. hdr.rs): цвета задаём в sRGB, в кадр пишем линейный scRGB
@@ -30,15 +30,58 @@ pub struct Gfx {
     pub ground: std::cell::Cell<f32>,
 }
 
-impl Gfx {
-    pub fn new(hwnd: HWND, width: u32, height: u32, dpi: f32) -> Result<Self> {
-        unsafe {
-            let mut d3d: Option<ID3D11Device> = None;
-            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-            // видеокарта; если её нет (удалённый стол, сбой драйвера) — программный WARP
-            if D3D11CreateDevice(
+thread_local! {
+    /// видеоустройство одно на все окна потока: у каждого своего уходили бы лишние десятки мегабайт
+    static CARD: std::cell::RefCell<Option<ID3D11Device>> = const { std::cell::RefCell::new(None) };
+}
+
+fn card() -> Result<ID3D11Device> {
+    CARD.with(|c| {
+        let mut c = c.borrow_mut();
+        // устройство могло пропасть (обновили драйвер) — тогда нужно новое
+        if let Some(d) = c.as_ref().filter(|d| unsafe { d.GetDeviceRemovedReason() }.is_ok()) {
+            return Ok(d.clone());
+        }
+        let d = new_card()?;
+        *c = Some(d.clone());
+        Ok(d)
+    })
+}
+
+/// Отдать память, которая сейчас не нужна: закрыли окно, сделали снимок.
+pub fn trim() {
+    CARD.with(|c| {
+        if let Some(d) = c.borrow().as_ref().and_then(|d| d.cast::<IDXGIDevice3>().ok()) {
+            unsafe { d.Trim() };
+        }
+    });
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+fn new_card() -> Result<ID3D11Device> {
+    unsafe {
+        let mut d3d: Option<ID3D11Device> = None;
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        // видеокарта; если её нет (удалённый стол, сбой драйвера) — программный WARP
+        if D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            Default::default(),
+            flags,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut d3d),
+            None,
+            None,
+        )
+        .is_err()
+        {
+            D3D11CreateDevice(
                 None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                D3D_DRIVER_TYPE_WARP,
                 Default::default(),
                 flags,
                 None,
@@ -46,22 +89,16 @@ impl Gfx {
                 Some(&mut d3d),
                 None,
                 None,
-            )
-            .is_err()
-            {
-                D3D11CreateDevice(
-                    None,
-                    D3D_DRIVER_TYPE_WARP,
-                    Default::default(),
-                    flags,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut d3d),
-                    None,
-                    None,
-                )?;
-            }
-            let d3d = d3d.unwrap();
+            )?;
+        }
+        d3d.ok_or_else(windows::core::Error::from_thread)
+    }
+}
+
+impl Gfx {
+    pub fn new(hwnd: HWND, width: u32, height: u32, dpi: f32) -> Result<Self> {
+        unsafe {
+            let d3d = card()?;
             let dxgi: IDXGIDevice1 = d3d.cast()?;
             dxgi.SetMaximumFrameLatency(1)?; // кадр не копится в очереди — отклик на клик без задержки
 
@@ -104,9 +141,9 @@ impl Gfx {
                 ctx,
                 dwrite,
                 swap,
-                dcomp,
+                _dcomp: dcomp,
                 _target: target,
-                visual,
+                _visual: visual,
                 width,
                 height,
                 white: 1.0,
@@ -149,14 +186,6 @@ impl Gfx {
     }
 
     /// Показать кадр. Ждёт следующего обновления экрана — так кадры идут ровно в такт монитору.
-    /// Сдвинуть всю картинку окна по вертикали (точки экрана): остров уезжает за край и обратно.
-    pub fn shift(&self, y: f32) -> Result<()> {
-        unsafe {
-            self.visual.SetOffsetY2(y)?;
-            self.dcomp.Commit()
-        }
-    }
-
     pub fn present(&self) -> Result<()> {
         unsafe { self.swap.Present(1, DXGI_PRESENT(0)).ok() }
     }

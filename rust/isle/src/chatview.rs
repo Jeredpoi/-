@@ -1430,7 +1430,7 @@ impl ChatView {
         unsafe { g.ctx.PopAxisAlignedClip() };
         if self.over {
             k.fill_round(g, ox + 4.0, oy + 4.0, CONTENT_W - 8.0, ph - 8.0, 14.0, hex(0x18181C, 0.94), a);
-            k.stroke_round(g, ox + 4.0, oy + 4.0, CONTENT_W - 8.0, ph - 8.0, 14.0, theme::ACCENT, a);
+            k.stroke_round(g, ox + 4.0, oy + 4.0, CONTENT_W - 8.0, ph - 8.0, 14.0, theme::accent(), a);
             let m = oy + ph / 2.0;
             k.icon(g, &self.i.drop, ox + CONTENT_W / 2.0 - 14.0, m - 32.0, 28.0, 1.75, theme::FG, a);
             let r = gfx::rect(ox, m + 6.0, ox + CONTENT_W, m + 26.0);
@@ -1456,7 +1456,7 @@ impl ChatView {
         k.circle(g, cx, cy, r, bg, a);
         k.stroke_round(g, cx - r, cy - r, ROW, ROW, r, theme::CARD_BORDER, a);
         match self.session.letter().filter(|_| !self.welcome()) {
-            Some(l) => k.text(g, &l, &self.f.letter, gfx::rect(cx - r, cy - r, cx + r, cy + r), theme::ACCENT, a),
+            Some(l) => k.text(g, &l, &self.f.letter, gfx::rect(cx - r, cy - r, cx + r, cy + r), theme::accent(), a),
             None => k.icon(g, &self.i.history, cx - 8.0, cy - 8.0, 16.0, 1.75, theme::MUTED, a),
         }
         // отправить
@@ -1468,7 +1468,7 @@ impl ChatView {
             cx,
             cy,
             r,
-            if on { hex(0xFFFFFF, 1.0) } else { theme::ACCENT },
+            if on { hex(0xFFFFFF, 1.0) } else { theme::accent() },
             a * if can { 1.0 } else { 0.35 },
         );
         k.icon(g, &self.i.send, cx - 8.0, cy - 8.0, 16.0, 2.0, INK, a);
@@ -1526,11 +1526,11 @@ impl ChatView {
         if let Ok(w) = self.wave.lock() {
             let x = l + 108.0;
             for (bx, bw, bh, o) in w.bars(CW - 108.0 - 50.0, 26.0) {
-                k.fill_round(g, x + bx, my - bh / 2.0, bw, bh, bw / 2.0, theme::ACCENT, a * o);
+                k.fill_round(g, x + bx, my - bh / 2.0, bw, bh, bw / 2.0, theme::accent(), a * o);
             }
         }
         let on = hover == Some(Hit::RecDone);
-        let c = if on { hex(0xFFFFFF, 1.0) } else { theme::ACCENT };
+        let c = if on { hex(0xFFFFFF, 1.0) } else { theme::accent() };
         k.circle(g, l + CW - 21.0, my, 16.0, c, a);
         k.icon(g, &self.i.check, l + CW - 28.0, my - 7.0, 14.0, 2.2, INK, a);
     }
@@ -1651,7 +1651,7 @@ impl ChatView {
         }
         if r.ask.is_some() {
             let t = y + r.h - BUBBLE_Y - 30.0;
-            let c = if hover == Some(Hit::Run(i)) { hex(0xFFFFFF, 1.0) } else { theme::ACCENT };
+            let c = if hover == Some(Hit::Run(i)) { hex(0xFFFFFF, 1.0) } else { theme::accent() };
             k.fill_round(g, tx, t, 96.0, 30.0, 12.0, c, a);
             k.text(g, "Выполнить", &self.f.btn, gfx::rect(tx, t, tx + 96.0, t + 30.0), INK, a);
             textview::flat(g, k, "Отмена", &self.f.btn, tx + 104.0, t, 80.0, 30.0, hover == Some(Hit::Skip(i)), a);
@@ -1670,7 +1670,7 @@ impl ChatView {
             let bg = if hover == Some(Hit::Connect) { CARD_HOVER } else { theme::PLATE };
             k.fill_round(g, mid - 70.0, t + 118.0, 140.0, 30.0, 12.0, bg, a);
             k.stroke_round(g, mid - 70.0, t + 118.0, 140.0, 30.0, 12.0, theme::CARD_BORDER, a);
-            k.text(g, "Подключить ИИ", &self.f.btn, line(t + 118.0, 30.0), theme::ACCENT, a);
+            k.text(g, "Подключить ИИ", &self.f.btn, line(t + 118.0, 30.0), theme::accent(), a);
         }
         if self.recent() == 0 {
             let (l, w) = Self::IDEA;
@@ -1719,7 +1719,7 @@ impl ChatView {
         if hover == Some(Hit::New) {
             k.fill_round(g, ox + 8.0, t + 48.0, MENU_W - 16.0, 34.0, 10.0, theme::CHIP_HOVER, a);
         }
-        k.icon(g, &self.i.plus, ox + 17.0, t + 58.0, 14.0, 1.9, theme::ACCENT, a);
+        k.icon(g, &self.i.plus, ox + 17.0, t + 58.0, 14.0, 1.9, theme::accent(), a);
         k.text(
             g,
             "Новый разговор",

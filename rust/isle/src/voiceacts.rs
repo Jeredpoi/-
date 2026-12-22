@@ -18,7 +18,7 @@ impl App {
                 self.dirty = true;
                 return;
             }
-            return self.voice_say("Распознаю…", "", MIC, theme::ACCENT, 90_000, false);
+            return self.voice_say("Распознаю…", "", MIC, theme::accent(), 90_000, false);
         }
         let key = crate::voice_key(&self.settings);
         self.voice_begin(&if key.is_empty() {
@@ -46,7 +46,7 @@ impl App {
 
     pub fn voice_cancel(&mut self) {
         self.voice.stop(false);
-        self.voice_say("Запись отменена", "", MIC, theme::ACCENT, 1000, false);
+        self.voice_say("Запись отменена", "", MIC, theme::accent(), 1000, false);
     }
 
     /// Плашка диктовки сменяется на месте.
@@ -95,7 +95,7 @@ impl App {
                 Say::Answer(t, r) => self.command_answer(t, r),
                 Say::Edited(r) => self.command_edited(r),
                 _ if busy => {}
-                Say::Rewriting(q, n) => self.voice_say(&q, &format!("Переписываю {n} симв.…"), crate::voicecmd::TALK, theme::ACCENT, 45_000, false),
+                Say::Rewriting(q, n) => self.voice_say(&q, &format!("Переписываю {n} симв.…"), crate::voicecmd::TALK, theme::accent(), 45_000, false),
                 Say::NoMic => self.voice_say(
                     "Микрофон недоступен",
                     "Занят другой программой, отключён или запрещён в Параметрах",
@@ -104,7 +104,7 @@ impl App {
                     4000,
                     false,
                 ),
-                Say::Working => self.voice_say("Распознаю…", "", MIC, theme::ACCENT, 90_000, false),
+                Say::Working => self.voice_say("Распознаю…", "", MIC, theme::accent(), 90_000, false),
                 Say::Fail(a, b) => self.voice_say(a, &b, MIC, theme::status::ERROR, if b.is_empty() { 2500 } else { 6000 }, false),
             }
         }

@@ -685,7 +685,7 @@ impl Panel {
                 theme::CHIP_BG
             };
             self.kit.fill_round(g, cx, cy, CHIP, CHIP, 13.0, bg, alpha);
-            let fg = if on { theme::ACCENT } else { theme::CHIP_FG };
+            let fg = if on { theme::accent() } else { theme::CHIP_FG };
             let o = (CHIP - CHIP_ICON) / 2.0;
             self.kit.icon(g, &self.chip_icons[k], cx + o, cy + o, CHIP_ICON, 1.75, fg, alpha);
         }

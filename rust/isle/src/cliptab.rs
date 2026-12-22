@@ -1472,7 +1472,7 @@ impl ClipTab {
             }
             if drop == Some(i) {
                 k.fill_round(g, ox + PAD, oy + fy, COL_W, FOLDER_H, 9.0, LINE, a);
-                k.stroke_round(g, ox + PAD, oy + fy, COL_W, FOLDER_H, 9.0, theme::ACCENT, a);
+                k.stroke_round(g, ox + PAD, oy + fy, COL_W, FOLDER_H, 9.0, theme::accent(), a);
             }
             let fg = if sel { theme::FG } else { theme::MUTED };
             k.icon(g, self.icon(ic), ox + PAD + 10.0, oy + fy + 8.5, 14.0, 1.75, fg, a);
@@ -1569,7 +1569,7 @@ impl ClipTab {
                     theme::CHIP_BG
                 };
                 k.fill_round(g, ox + cx, oy + t, w, CHIP_H, 13.0, bg, a);
-                let fg = if on { theme::ACCENT } else { theme::CHIP_FG };
+                let fg = if on { theme::accent() } else { theme::CHIP_FG };
                 let mut tx = cx + 11.0;
                 if let Some(ic) = ic {
                     k.icon(g, self.icon(ic), ox + tx, oy + t + 8.0, 12.0, 1.75, fg, a);

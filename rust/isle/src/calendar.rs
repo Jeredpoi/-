@@ -992,7 +992,7 @@ impl Calendar {
         k.fill_round(g, ox + FEEDS_X, oy + 2.0, HEAD_BTN, HEAD_BTN, 12.0, bg, a);
         k.icon(g, &self.icons[3], ox + FEEDS_X + 9.0, oy + 11.0, 16.0, 1.75, theme::FG, a);
         let ha = if hover == Some(Hit::Add) { 0.88 } else { 1.0 };
-        k.fill_round(g, ox + ADD_X, oy + 2.0, HEAD_BTN, HEAD_BTN, 12.0, theme::ACCENT, a * ha);
+        k.fill_round(g, ox + ADD_X, oy + 2.0, HEAD_BTN, HEAD_BTN, 12.0, theme::accent(), a * ha);
         k.icon(g, &self.icons[4], ox + ADD_X + 9.0, oy + 11.0, 16.0, 2.0, theme::BG, a);
 
         // переключатель вида
@@ -1051,7 +1051,7 @@ impl Calendar {
             // число и точки — блоком по центру клетки: 17 + 2 + 6
             let top = y + (ROW_H - 25.0) / 2.0;
             let fmt = if is_today || sel { &self.f.num_bold } else { &self.f.num };
-            let fg = if is_today && !sel { theme::ACCENT } else { theme::FG };
+            let fg = if is_today && !sel { theme::accent() } else { theme::FG };
             let na = if in_month { 1.0 } else { 0.35 };
             k.text(g, &d.day().to_string(), fmt, gfx::rect(x, top, x + cw, top + 17.0), fg, a * na);
             let dots = &self.dots[i];
@@ -1111,7 +1111,7 @@ impl Calendar {
             match it {
                 Item::Head { y, text, muted, today, .. } => {
                     let fg = if *today {
-                        theme::ACCENT
+                        theme::accent()
                     } else if *muted {
                         theme::MUTED
                     } else {

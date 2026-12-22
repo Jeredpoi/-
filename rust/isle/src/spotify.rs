@@ -423,6 +423,12 @@ pub fn queue() -> Vec<Track> {
 
 /// Перечитать режимы и очередь в фоне. `now` — сменился трек; иначе раз в полминуты.
 pub fn sync(now: bool, done: impl FnOnce() + Send + 'static) {
+    // Spotify отказал (нет Premium или прав) — спрашиваем снова не раньше чем через полчаса
+    static DENIED: Mutex<Option<Instant>> = Mutex::new(None);
+    let denied = || DENIED.lock().unwrap_or_else(|e| e.into_inner());
+    if denied().is_some_and(|t| t.elapsed() < Duration::from_secs(1800)) {
+        return;
+    }
     if !linked() || (!now && state().asked.is_some_and(|t| t.elapsed() < Duration::from_secs(30))) || SYNCING.swap(true, Relaxed) {
         return;
     }
@@ -449,6 +455,7 @@ pub fn sync(now: bool, done: impl FnOnce() + Send + 'static) {
         if code == 200 {
             state().queue = tracks(&q);
         }
+        *DENIED.lock().unwrap_or_else(|e| e.into_inner()) = (status == 403 && code == 403).then(Instant::now);
         journal::debug("spotify", &format!("состояние: {status}, очередь: {code}"));
         SYNCING.store(false, Relaxed);
         done();

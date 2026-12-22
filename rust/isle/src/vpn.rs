@@ -641,8 +641,13 @@ pub const H: f32 = 26.0;
 const PAD: f32 = 10.0;
 const ICON: f32 = 12.0;
 const GAP: f32 = 5.0;
-const CARD_W: f32 = 270.0;
-const CARD_H: f32 = 108.0;
+const CARD_W: f32 = 330.0;
+const CARD_H: f32 = 200.0;
+const HINTS: [(&str, &str); 3] = [
+    ("Клик", "открыть VPN-клиент"),
+    ("Shift + клик", "выключить VPN"),
+    ("Правый клик", "проверить заново"),
+];
 const CHIP_BG: Rgba = (0x12 as f32 / 255.0, 0x3A as f32 / 255.0, 0x26 as f32 / 255.0, 1.0);
 const CHIP_BG_HOVER: Rgba = (0x18 as f32 / 255.0, 0x4A as f32 / 255.0, 0x31 as f32 / 255.0, 1.0);
 const SUCCESS: Rgba = (0x4A as f32 / 255.0, 0xDE as f32 / 255.0, 0x80 as f32 / 255.0, 1.0);
@@ -671,10 +676,10 @@ impl View {
             kit: Kit::new(g)?,
             shield: ui::geo(g, SHIELD)?,
             chip_fmt: ui::one_line(g, 11.0, DWRITE_FONT_WEIGHT_BOLD, l)?,
-            title_fmt: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, l)?,
-            small_fmt: ui::one_line(g, 11.0, DWRITE_FONT_WEIGHT_NORMAL, l)?,
-            row_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, l)?,
-            value_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, l)?,
+            title_fmt: ui::one_line(g, 14.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, l)?,
+            small_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, l)?,
+            row_fmt: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_NORMAL, l)?,
+            value_fmt: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, l)?,
             label_w: 0.0,
         };
         v.measure(g);
@@ -750,20 +755,20 @@ impl View {
         let t = top + 8.0;
         self.kit.fill_round(g, l, t, CARD_W, CARD_H, 14.0, theme::CARD, alpha);
         self.kit.stroke_round(g, l, t, CARD_W, CARD_H, 14.0, theme::CARD_BORDER, alpha);
-        let (px, py) = (l + 14.0, t + 12.0);
-        self.kit.fill_round(g, px, py, 26.0, 26.0, 8.0, CHIP_BG, alpha);
-        self.kit.icon(g, &self.shield, px + 6.5, py + 6.5, 13.0, 2.0, SUCCESS, alpha);
-        let tx = px + 36.0;
-        let r = l + CARD_W - 14.0;
+        let (px, py) = (l + 16.0, t + 15.0);
+        self.kit.fill_round(g, px, py, 34.0, 34.0, 10.0, CHIP_BG, alpha);
+        self.kit.icon(g, &self.shield, px + 8.0, py + 8.0, 18.0, 2.0, SUCCESS, alpha);
+        let tx = px + 46.0;
+        let r = l + CARD_W - 16.0;
         self.kit
-            .text(g, "VPN подключён", &self.title_fmt, gfx::rect(tx, py - 2.0, r, py + 14.0), SUCCESS, alpha);
+            .text(g, "VPN подключён", &self.title_fmt, gfx::rect(tx, py - 1.0, r, py + 18.0), SUCCESS, alpha);
         let name = if i.name.is_empty() {
             "сетевой адаптер не определён"
         } else {
             &i.name
         };
         self.kit
-            .text(g, name, &self.small_fmt, gfx::rect(tx, py + 14.0, r, py + 28.0), theme::MUTED, alpha);
+            .text(g, name, &self.small_fmt, gfx::rect(tx, py + 18.0, r, py + 34.0), theme::MUTED, alpha);
         let country = if i.country_name.is_empty() {
             "определяю…".to_string()
         } else if i.country.is_empty() {
@@ -772,11 +777,19 @@ impl View {
             format!("{} · {}", i.country_name, i.country)
         };
         let ip = if i.ip.is_empty() { "—" } else { &i.ip };
-        let vx = px + 62.0;
+        let vx = px + 102.0;
         for (k, (label, value)) in [("Страна", country.as_str()), ("Адрес", ip)].into_iter().enumerate() {
-            let y = py + 38.0 + k as f32 * 20.0;
-            self.kit.text(g, label, &self.row_fmt, gfx::rect(px, y, vx, y + 18.0), theme::MUTED, alpha);
-            self.kit.text(g, value, &self.value_fmt, gfx::rect(vx, y, r, y + 18.0), theme::FG, alpha);
+            let y = py + 45.0 + k as f32 * 22.0;
+            self.kit.text(g, label, &self.row_fmt, gfx::rect(px, y, vx, y + 19.0), theme::MUTED, alpha);
+            self.kit.text(g, value, &self.value_fmt, gfx::rect(vx, y, r, y + 19.0), theme::FG, alpha);
+        }
+        // что можно сделать с чипом
+        let y = py + 97.0;
+        self.kit.line(g, (px, y), (r, y), 1.0, theme::CARD_BORDER, alpha);
+        for (k, (press, what)) in HINTS.into_iter().enumerate() {
+            let y = y + 9.0 + k as f32 * 20.0;
+            self.kit.text(g, press, &self.value_fmt, gfx::rect(px, y, vx, y + 18.0), theme::CHIP_FG, alpha);
+            self.kit.text(g, what, &self.row_fmt, gfx::rect(vx, y, r, y + 18.0), theme::MUTED, alpha);
         }
     }
 }

@@ -77,6 +77,13 @@ pub fn last() -> Option<Overview> {
     ON.load(Relaxed).then(|| LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()).flatten()
 }
 
+static LINKED: AtomicBool = AtomicBool::new(false);
+
+/// Связь со Steam сейчас есть.
+pub fn linked() -> bool {
+    LINKED.load(Relaxed)
+}
+
 fn put(o: Option<Overview>) {
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = o;
 }
@@ -109,6 +116,7 @@ fn listen() {
                     follow(p).err().unwrap_or_default()
                 }
             };
+            LINKED.store(false, Relaxed);
             put(None);
             // одну и ту же причину не повторяем
             if end != said {
@@ -151,6 +159,7 @@ fn follow(port: u16) -> Result<(), String> {
         call(&ws, 2, "Runtime.enable", json!({}))?;
         call(&ws, 3, "Runtime.addBinding", json!({"name": "isleDl"}))?;
         call(&ws, 4, "Runtime.evaluate", json!({"expression": SUBSCRIBE, "returnByValue": true}))?;
+        LINKED.store(true, Relaxed);
         journal::info("steam", "точная скорость: работает");
         while let Some(m) = ws.receive().map_err(code)? {
             if !ON.load(Relaxed) {

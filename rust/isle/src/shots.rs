@@ -79,6 +79,8 @@ pub struct Said {
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static SAVE: AtomicBool = AtomicBool::new(true);
+/// каждому приложению — своя папка (`ShotsByApp`)
+static BY_APP: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static MAIN: AtomicIsize = AtomicIsize::new(0);
 static SHOW: AtomicBool = AtomicBool::new(false);
@@ -92,6 +94,7 @@ pub fn apply(s: &crate::settings::Settings) {
     ENABLED.store(flag("PrintScreenIsle", false), Ordering::Relaxed);
     SHOW.store(flag("ShowInCaptures", false), Ordering::Relaxed);
     SAVE.store(flag("SaveScreenshots", true), Ordering::Relaxed);
+    BY_APP.store(flag("ShotsByApp", false), Ordering::Relaxed);
 }
 
 /// Запустить перехват клавиатуры в отдельном потоке со своим циклом сообщений: если главный поток занят
@@ -143,14 +146,52 @@ pub enum Tool {
     Full,
 }
 
+/// Слой открыт; снимается сам, когда слой убран (или поток кончился раньше).
+struct Busy;
+
+impl Busy {
+    fn take() -> Option<Self> {
+        if BUSY.swap(true, Ordering::AcqRel) {
+            crate::journal::debug("capture", "слой выделения уже открыт");
+            return None;
+        }
+        Some(Self)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+/// Последнее окно, где человек работал: оттуда и снимок, даже если сейчас впереди сам остров.
+static FRONT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// Приложение, которое сняли, и когда снимок лёг в буфер.
+static TAKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+pub fn front(h: HWND) {
+    FRONT.store(h.0 as isize, Ordering::Relaxed);
+}
+
+/// Чей снимок сейчас попал в буфер от Isle: по нему выбирается папка буфера. Расходуется один раз.
+pub fn taken_in() -> String {
+    let t = TAKEN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    t.filter(|t| t.1.elapsed().as_secs() < 30).map(|t| t.0).unwrap_or_default()
+}
+
+/// Имя программы, годное для папки: без знаков, которых Windows в именах не терпит.
+fn folder_name(app: &str) -> String {
+    let s: String = app.chars().filter(|c| !c.is_control() && !r#"<>:"/\|?*"#.contains(*c)).collect();
+    s.trim_matches([' ', '.']).to_string()
+}
+
 /// Инструмент со снимком экрана: слой выделения в своём потоке, итог — плашкой. Слой уже открыт — второй не открываем.
 /// `delay` — мс до снимка: панель успевает свернуться и не попадает в кадр.
 pub fn start_tool(tool: Tool, delay: u64) {
-    if BUSY.swap(true, Ordering::AcqRel) {
-        crate::journal::debug("capture", "слой выделения уже открыт");
-        return;
-    }
-    let spawned = std::thread::Builder::new().name("isle-capture".into()).spawn(move || {
+    let Some(busy) = Busy::take() else { return };
+    let app = crate::clip::app_of(HWND(FRONT.load(Ordering::Relaxed) as *mut _)).unwrap_or_default();
+    let _ = std::thread::Builder::new().name("isle-capture".into()).spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(delay));
         let main = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
         // остров в снимок не попадает, если это не разрешено настройкой: Windows сама вырезает окно из кадра
@@ -172,20 +213,24 @@ pub fn start_tool(tool: Tool, delay: u64) {
             crate::recorder::push(main, crate::recorder::News::Want(a));
         }
         if let Some(shot) = full {
-            push(Done::Shot(store(&Arc::new(shot), None)));
+            push(Done::Shot(store(&Arc::new(shot), None, &app)));
         }
         if let Some((mode, p)) = area {
             if mode == Mode::Region {
                 // в буфер — сразу, не дожидаясь полёта: быстрая вставка не должна взять прошлую картинку
-                let shot = &p.shot;
+                let (p, shot) = (&p, &p.shot);
                 let out = std::thread::scope(|s| {
                     let work = s.spawn(|| {
                         unsafe {
                             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                         }
-                        store(shot, None)
+                        store(shot, None, &app)
                     });
-                    crate::flight::fly(main, shot, p.at, || p.close());
+                    // слой убран — можно снимать дальше, полёта не ждём
+                    crate::flight::fly(main, shot, p.at, move || {
+                        p.close();
+                        drop(busy);
+                    });
                     work.join()
                 });
                 match out {
@@ -201,32 +246,22 @@ pub fn start_tool(tool: Tool, delay: u64) {
                 });
             }
         }
-        BUSY.store(false, Ordering::Release);
     });
-    if spawned.is_err() {
-        BUSY.store(false, Ordering::Release);
-    }
 }
 
 /// Пометки на готовом снимке: слой с картинкой, итог — в буфер и поверх того же файла (если он был).
 pub fn edit(shot: Arc<Shot>, path: Option<PathBuf>) {
-    if BUSY.swap(true, Ordering::AcqRel) {
-        crate::journal::debug("capture", "слой выделения уже открыт");
-        return;
-    }
-    let spawned = std::thread::Builder::new().name("isle-capture".into()).spawn(move || {
+    let Some(busy) = Busy::take() else { return };
+    let _ = std::thread::Builder::new().name("isle-capture".into()).spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         if let Some(p) = crate::capture::edit(shot) {
             p.close();
-            push(Done::Shot(store(&p.shot, Some(path))));
+            push(Done::Shot(store(&p.shot, Some(path), "")));
         }
-        BUSY.store(false, Ordering::Release);
+        drop(busy);
     });
-    if spawned.is_err() {
-        BUSY.store(false, Ordering::Release);
-    }
 }
 
 /// Пока Isle пишет экран, остров спрятан от видео и снимков.
@@ -318,7 +353,7 @@ fn replace(path: PathBuf, png: &[u8]) -> std::io::Result<PathBuf> {
 
 /// Как `Tools.Done`: буфер обмена (DIB + PNG), файл в «Изображения\Isle»; вернёт итог для плашки.
 /// `over` — снимок с пометками: пишется поверх своего файла, а не было файла — только в буфер.
-fn store(shot: &Arc<Shot>, over: Option<Option<PathBuf>>) -> Outcome {
+fn store(shot: &Arc<Shot>, over: Option<Option<PathBuf>>, app: &str) -> Outcome {
     let edited = over.is_some();
     let save = over.as_ref().map_or(SAVE.load(Ordering::Relaxed), Option::is_some);
     let t = Instant::now();
@@ -330,13 +365,16 @@ fn store(shot: &Arc<Shot>, over: Option<Option<PathBuf>>) -> Outcome {
         }
     };
     let main = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
+    if !app.is_empty() {
+        *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((app.to_string(), Instant::now()));
+    }
     let copied = copy_image(main, shot, png.as_deref());
     let copy_ms = t.elapsed().as_millis();
     let (mut saved, mut save_failed) = (None, false);
     if save && let Some(png) = &png {
         let res = match over.flatten() {
             Some(p) => replace(p, png),
-            None => new_shot_path().and_then(|p| std::fs::write(&p, png).map(|_| p)),
+            None => new_shot_path(app).and_then(|p| std::fs::write(&p, png).map(|_| p)),
         };
         match res {
             Ok(p) => saved = Some(p),
@@ -387,8 +425,12 @@ fn thumb(s: &Shot, max: u32) -> Cover {
 }
 
 /// «Изображения\Isle\Снимок ГГГГ-ММ-ДД ЧЧ.ММ.СС.png»; имя занято — «(2)», «(3)»…
-fn new_shot_path() -> std::io::Result<PathBuf> {
-    let dir = pictures_dir().join("Isle");
+fn new_shot_path(app: &str) -> std::io::Result<PathBuf> {
+    let mut dir = pictures_dir().join("Isle");
+    let own = folder_name(app);
+    if BY_APP.load(Ordering::Relaxed) && !own.is_empty() {
+        dir.push(own);
+    }
     std::fs::create_dir_all(&dir)?;
     let d = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let stamp = format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}", d.wYear, d.wMonth, d.wDay, d.wHour, d.wMinute, d.wSecond);

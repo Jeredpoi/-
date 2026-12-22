@@ -808,11 +808,22 @@ fn parse_dib(b: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 fn owner_app() -> String {
     unsafe {
         let owner = GetClipboardOwner().ok().filter(|h| !h.is_invalid()).unwrap_or_else(|| GetForegroundWindow());
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(owner, Some(&mut pid));
-        if pid == 0 || pid == std::process::id() {
-            return String::new();
-        }
+        app_of(owner).unwrap_or_else(crate::shots::taken_in)
+    }
+}
+
+/// Имя программы, которой принадлежит окно. Своё окно — `None`, не узнали — пусто.
+pub fn app_of(h: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    if pid == std::process::id() { None } else { Some(app_name(pid)) }
+}
+
+fn app_name(pid: u32) -> String {
+    if pid == 0 {
+        return String::new();
+    }
+    unsafe {
         let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return String::new();
         };

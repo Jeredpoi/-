@@ -393,7 +393,7 @@ impl Shelf {
 
     pub fn draw(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
         k.fill_round(g, ox, oy, CONTENT_W, H, 16.0, WELL, a);
-        let border = if self.over { theme::ACCENT } else { theme::CARD_BORDER };
+        let border = if self.over { theme::accent() } else { theme::CARD_BORDER };
         k.stroke_round(g, ox, oy, CONTENT_W, H, 16.0, border, a);
         if self.items.is_empty() {
             let t = oy + (H - 69.0) / 2.0;
@@ -470,7 +470,7 @@ impl Shelf {
                 k.fill_round(g, bx, top, 44.0, 44.0, 10.0, theme::PLATE, a);
                 let ext = badge::ext_of(p).to_uppercase();
                 let ext = if ext.is_empty() { "ФАЙЛ" } else { &ext };
-                k.text(g, ext, &self.f_ext, gfx::rect(bx + 2.0, top, bx + 42.0, top + 44.0), theme::ACCENT, a);
+                k.text(g, ext, &self.f_ext, gfx::rect(bx + 2.0, top, bx + 42.0, top + 44.0), theme::accent(), a);
             }
         }
         k.text(
@@ -489,7 +489,7 @@ impl Shelf {
     /// Подсказка поверх чёлки, пока над ней держат файлы.
     pub fn draw_hint(&self, g: &Gfx, k: &Kit, x: f32, y: f32, w: f32, h: f32) {
         let l = x + (w - self.hint_w - 28.0) / 2.0;
-        k.icon(g, &self.tray, l, y + (h - 18.0) / 2.0, 18.0, 1.75, theme::ACCENT, 1.0);
+        k.icon(g, &self.tray, l, y + (h - 18.0) / 2.0, 18.0, 1.75, theme::accent(), 1.0);
         k.text(
             g,
             HINT,

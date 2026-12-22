@@ -516,11 +516,38 @@ fn snapshots() -> Result<()> {
         }
         save(&g, &mut isle, &dir, "toast-mouse")?;
 
+        // три сообщения от одного отправителя: клик раскрывает список
+        isle.end_toast();
+        for body in ["Привет! Ты дома?", "Скинь, пожалуйста, фото с дачи, а то мама спрашивает", "И позвони вечером"]
+        {
+            isle.toasts.push(
+                &g,
+                crate::notify::Note {
+                    id: 5,
+                    app: "Telegram".into(),
+                    app_id: "test".into(),
+                    title: "Анна".into(),
+                    body: body.into(),
+                    updated: false,
+                    logo: None,
+                    launch: Default::default(),
+                },
+            );
+        }
+        if let Some((w, h)) = isle.toasts.next(&g) {
+            isle.show_toast(w, h);
+        }
+        save(&g, &mut isle, &dir, "toast-count")?;
+        let (w, h) = isle.toasts.unfold(&g).expect("список не раскрылся");
+        assert!(isle.toasts.unfold(&g).is_none(), "второй клик открывает приложение");
+        isle.show_toast(w, h);
+        save(&g, &mut isle, &dir, "toast-list")?;
+
         let status = crate::toast::Status {
             title: "Скопировано".into(),
             sub: String::new(),
             icon: textview::COPY,
-            accent: theme::ACCENT,
+            accent: theme::accent(),
             action: crate::toast::Action::None,
             ms: 1000,
             important: true,
@@ -575,6 +602,39 @@ fn snapshots() -> Result<()> {
         isle.panel.shelf.tick();
         isle.panel.set_hover(Some(panel::Target::Shelf(crate::shelf::Hit::Tile(2))));
         save(&g, &mut isle, &dir, "shelf")?;
+
+        // карточка VPN и тема «Закат» с градиентным акцентом
+        isle.panel.select(0);
+        isle.panel.vpn.set(
+            &g,
+            crate::vpn::Info {
+                active: true,
+                name: "Amnezia".into(),
+                country: "NL".into(),
+                country_name: "Нидерланды".into(),
+                ip: "203.0.113.7".into(),
+            },
+        );
+        isle.panel.set_hover(Some(panel::Target::Vpn));
+        save(&g, &mut isle, &dir, "vpn-card")?;
+        isle.panel.set_hover(None);
+        theme::apply("", true);
+        for (tab, name) in [
+            (0, "home"),
+            (panel::CLIP, "clip"),
+            (panel::CALENDAR, "calendar"),
+            (panel::NOTES, "notes"),
+            (panel::CONTROLS, "controls"),
+            (panel::SHELF, "shelf"),
+        ] {
+            isle.panel.select(tab);
+            save(&g, &mut isle, &dir, &format!("sunset-{name}"))?;
+        }
+        theme::apply("#22D3EE>#A855F7", false);
+        isle.panel.select(0);
+        save(&g, &mut isle, &dir, "accent-aurora")?;
+        theme::apply("", false);
+        isle.panel.vpn.set(&g, Default::default());
 
         // телефон: ждёт, подключился, списки, подсказка, фото
         isle.panel.select(panel::PHONE);
