@@ -73,6 +73,8 @@ const SWITCH_W: f32 = 40.0;
 const SWITCH_H: f32 = 22.0;
 const PICK_W: f32 = 230.0;
 const BTN_W: f32 = 104.0;
+/// цвет «вышло обновление»
+const FRESH: Rgba = theme::status::SUCCESS;
 const FIELD_W: f32 = 230.0;
 const FIELD_H: f32 = 32.0;
 const SLIDE_W: f32 = 210.0;
@@ -1860,8 +1862,12 @@ impl Win {
         k.stroke_round(g, 18.0, 20.0, 46.0, 28.0, 14.0, theme::hex(0xFFFFFF, 0.14), 1.0);
         self.clawd_at(g, 41.0, 43.0, 1.6, 1.0);
         k.text(g, "Isle", &f.title, gfx::rect(74.0, 16.0, SIDE_W - 8.0, 35.0), theme::FG, 1.0);
-        let version = format!("Версия {}", crate::update::version());
-        k.text(g, &version, &f.hint, gfx::rect(74.0, 34.0, SIDE_W - 8.0, 52.0), theme::MUTED, 1.0);
+        let (version, c) = if crate::update::found() {
+            ("Есть обновление".to_string(), FRESH)
+        } else {
+            (format!("Версия {}", crate::update::version()), theme::MUTED)
+        };
+        k.text(g, &version, &f.hint, gfx::rect(74.0, 34.0, SIDE_W - 8.0, 52.0), c, 1.0);
         if let Some(e) = self.edits.iter().find(|e| e.0 == FIND) {
             e.1.draw(g, k, NAV_X, FIND_T, 1.0);
         }
@@ -1894,6 +1900,9 @@ impl Win {
             self.icon(g, s.icon, NAV_X + 9.0, y + 8.0, 14.0, if sel { BLACK } else { theme::CHIP_FG }, 1.0);
             let c = if sel || hov { theme::FG } else { theme::CHIP_FG };
             k.text(g, s.title, &f.side, gfx::rect(NAV_X + 37.0, y, SIDE_W - 14.0, y + NAV_H - 2.0), c, 1.0);
+            if crate::update::found() && s.rows.iter().any(|r| matches!(r.kind, Kind::Press(Press::Update))) {
+                k.circle(g, NAV_X + NAV_W - 13.0, y + NAV_H / 2.0 - 1.0, 3.5, FRESH, 1.0);
+            }
         }
 
         let hov = self.hover == Some(Hit::Exit);
@@ -2017,12 +2026,17 @@ impl Win {
             Kind::Tab(n) => panel::TABS[panel::tab_order(&self.data)[n]].icon,
             _ => r.icon,
         };
+        let fresh = matches!(r.kind, Kind::Press(Press::Update)) && crate::update::found();
+        if fresh {
+            k.fill_round(g, CX + 4.0, y + 4.0, CR - CX - 8.0, h - 8.0, 9.0, FRESH, a * 0.13);
+        }
         let tall = matches!(r.kind, Kind::Outfits | Kind::Accent);
         let head = if tall { 44.0 } else { h };
         if !icon.is_empty() {
             let ty = y + (head - 28.0) / 2.0;
-            k.fill_round(g, CX + PAD, ty, 28.0, 28.0, 7.0, TILE, a);
-            self.icon(g, icon, CX + PAD + 6.5, ty + 6.5, 15.0, TILE_FG, a);
+            let (tile, ink) = if fresh { (FRESH, BLACK) } else { (TILE, TILE_FG) };
+            k.fill_round(g, CX + PAD, ty, 28.0, 28.0, 7.0, tile, a);
+            self.icon(g, icon, CX + PAD + 6.5, ty + 6.5, 15.0, ink, a);
         }
         let parts = self.parts(i);
         let mut right = parts.first().map_or(CR - PAD - SWITCH_W, |p| p.1) - 14.0;
@@ -2034,6 +2048,14 @@ impl Win {
             right = self.keys_left(g, key, def) - KEY_TOOLS - 10.0;
         }
         let (title, hint) = self.words(r);
+        // вышло обновление: строка зелёная, с номером версии — от обычной проверки её не спутать
+        let fresh = matches!(r.kind, Kind::Press(Press::Update)) && crate::update::found() && !crate::update::loading();
+        let offer = if fresh {
+            format!("Вышла версия {}", crate::update::offer())
+        } else {
+            String::new()
+        };
+        let (title, hint) = if fresh { (offer.as_str(), Press::Update.hint()) } else { (title, hint) };
         let tx = self.text_x(i);
         if hint.is_empty() {
             k.text(g, title, &f.row, gfx::rect(tx, y, right, y + head), theme::FG, a);
@@ -2108,8 +2130,14 @@ impl Win {
                         Kind::Text(key, _) => Press::beside(key, &self.data),
                         _ => None,
                     };
-                    self.plate(g, x, py, w, ph, hov, a);
-                    let c = if matches!(p, Some(Press::DropKey | Press::VoiceDropKey | Press::SpicyDropKey)) && hov {
+                    if p == Some(Press::Update) && fresh {
+                        k.fill_round(g, x, py, w, ph, 10.0, FRESH, a * if hov { 1.0 } else { 0.9 });
+                    } else {
+                        self.plate(g, x, py, w, ph, hov, a);
+                    }
+                    let c = if p == Some(Press::Update) && fresh {
+                        BLACK
+                    } else if matches!(p, Some(Press::DropKey | Press::VoiceDropKey | Press::SpicyDropKey)) && hov {
                         theme::status::ERROR
                     } else {
                         theme::FG
@@ -2453,6 +2481,19 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
             }
         }
         for outfit in ["Wizard", "Winter"] {
+            w.go(3);
+            w.data.insert("BuddyOutfit".into(), json!(outfit));
+            for _ in 0..90 {
+                w.dance(1.0 / 30.0);
+            }
+            shot(w, &format!("buddy-{}", outfit.to_lowercase()))?;
+        }
+        // найдено обновление
+        crate::update::pretend(true);
+        w.go(13);
+        shot(w, "update")?;
+        crate::update::pretend(false);
+        for outfit in ["Astronaut", "Bee"] {
             w.go(3);
             w.data.insert("BuddyOutfit".into(), json!(outfit));
             for _ in 0..90 {

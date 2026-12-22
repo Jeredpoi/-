@@ -636,8 +636,8 @@ pub fn sections() -> Vec<Section> {
     ]
 }
 
-/// Наряды в том же порядке, что в C#-версии: (имя в `BuddyOutfit`, подпись).
-pub const OUTFITS: [(&str, &str); 20] = [
+/// Наряды: сначала те, что были в C#-версии, потом новые: (имя в `BuddyOutfit`, подпись).
+pub const OUTFITS: [(&str, &str); 32] = [
     ("auto", "По погоде"),
     ("None", "Без наряда"),
     ("Cowboy", "Ковбой"),
@@ -658,6 +658,18 @@ pub const OUTFITS: [(&str, &str); 20] = [
     ("Winter", "Шапка и шарф"),
     ("Sunny", "Кепка"),
     ("Summer", "Очки"),
+    ("Astronaut", "Космонавт"),
+    ("Hero", "Супергерой"),
+    ("Knight", "Рыцарь"),
+    ("Dino", "Динозавр"),
+    ("Bee", "Пчёлка"),
+    ("Bunny", "Зайчик"),
+    ("Mushroom", "Мухомор"),
+    ("Hoodie", "Худи"),
+    ("Gentleman", "Джентльмен"),
+    ("Punk", "Панк"),
+    ("Fire", "Пожарный"),
+    ("Sailor", "Моряк"),
 ];
 
 #[cfg(test)]

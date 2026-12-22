@@ -300,6 +300,8 @@ pub struct Pill {
     spectrum: Spectrum,
     heard: Heard,
     bars: [f32; 6],
+    /// скорость падения полосок
+    bar_v: [f32; 6],
 
     row: Row,
     old: Row,
@@ -398,12 +400,16 @@ fn clock_text(h: u16, m: u16, s: Option<u16>, h24: bool) -> String {
     }
 }
 
-/// Шесть полосок = шесть частей спектра, от басов к высоким.
+/// Шесть полосок = шесть частей спектра, от басов к высоким. Среднее всё сглаживало: берём и самый громкий
+/// звук части, а отличие от соседей усиливаем — полоски не ходят одной стенкой.
 fn six(b: &[f32; BANDS]) -> [f32; 6] {
-    std::array::from_fn(|i| {
+    let v: [f32; 6] = std::array::from_fn(|i| {
         let part = &b[i * BANDS / 6..(i + 1) * BANDS / 6];
-        part.iter().sum::<f32>() / part.len() as f32
-    })
+        let top = part.iter().copied().fold(0.0, f32::max);
+        0.55 * top + 0.45 * part.iter().sum::<f32>() / part.len() as f32
+    });
+    let mid = v.iter().sum::<f32>() / 6.0;
+    v.map(|x| if x <= 0.0 { 0.0 } else { (x + (x - mid) * 0.55).clamp(0.0, 1.0) })
 }
 
 impl Pill {
@@ -479,6 +485,7 @@ impl Pill {
             spectrum: Spectrum::new(),
             heard: Heard::SILENCE,
             bars: [3.0; 6],
+            bar_v: [0.0; 6],
             row: Row::Idle,
             old: Row::Idle,
             row_t: 1.0,
@@ -947,10 +954,16 @@ impl Pill {
     /// Полоски и строка песни идут к своим местам.
     fn words(&mut self, d: f32) {
         let level = if self.music() { six(&self.heard.bands) } else { [0.0; 6] };
-        for (b, l) in self.bars.iter_mut().zip(level) {
-            let to = 3.0 + (l * 15.0).min(15.0);
-            let k = if to > *b { 0.75f32 } else { 0.28 };
-            *b += (to - *b) * (1.0 - (1.0 - k).powf(d * 30.0));
+        for ((b, v), l) in self.bars.iter_mut().zip(&mut self.bar_v).zip(level) {
+            let to = 3.0 + l * 15.0;
+            if to >= *b {
+                *v = 0.0;
+                *b += (to - *b) * (1.0 - 0.35f32.powf(d * 30.0));
+            } else {
+                // вниз падает с разгоном, как настоящий индикатор: верхушка успевает задержаться
+                *v = (*v + 150.0 * d).min(70.0);
+                *b = (*b - *v * d).max(to);
+            }
         }
         if let Some(l) = &self.load {
             self.load_p += (l.progress.unwrap_or(0.0) as f32 - self.load_p) * (d * 4.0).min(1.0);
@@ -1591,7 +1604,7 @@ impl Pill {
             };
             left * right
         };
-        let (e0, e1) = (at(edge - 5.0), at(edge + 5.0));
+        let (e0, e1) = (at(edge - 6.0), at(edge + 9.0));
         let mut stops: Vec<(f32, Rgba, f32)> = [0.0, 0.06, 0.9, 1.0, e0, e1]
             .into_iter()
             .map(|p| {
@@ -1755,6 +1768,12 @@ mod tests {
         b[BANDS - 1] = 1.0;
         let s = six(&b);
         assert!(s[0] > 0.0 && s[5] > 0.0 && s[1..5].iter().all(|&v| v == 0.0));
+        // ровный шум — ровные полоски, выделяющаяся часть видна сильнее, чем в среднем
+        assert!(six(&[0.5; BANDS]).iter().all(|v| (v - 0.5).abs() < 1e-5));
+        let mut b = [0.4; BANDS];
+        b[..BANDS / 6].fill(0.8);
+        let s = six(&b);
+        assert!(s[0] > 0.9 && s[3] < 0.4);
     }
 
     #[test]

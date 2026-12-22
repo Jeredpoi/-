@@ -539,6 +539,7 @@ impl Panel {
         let s = match self.hover? {
             Target::Chip(Chip::Dnd) => "Не беспокоить: уведомления приложений не показываются".into(),
             Target::Chip(Chip::Pin) => "Закрепить: остров не сворачивается".into(),
+            Target::Chip(Chip::Settings) if crate::update::found() => "Настройки · вышло обновление".into(),
             Target::Chip(Chip::Settings) => "Настройки".into(),
             Target::Home(h) => self.home.tip(h),
             Target::Weather(h) => self.weather.tip(h),
@@ -707,6 +708,11 @@ impl Panel {
             let fg = if on { theme::accent() } else { theme::CHIP_FG };
             let o = (CHIP - CHIP_ICON) / 2.0;
             self.kit.icon(g, &self.chip_icons[k], cx + o, cy + o, CHIP_ICON, 1.75, fg, alpha);
+            // вышло обновление — точка на шестерёнке
+            if *chip == Chip::Settings && crate::update::found() {
+                self.kit.circle(g, cx + CHIP - 7.0, cy + 7.0, 5.5, theme::hex(0x000000, 1.0), alpha);
+                self.kit.circle(g, cx + CHIP - 7.0, cy + 7.0, 3.5, theme::status::SUCCESS, alpha);
+            }
         }
         let (vx, vy) = self.vpn_xy();
         self.vpn.draw_chip(g, x0 + vx, y0 + vy, self.hover == Some(Target::Vpn), alpha);

@@ -60,9 +60,21 @@ pub enum Outfit {
     Graduate,
     /// тема «Закат»: пиджак и очки-авиаторы
     Tropic,
+    Astronaut,
+    Hero,
+    Knight,
+    Dino,
+    Bee,
+    Bunny,
+    Mushroom,
+    Hoodie,
+    Gentleman,
+    Punk,
+    Fire,
+    Sailor,
 }
 
-const OUTFITS: [(&str, Outfit); 21] = [
+const OUTFITS: [(&str, Outfit); 33] = [
     ("None", Outfit::None),
     ("Winter", Outfit::Winter),
     ("Summer", Outfit::Summer),
@@ -84,6 +96,18 @@ const OUTFITS: [(&str, Outfit); 21] = [
     ("Flowers", Outfit::Flowers),
     ("Graduate", Outfit::Graduate),
     ("Tropic", Outfit::Tropic),
+    ("Astronaut", Outfit::Astronaut),
+    ("Hero", Outfit::Hero),
+    ("Knight", Outfit::Knight),
+    ("Dino", Outfit::Dino),
+    ("Bee", Outfit::Bee),
+    ("Bunny", Outfit::Bunny),
+    ("Mushroom", Outfit::Mushroom),
+    ("Hoodie", Outfit::Hoodie),
+    ("Gentleman", Outfit::Gentleman),
+    ("Punk", Outfit::Punk),
+    ("Fire", Outfit::Fire),
+    ("Sailor", Outfit::Sailor),
 ];
 
 impl Outfit {
@@ -202,7 +226,7 @@ impl Act {
     ];
 }
 
-pub const DANCES: u8 = 30;
+pub const DANCES: u8 = 42;
 
 #[cfg(test)]
 pub const DANCE_NAMES: [&str; DANCES as usize] = [
@@ -236,6 +260,18 @@ pub const DANCE_NAMES: [&str; DANCES as usize] = [
     "вог",
     "пропеллер",
     "прыжок с поворотом",
+    "лезгинка",
+    "присядка",
+    "пируэт",
+    "триллер",
+    "лимбо",
+    "хула-хуп",
+    "светящиеся палочки",
+    "маракасы",
+    "лента",
+    "скакалка",
+    "чечётка с тростью",
+    "помпоны",
 ];
 
 /// Что Клоди знает об окружающем мире в этот кадр.
@@ -772,6 +808,141 @@ fn dance(n: u8, b: f32, e: f32) -> Pose {
                 p.squash = (k * PI).sin() * 0.3;
             }
         }
+        // лезгинка: одна рука в сторону, другая согнута у груди, мелкие быстрые шаги
+        30 => {
+            let k = on(b / 8.0);
+            let (far, near) = ((0.9, -1.6), (-2.6, -0.9));
+            p.arm = [lerp2(far, near, k), lerp2(near, far, k)];
+            p.dx = -wave(b / 8.0) * 1.7;
+            p.tilt = -wave(b / 8.0) * 4.0;
+            p.yaw = -snap(b / 8.0) * 22.0;
+            p.walk(b, 0.9);
+            p.dy = -(hop(b * 2.0) * 0.35 + e * 0.5);
+        }
+        // присядка: сидит низко, руки на груди, ножки вперёд по очереди
+        31 => {
+            let s = wave(b / 2.0);
+            let (l, r) = (smooth(-s * 1.4), smooth(s * 1.4));
+            p.dy = 1.5 - 1.1 * jump;
+            p.squash = 0.12 + land(jump) * 0.5;
+            p.arm = [(-2.6, -0.5 - 0.2 * jump), (-2.6, -0.2 - 0.2 * jump)];
+            p.foot = [(-1.7 * l, 1.0 * l), (0.0, 0.0), (0.0, 0.0), (1.7 * r, 1.0 * r)];
+            p.tilt = s * 3.0;
+            p.dx = wave(b / 8.0) * 0.8;
+        }
+        // пируэт, 8 долей: плавно собрался — крутится на одной ножке — поклон
+        32 => {
+            let ph = (b / 8.0).fract();
+            let k = smooth((ph - 0.2) / 0.55);
+            let up = smooth((ph - 0.12) * 8.0) * smooth((0.82 - ph) * 8.0);
+            p.yaw = 1080.0 * k;
+            p.dy = -0.9 * up - e * 0.2;
+            p.squash = -0.18 * up;
+            p.both(lerp(0.8, -1.4, up), lerp(-1.0, -5.2, up));
+            p.foot[2].1 = 1.5 * up;
+            p.foot[3] = (-0.8 * up, 1.6 * up);
+            let bow = smooth((ph - 0.84) * 12.0) * smooth((1.0 - ph) * 14.0);
+            p.tilt = 9.0 * bow;
+            p.dy += 0.6 * bow;
+        }
+        // триллер: лапы вперёд когтями, шаг-шаг в одну сторону, потом в другую
+        33 => {
+            let s = snap(b / 8.0);
+            p.arm = [
+                (-0.6 + steps(b, &[0.4, 0.0]), -3.0 - 0.8 * s + 0.5 * jump),
+                (-0.6 + steps(b, &[0.0, 0.4]), -3.0 - 0.8 * s + 0.5 * jump),
+            ];
+            p.yaw = s * 34.0;
+            p.tilt = s * 7.0 + steps(b, &[2.5, -2.5]);
+            p.dx = steps(b, &[-1.4, -0.5, 0.4, 1.4, 1.4, 0.5, -0.4, -1.4]);
+            p.dy = 0.35 - 0.35 * jump;
+            p.walk(b / 2.0, 1.1);
+        }
+        // лимбо, 8 долей: откинулся назад, прошёл под планкой, выпрямился и обрадовался
+        34 => {
+            let ph = (b / 8.0).fract();
+            let low = smooth((ph - 0.06) * 7.0) * smooth((0.74 - ph) * 7.0);
+            let joy = smooth((ph - 0.76) * 12.0) * smooth((0.99 - ph) * 12.0);
+            p.dx = lerp(-2.0, 2.0, smooth(ph / 0.72)) - 4.0 * smooth((ph - 0.82) / 0.18);
+            p.tilt = -17.0 * low;
+            p.dy = 1.5 * low - joy * (jump * 1.4);
+            p.both(0.7 * low + 0.2 * joy, -0.6 * low - 3.0 * joy);
+            p.walk(b, 0.6);
+            p.apart(0.6 * low);
+        }
+        // хула-хуп: бёдра по кругу, руки в стороны
+        35 => {
+            p.dx = wave(b / 2.0) * 1.1;
+            p.tilt = -wave(b / 2.0) * 6.0;
+            p.yaw = wave(b / 2.0 + 0.25) * 16.0;
+            p.both(0.6, -2.0 + 0.4 * wave(b));
+            p.apart(0.5);
+            p.dy = 0.2 - e * 0.4;
+        }
+        // светящиеся палочки: восьмёрки перед собой
+        36 => {
+            let a = b * TAU / 2.0;
+            p.arm = [
+                (0.3 + a.cos() * 0.9, -1.6 + (a * 2.0).sin() * 1.1),
+                (0.3 + a.cos() * 0.9, -1.6 - (a * 2.0).sin() * 1.1),
+            ];
+            p.dy = -(jump * 0.9 + e * 0.4);
+            p.dx = wave(b / 4.0) * 0.8;
+            p.tilt = wave(b / 4.0) * 5.0;
+            p.walk(b / 2.0, 0.9);
+        }
+        // маракасы: трясёт по очереди и вертит бёдрами
+        37 => {
+            let sh = wave(b * 2.0) * 0.35;
+            p.arm = [(0.4, -2.4 * on(b / 2.0) - 0.4 + sh), (0.4, -2.4 * on(b / 2.0 + 0.5) - 0.4 - sh)];
+            p.dx = wave(b / 2.0) * 1.0;
+            p.tilt = -wave(b / 2.0) * 7.0;
+            p.yaw = wave(b / 4.0) * 20.0;
+            p.walk(b / 2.0, 0.8);
+            p.dy = -e * 0.5 - 0.3 * jump;
+        }
+        // лента: рисует ею спирали, вытянувшись на носочках
+        38 => {
+            let a = b * TAU / 2.0;
+            p.arm = [(0.7, -1.4 + 0.5 * wave(b / 4.0)), (0.5 + a.cos() * 0.5, -2.6 + a.sin() * 1.1)];
+            p.dx = wave(b / 8.0) * 1.3 - 0.8;
+            p.tilt = wave(b / 4.0) * 7.0;
+            p.dy = -(0.5 + 0.5 * wave(b / 4.0).abs() + e * 0.3);
+            p.squash = -0.1;
+            let k = smooth(wave(b / 8.0) * 2.0);
+            p.foot[0] = (-0.9 * k, 1.2 * k);
+        }
+        // скакалка: прыжок на каждую долю, верёвка проходит под ножками
+        39 => {
+            p.dy = -(jump * 2.0 + e * 0.2);
+            p.squash = land(jump) * 0.8;
+            p.both(0.5 + 0.2 * wave(b), 0.3 + 0.35 * wave(b + 0.25));
+            p.tuck(0.7 * jump);
+        }
+        // чечётка: трость под рукой, носок-пятка
+        40 => {
+            let s = wave(b);
+            let turn = snap(b / 8.0);
+            p.arm = [(0.8, -2.2 * on(b / 4.0) - 0.2), (0.9, 0.3)];
+            p.foot = [
+                (-0.7 * s.max(0.0), 0.9 * s.max(0.0)),
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (0.7 * (-s).max(0.0), 0.9 * (-s).max(0.0)),
+            ];
+            p.tilt = 5.0 * turn;
+            p.dx = turn * 0.9;
+            p.dy = -(hop(b * 2.0) * 0.45 + e * 0.3);
+        }
+        // помпоны: вверх, в стороны, накрест — и прыжок
+        41 => {
+            let (x, y) = ([0.2, 0.9, -1.8, 0.5], [-3.6, -1.6, -0.8, 0.6]);
+            p.both(steps(b, &x), steps(b, &y));
+            p.dy = -(jump * 1.0 + e * 0.5);
+            p.apart(steps(b, &[0.9, 0.0, 0.4, 0.0]));
+            p.squash = land(jump) * 0.6;
+            p.tilt = steps(b / 2.0, &[4.0, -4.0]);
+        }
         // прыжки — классика, с неё всё начинается
         _ => {
             p.dy = -(jump * 1.5 + e * 0.6);
@@ -790,6 +961,7 @@ fn dance_len(n: u8, rnd: &mut Rng) -> f64 {
     match n {
         8 => 24.0,
         19 | 21 => 12.0,
+        32 | 34 => 16.0,
         7 => 16.0,
         _ => rnd.pick(&[12.0, 16.0, 16.0, 24.0]),
     }
@@ -803,13 +975,17 @@ pub fn pick_dance(bpm: f64, energy: f64, current: u8, rnd: &mut Rng) -> u8 {
     let pool: &[u8] = if bpm <= 0.0 {
         &any
     } else if bpm < 95.0 {
-        &[1, 1, 7, 7, 5, 0, 6, 9, 9, 14, 20, 25, 27, 23]
+        &[1, 1, 7, 7, 5, 0, 6, 9, 9, 14, 20, 25, 27, 23, 32, 33, 34, 35, 38]
     } else if bpm < 122.0 {
-        &[0, 0, 6, 6, 3, 3, 1, 5, 7, 9, 10, 12, 13, 14, 16, 20, 21, 23, 24, 26, 27, 28]
+        &[
+            0, 0, 6, 6, 3, 3, 1, 5, 7, 9, 10, 12, 13, 14, 16, 20, 21, 23, 24, 26, 27, 28, 32, 33, 34, 35, 36, 37, 38, 40, 41,
+        ]
     } else if bpm < 150.0 && energy < 0.55 {
-        &[0, 0, 2, 2, 6, 3, 4, 8, 10, 11, 11, 12, 12, 13, 15, 16, 17, 18, 21, 22, 24, 26, 28, 29]
+        &[
+            0, 0, 2, 2, 6, 3, 4, 8, 10, 11, 11, 12, 12, 13, 15, 16, 17, 18, 21, 22, 24, 26, 28, 29, 30, 31, 35, 36, 37, 38, 39, 40, 41,
+        ]
     } else {
-        &[4, 4, 2, 2, 8, 8, 0, 11, 11, 10, 15, 17, 18, 19, 22, 22, 25, 26, 29]
+        &[4, 4, 2, 2, 8, 8, 0, 11, 11, 10, 15, 17, 18, 19, 22, 22, 25, 26, 29, 30, 31, 36, 39, 41]
     };
     (0..8).map(|_| rnd.pick(pool)).find(|&d| d != current).unwrap_or(current)
 }
@@ -1749,7 +1925,7 @@ impl Character {
             || sip
             || treat
             || (idle && self.act == Act::Cube && wardrobe::solved(a))
-            || (mood == Mood::Music && matches!(self.dance, 10 | 15) && self.bob > 0.75);
+            || (mood == Mood::Music && matches!(self.dance, 10 | 15 | 32 | 41) && self.bob > 0.75);
         let wide = self.poke > 0.35 && self.poke_kind == Poke::Startle || mood == Mood::Attention;
         let wink = idle && self.act == Act::Wink && a > 0.08;
         // место на «цилиндре» головы: при повороте глаза уезжают вбок и прячутся сзади
@@ -1983,7 +2159,7 @@ mod tests {
         for _ in 0..500 {
             let n = pick_dance(80.0, 0.3, d, &mut r);
             assert_ne!(n, d);
-            assert!([1, 7, 5, 0, 6, 9, 14, 20, 25, 27, 23].contains(&n));
+            assert!([1, 7, 5, 0, 6, 9, 14, 20, 25, 27, 23, 32, 33, 34, 35, 38].contains(&n));
             d = n;
         }
         let fast: Vec<u8> = (0..300).map(|_| pick_dance(170.0, 0.8, 0, &mut r)).collect();

@@ -120,8 +120,32 @@ fn check() -> Result<Option<Release>, String> {
     let body = fetch(LATEST, 8_000)?;
     let v: Value = serde_json::from_slice(&body).map_err(|_| "GitHub ответил не по делу".to_string())?;
     let r = newer(&v, parse(VERSION).unwrap_or_default());
-    *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = r.clone();
+    keep(r.clone());
     Ok(r)
+}
+
+/// Что показать в настройках: «0.4.1370 · 9,1 МБ».
+static OFFER: Mutex<String> = Mutex::new(String::new());
+
+fn keep(r: Option<Release>) {
+    let t = r.as_ref().map_or(String::new(), |r| format!("{} · {}", pretty(r.ver), mb(r.size)));
+    *OFFER.lock().unwrap_or_else(|e| e.into_inner()) = t;
+    *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = r;
+}
+
+pub fn offer() -> String {
+    OFFER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Найденная версия понарошку — для снимков (`false` — убрать).
+#[cfg(test)]
+pub fn pretend(on: bool) {
+    keep(on.then(|| Release {
+        ver: parse("0.4.9999").unwrap_or_default(),
+        url: String::new(),
+        sha: Default::default(),
+        size: 9_400_000,
+    }));
 }
 
 /// Кнопка «Проверить» в настройках.
