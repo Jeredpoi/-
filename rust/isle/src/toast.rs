@@ -73,6 +73,8 @@ pub enum Action {
     App(String),
     /// открыть папку
     Folder(String),
+    /// показать файл в Проводнике
+    Reveal(String),
     /// вернуть на полку убранные файлы
     Shelf(Vec<String>),
     /// вернуть удалённую заметку на её место

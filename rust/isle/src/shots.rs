@@ -161,7 +161,7 @@ pub fn start_tool(tool: Tool, delay: u64) {
             Tool::Area(m) => (None, crate::capture::run(m).map(|p| (m, p))),
             Tool::Full => (crate::capture::screen(), None),
         };
-        if hide {
+        if hide && !HOLD.load(Ordering::Relaxed) {
             exclude(main, false);
         }
         if let Some(shot) = full {
@@ -200,6 +200,14 @@ pub fn start_tool(tool: Tool, delay: u64) {
         BUSY.store(false, Ordering::Release);
     }
 }
+
+/// Пока Isle пишет экран, остров спрятан от видео и снимков.
+pub fn hold(on: bool) {
+    HOLD.store(on, Ordering::Relaxed);
+    exclude(HWND(MAIN.load(Ordering::Relaxed) as *mut _), on);
+}
+
+static HOLD: AtomicBool = AtomicBool::new(false);
 
 /// Убрать остров из снимков экрана (и вернуть).
 fn exclude(hwnd: HWND, on: bool) {

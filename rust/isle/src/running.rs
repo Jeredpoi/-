@@ -2,8 +2,9 @@
 
 use std::path::Path;
 
-use windows::Win32::Foundation::{HWND, LPARAM, TRUE};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING};
 
@@ -17,6 +18,29 @@ const SKIP: [&str; 8] = [
     "startmenuexperiencehost",
     "lockapp",
 ];
+
+/// Запущен ли процесс с одним из этих имён файла.
+pub fn process(names: &[&str]) -> bool {
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        let mut found = false;
+        while ok && !found {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            let exe = String::from_utf16_lossy(&e.szExeFile[..n]);
+            found = names.iter().any(|x| exe.eq_ignore_ascii_case(x));
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
 
 /// Имя процесса (как его запоминает история) и понятное название.
 pub struct Running {

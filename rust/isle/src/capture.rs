@@ -398,7 +398,7 @@ fn windows_at_shot(vx: i32, vy: i32, full: &R) -> Vec<R> {
 }
 
 /// Windows не даёт фоновой программе просто забрать фокус — без него не дошёл бы Esc.
-fn force_foreground(hwnd: HWND) {
+pub fn force_foreground(hwnd: HWND) {
     unsafe {
         let fg = GetForegroundWindow();
         let ft = GetWindowThreadProcessId(fg, None);

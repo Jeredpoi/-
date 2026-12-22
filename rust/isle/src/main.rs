@@ -46,8 +46,12 @@ mod notedata;
 mod noteopen;
 mod notesview;
 mod notify;
+mod obs;
 mod panel;
 mod pill;
+mod recacts;
+mod recorder;
+mod recpick;
 mod remind;
 mod rich;
 mod richedit;
@@ -142,6 +146,8 @@ enum Ev {
     Voice,
     /// новости чата: ответ ИИ, картинка, вложение
     Chat,
+    /// запись экрана: новости
+    Rec,
     /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
     Shot(usize),
 }
@@ -203,6 +209,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_VPN => push(Ev::Vpn),
         WM_VOICE => push(Ev::Voice),
         WM_CHAT => push(Ev::Chat),
+        recorder::WM_REC => push(Ev::Rec),
         WM_RBUTTONUP => push(Ev::Right),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
@@ -267,6 +274,10 @@ struct App {
     wave: voice::SharedWave,
     /// последние голосовые команды и ответы
     said_before: Vec<(Instant, chatdata::Msg)>,
+    /// идёт своя запись экрана, рамка вокруг неё, открыт выбор области
+    rec: Option<std::sync::Arc<recorder::Rec>>,
+    rec_frame: Option<recpick::Frame>,
+    rec_picking: bool,
     last_tick_draw: Instant,
     /// ИИ только что поставил таймер: «и напомни» без времени — на то же время
     ai_timer: Option<(Instant, std::time::Duration)>,
@@ -440,6 +451,8 @@ impl App {
             Ev::Hotkey(hotkeys::HK_COMMAND) => self.command_key(),
             Ev::Voice => self.on_voice(),
             Ev::Chat => self.on_chat(),
+            Ev::Hotkey(hotkeys::HK_RECORD) => self.record(),
+            Ev::Rec => self.on_rec(),
             Ev::Hotkey(_) => {}
             Ev::TrayClick => {
                 if self.island.state == State::Collapsed {
@@ -632,6 +645,7 @@ impl App {
             }
             Ev::Tick => {
                 self.alarms();
+                self.rec_chip();
                 if self.island.state == State::Toast && self.island.toasts.expired() {
                     self.next_toast();
                 }
@@ -698,18 +712,7 @@ impl App {
         let s = settings::load();
         self.island.panel.dnd = s.do_not_disturb;
         notify::ONLY_IN_ISLAND.store(s.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
-        unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), hotkeys::HK_TOGGLE);
-        }
-        hotkeys::register(self.hwnd, hotkeys::HK_TOGGLE, "остров", &s.hotkey);
-        unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), hotkeys::HK_VOICE);
-        }
-        hotkeys::register(self.hwnd, hotkeys::HK_VOICE, "голос в текст", &voice_key(&s));
-        unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), hotkeys::HK_COMMAND);
-        }
-        hotkeys::register(self.hwnd, hotkeys::HK_COMMAND, "голосовая команда", &voicecmd::key(&s));
+        register_keys(self.hwnd, &s);
         shots::apply(&s);
         self.island.panel.notes.h24 = h24(&s);
         self.island.panel.home.set_shortcuts(homeacts::shortcuts_of(&s));
@@ -839,6 +842,9 @@ impl App {
             Some(toast::Action::Folder(p)) => {
                 shell_open(&p, None);
             }
+            Some(toast::Action::Reveal(p)) => {
+                shell_open("explorer.exe", Some(&format!("/select,\"{p}\"")));
+            }
             Some(toast::Action::Shelf(paths)) => {
                 self.island.panel.shelf.add(paths);
             }
@@ -883,6 +889,7 @@ impl App {
                 self.island.panel.select(panel::NOTES);
                 self.handle(Ev::Click);
             }
+            PillHit::RecSys | PillHit::RecMic | PillHit::RecResume | PillHit::RecStop => self.rec_press(h),
         }
         self.dirty = true;
     }
@@ -1503,6 +1510,8 @@ impl App {
         // курсор упёрся в верхний край экрана над островом (чуть шире чёлки) и держится 0,2 с — раскрываем
         let (ix, _, iw, _) = self.island.bounds();
         let at_top = self.settings.expand_on_hover && p.y <= self.origin.1 + 1 && dx >= ix - 12.0 && dx <= ix + iw + 12.0;
+        // тянулись к кнопкам записи — не раскрываем
+        let at_top = at_top && !(self.rec.is_some() && self.pill_hit().is_some_and(|h| h != PillHit::Clawd));
         if !at_top {
             self.push_since = None;
             self.push_block = false;
@@ -1645,9 +1654,7 @@ fn run() -> Result<()> {
         island.pill.hz = refresh_rate(hwnd);
         island.panel.notes.h24 = h24(&settings);
         island.panel.home.set_shortcuts(homeacts::shortcuts_of(&settings));
-        hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
-        hotkeys::register(hwnd, hotkeys::HK_VOICE, "голос в текст", &voice_key(&settings));
-        hotkeys::register(hwnd, hotkeys::HK_COMMAND, "голосовая команда", &voicecmd::key(&settings));
+        register_keys(hwnd, &settings);
         tray::add(hwnd, &settings.hotkey);
         shots::start(hwnd, &settings);
         launcher::start(&settings);
@@ -1676,12 +1683,16 @@ fn run() -> Result<()> {
             voice: voice::Voice::new(hwnd, WM_VOICE),
             wave: Default::default(),
             said_before: Vec::new(),
+            rec: None,
+            rec_frame: None,
+            rec_picking: false,
             last_tick_draw: Instant::now(),
             ai_timer: None,
             prev_fg: HWND::default(),
             seen_fg: HWND::default(),
             banners: None,
         };
+        obs::watch(hwnd);
         clip::listen(hwnd);
         dragdrop::accept(hwnd);
         app.island.panel.clip.attach(hwnd, WM_CLIPIMG);
@@ -1763,6 +1774,21 @@ impl Pause {
 }
 
 /// Открыть файл, ссылку или программу через оболочку Windows.
+/// Все сочетания — заново из настроек.
+fn register_keys(hwnd: HWND, s: &settings::Settings) {
+    for (id, name, key) in [
+        (hotkeys::HK_TOGGLE, "остров", s.hotkey.clone()),
+        (hotkeys::HK_VOICE, "голос в текст", voice_key(s)),
+        (hotkeys::HK_COMMAND, "голосовая команда", voicecmd::key(s)),
+        (hotkeys::HK_RECORD, "запись экрана", recacts::key(s)),
+    ] {
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(hwnd), id);
+        }
+        hotkeys::register(hwnd, id, name, &key);
+    }
+}
+
 fn shell_open(file: &str, args: Option<&str>) {
     let f: Vec<u16> = file.encode_utf16().chain([0]).collect();
     let a: Option<Vec<u16>> = args.map(|a| a.encode_utf16().chain([0]).collect());

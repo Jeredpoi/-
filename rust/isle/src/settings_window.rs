@@ -233,6 +233,25 @@ fn sections() -> Vec<Section> {
             ],
         },
         Section {
+            title: "Запись экрана",
+            items: vec![
+                Item::Hotkey {
+                    key: "HotkeyRecord",
+                    id: hotkeys::HK_RECORD,
+                    def: "Ctrl+Alt+R",
+                    title: "Горячая клавиша",
+                    hint: "Начать запись, потом — пауза и стоп",
+                },
+                flag("RecordSystemAudio", true, "Звук компьютера", "Музыка, игры, видео", None),
+                flag("RecordMic", false, "Микрофон", "Можно включить и во время записи", None),
+                flag("ObsStatus", true, "Запись OBS в чёлке", "«REC» и «LIVE», пока OBS пишет", None),
+                field("ObsPort", "Порт OBS", "Инструменты → Настройки сервера WebSocket", "4455"),
+                field("ObsPasswordProtected", "Пароль OBS", "Если он включён в OBS", "Вставь пароль"),
+                field("ObsRecordFolder", "Папка записей OBS", "Пусто — как настроено в OBS", "D:\\Видео"),
+                Item::Press(Press::ObsTest),
+            ],
+        },
+        Section {
             title: "Обновления",
             items: vec![
                 Item::Note {
@@ -791,8 +810,12 @@ impl Win {
             if e.secret {
                 e.wipe();
             } else {
-                let v = self.data.get(*key).and_then(Value::as_str).unwrap_or("");
-                e.set_text(if v.is_empty() { aisettings::default_of(key) } else { v });
+                let v = match self.data.get(*key) {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(Value::Number(n)) => n.to_string(),
+                    _ => String::new(),
+                };
+                e.set_text(if v.is_empty() { aisettings::default_of(key) } else { &v });
             }
         }
     }
@@ -811,7 +834,16 @@ impl Win {
                 return;
             }
         }
-        let value = if secret { crate::ai::protect(&text) } else { Some(text) };
+        let value = if secret { crate::ai::protect(&text) } else { Some(text.clone()) };
+        // порт — число: строку на его месте C#-версия не прочитает
+        if key == "ObsPort" {
+            let port = text.parse::<u16>().ok().filter(|p| *p > 0).unwrap_or(4455);
+            self.change(|m| {
+                m.insert(key.into(), port.into());
+            });
+            self.fill();
+            return;
+        }
         let Some(v) = value else {
             journal::warn("settings", "ключ не удалось зашифровать");
             return;
@@ -1204,7 +1236,7 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
     WIN.with(|w| {
         let mut w = w.borrow_mut();
         let w = w.as_mut().expect("окно настроек не открылось");
-        for (i, name) in [(0, "settings"), (5, "settings-ai"), (6, "settings-voice")] {
+        for (i, name) in [(0, "settings"), (5, "settings-ai"), (6, "settings-voice"), (7, "settings-record")] {
             (w.current, w.hover) = (i, Some(Hit::Row(0)));
             crate::snap::picture(&w.gfx, dir, name, |g| w.frame(g))?;
         }

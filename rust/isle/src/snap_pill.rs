@@ -122,6 +122,37 @@ pub fn states(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     isle.set_grown(true);
     save(g, isle, dir, "pill-hover")?;
     isle.set_grown(false);
+    let own = pill::RecChip {
+        own: true,
+        text: "1:07".into(),
+        sys: true,
+        ..Default::default()
+    };
+    for (name, chip) in [
+        ("on", own.clone()),
+        ("paused", pill::RecChip { paused: true, ..own.clone() }),
+        (
+            "saving",
+            pill::RecChip {
+                saving: true,
+                text: "Сохраняю".into(),
+                ..own
+            },
+        ),
+        (
+            "obs",
+            pill::RecChip {
+                text: "LIVE · REC".into(),
+                ..Default::default()
+            },
+        ),
+    ] {
+        isle.pill.rec = Some(chip);
+        isle.pill_tick();
+        save(g, isle, dir, &format!("pill-rec-{name}"))?;
+    }
+    isle.pill.rec = None;
+    isle.pill_tick();
     isle.pill.clawd.poke();
     film(g, isle, dir, "pill-poke", 6, 8)?;
     s.rest.insert("Character".into(), "eyes".into());

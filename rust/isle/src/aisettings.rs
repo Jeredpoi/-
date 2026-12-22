@@ -182,6 +182,7 @@ pub fn default_of(key: &str) -> &'static str {
     match key {
         "AiModel" => SERVICES[0].model,
         "VoiceModel" => VOICES[0].3,
+        "ObsPort" => "4455",
         "AiBaseUrl" | "VoiceBaseUrl" => SERVICES[0].base,
         _ => "",
     }
@@ -197,6 +198,7 @@ pub enum Press {
     VoiceDropKey,
     VoiceModels,
     VoiceTest,
+    ObsTest,
 }
 
 impl Press {
@@ -205,7 +207,7 @@ impl Press {
             Press::GetKey => "Открыть сайт",
             Press::DropKey | Press::VoiceDropKey => "Удалить",
             Press::Models | Press::VoiceModels => "Выбрать…",
-            Press::Test | Press::VoiceTest => "Проверить",
+            Press::Test | Press::VoiceTest | Press::ObsTest => "Проверить",
         }
     }
 
@@ -215,6 +217,7 @@ impl Press {
             Press::DropKey | Press::VoiceDropKey => "Удалить сохранённый ключ",
             Press::Models | Press::VoiceModels => "Модели сервиса",
             Press::Test | Press::VoiceTest => "Проверка",
+            Press::ObsTest => "Связь с OBS",
         }
     }
 
@@ -230,6 +233,7 @@ impl Press {
             Press::VoiceModels => "Только «голос → текст»",
             Press::Test => "Короткий вопрос выбранной модели",
             Press::VoiceTest => "Отправит секунду тишины",
+            Press::ObsTest => "Сервер WebSocket включается в самом OBS",
         }
     }
 
@@ -268,6 +272,7 @@ fn work(p: Press, s: &Settings) -> Ready {
     match p {
         Press::Test => said(ai::test(s)),
         Press::VoiceTest => said(voice::test(s)),
+        Press::ObsTest => said(crate::obs::test(s)),
         _ => {
             let list = if p == Press::Models { ai::models(s) } else { ai::voice_models(s) };
             match list {

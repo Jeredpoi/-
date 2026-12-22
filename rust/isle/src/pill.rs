@@ -21,11 +21,9 @@ use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -72,6 +70,51 @@ pub enum PillHit {
     Prev,
     Play,
     Next,
+    /// своя запись экрана: звук компьютера, микрофон, продолжить, пауза или стоп
+    RecSys,
+    RecMic,
+    RecResume,
+    RecStop,
+}
+
+/// Плашка записи экрана в чёлке.
+#[derive(Clone, Default, PartialEq)]
+pub struct RecChip {
+    /// пишет сам Isle — с кнопками; иначе это OBS
+    pub own: bool,
+    /// время, «REC», «LIVE»
+    pub text: String,
+    pub paused: bool,
+    pub sys: bool,
+    pub mic: bool,
+    pub saving: bool,
+}
+
+/// кнопка своей записи
+const REC_BTN: f32 = 26.0;
+
+impl RecChip {
+    fn w(&self) -> f32 {
+        match (self.own, self.saving) {
+            (false, _) => 24.0 + self.text.chars().count() as f32 * 7.4,
+            (_, true) => 82.0,
+            _ => 4.0 + REC_BTN * (3 + self.paused as i32) as f32 + 46.0,
+        }
+    }
+
+    /// Кнопки: какая и её левый край внутри плашки.
+    fn buttons(&self) -> Vec<(PillHit, f32)> {
+        if !self.own || self.saving {
+            return Vec::new();
+        }
+        let x = 2.0 + REC_BTN * 2.0 + 46.0;
+        let mut v = vec![(PillHit::RecSys, 2.0), (PillHit::RecMic, 2.0 + REC_BTN)];
+        if self.paused {
+            v.push((PillHit::RecResume, x));
+        }
+        v.push((PillHit::RecStop, x + if self.paused { REC_BTN } else { 0.0 }));
+        v
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -166,6 +209,8 @@ struct Icons {
     play: ID2D1PathGeometry,
     pause: ID2D1PathGeometry,
     bolt: ID2D1PathGeometry,
+    /// звук и микрофон: включён, выключен
+    rec: [ID2D1PathGeometry; 4],
 }
 
 pub struct Pill {
@@ -199,9 +244,9 @@ pub struct Pill {
     timer: Clockwork,
     done_until: Option<Instant>,
 
-    // запись экрана, загрузки и помощник в Rust-версию ещё не перенесены:
-    // места для них есть, заполнять их пока некому
-    pub rec: Option<String>,
+    /// идёт запись экрана
+    pub rec: Option<RecChip>,
+    // загрузки ещё не перенесены: место есть, заполнять пока некому
     pub download: Option<u8>,
     pub ai_busy: bool,
     /// идёт диктовка и как громко говорят
@@ -244,22 +289,9 @@ pub struct Pill {
 static CLAUDE: AtomicBool = AtomicBool::new(false);
 
 fn look_for_claude() {
-    let _ = std::thread::Builder::new().name("claude-check".into()).spawn(|| unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
-        let mut e = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut ok = Process32FirstW(snap, &mut e).is_ok();
-        let mut found = false;
-        while ok && !found {
-            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            found = String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("claude.exe");
-            ok = Process32NextW(snap, &mut e).is_ok();
-        }
-        let _ = CloseHandle(snap);
-        CLAUDE.store(found, Ordering::Relaxed);
-    });
+    let _ = std::thread::Builder::new()
+        .name("claude-check".into())
+        .spawn(|| CLAUDE.store(crate::running::process(&["claude.exe"]), Ordering::Relaxed));
 }
 
 fn text_of<'a>(s: &'a Settings, key: &str, or: &'a str) -> &'a str {
@@ -310,6 +342,12 @@ impl Pill {
                 next: ui::geo(g, NEXT)?,
                 play: ui::geo(g, PLAY)?,
                 pause: ui::geo(g, PAUSE)?,
+                rec: [
+                    ui::geo(g, crate::recpick::SPEAKER)?,
+                    ui::geo(g, crate::recpick::SPEAKER_OFF)?,
+                    ui::geo(g, crate::recpick::MIC)?,
+                    ui::geo(g, crate::recpick::MIC_OFF)?,
+                ],
                 bolt: ui::geo(g, BOLT)?,
             },
             clawd: Character::new(if cfg!(test) { 5 } else { unsafe { GetTickCount() as u64 } }),
@@ -500,7 +538,7 @@ impl Pill {
 
     /// Своя запись важнее музыки, музыка — таймера, остальное время — часы.
     fn want_row(&self) -> Row {
-        if self.rec.is_some() {
+        if self.rec.as_ref().is_some_and(|r| r.own) {
             Row::Idle
         } else if self.music() {
             Row::Music
@@ -555,13 +593,14 @@ impl Pill {
             Row::Idle => {
                 let mut w = if self.weather.is_some() { 216.0 } else { 176.0 };
                 w += if self.battery.is_some() { 52.0 } else { 0.0 };
-                w += if self.rec.is_some() { 60.0 } else { 0.0 };
+                w += self.rec.as_ref().map_or(0.0, |r| r.w() as f64 + if r.own { 20.0 } else { 8.0 });
                 w += match (self.show_clock, self.seconds) {
                     (false, _) => -50.0,
                     (true, true) => 24.0,
                     _ => 0.0,
                 };
-                (w, H)
+                // свои кнопки крупнее — чёлка чуть выше
+                (w, if self.rec.as_ref().is_some_and(|r| r.own) { 38.0 } else { H })
             }
         }
     }
@@ -579,13 +618,20 @@ impl Pill {
         if let Some((_, charging, tw)) = self.battery {
             w += 8.0 + tw + if charging { 12.0 } else { 0.0 };
         }
-        if self.rec.is_some() {
-            w += 60.0;
+        if let Some(r) = &self.rec {
+            w += 8.0 + r.w();
         }
         if self.weather.is_some() {
             w += 10.0 + 17.0 + 3.0 + self.weather_text.1;
         }
         w.max(0.0)
+    }
+
+    /// Левый край плашки записи в ряду покоя.
+    fn rec_x(&self, x: f32, w: f32) -> f32 {
+        let after = self.weather.as_ref().map_or(0.0, |_| 30.0 + self.weather_text.1);
+        let own = self.rec.as_ref().map_or(0.0, |r| r.w());
+        x + (w - self.idle_w) / 2.0 + self.idle_content() - after - own
     }
 
     fn mood(&self) -> Mood {
@@ -864,6 +910,12 @@ impl Pill {
                 }
             }
         }
+        if let (Row::Idle, Some(r)) = (self.row, &self.rec) {
+            let l = px - self.rec_x(x, w);
+            if let Some(b) = r.buttons().iter().find(|b| (b.1..b.1 + REC_BTN).contains(&l)) {
+                return Some(b.0);
+            }
+        }
         if self.row == Row::Timer && self.timer.active {
             let l = x + w - PAD - TIME_W - 6.0 - 24.0;
             if (l..l + 24.0).contains(&px) {
@@ -957,15 +1009,67 @@ impl Pill {
         }
         if let Some(r) = &self.rec {
             l += 8.0;
-            k.fill_round(g, l, cy - 9.0, 52.0, 18.0, 8.0, DANGER_BG, a);
-            k.circle(g, l + 9.0, cy, 3.0, DANGER, a * (0.7 + 0.3 * (self.t as f32 * 4.0).sin()));
-            put(r, &self.f.rec, l + 16.0, 34.0, DANGER);
-            l += 52.0;
+            self.draw_rec(g, k, r, l, y, h, a);
+            l += r.w();
         }
         if let Some(d) = &self.weather {
             l += 10.0;
             wv.glyph(g, k, weather::kind_for(d.code, d.is_day, d.temp, d.wind), l, cy - 8.5, 17.0, a);
             put(&self.weather_text.0, &self.f.small, l + 20.0, self.weather_text.1, SOFT);
+        }
+    }
+
+    fn draw_rec(&self, g: &Gfx, k: &Kit, r: &RecChip, l: f32, y: f32, h: f32, a: f32) {
+        let cy = y + h / 2.0;
+        let put = |x: f32, w: f32, c| k.text(g, &r.text, &self.f.rec, gfx::rect(x, y, x + w, y + h), c, a);
+        if !r.own || r.saving {
+            let (half, c) = if r.own { (15.0, SOFT) } else { (9.0, DANGER) };
+            k.fill_round(
+                g,
+                l,
+                cy - half,
+                r.w(),
+                half * 2.0,
+                half.min(12.0),
+                if r.own { theme::CHIP_BG } else { DANGER_BG },
+                a,
+            );
+            k.circle(g, l + 10.0, cy, 3.0, c, a * (0.7 + 0.3 * (self.t as f32 * 4.0).sin()));
+            put(l + 17.0, r.w() - 15.0, c);
+            return;
+        }
+        k.fill_round(g, l, cy - 15.0, r.w(), 30.0, 15.0, if r.paused { theme::CHIP_BG } else { DANGER_BG }, a);
+        put(l + 2.0 + REC_BTN * 2.0 + 8.0, 40.0, if r.paused { WARN } else { DANGER });
+        for (b, x) in r.buttons() {
+            let (cx, on) = (l + x + REC_BTN / 2.0, if b == PillHit::RecSys { r.sys } else { r.mic });
+            match b {
+                PillHit::RecSys | PillHit::RecMic => {
+                    let i = if b == PillHit::RecSys { 0 } else { 2 } + !on as usize;
+                    // как на панели записи: зелёный — пишется, красный — выключен
+                    k.icon(g, &self.ic.rec[i], cx - 7.5, cy - 7.5, 15.0, 1.9, if on { CHARGE } else { DANGER }, a);
+                }
+                PillHit::RecResume => unsafe {
+                    let m = Matrix3x2 {
+                        m11: 0.62,
+                        m12: 0.0,
+                        m21: 0.0,
+                        m22: 0.62,
+                        m31: cx - 7.7,
+                        m32: cy - 7.44,
+                    };
+                    let mut old = Matrix3x2::default();
+                    g.ctx.GetTransform(&mut old);
+                    g.ctx.SetTransform(&(m * old));
+                    g.ctx.FillGeometry(&self.ic.play, k.color(g, CHARGE, a), None);
+                    g.ctx.SetTransform(&old);
+                },
+                _ if r.paused => k.fill_round(g, cx - 5.0, cy - 5.0, 10.0, 10.0, 2.5, DANGER, a),
+                _ => {
+                    for dx in [-4.5, 1.5] {
+                        k.fill_round(g, cx + dx, cy - 5.0, 3.0, 10.0, 1.2, DANGER, a);
+                    }
+                }
+            }
         }
     }
 
