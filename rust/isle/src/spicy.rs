@@ -113,6 +113,9 @@ fn ask(key: &str, artist: &str, title: &str, dur: f64) -> Result<Answer, Fail> {
             n => Err((n, Duration::from_secs(wait))),
         }
     };
+    if let Some(id) = crate::spotify::track_id(title) {
+        return text(&get, &id);
+    }
     let mut q = format!("tracks/search?title={}&limit=3", enc(title));
     if !artist.is_empty() {
         q += &format!("&artist={}", enc(artist));
@@ -127,6 +130,10 @@ fn ask(key: &str, artist: &str, title: &str, dur: f64) -> Result<Answer, Fail> {
         journal::debug("spicy", "точного совпадения нет");
         return Ok(Answer::None);
     };
+    text(&get, id)
+}
+
+fn text(get: &impl Fn(&str) -> Result<(u32, Value), Fail>, id: &str) -> Result<Answer, Fail> {
     let (_, body) = get(&format!("lyrics/{}", enc(id)))?;
     let lines = map(&body);
     let by_word = lines.iter().any(|l| !l.words.is_empty());

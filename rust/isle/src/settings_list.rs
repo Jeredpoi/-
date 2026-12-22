@@ -144,6 +144,8 @@ fn press(p: Press) -> Row {
         Press::GameRunning => MONITOR,
         Press::GameScan => FIND,
         Press::Steam => GAUGE,
+        Press::SpotifyUri => GLOBE,
+        Press::Spotify => WAVE,
         _ => CHECK,
     };
     row(Kind::Press(p), icon, "", "")
@@ -320,6 +322,10 @@ pub fn sections() -> Vec<Section> {
                 flag(TEXT, "LyricsEnabled", true, "Текст песни", "Строки в такт музыке"),
                 flag(LAYERS, "LyricsOnHome", true, "На Главной", "Справа от обложки").under("LyricsEnabled"),
                 text(KEY, "SpicyKeyProtected", "Ключ Spicy Lyrics", "Можно свой, есть встроенный", "Вставь ключ").under("LyricsEnabled"),
+                group("SPOTIFY · ПО ЖЕЛАНИЮ"),
+                text(KEY, "SpotifyClientId", "Client ID", "Из своего приложения Spotify", "Вставь Client ID"),
+                press(Press::SpotifyUri),
+                press(Press::Spotify),
             ],
         ),
         section(

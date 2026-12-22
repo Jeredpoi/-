@@ -83,6 +83,7 @@ mod snap;
 mod snap_pill;
 mod spectrum;
 mod spicy;
+mod spotify;
 mod spring;
 mod steamlive;
 mod storage;
@@ -566,6 +567,9 @@ impl App {
                 let _ = DestroyWindow(self.hwnd);
             },
             Ev::Media => {
+                for (k, v) in spotify::unsaved() {
+                    self.put_setting(k, v.into());
+                }
                 if let Some(m) = &self.media {
                     let info = m.info();
                     self.island.look.set_media(info.playing, info.cover.as_ref());

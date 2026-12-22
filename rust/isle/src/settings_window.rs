@@ -715,6 +715,7 @@ impl Win {
             }
             aisettings::WM_READY => {
                 let mut after = After::Nothing;
+                self.put(crate::spotify::unsaved());
                 for r in aisettings::take() {
                     match r {
                         Ready::Said(p, t) => self.tell(p, t),
@@ -1157,6 +1158,10 @@ impl Win {
         if self.data.get(key).and_then(Value::as_str) == Some(&v) {
             return;
         }
+        if key == "SpotifyClientId" && crate::spotify::linked() {
+            // к другому приложению Spotify прежний вход не подходит
+            self.put(crate::spotify::unlink());
+        }
         self.change(|m| {
             m.insert(key.into(), Value::String(v));
         });
@@ -1369,17 +1374,47 @@ impl Win {
                 self.fill();
                 self.said.clear();
             }
+            Press::SpotifyApp => {
+                shell(crate::spotify::DASHBOARD, None);
+            }
+            Press::SpotifyUri => {
+                let ok = crate::clip::copy_text(self.hwnd, crate::spotify::REDIRECT);
+                self.tell(
+                    p,
+                    if ok {
+                        "Скопировано"
+                    } else {
+                        "Ошибка: буфер обмена занят"
+                    }
+                    .into(),
+                );
+            }
+            Press::Spotify if crate::spotify::linking() => crate::spotify::cancel(),
+            Press::Spotify if crate::spotify::linked() => {
+                self.put(crate::spotify::unlink());
+                self.said.clear();
+            }
             // клик мимо поля уже запустил поиск города (`commit`)
             Press::City => {}
             _ => {
-                let t = if p == Press::Steam {
-                    "Перезапускаю Steam, это до пары минут…"
-                } else {
-                    "Проверяю…"
+                let t = match p {
+                    Press::Steam => "Перезапускаю Steam, это до пары минут…",
+                    Press::Spotify => "Жду вход в браузере…",
+                    _ => "Проверяю…",
                 };
                 self.tell(p, t.into());
                 aisettings::run(p, self.hwnd);
             }
+        }
+    }
+
+    fn put(&mut self, list: Vec<(&'static str, String)>) {
+        if !list.is_empty() {
+            self.change(|m| {
+                for (k, v) in list {
+                    m.insert(k.into(), Value::String(v));
+                }
+            });
         }
     }
 
@@ -1649,6 +1684,10 @@ impl Win {
             Kind::Pick(p) => (p.title(), p.hint(&self.data)),
             Kind::Press(p @ Press::GameScan) if games::searching() => (p.title(), "Ищу игры…"),
             Kind::Game(n) => self.games.get(n).map_or(("", ""), |g| (g.name.as_str(), g.source)),
+            Kind::Press(p @ Press::Spotify) if said(p).is_none() && crate::spotify::linked() => {
+                let name = str_of(&self.data, "SpotifyUserName", "");
+                (p.title(), if name.is_empty() { "Привязан" } else { name })
+            }
             Kind::Press(p) => (p.title(), said(p).unwrap_or(p.hint())),
             Kind::Text(SPICY, _) if self.said.is_empty() && crate::spicy::refused() => (r.title, "Ошибка: ключ не принят"),
             Kind::Text(key, _) => (r.title, Press::beside(key, &self.data).and_then(said).unwrap_or(r.hint)),

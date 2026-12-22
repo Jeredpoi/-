@@ -253,8 +253,22 @@ impl App {
             // «&» в меню — подчёркивание следующей буквы
             items.push((10 + i as u32, t.replace('&', "&&"), check(info.preferred.as_deref() == Some(&s.id))));
         }
+        let queue = crate::spotify::queue();
+        if !queue.is_empty() {
+            items.push((0, String::new(), NONE));
+            items.push((2, "Дальше в Spotify".into(), MF_GRAYED));
+        }
+        for (i, t) in queue.iter().enumerate() {
+            let name: String = if t.artist.is_empty() {
+                t.title.clone()
+            } else {
+                format!("{}  ·  {}", t.title, t.artist)
+            };
+            items.push((100 + i as u32, name.chars().take(60).collect::<String>().replace('&', "&&"), NONE));
+        }
         match cliptab::popup(self.hwnd, &items) {
             1 => self.media_cmd(media::Cmd::Choose(None)),
+            n if n >= 100 => self.media_cmd(media::Cmd::Skip(n - 99)),
             n if n >= 10 => {
                 if let Some(s) = info.list.get(n as usize - 10) {
                     self.media_cmd(media::Cmd::Choose(Some(s.id.clone())));

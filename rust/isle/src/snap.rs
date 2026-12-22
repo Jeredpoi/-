@@ -494,8 +494,11 @@ fn snapshots() -> Result<()> {
         assert!(isle.toasts.volume(&g, 0.0, true), "та же плашка, а не вторая");
         save(&g, &mut isle, &dir, "toast-mute")?;
         isle.toasts.status(&g, crate::devbat::sample());
-        if let Some((w, h)) = isle.toasts.next(&g) {
-            isle.show_toast(w, h);
+        // первой возвращается плашка снимка, которую перебила громкость
+        for _ in 0..2 {
+            if let Some((w, h)) = isle.toasts.next(&g) {
+                isle.show_toast(w, h);
+            }
         }
         save(&g, &mut isle, &dir, "toast-mouse")?;
 

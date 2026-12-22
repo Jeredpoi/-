@@ -2,6 +2,7 @@
 //! Всё общение с Windows — в отдельном потоке: вызовы WinRT бывают медленными, интерфейс не ждёт.
 //! Поток кладёт снимок состояния в общую ячейку и будит окно сообщением.
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -83,6 +84,8 @@ pub enum Cmd {
     Seek(f64),
     Shuffle,
     Repeat,
+    /// перейти к n-му треку очереди (1 — следующий)
+    Skip(u32),
     /// выбрать источник (None — автоматически)
     Choose(Option<String>),
 }
@@ -95,6 +98,7 @@ pub struct Media {
 impl Media {
     /// Запустить поток. `msg` придёт окну `hwnd`, когда состояние изменилось.
     pub fn start(hwnd: HWND, msg: u32) -> Self {
+        crate::spotify::owner(hwnd, msg);
         let (tx, rx) = channel();
         let shared = Arc::new(Mutex::new(Info::default()));
         let (s, t, h) = (shared.clone(), tx.clone(), hwnd.0 as isize);
@@ -337,6 +341,7 @@ impl Worker {
         let s = self.pick();
         self.attach(s);
         let mut info = Info::default();
+        crate::spotify::PLAYING.store(false, Relaxed);
         let mut thumb = None;
         info.list = Arc::new(self.sources());
         info.sources = info.list.len() as u32;
@@ -365,6 +370,11 @@ impl Worker {
                         _ => Repeat::Off,
                     });
                 }
+            }
+            // повтор и перемешивание точнее знает сам Spotify
+            crate::spotify::PLAYING.store(info.source == "Spotify", Relaxed);
+            if let Some((on, r)) = crate::spotify::modes() {
+                (info.shuffle, info.repeat) = (Some(on), Some(r));
             }
             if let Ok(tl) = s.GetTimelineProperties() {
                 info.dur = (secs(tl.EndTime().unwrap_or_default()) - secs(tl.StartTime().unwrap_or_default())).max(0.0);
@@ -409,6 +419,12 @@ impl Worker {
             );
         }
         self.key = key;
+        if info.source == "Spotify" && (changed || info.playing) {
+            let tx = self.tx.clone();
+            crate::spotify::sync(changed, move || {
+                let _ = tx.send(Cmd::Refresh);
+            });
+        }
         if need_cover && let Some(t) = thumb {
             match load_cover(&t) {
                 Ok(c) => {
@@ -476,6 +492,17 @@ impl Worker {
                     media_key(VK_MEDIA_NEXT_TRACK);
                 }
             }
+            Cmd::Skip(n) => {
+                // Spotify умеет только «дальше»
+                for k in 0..n {
+                    if k > 0 {
+                        std::thread::sleep(Duration::from_millis(350));
+                    }
+                    if !wait(&s.TrySkipNextAsync()?, short)? {
+                        break;
+                    }
+                }
+            }
             Cmd::Prev => {
                 if !wait(&s.TrySkipPreviousAsync()?, short)? {
                     media_key(VK_MEDIA_PREV_TRACK);
@@ -491,7 +518,7 @@ impl Worker {
             }
             Cmd::Shuffle => {
                 let on = self.shared.lock().ok().and_then(|i| i.shuffle).unwrap_or(false);
-                let ok = wait(&s.TryChangeShuffleActiveAsync(!on)?, short)?;
+                let ok = crate::spotify::set_shuffle(!on) || wait(&s.TryChangeShuffleActiveAsync(!on)?, short)?;
                 journal::info(
                     "media",
                     &format!("перемешивание: {}{}", if on { "выкл" } else { "вкл" }, if ok { "" } else { " — плеер отказал" }),
@@ -499,12 +526,12 @@ impl Worker {
             }
             Cmd::Repeat => {
                 let cur = self.shared.lock().ok().and_then(|i| i.repeat).unwrap_or_default();
-                let (next, mode) = match cur {
-                    Repeat::Off => ("все", MediaPlaybackAutoRepeatMode::List),
-                    Repeat::All => ("один", MediaPlaybackAutoRepeatMode::Track),
-                    Repeat::One => ("выкл", MediaPlaybackAutoRepeatMode::None),
+                let (next, mode, to) = match cur {
+                    Repeat::Off => ("все", MediaPlaybackAutoRepeatMode::List, Repeat::All),
+                    Repeat::All => ("один", MediaPlaybackAutoRepeatMode::Track, Repeat::One),
+                    Repeat::One => ("выкл", MediaPlaybackAutoRepeatMode::None, Repeat::Off),
                 };
-                let ok = wait(&s.TryChangeAutoRepeatModeAsync(mode)?, short)?;
+                let ok = crate::spotify::set_repeat(to) || wait(&s.TryChangeAutoRepeatModeAsync(mode)?, short)?;
                 journal::info("media", &format!("повтор: {next}{}", if ok { "" } else { " — плеер отказал" }));
             }
         }

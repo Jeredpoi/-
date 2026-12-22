@@ -213,6 +213,10 @@ pub enum Press {
     /// свой ключ Spicy Lyrics: где взять и убрать
     SpicyKey,
     SpicyDropKey,
+    /// Spotify: привязать или отвязать, страница разработчика, адрес возврата
+    Spotify,
+    SpotifyApp,
+    SpotifyUri,
     /// перезапустить Steam с доступом к загрузкам
     Steam,
 }
@@ -221,11 +225,15 @@ impl Press {
     pub fn label(self) -> &'static str {
         match self {
             Press::GetKey | Press::SpicyKey => "Получить",
+            Press::Spotify if crate::spotify::linking() => "Отменить",
+            Press::Spotify if crate::spotify::linked() => "Отвязать",
+            Press::Spotify => "Привязать",
+            Press::SpotifyUri => "Скопировать",
             Press::City => "Найти",
             Press::GameFile | Press::GameRunning => "Выбрать",
             Press::GameScan => "Искать",
             Press::Steam => "Подключить",
-            Press::NotifyAccess | Press::Releases | Press::DataDir => "Открыть",
+            Press::NotifyAccess | Press::Releases | Press::DataDir | Press::SpotifyApp => "Открыть",
             Press::DropKey | Press::VoiceDropKey | Press::SpicyDropKey => "Удалить",
             Press::Models | Press::VoiceModels => "Список",
             Press::Test | Press::VoiceTest | Press::ObsTest => "Проверить",
@@ -243,6 +251,8 @@ impl Press {
             Press::GameRunning => "Добавить из запущенных",
             Press::GameScan => "Поискать снова",
             Press::Steam => "Подключить Steam",
+            Press::Spotify => "Вход в Spotify",
+            Press::SpotifyUri => "Адрес для Spotify",
             // эти кнопки стоят рядом с полем, своей строки у них нет
             _ => "",
         }
@@ -257,6 +267,8 @@ impl Press {
             Press::GameFile => "Программа .exe, которой нет в списке",
             Press::GameRunning => "Запусти игру и выбери её здесь",
             Press::Steam => "Один раз закроет и откроет Steam",
+            Press::Spotify => "Откроется вход в браузере",
+            Press::SpotifyUri => "Вставь в Redirect URIs приложения",
             Press::GameScan => "Steam, Epic, GOG, Ubisoft, Riot, EA, Xbox…",
             Press::Releases => "Изменения и установщики на GitHub",
             Press::DataDir => "Настройки, заметки, история и журнал",
@@ -273,6 +285,7 @@ impl Press {
             "VoiceKeyProtected" if has(key) => Press::VoiceDropKey,
             "SpicyKeyProtected" if has(key) => Press::SpicyDropKey,
             "SpicyKeyProtected" => Press::SpicyKey,
+            "SpotifyClientId" => Press::SpotifyApp,
             "AiModel" => Press::Models,
             "VoiceModel" => Press::VoiceModels,
             "City" => Press::City,
@@ -336,6 +349,7 @@ fn work(p: Press, s: &Settings) -> Ready {
     match p {
         Press::Test => said(ai::test(s)),
         Press::Steam => said(crate::steamlive::connect()),
+        Press::Spotify => said(crate::spotify::link(ai::text(s, "SpotifyClientId", "").trim())),
         Press::VoiceTest => said(voice::test(s)),
         Press::ObsTest => said(crate::obs::test(s)),
         _ => {

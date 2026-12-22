@@ -48,6 +48,8 @@
 | Запись экрана в MP4 и OBS | `recorder.rs`, `recpick.rs`, `recacts.rs`, `obs.rs` |
 | Командная строка Alt+Пробел: программы, файлы, действия, калькулятор | `launcher.rs`, `appcatalog.rs`, `fileindex.rs` |
 | Плашки громкости и батареи устройств (Bluetooth, G HUB) | `volume.rs`, `devbat.rs`, `toast.rs` |
+| Плеер: караоке по словам, живой фон (Kawarp), тексты Spicy Lyrics → LRCLIB | `home.rs`, `aurora.rs`, `lyrics.rs`, `spicy.rs` |
+| Привязка Spotify: номер трека, очередь, повтор, перемешивание | `spotify.rs`, `media.rs` |
 | Точная скорость загрузок Steam | `steamlive.rs` |
 | Список игр: магазины, выключатели, добавленные вручную | `games.rs`, `watch.rs` |
 | Загрузки, нагрузка в играх, полный экран, раскладка, Caps, батарея ПК | `downloads.rs`, `loadacts.rs`, `keys.rs` |
@@ -63,10 +65,10 @@
 
 По порядку. В скобках — ключи `settings.json` и откуда переносить. Строку в окно настроек добавлять **вместе с функцией**: переключателей, которые ничего не делают, быть не должно.
 
-Пункты 1–5 (погода, календари, редактор картинок, плашки, игры) сделаны.
+Пункты 1–6 (погода, календари, редактор картинок, плашки, игры, музыка) сделаны.
 
 5. **Игры** сделаны. Против C#: Steam перезапускается только кнопкой в настройках (не сам), ключ пишется в автозапуск, но не в ярлыки Steam (`steamlive.rs`).
-6. **Музыка**: Spotify (`SpotifyAuth.cs`, `SpotifyControl.cs`, `SpotifyLinkPanel`), Spicy Lyrics со своим ключом (`SpicyKeyProtected`, `SpicyLyrics.cs`), вид плеера (`HomePlayer`).
+6. **Музыка** сделана. Против C#: пауза, треки и перемотка Spotify всегда идут через Windows, через Web API — только повтор, перемешивание и очередь; громкость самого Spotify не перенесена (есть микшер); в очереди нет обложек; строки второго голоса и подпевки не различаются. Токены из фона пишет в файл поток интерфейса (`spotify::unsaved`). С настоящими Spotify и Spicy Lyrics не проверялось.
 7. **Внешний вид**: акцент (`AccentHex`), вырез сверху (`NotchMode`, `Helpers/NotchBar.cs`), защита OLED (`OledMode`, `OledRevealSeconds`).
 8. **Праздники**: снег, сугробы, гирлянда (`SnowEnabled`, `SnowAmount`, `PileSpeed`, `SnowFullScreen`, `GarlandMode`, `WindowSnowPiles`, даты `SnowFrom*`/`SnowTo*`, `Helpers/IslandFx.cs`), отсчёт до Нового года (`HomeView.NewYear.cs`), свечение края (`EdgeDance`, `Helpers/LiquidEdge.cs`).
 9. **Окно приветствия**: `Views/WelcomeWindow.cs` (`FirstRunDone`, `WelcomeShown`).
