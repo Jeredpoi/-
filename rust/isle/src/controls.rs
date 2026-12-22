@@ -223,6 +223,8 @@ pub struct Controls {
     since: f32,
     rows_at: f32,
     scroll: f32,
+    /// где список сейчас: плавно едет к `scroll`
+    slid: f32,
     spin: f32,
     wifi_busy: bool,
     bt_busy: bool,
@@ -335,6 +337,7 @@ impl Controls {
             since: 9.0,
             rows_at: 9.0,
             scroll: 0.0,
+            slid: 0.0,
             spin: 0.0,
             wifi_busy: false,
             bt_busy: false,
@@ -433,6 +436,7 @@ impl Controls {
         self.list = Some(l);
         self.last = l;
         self.scroll = 0.0;
+        self.slid = 0.0;
         self.rows_at = 0.0;
         self.armed = None;
         match l {
@@ -642,6 +646,7 @@ impl Controls {
             || (self.list.is_some() && (self.rows_at < 1.0 || self.wifi_busy || self.bt_busy))
             || self.shake < 0.4
             || self.armed.is_some()
+            || self.slid != self.scroll
             || (0..5).any(|i| self.bars[i] != to[i])
     }
 
@@ -659,6 +664,9 @@ impl Controls {
             }
             motion::toward(b, to[i], 7.0, dt);
         }
+        let mut left = self.slid - self.scroll;
+        motion::toward(&mut left, 0.0, 18.0, dt);
+        self.slid = if left.abs() < 0.3 { self.scroll } else { self.scroll + left };
         let on = self.list.is_some() as u8 as f32;
         let k = dt / if self.list.is_some() { 0.18 } else { 0.13 };
         self.open = if self.open < on { (self.open + k).min(on) } else { (self.open - k).max(on) };
@@ -722,7 +730,7 @@ impl Controls {
     fn pwd_at(&self) -> Option<(f32, f32)> {
         let l = self.login.as_ref()?;
         let i = self.list_nets().iter().position(|n| n.ssid == l.ssid)?;
-        Some((LIST_L + 44.0, LIST_T - self.scroll + self.row_y(i) + ROW_H + 6.0))
+        Some((LIST_L + 44.0, LIST_T - self.slid + self.row_y(i) + ROW_H + 6.0))
     }
 
     // ---------- мышь и клавиши ----------
@@ -790,7 +798,7 @@ impl Controls {
                 return Some(Hit::Login);
             }
         }
-        let i = (0..self.count()).find(|i| inside(x, y, LIST_L, LIST_T - self.scroll + self.row_y(*i), LIST_R - LIST_L, ROW_H))?;
+        let i = (0..self.count()).find(|i| inside(x, y, LIST_L, LIST_T - self.slid + self.row_y(*i), LIST_R - LIST_L, ROW_H))?;
         if bt {
             return Some(Hit::Row(i as u8));
         }
@@ -1232,7 +1240,7 @@ impl Controls {
             g.ctx.PushAxisAlignedClip(&gfx::rect(l, top, r, bottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
         for i in 0..self.count() {
-            let y = top - self.scroll + self.row_y(i);
+            let y = top - self.slid + self.row_y(i);
             if y > bottom || y + ROW_H + 70.0 < top {
                 continue;
             }
@@ -1249,7 +1257,7 @@ impl Controls {
         unsafe { g.ctx.PopAxisAlignedClip() };
         let max = self.max_scroll();
         if max > 0.0 {
-            edit::bar(g, k, r + 4.0, top, bottom - top, self.scroll, max, a);
+            edit::bar(g, k, r + 4.0, top, bottom - top, self.slid, max, a);
         }
     }
 

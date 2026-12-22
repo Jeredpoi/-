@@ -1043,13 +1043,8 @@ impl Calendar {
             sx += self.seg_w[i] + 4.0;
         }
 
-        // листаем — новое въезжает с той стороны, куда пошли
-        let p = motion::out(self.turn.0);
-        motion::placed(g, 1.0, 0.0, (0.0, 0.0), (22.0 * self.turn.1 * (1.0 - p), 0.0), || {
-            self.draw_month(g, k, ox, oy, hover, a * p)
-        });
-        let q = motion::out(self.fresh);
-        motion::placed(g, 1.0, 0.0, (0.0, 0.0), (0.0, 8.0 * (1.0 - q)), || self.draw_list(g, k, ox, oy, hover, a * q));
+        self.draw_month(g, k, ox, oy, hover, a);
+        self.draw_list(g, k, ox, oy, hover, a);
     }
 
     fn draw_month(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
@@ -1060,6 +1055,9 @@ impl Calendar {
             let x = ox + GRID_L + i as f32 * cw;
             k.text(g, wd, &self.f.wd, gfx::rect(x, oy + GRID_T, x + cw, oy + GRID_T + 14.0), theme::MUTED, a);
         }
+        // листаем — новый месяц въезжает с той стороны, куда пошли
+        let p = motion::out(self.turn.0);
+        let (a, ox) = (a * p, ox + 10.0 * self.turn.1 * (1.0 - p));
         let today = caldata::today();
         let gy = oy + GRID_T + WD_H;
         for i in 0..42usize {
@@ -1097,13 +1095,16 @@ impl Calendar {
         k.stroke_round(g, ox + LIST_X, oy + BODY_Y, LIST_W, BODY_H, 16.0, theme::CARD_BORDER, a);
         let (ea, dy) = self.side.enter();
         let (a, oy) = (a * ea, oy + dy);
-        if self.side.pane != Pane::List {
+        if self.side.shown() != Pane::List {
             let h = match hover {
                 Some(Hit::Side(h)) => Some(h),
                 _ => None,
             };
             return self.side.draw(g, k, ox + SIDE_X, oy + SIDE_Y, h, &self.store, a);
         }
+        // другой день — список проявляется
+        let q = motion::out(self.fresh);
+        let (a, oy) = (a * q, oy + 8.0 * (1.0 - q));
         let head = match self.mode {
             Mode::Week => {
                 let ws = self.week_start();

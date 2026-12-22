@@ -138,6 +138,8 @@ struct Fonts {
 
 pub struct Side {
     pub pane: Pane,
+    /// закрытая форма ещё гаснет: какая и насколько видна
+    gone: (Pane, f32),
     /// появление карточки, 0…1
     open: f32,
     f: Fonts,
@@ -251,6 +253,7 @@ impl Side {
         let all_w = w("Весь день");
         Ok(Self {
             pane: Pane::List,
+            gone: (Pane::List, 0.0),
             open: 1.0,
             icons: [ui::geo(g, CROSS)?, ui::geo(g, CHEV_L)?, ui::geo(g, CHEV_R)?],
             remind_w: REMIND.map(|r| w(r.0)),
@@ -294,6 +297,7 @@ impl Side {
 
     fn show(&mut self, p: Pane) {
         if self.pane != p {
+            self.gone = if p == Pane::List { (self.pane, 1.0) } else { (p, 0.0) };
             self.open = 0.0;
         }
         self.pane = p;
@@ -829,11 +833,15 @@ impl Side {
     }
 
     pub fn animating(&self) -> bool {
-        self.open < 1.0 || !self.scroll.settled()
+        self.open < 1.0 || self.gone.1 > 0.0 || !self.scroll.settled()
     }
 
     pub fn step(&mut self, dt: f64) {
-        self.open = (self.open + dt as f32 / 0.18).min(1.0);
+        if self.gone.1 > 0.0 {
+            self.gone.1 = (self.gone.1 - dt as f32 / 0.13).max(0.0);
+        } else {
+            self.open = (self.open + dt as f32 / 0.18).min(1.0);
+        }
         self.scroll.step(dt);
         if self.scroll.settled() {
             self.scroll.snap();
@@ -857,12 +865,21 @@ impl Side {
 
     /// Появление: (прозрачность, сдвиг вниз).
     pub fn enter(&self) -> (f32, f32) {
+        if self.gone.1 > 0.0 {
+            let t = motion::both(self.gone.1);
+            return (t, (1.0 - t) * 8.0);
+        }
         let t = motion::out(self.open);
         (t, (1.0 - t) * 8.0)
     }
 
+    /// Что сейчас рисовать: закрытая форма сначала гаснет.
+    pub fn shown(&self) -> Pane {
+        if self.gone.1 > 0.0 { self.gone.0 } else { self.pane }
+    }
+
     pub fn draw(&self, g: &Gfx, k: &Kit, x: f32, y: f32, hover: Option<Hit>, store: &Store, a: f32) {
-        match self.pane {
+        match self.shown() {
             Pane::List => {}
             Pane::Form => self.draw_form(g, k, x, y, hover, a),
             Pane::Feeds => self.draw_feeds(g, k, x, y, hover, store, a),

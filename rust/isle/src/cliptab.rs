@@ -1312,7 +1312,7 @@ impl ClipTab {
         gfx::rect(RX + 12.0, y + 9.0, RX + 68.0, y + 45.0)
     }
 
-    fn open_viewer(&mut self, i: usize) {
+    pub fn open_viewer(&mut self, i: usize) {
         let Some(path) = self.view_path(i) else { return };
         self.view_from = self.thumb_at(i);
         self.view_t = 0.0;
