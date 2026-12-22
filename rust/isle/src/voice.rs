@@ -215,7 +215,9 @@ fn record(t: &Take) -> windows::core::Result<Vec<i16>> {
 fn trim(pcm: &[i16]) -> Option<&[i16]> {
     const WIN: usize = 320; // окна по 20 мс
     let lvl: Vec<f64> = pcm
-        .chunks_exact(WIN)
+        .as_chunks::<WIN>()
+        .0
+        .iter()
         .map(|w| (w.iter().map(|v| (*v as f64 / 32768.0).powi(2)).sum::<f64>() / WIN as f64).sqrt())
         .collect();
     let max = lvl.iter().copied().fold(0.0, f64::max);
