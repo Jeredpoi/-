@@ -430,7 +430,7 @@ impl Winter {
                 let half = (r * STAR_K) as f32;
                 let (cx, cy) = (x as f32, f.y as f32);
                 motion::placed(g, 1.0, f.rot.to_radians() as f32, (cx, cy), (0.0, 0.0), || {
-                    let wide = half * (0.7 + 0.3 * f.tilt.cos()) as f32;
+                    let wide = half * (0.88 + 0.12 * f.tilt.cos()) as f32;
                     put(g, &art.star, gfx::rect(cx - wide, cy - half, cx + wide, cy + half), a);
                 });
             } else {

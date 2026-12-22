@@ -44,7 +44,7 @@ const SIDE_W: f32 = 216.0;
 const NAV_X: f32 = 12.0;
 const NAV_W: f32 = SIDE_W - 24.0;
 const NAV_T: f32 = 114.0;
-const NAV_H: f32 = 34.0;
+const NAV_H: f32 = 32.0;
 const FIND_T: f32 = 68.0;
 const EXIT_T: f32 = H - 46.0;
 /// за верхнюю полосу окно тянут мышью
@@ -1679,8 +1679,8 @@ impl Win {
             if hov && !sel {
                 k.fill_round(g, NAV_X, y, NAV_W, NAV_H - 2.0, 8.0, theme::hex(0xFFFFFF, 0.04), 1.0);
             }
-            k.fill_round(g, NAV_X + 5.0, y + 5.0, 22.0, 22.0, 6.0, if sel { theme::ACCENT } else { TILE }, 1.0);
-            self.icon(g, s.icon, NAV_X + 9.0, y + 9.0, 14.0, if sel { BLACK } else { theme::CHIP_FG }, 1.0);
+            k.fill_round(g, NAV_X + 5.0, y + 4.0, 22.0, 22.0, 6.0, if sel { theme::ACCENT } else { TILE }, 1.0);
+            self.icon(g, s.icon, NAV_X + 9.0, y + 8.0, 14.0, if sel { BLACK } else { theme::CHIP_FG }, 1.0);
             let c = if sel || hov { theme::FG } else { theme::CHIP_FG };
             k.text(g, s.title, &f.side, gfx::rect(NAV_X + 37.0, y, SIDE_W - 14.0, y + NAV_H - 2.0), c, 1.0);
         }
@@ -2278,6 +2278,12 @@ fn set_autostart(on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn разделы_не_налезают_на_выход() {
+        let end = NAV_T + list::sections().len() as f32 * NAV_H + 14.0;
+        assert!(end <= EXIT_T, "{end}");
+    }
 
     #[test]
     fn имена_клавиш_понимает_разбор() {
