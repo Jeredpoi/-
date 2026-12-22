@@ -3,7 +3,7 @@ name: Build
 # Установщик Isle: сборка Rust-версии, тесты, проверка обновления с прежней C#-версии, выпуск с main.
 on:
   push:
-    branches: ["**"]
+    branches: [main] # ветки проверяются через pull_request, второй раз не нужно
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -54,11 +54,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             rust/target
-          key: setup-${{ hashFiles('rust/Cargo.lock') }}
+          key: setup-quick-${{ hashFiles('rust/Cargo.lock') }}
 
       - name: Тесты
         working-directory: rust
-        run: cargo test --release
+        run: cargo test --profile quick
 
       - name: Сборка
         working-directory: rust
@@ -87,6 +87,11 @@ jobs:
         with:
           name: upgrade
           path: upgrade
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Isle-rust
+          path: rust/target/release/Isle.exe
 
       - uses: actions/upload-artifact@v4
         with:

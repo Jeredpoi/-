@@ -102,7 +102,7 @@
   `cd rust && cargo fmt && cargo clippy --release --all-targets --target x86_64-pc-windows-msvc -- -D warnings`
 - Тесты и снимки гоняет только CI (`rust.yml`, 10–15 минут). Через Wine снимки зависают. Звука и музыки на машине CI нет.
 - Состояние CI: `gh api 'repos/Jeredpoi/-/actions/runs?branch=claude/busy-bell-u1fh5c&per_page=6' --jq '.workflow_runs[]|[.id,.name,.status,.conclusion,.head_sha[0:7]]|@tsv'`
-- Артефакты (`Isle-snaps` — снимки, `Isle-rust` — программа): `gh api repos/Jeredpoi/-/actions/runs/<run>/artifacts --jq '.artifacts[]|[.id,.name]|@tsv'`, затем `gh api repos/Jeredpoi/-/actions/artifacts/<id>/zip > snaps.zip`.
+- Артефакты (`Isle-snaps` — снимки, из проверки Rust; `Isle-rust` — программа, из Build): `gh api repos/Jeredpoi/-/actions/runs/<run>/artifacts --jq '.artifacts[]|[.id,.name]|@tsv'`, затем `gh api repos/Jeredpoi/-/actions/artifacts/<id>/zip > snaps.zip`.
 - Новые снимки добавляются в `snap.rs` (вкладки), `snap_pill.rs` (чёлка), `settings_window::shoot` (настройки).
 
 ## 7. Важно знать о коде

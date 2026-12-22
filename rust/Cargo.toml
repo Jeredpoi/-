@@ -8,3 +8,10 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# тесты и снимки: та же оптимизация, но без долгой сборки в один кусок — в выпуск не идёт
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = false
