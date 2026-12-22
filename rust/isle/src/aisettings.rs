@@ -205,6 +205,8 @@ pub enum Press {
     /// страница Windows «Доступ к уведомлениям»
     NotifyAccess,
     Releases,
+    /// приветствие ещё раз
+    Welcome,
     DataDir,
     /// игры: выбрать файл, выбрать из запущенных, поискать снова
     GameFile,
@@ -233,6 +235,7 @@ impl Press {
             Press::GameFile | Press::GameRunning => "Выбрать",
             Press::GameScan => "Искать",
             Press::Steam => "Подключить",
+            Press::Welcome => "Показать",
             Press::NotifyAccess | Press::Releases | Press::DataDir | Press::SpotifyApp => "Открыть",
             Press::DropKey | Press::VoiceDropKey | Press::SpicyDropKey => "Удалить",
             Press::Models | Press::VoiceModels => "Список",
@@ -244,6 +247,7 @@ impl Press {
         match self {
             Press::NotifyAccess => "Доступ к уведомлениям",
             Press::Releases => "Все версии",
+            Press::Welcome => "Приветствие",
             Press::DataDir => "Папка данных",
             Press::Test | Press::VoiceTest => "Проверка",
             Press::ObsTest => "Связь с OBS",
@@ -270,6 +274,7 @@ impl Press {
             Press::Spotify => "Откроется вход в браузере",
             Press::SpotifyUri => "Вставь в Redirect URIs приложения",
             Press::GameScan => "Steam, Epic, GOG, Ubisoft, Riot, EA, Xbox…",
+            Press::Welcome => "Рассказ о переезде ещё раз",
             Press::Releases => "Изменения и установщики на GitHub",
             Press::DataDir => "Настройки, заметки, история и журнал",
             _ => "",

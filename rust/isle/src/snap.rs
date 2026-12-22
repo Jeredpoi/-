@@ -618,6 +618,7 @@ fn snapshots() -> Result<()> {
 
         crate::settings_window::open(HWND::default());
         crate::settings_window::shoot(&dir)?;
+        crate::welcome::shoot(&dir)?;
 
         isle.panel.select(panel::CONTROLS);
         for (list, name) in [("", "controls"), ("wifi", "controls-wifi"), ("bt", "controls-bt")] {

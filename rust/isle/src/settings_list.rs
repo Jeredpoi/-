@@ -140,6 +140,7 @@ fn press(p: Press) -> Row {
     let icon = match p {
         Press::NotifyAccess => LOCK,
         Press::Releases => GLOBE,
+        Press::Welcome => FACE,
         Press::DataDir | Press::GameFile => FOLDER,
         Press::GameRunning => MONITOR,
         Press::GameScan => FIND,
@@ -479,6 +480,7 @@ pub fn sections() -> Vec<Section> {
                     "В разработке, обновляется вручную",
                 ),
                 press(Press::Releases),
+                press(Press::Welcome),
                 group("ДАННЫЕ И ЖУРНАЛ"),
                 press(Press::DataDir),
                 flag(LINES, "DebugLog", true, "Журнал для отладки", "Без буфера, клавиш и паролей"),

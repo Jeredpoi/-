@@ -51,6 +51,7 @@ mod look;
 mod lyrics;
 mod markup;
 mod media;
+mod migrate;
 mod motion;
 mod notedata;
 mod noteopen;
@@ -106,6 +107,7 @@ mod wardrobe;
 mod watch;
 mod weather;
 mod weather_view;
+mod welcome;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -144,6 +146,8 @@ enum Ev {
     Dpi(u32),
     Display,
     Tick,
+    /// приветствие: показать заново или уже долетело до чёлки
+    Welcome(bool),
     Hotkey(i32),
     TrayClick,
     TrayMenu,
@@ -266,6 +270,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
         }
         settings_window::WM_SETTINGS => push(Ev::Settings),
+        welcome::WM_WELCOME => push(Ev::Welcome(wp.0 == 1)),
         shots::WM_SHOT => push(Ev::Shot(wp.0)),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
@@ -770,7 +775,13 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Ev::Welcome(false) => welcome::open(self.hwnd, &self.settings.hotkey),
+            Ev::Welcome(true) => {
+                self.island.pill.cheer();
+                self.dirty = true;
+            }
             Ev::Tick => {
+                welcome::tick(self.hwnd, &self.settings.hotkey);
                 self.alarms();
                 self.agenda_tick();
                 self.rec_chip();
@@ -1909,6 +1920,7 @@ fn run() -> Result<()> {
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         journal::start();
+        migrate::backup(); // до первого чтения и записи
         let settings = settings::load();
         vpn::set_enabled(settings.vpn_status);
         journal::info("app", concat!("Isle на Rust ", env!("CARGO_PKG_VERSION"), " запущен"));
@@ -2028,6 +2040,7 @@ fn run() -> Result<()> {
         SetTimer(Some(hwnd), TIMER_HIT, 33, None); // пока клики идут сквозь окно, мышь над островом видна только опросом
 
         app.sync_banners();
+        welcome::boot();
         let pause = Pause::new()?;
         let mut msg = MSG::default();
         loop {
@@ -2050,14 +2063,14 @@ fn run() -> Result<()> {
             if app.island.state == State::Collapsed && app.island.toasts.waiting() > 0 {
                 app.next_toast();
             }
-            let window = settings_window::step();
+            let window = settings_window::step() | welcome::step();
             // чёлке пора показать следующий кадр (Клоди, полоски)?
             let left = app.island.pill_wait().map(|s| s - app.pill_last.elapsed().as_secs_f64());
             if app.island.animating() || app.dirty || left.is_some_and(|s| s < 0.0015) {
                 app.dirty = false;
                 app.frame()?;
             } else if window {
-                app.last = Instant::now(); // движется только окно настроек, темп держит его кадр
+                app.last = Instant::now(); // движется только другое окно, темп держит его кадр
             } else {
                 // покой: процессор спит до сообщения (клик, таймер) или до следующего кадра чёлки
                 match left {

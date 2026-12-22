@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -514,16 +514,14 @@ fn from_json(j: JEvent, n: usize) -> Option<Event> {
     })
 }
 
-/// Разобрать JSON. Ошибку пишем только местом в файле: в тексте ошибки serde бывают куски названий событий.
-fn read_json<T: serde::de::DeserializeOwned + Default>(path: &PathBuf, what: &str) -> T {
-    let Ok(text) = fs::read_to_string(path) else { return T::default() };
-    match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
-        Ok(v) => v,
-        Err(e) => {
-            crate::journal::warn("calendar", &format!("{what} не прочитался: строка {}, столбец {}", e.line(), e.column()));
-            T::default()
-        }
+/// Прочитать список. Здесь файл только показывается: битый `calsync` не перезапишет.
+fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path, what: &str) -> T {
+    let Ok(text) = crate::storage::read(path) else { return T::default() };
+    let (v, whole) = crate::storage::parse(&text);
+    if !whole {
+        crate::journal::warn("calendar", &format!("{what} повреждён, показано то, что читается"));
     }
+    v.unwrap_or_default()
 }
 
 // ---------- хранилище ----------

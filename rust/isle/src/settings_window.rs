@@ -1353,6 +1353,9 @@ impl Win {
             Press::Releases => {
                 shell("https://github.com/Jeredpoi/-/releases", None);
             }
+            Press::Welcome => unsafe {
+                let _ = PostMessageW(Some(self.owner), crate::welcome::WM_WELCOME, WPARAM(0), LPARAM(0));
+            },
             Press::DataDir => {
                 shell(&storage::dir().to_string_lossy(), None);
             }

@@ -1000,7 +1000,7 @@ impl Character {
         }
     }
 
-    #[cfg(test)]
+    /// Держать одно действие (приветствие, снимки).
     pub fn force_act(&mut self, a: Act) {
         self.start(a, 3600.0);
         self.next_act = self.t + 3601.0;

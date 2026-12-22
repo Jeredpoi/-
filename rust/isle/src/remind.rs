@@ -14,7 +14,7 @@ pub struct Reminder {
     pub daily: bool,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(rename_all = "PascalCase", default)]
 struct JItem {
     id: String,
@@ -32,15 +32,16 @@ struct JData {
 pub struct Reminders {
     pub items: Vec<Reminder>,
     seen: Option<std::time::SystemTime>,
+    /// записи с непонятной датой: не показываем, но и не теряем
+    odd: Vec<JItem>,
 }
 
 impl Reminders {
     pub fn load() -> Self {
         let seen = crate::storage::mtime(FILE);
         let data: JData = crate::storage::load(FILE);
-        let all = data.items.len();
-        let mut items: Vec<Reminder> = data
-            .items
+        let (good, odd): (Vec<_>, Vec<_>) = data.items.into_iter().partition(|j| caldata::parse_json_dt(&j.when).is_some());
+        let mut items: Vec<Reminder> = good
             .into_iter()
             .filter_map(|j| {
                 Some(Reminder {
@@ -51,11 +52,11 @@ impl Reminders {
                 })
             })
             .collect();
-        if items.len() < all {
-            crate::journal::error("remind", &format!("напоминаний с непонятной датой: {}", all - items.len()));
+        if !odd.is_empty() {
+            crate::journal::error("remind", &format!("напоминаний с непонятной датой: {}", odd.len()));
         }
         items.sort_by_key(|r| r.when);
-        Self { items, seen }
+        Self { items, seen, odd }
     }
 
     /// Файл поменяла другая версия Isle, работающая рядом, — взять её список. Здесь несохранённого не бывает.
@@ -78,6 +79,7 @@ impl Reminders {
                 when: caldata::to_json_dt(r.when),
                 daily: r.daily,
             })
+            .chain(self.odd.iter().cloned())
             .collect();
         crate::storage::save(FILE, &JData { items });
         self.seen = crate::storage::mtime(FILE);
