@@ -165,7 +165,9 @@ impl Socket {
                 WINHTTP_OPEN_REQUEST_FLAGS(0),
             ))?;
             WinHttpSetOption(Some(req.0), WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, None)?;
-            WinHttpSendRequest(req.0, Some(&head), None, 0, 0, 0)?;
+            // у пустого списка указатель не нулевой, а мусорный: WinHTTP читает по нему и роняет программу
+            let head = (!head.is_empty()).then_some(head.as_slice());
+            WinHttpSendRequest(req.0, head, None, 0, 0, 0)?;
             WinHttpReceiveResponse(req.0, std::ptr::null_mut())?;
             let ws = check(WinHttpWebSocketCompleteUpgrade(req.0, None))?;
             Ok(Self {
@@ -254,6 +256,29 @@ mod tests {
         assert_eq!(split("https://api.groq.com/openai/v1"), Some((true, "api.groq.com", 443, "/openai/v1")));
         assert_eq!(split("http://localhost:11434/v1"), Some((false, "localhost", 11434, "/v1")));
         assert_eq!(split("ftp://x"), None);
+    }
+
+    #[test]
+    fn сокет_без_заголовков_не_роняет() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = c.read(&mut buf).unwrap();
+                assert!(n > 0, "запрос оборвался");
+                got.extend_from_slice(&buf[..n]);
+            }
+            c.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            String::from_utf8_lossy(&got).to_lowercase()
+        });
+        // так подключаемся к Steam; здесь сервер отказывает — должна быть ошибка, а не падение
+        assert!(Socket::open("127.0.0.1", port, "/devtools/page/1", "", 5000).is_err());
+        assert!(server.join().unwrap().contains("upgrade: websocket"));
     }
 
     #[test]

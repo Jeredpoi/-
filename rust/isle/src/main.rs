@@ -2086,6 +2086,7 @@ fn run() -> Result<()> {
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         journal::start();
+        journal::catch_panics();
         migrate::backup(); // до первого чтения и записи
         let settings = settings::load();
         vpn::set_enabled(settings.vpn_status);
@@ -2328,7 +2329,9 @@ fn shell_open(file: &str, args: Option<&str>) {
 
 fn main() {
     if let Err(e) = run() {
-        // пока нет журнала — техническая причина в файл рядом с временными файлами
+        journal::error("crash", &format!("остановка: {:#010x}", e.code().0));
+        journal::flush();
+        // журнала может ещё не быть — техническая причина и в файл рядом с временными файлами
         let _ = std::fs::write(std::env::temp_dir().join("isle-rust-error.txt"), format!("{e}"));
         let text: Vec<u16> = format!("Isle не запустился: {e}\0").encode_utf16().collect();
         unsafe {
