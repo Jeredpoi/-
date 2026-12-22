@@ -85,7 +85,7 @@ try {
 
   # 1. Включаем на ходу: то же сообщение, что шлёт окно настроек (WM_APP+40).
   Settings $true
-  $h = [W]::FindWindow("IsleRustIsland", $null)
+  $h = [W]::FindWindow("IsleRustIsland", [NullString]::Value) # обычный $null ушёл бы пустой строкой
   Check ($h -ne [IntPtr]::Zero) "окно острова найдено"
   [W]::PostMessage($h, 0x8028, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Wait 8      # плашка прошлого снимка должна уйти
