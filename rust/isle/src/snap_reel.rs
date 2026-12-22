@@ -11,7 +11,7 @@ use crate::lyrics::{Credit, Line, Word};
 use crate::media::{Cover, Info};
 use crate::snap::{DPI, WALL, picture, sample};
 use crate::weather::{City, Snap, sample as sky};
-use crate::{panel, snap_pill, weather};
+use crate::{caldata, calsync, clip, panel, snap_pill, weather};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
@@ -69,8 +69,50 @@ fn song() -> Vec<Line> {
     ]
 }
 
+/// Записи буфера и события на сегодня.
+fn fill(isle: &mut Island) {
+    let now = caldata::now();
+    let (y, m, d) = now.date().ymd_parts();
+    let h = &mut isle.panel.clip.history;
+    for (text, source, kind) in [
+        ("Встреча в четверг в 15:00, возьми ноутбук", "Telegram", "Text"),
+        ("https://www.rust-lang.org/learn", "chrome", "Link"),
+        ("#E07A5F", "Figma", "Color"),
+        ("let mut map = HashMap::new();", "Code", "Code"),
+        ("Молоко, хлеб, мандарины и гирлянда", "Telegram", "Text"),
+    ] {
+        let it = serde_json::json!({"Text": text, "Source": source, "Kind": kind, "Time": format!("{y:04}-{m:02}-{d:02}T12:30:00")});
+        h.items.push(clip::Item(it.as_object().cloned().unwrap_or_default()));
+    }
+    h.add_folder("Работа");
+    h.add_folder("Рецепты");
+    let today = caldata::today();
+    for (title, from, mins, i) in [
+        ("Созвон с командой", 600, 45, 1),
+        ("Обед", 13 * 60, 60, 2),
+        ("Тренировка", 19 * 60, 90, 3),
+        ("Каток", 43 * 60, 90, 4),
+        ("День рождения", 90 * 60, 120, 5),
+    ] {
+        let e = caldata::Event {
+            title: title.into(),
+            start: today.add_secs(from * 60),
+            end: today.add_secs((from + mins) * 60),
+            source: "local".into(),
+            color: Some(caldata::PALETTE[i].into()),
+            ..Default::default()
+        };
+        calsync::save_event(e).expect("событие не записалось");
+    }
+    isle.panel.calendar.reload();
+}
+
 fn hero(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     let info = Info {
+        has_session: true,
+        source: "Spotify".into(),
+        sources: 1,
+        seekable: true,
         title: "Остров".into(),
         artist: "Клоди".into(),
         playing: true,
@@ -96,6 +138,7 @@ fn hero(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     isle.panel
         .weather
         .set(Snap::fake(vec![(&city, sky(73, true, -6.0, 4.0, &[0.4, 1.2, 2.0, 1.1, 0.3]))]));
+    fill(isle);
     let mut r = Reel { g, dir, n: 0, info };
     r.play(isle, 1.2)?;
     isle.set_grown(true);

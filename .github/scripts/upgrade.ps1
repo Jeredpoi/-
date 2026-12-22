@@ -4,6 +4,11 @@ $out = Join-Path $PWD "upgrade"; New-Item -ItemType Directory -Force $out | Out-
 $app = "$env:LOCALAPPDATA\Programs\Isle"; $data = "$env:APPDATA\Isle"
 $quiet = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
 function Check($ok, $what) { if ($ok) { "OK    $what" } else { "FAIL  $what"; $script:bad = $true } }
+# не «-Wait»: он ждёт и запущенную установщиком Isle, а она не закрывается
+function Setup($exe) {
+  $p = Start-Process $exe $quiet -PassThru
+  if (-not $p.WaitForExit(180000)) { throw "установщик не закончил за 3 минуты: $exe" }
+}
 function Shot($name) {
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -19,7 +24,7 @@ function Weigh($name) {
 }
 
 gh release download v0.3.1190 -R $env:GITHUB_REPOSITORY -p Isle-Setup.exe -D $out/old
-Start-Process "$out/old/Isle-Setup.exe" $quiet -Wait
+Setup "$out/old/Isle-Setup.exe"
 Start-Sleep 25
 Weigh "0.3"
 Shot "old"
@@ -40,7 +45,7 @@ foreach ($n in $files.Keys) { ConvertTo-Json $files[$n] -Depth 8 -AsArray:($n -l
 $hash = @{}; foreach ($n in $files.Keys) { $hash[$n] = (Get-FileHash "$data\$n").Hash }
 
 # прежняя версия могла бы переписать файлы при запуске, поэтому обновляем при закрытой программе — как и сама обновлялка
-Start-Process "$PWD/out/Isle-Setup.exe" $quiet -Wait
+Setup "$PWD/out/Isle-Setup.exe"
 Start-Sleep 6; Shot "welcome"
 Start-Sleep 14
 Weigh "новая"
@@ -66,11 +71,11 @@ foreach ($n in @{ "clipboard.json" = "проверка буфера"; "notes.jso
 Start-Process "$app\Isle.exe"; Start-Sleep 4; Shot "second"
 Check (@(Get-Process Isle -ErrorAction SilentlyContinue).Count -eq 1) "второй запуск не создаёт вторую Isle"
 # обновление поверх Rust-версии и вежливый выход
-Start-Process "$PWD/out/Isle-Setup.exe" $quiet -Wait; Start-Sleep 5
+Setup "$PWD/out/Isle-Setup.exe"; Start-Sleep 5
 Check (@(Get-Process Isle -ErrorAction SilentlyContinue).Count -eq 1) "после обновления поверх себя работает"
 $q = Start-Process "$app\Isle.exe" "--quit" -PassThru; $q.WaitForExit(25000) | Out-Null; Start-Sleep 1
 Check (@(Get-Process Isle -ErrorAction SilentlyContinue).Count -eq 0) "выходит по просьбе установщика"
-Start-Process (Get-Item "$app\unins*.exe").FullName $quiet -Wait; Start-Sleep 4
+Setup (Get-Item "$app\unins*.exe").FullName; Start-Sleep 12
 Check (-not (Test-Path "$app\Isle.exe")) "удаление убирает программу"
 Check (Test-Path "$data\notes.json") "удаление не трогает данные"
 Get-ChildItem $data -Filter "*.log" | ForEach-Object { Copy-Item $_.FullName $out }

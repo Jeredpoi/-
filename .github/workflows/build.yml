@@ -11,8 +11,14 @@ on:
 permissions:
   contents: write
 
+# новая правка ветки отменяет прежнюю сборку; выпуск с main не прерываем
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
+    timeout-minutes: 60
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -70,6 +76,7 @@ jobs:
 
       # как у людей: стоит и работает 0.3 с данными, поверх неё тихо ставится новая
       - name: Обновление с 0.3
+        timeout-minutes: 12
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
