@@ -835,6 +835,10 @@ mod tests {
         let rec = Arc::new(Rec::default());
         let r = rec.clone();
         std::thread::spawn(move || {
+            // часы — с первого записанного кадра
+            while r.ms.load(Relaxed) == 0 && !r.stop.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             for (ms, on) in [(1500, true), (1000, false)] {
                 std::thread::sleep(Duration::from_millis(ms));
                 r.set_pause(on);
@@ -843,9 +847,24 @@ mod tests {
             r.stop();
         });
         let a = Area { x: 100, y: 50, w: 641, h: 401 };
-        match run(a, &rec, &dir(), || {}) {
-            Ok(p) => println!("записано: {} мс, {} байт", rec.ms.load(Relaxed), std::fs::metadata(p).unwrap().len()),
-            Err(e) => println!("не записалось: {:#x} {}", e.code().0, why(&e)),
+        let (t, mut open) = (std::time::Instant::now(), 0);
+        let r = run(a, &rec, &dir(), || open = t.elapsed().as_millis());
+        let text = match &r {
+            Ok(p) => {
+                let n = std::fs::metadata(p).unwrap().len();
+                format!(
+                    "открыто за {open} мс, записано {} мс, {n} байт, всего {} мс",
+                    rec.ms.load(Relaxed),
+                    t.elapsed().as_millis()
+                )
+            }
+            Err(e) => format!("не записалось: {:#x} {}", e.code().0, why(e)),
+        };
+        std::fs::write(dir().join("rec-screen.txt"), text).unwrap();
+        if r.is_ok() {
+            // 1,5 с до паузы и столько же после; сама пауза в файл не попадает
+            let ms = rec.ms.load(Relaxed);
+            assert!((2700..3600).contains(&ms), "записано {ms} мс");
         }
     }
 }

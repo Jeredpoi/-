@@ -47,6 +47,9 @@ pub struct Island {
     pub pill: Pill,
     /// тень, обводка, подкраска обложкой, свечение статуса
     pub look: Look,
+    /// впереди полноэкранное окно: чёлка спрятана, пока к ней не подвели курсор
+    pub hidden: bool,
+    pub peek: bool,
     /// над чёлкой держат файлы
     pub drop_hint: bool,
     kit: Kit,
@@ -73,6 +76,8 @@ impl Island {
             toasts,
             pill,
             look,
+            hidden: false,
+            peek: false,
             drop_hint: false,
             kit: Kit::new(g)?,
         })
@@ -158,7 +163,9 @@ impl Island {
 
     /// Через сколько секунд после прошлого кадра чёлке нужен следующий.
     pub fn pill_wait(&self) -> Option<f64> {
-        if self.state == State::Collapsed && !self.drop_hint {
+        if self.away() {
+            None
+        } else if self.state == State::Collapsed && !self.drop_hint {
             self.pill.wait()
         } else if self.state == State::Expanded && self.panel.current == crate::panel::CHAT {
             self.panel.chat.wait()
@@ -311,6 +318,9 @@ impl Island {
         unsafe {
             g.ctx.BeginDraw();
             g.ctx.Clear(Some(&gfx::clear()));
+            if self.away() {
+                return g.ctx.EndDraw(None, None);
+            }
             // звенит будильник — фон переливается от тёмно-красного к серому
             let bg = if self.state == State::Toast && self.toasts.ringing() {
                 let p = self.toasts.pulse();
@@ -389,7 +399,15 @@ impl Island {
     }
 
     /// Курсор над островом? Координаты — DIP внутри окна, `m` — запас вокруг края в точках.
+    /// Чёлки сейчас не видно.
+    pub fn away(&self) -> bool {
+        self.hidden && !self.peek && self.state == State::Collapsed
+    }
+
     pub fn hit(&self, px: f64, py: f64, m: f64) -> bool {
+        if self.away() {
+            return false;
+        }
         let (x, y, w, h) = self.bounds();
         if px < x - m || px > x + w + m || py < y - m || py > y + h + m {
             return false;

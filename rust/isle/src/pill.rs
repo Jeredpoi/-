@@ -4,7 +4,9 @@
 //! Клоди один на все состояния: при смене содержимого он не гаснет, а переезжает на своё место.
 //! Кадры чёлка просит сама (`wait`): в покое их мало, без движения — ни одного.
 
+use crate::badge::Badges;
 use crate::character::{self, Character, Input, Mood, Outfit};
+use crate::downloads::Down;
 use crate::gfx::{self, Gfx};
 use crate::ink::{Form, Ink, Shape};
 use crate::lyrics::Lines;
@@ -12,6 +14,7 @@ use crate::media::{Cover, Info};
 use crate::motion::{both, out, toward};
 use crate::settings::Settings;
 use crate::spectrum::{BANDS, Heard, Spectrum};
+use crate::sysctl;
 use crate::theme::{self, Rgba};
 use crate::timer::{self, Timer};
 use crate::ui::{self, Kit};
@@ -55,6 +58,10 @@ const BLACK: Rgba = theme::hex(0x000000, 1.0);
 
 const PREV: &str = "M17.5 6v12L8.5 12zM6.5 6v12";
 const NEXT: &str = "M6.5 6v12L15.5 12zM17.5 6v12";
+const FOLDER: &str = "M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2h8A1.5 1.5 0 0 1 20.5 9v9a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z";
+const CPU: &str = "M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM10 10h4v4h-4zM9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3";
+const RAM: &str = "M3 6.5h18v9H3zM7 10v2.5M11 10v2.5M15 10v2.5M6 15.5v3M10 15.5v3M14 15.5v3M18 15.5v3";
+const GPU: &str = "M2.5 7h19v9.5h-19zM9.5 9.8a2.7 2.7 0 1 0 0 5.4a2.7 2.7 0 1 0 0-5.4M16.5 10v3.5M5 19.5h14";
 const PLAY: &str = "M8.5 6v12l9.5-6z";
 const PAUSE: &str = "M9 6v12M15 6v12";
 const BOLT: &str = "M13 3L6 13.5h5L10 21l7-10.5h-5z";
@@ -75,6 +82,8 @@ pub enum PillHit {
     RecMic,
     RecResume,
     RecStop,
+    /// папка готовой загрузки
+    Folder,
 }
 
 /// Плашка записи экрана в чёлке.
@@ -122,6 +131,10 @@ enum Row {
     Idle,
     Music,
     Timer,
+    /// загрузка
+    Load,
+    /// игра: нагрузка компьютера
+    Game,
 }
 
 /// Персонаж из настроек: `Character`.
@@ -200,6 +213,8 @@ struct Fonts {
     sub: IDWriteTextFormat,
     time: IDWriteTextFormat,
     rec: IDWriteTextFormat,
+    speed: IDWriteTextFormat,
+    percent: IDWriteTextFormat,
 }
 
 struct Icons {
@@ -211,12 +226,18 @@ struct Icons {
     bolt: ID2D1PathGeometry,
     /// звук и микрофон: включён, выключен
     rec: [ID2D1PathGeometry; 4],
+    folder: ID2D1PathGeometry,
+    check: ID2D1PathGeometry,
+    down: ID2D1PathGeometry,
+    /// процессор, видеокарта, память
+    load: [ID2D1PathGeometry; 3],
 }
 
 pub struct Pill {
     dwrite: IDWriteFactory,
     f: Fonts,
     ic: Icons,
+    badges: Badges,
 
     pub clawd: Character,
     buddy: Buddy,
@@ -246,8 +267,17 @@ pub struct Pill {
 
     /// идёт запись экрана
     pub rec: Option<RecChip>,
-    // загрузки ещё не перенесены: место есть, заполнять пока некому
-    pub download: Option<u8>,
+    /// что качается; `load_seen` — последнее показанное: им дорисовывается уходящий ряд
+    load: Option<Down>,
+    load_seen: Down,
+    load_art: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
+    load_speed_w: f32,
+    /// кольцо догоняет настоящую долю; без размера — крутится
+    load_p: f32,
+    /// сколько прошло с конца загрузки, 0…1
+    load_done: f32,
+    game: Option<sysctl::Load>,
+    game_seen: sysctl::Load,
     pub ai_busy: bool,
     /// идёт диктовка и как громко говорят
     pub listening: bool,
@@ -287,6 +317,37 @@ pub struct Pill {
 
 /// Запущен ли Claude — тогда Клоди чаще садится за ноутбук.
 static CLAUDE: AtomicBool = AtomicBool::new(false);
+
+/// Цвет цифры нагрузки: до 60 % обычный, к 75 % — оранжевый, с 92 % — красный.
+fn heat(v: u32) -> Rgba {
+    const HOT: Rgba = theme::hex(0xFFB547, 1.0);
+    const MAX: Rgba = theme::hex(0xFF4D4D, 1.0);
+    let mix = |a: Rgba, b: Rgba, k: f32| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k, 1.0);
+    match v as f32 {
+        v if v <= 60.0 => theme::FG,
+        v if v <= 75.0 => mix(theme::FG, HOT, (v - 60.0) / 15.0),
+        v => mix(HOT, MAX, ((v - 75.0) / 17.0).min(1.0)),
+    }
+}
+
+/// Повернуть рисунок вокруг точки; вернёт прежнее преобразование.
+fn turn(g: &Gfx, deg: f32, cx: f32, cy: f32) -> Matrix3x2 {
+    let mut old = Matrix3x2::default();
+    let (s, c) = deg.to_radians().sin_cos();
+    let m = Matrix3x2 {
+        m11: c,
+        m12: s,
+        m21: -s,
+        m22: c,
+        m31: cx - cx * c + cy * s,
+        m32: cy - cx * s - cy * c,
+    };
+    unsafe {
+        g.ctx.GetTransform(&mut old);
+        g.ctx.SetTransform(&(m * old));
+    }
+    old
+}
 
 fn look_for_claude() {
     let _ = std::thread::Builder::new()
@@ -335,6 +396,8 @@ impl Pill {
                 sub: line(11.0, DWRITE_FONT_WEIGHT_NORMAL, lead)?,
                 time: line(14.0, semi, trail)?,
                 rec: line(10.0, DWRITE_FONT_WEIGHT_BOLD, lead)?,
+                speed: line(11.0, semi, lead)?,
+                percent: line(18.0, DWRITE_FONT_WEIGHT_LIGHT, trail)?,
             },
             ic: Icons {
                 cross: ui::geo(g, crate::notesview::CLOSE)?,
@@ -349,7 +412,12 @@ impl Pill {
                     ui::geo(g, crate::recpick::MIC_OFF)?,
                 ],
                 bolt: ui::geo(g, BOLT)?,
+                folder: ui::geo(g, FOLDER)?,
+                check: ui::geo(g, "M3 12.5l6 6L21 6.5")?,
+                down: ui::geo(g, crate::DOWNLOAD)?,
+                load: [ui::geo(g, CPU)?, ui::geo(g, GPU)?, ui::geo(g, RAM)?],
             },
+            badges: Badges::new(g)?,
             clawd: Character::new(if cfg!(test) { 5 } else { unsafe { GetTickCount() as u64 } }),
             buddy: Buddy::Pixel,
             look: Look::Title,
@@ -372,7 +440,14 @@ impl Pill {
             timer: Clockwork::default(),
             done_until: None,
             rec: None,
-            download: None,
+            load: None,
+            load_seen: Down::default(),
+            load_art: None,
+            load_speed_w: 0.0,
+            load_p: 0.0,
+            load_done: 0.0,
+            game: None,
+            game_seen: Default::default(),
             ai_busy: false,
             listening: false,
             voice: 0.0,
@@ -544,9 +619,55 @@ impl Pill {
             Row::Music
         } else if self.timer.shown() {
             Row::Timer
+        } else if self.load.is_some() {
+            Row::Load
+        } else if self.game.is_some() {
+            Row::Game
         } else {
             Row::Idle
         }
+    }
+
+    /// Чёлка свободна: загрузку можно показать в ней.
+    pub fn has_room(&self) -> bool {
+        !matches!(self.want_row(), Row::Music | Row::Timer) && !self.rec.as_ref().is_some_and(|r| r.own)
+    }
+
+    pub fn load(&self) -> Option<&Down> {
+        self.load.as_ref()
+    }
+
+    pub fn set_load(&mut self, g: &Gfx, d: Option<Down>) {
+        if let Some(d) = &d {
+            let (was, had) = (&self.load_seen, self.load.is_some());
+            if !had || was.name != d.name || was.done && !d.done {
+                self.load_p = 0.0;
+            }
+            if !d.done || !was.done || !had {
+                self.load_done = 0.0;
+            }
+            let same = match (&was.art, &d.art) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same || self.load_art.is_none() {
+                self.load_art = d.art.as_ref().and_then(|c| brush_of(g, c).ok());
+            }
+            self.load_speed_w = self.measure(&d.speed, &self.f.speed);
+            self.load_seen = d.clone();
+        }
+        self.load = d;
+    }
+
+    /// Нагрузка, пока впереди игра. `true` — цифры сменились.
+    pub fn set_game(&mut self, l: Option<sysctl::Load>) -> bool {
+        // первый замер ещё не готов — не показываем нули
+        let l = l.filter(|l| l.seq > 0);
+        let news = l.map(|l| l.seq) != self.game.map(|l| l.seq);
+        self.game_seen = l.unwrap_or(self.game_seen);
+        self.game = l;
+        news
     }
 
     pub fn timer_finished(&mut self) {
@@ -579,6 +700,12 @@ impl Pill {
         let buddy = if self.buddy == Buddy::Pixel { 42.0 } else { 0.0 };
         match self.want_row() {
             Row::Timer => (240.0 + buddy, H),
+            Row::Load => (360.0 + buddy, 54.0),
+            Row::Game => {
+                let rec = if self.rec.is_some() { 18.0 } else { 0.0 };
+                let gpu = if self.game_seen.gpu.is_some() { 54.0 } else { 0.0 };
+                (212.0 + buddy + gpu + rec, H)
+            }
             Row::Music => {
                 let (w, h) = match self.look {
                     Look::Bars => (170.0, H),
@@ -587,7 +714,7 @@ impl Pill {
                     Look::Lyrics => (if self.lines.is_some() { 440.0 } else { 340.0 }, 42.0),
                 };
                 let timer = if self.timer.shown() { 60.0 } else { 0.0 };
-                let load = if self.download.is_some() { 54.0 } else { 0.0 };
+                let load = if self.load.is_some() { 54.0 } else { 0.0 };
                 (w + buddy + timer + load, h)
             }
             Row::Idle => {
@@ -777,6 +904,12 @@ impl Pill {
             let k = if to > *b { 0.75f32 } else { 0.28 };
             *b += (to - *b) * (1.0 - (1.0 - k).powf(d * 30.0));
         }
+        if let Some(l) = &self.load {
+            self.load_p += (l.progress.unwrap_or(0.0) as f32 - self.load_p) * (d * 4.0).min(1.0);
+            if l.done {
+                self.load_done = (self.load_done + d / 0.65).min(1.0);
+            }
+        }
         if !self.music() {
             return; // строка гаснет вместе с рядом такой, какой была
         }
@@ -849,6 +982,16 @@ impl Pill {
             let alive = self.bars.iter().any(|&b| b > 3.05) || self.heard.bands.iter().any(|&b| b > 0.01);
             fps = fps.max(if alive || self.slot.line.is_some() { max } else { 4.0 });
         }
+        if let (Row::Load, Some(l)) = (self.row, &self.load) {
+            let moves = l.progress.is_none_or(|p| (p as f32 - self.load_p).abs() > 0.002) || l.done && self.load_done < 1.0;
+            fps = fps.max(if moves {
+                max
+            } else if l.done {
+                0.0
+            } else {
+                20.0
+            });
+        }
         if self.buddy == Buddy::Eyes && self.row == Row::Idle && self.t >= self.blink_at {
             fps = max;
         }
@@ -888,7 +1031,7 @@ impl Pill {
         if self.timer.shown() {
             r -= 60.0;
         }
-        if self.download.is_some() {
+        if self.load.is_some() {
             r -= 54.0;
         }
         r - if self.look == Look::Mini { 10.0 } else { 0.0 }
@@ -915,6 +1058,13 @@ impl Pill {
             if let Some(b) = r.buttons().iter().find(|b| (b.1..b.1 + REC_BTN).contains(&l)) {
                 return Some(b.0);
             }
+        }
+        if self.row == Row::Load
+            && self.load.as_ref().is_some_and(|d| d.done && d.folder.is_some())
+            && (px - (x + w - PAD - 16.0)).abs() <= 18.0
+            && (py - cy).abs() <= 18.0
+        {
+            return Some(PillHit::Folder);
         }
         if self.row == Row::Timer && self.timer.active {
             let l = x + w - PAD - TIME_W - 6.0 - 24.0;
@@ -960,6 +1110,8 @@ impl Pill {
             Row::Idle => self.draw_idle(g, k, wv, x, y, w, h, a),
             Row::Music => self.draw_music(g, k, x, y, w, h, a),
             Row::Timer => self.draw_timer(g, k, x, y, w, h, a),
+            Row::Load => self.draw_load(g, k, x, y, w, h, a),
+            Row::Game => self.draw_game(g, k, x, y, w, h, a),
         }
     }
 
@@ -1073,6 +1225,108 @@ impl Pill {
         }
     }
 
+    fn draw_load(&self, g: &Gfx, k: &Kit, x: f32, y: f32, w: f32, h: f32, a: f32) {
+        let d = &self.load_seen;
+        let cy = y + h / 2.0;
+        let l = if self.buddy == Buddy::Pixel { self.cover_x(x) } else { x + PAD - 6.0 };
+        let cx = l + 19.0;
+        let done = both(self.load_done);
+        // кольцо: доля, а без размера — бегущая дуга; в конце зеленеет
+        let mix = |a: f32, b: f32| a + (b - a) * done;
+        let c = (mix(theme::FG.0, CHARGE.0), mix(theme::FG.1, CHARGE.1), mix(theme::FG.2, CHARGE.2), 1.0);
+        let old = turn(g, if d.progress.is_none() { self.t as f32 * 300.0 % 360.0 } else { 0.0 }, cx, cy);
+        let part = if d.done { 1.0 } else { d.progress.map_or(0.28, |_| self.load_p.max(0.01)) };
+        k.ring(g, cx, cy, 17.75, 2.5, part, theme::CHIP_BG, c, a);
+        unsafe { g.ctx.SetTransform(&old) };
+        k.circle(g, cx, cy, 14.5, DARK, a);
+        if let Some((b, br)) = &self.load_art {
+            unsafe {
+                let s = b.GetSize();
+                let z = 29.0 / s.width.min(s.height).max(1.0);
+                br.SetTransform(&Matrix3x2 {
+                    m11: z,
+                    m12: 0.0,
+                    m21: 0.0,
+                    m22: z,
+                    m31: cx - s.width * z / 2.0,
+                    m32: cy - s.height * z / 2.0,
+                });
+                br.SetOpacity(a);
+                let e = D2D1_ELLIPSE {
+                    point: gfx::pt(cx, cy),
+                    radiusX: 14.5,
+                    radiusY: 14.5,
+                };
+                g.ctx.FillEllipse(&e, br);
+            }
+        } else if d.steam() || !d.name.contains('.') {
+            k.icon(g, &self.ic.down, cx - 7.5, cy - 7.5, 15.0, 1.8, theme::FG, a);
+        } else {
+            self.badges.draw(g, k, &d.name, cx - 10.0, cy - 10.0, 20.0, a);
+        }
+
+        let right = x + w - PAD;
+        let l = l + 48.0;
+        let text_r = right - if d.done { 72.0 } else { 54.0 };
+        k.text(g, &d.name, &self.f.clock, gfx::rect(l, cy - 18.0, text_r, cy), theme::FG, a);
+        let mut sx = l;
+        if !d.speed.is_empty() && !d.done {
+            // стрелка «дышит», пока качается
+            let breath = 0.675 + 0.325 * (self.t as f32 * 3.9).cos();
+            k.icon(g, &self.ic.down, sx, cy + 3.0, 11.0, 1.6, theme::FG, a * breath);
+            sx += 15.0;
+            k.text(
+                g,
+                &d.speed,
+                &self.f.speed,
+                gfx::rect(sx, cy, sx + self.load_speed_w + 4.0, cy + 17.0),
+                theme::FG,
+                a,
+            );
+            sx += self.load_speed_w + 4.0;
+        }
+        k.text(g, &d.sub(), &self.f.sub, gfx::rect(sx, cy, text_r, cy + 17.0), theme::MUTED, a);
+
+        if !d.done {
+            if let Some(p) = d.progress {
+                let s = format!("{}\u{a0}%", (p * 100.0) as u32);
+                k.text(g, &s, &self.f.percent, gfx::rect(right - 54.0, y, right, y + h), theme::FG, a);
+            }
+            return;
+        }
+        let slide = 16.0 * (1.0 - done);
+        let cx = if d.folder.is_some() { right - 32.0 - 6.0 - 10.0 } else { right - 10.0 };
+        k.icon(g, &self.ic.check, cx - 10.0, cy - 10.0, 20.0, 2.4, CHARGE, a * done);
+        if d.folder.is_some() {
+            let cx = right - 16.0 + slide;
+            k.circle(g, cx, cy, 16.0, theme::FG, a * done);
+            k.icon(g, &self.ic.folder, cx - 8.0, cy - 8.0, 16.0, 1.8, theme::BG, a * done);
+        }
+    }
+
+    /// Игра впереди: «процессор 32% · видеокарта 18% · память 61% · ↓ 2,6М».
+    fn draw_game(&self, g: &Gfx, k: &Kit, x: f32, y: f32, w: f32, h: f32, a: f32) {
+        let s = &self.game_seen;
+        let cy = y + h / 2.0;
+        let mut l = if self.buddy == Buddy::Pixel { self.cover_x(x) + 4.0 } else { x + PAD + 2.0 };
+        if self.rec.is_some() {
+            k.circle(g, l + 4.0, cy, 4.0, DANGER, a);
+            l += 18.0;
+        }
+        let pc = |v: u32| (format!("{v}%"), heat(v));
+        let mut cells = vec![(&self.ic.load[0], pc(s.cpu))];
+        cells.extend(s.gpu.map(|v| (&self.ic.load[1], pc(v))));
+        cells.push((&self.ic.load[2], pc(s.ram)));
+        cells.push((&self.ic.down, (sysctl::speed_short(s.down), theme::FG)));
+        // место под каждую цифру постоянное: чёлка не дрожит
+        let step = (x + w - PAD - l + 8.0) / cells.len() as f32;
+        for (i, (icon, (t, c))) in cells.iter().enumerate() {
+            let l = l + i as f32 * step;
+            k.icon(g, icon, l, cy - 6.5, 13.0, 1.6, SOFT, a);
+            k.text(g, t, &self.f.label, gfx::rect(l + 17.0, y, l + step + 4.0, y + h), *c, a);
+        }
+    }
+
     fn draw_timer(&self, g: &Gfx, k: &Kit, x: f32, y: f32, w: f32, h: f32, a: f32) {
         let t = &self.timer;
         let l = if self.buddy == Buddy::Pixel { self.cover_x(x) + 2.0 } else { x + PAD };
@@ -1144,9 +1398,14 @@ impl Pill {
             k.fill_round(g, bl + i as f32 * 5.0, cy + 9.0 - b, 3.0, b, 1.5, theme::ACCENT, a);
         }
         let mut right = bl;
-        if let Some(p) = self.download {
+        if let Some(d) = &self.load {
             right -= 54.0;
-            k.text(g, &format!("↓ {p}%"), &self.f.label, gfx::rect(right, y, right + 50.0, y + h), theme::ACCENT, a);
+            let s = match d.progress {
+                _ if d.done => "✓".into(),
+                Some(p) => format!("↓ {}%", (p * 100.0) as u32),
+                None => "↓ …".to_string(),
+            };
+            k.text(g, &s, &self.f.label, gfx::rect(right, y, right + 50.0, y + h), theme::ACCENT, a);
         }
         if self.timer.shown() {
             right -= 60.0;

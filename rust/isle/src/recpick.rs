@@ -379,7 +379,10 @@ impl Picker {
 
 /// Окно выбора для снимка CI.
 #[cfg(test)]
-pub fn shoot(hwnd: HWND, dir: &std::path::Path) -> Result<()> {
+pub fn shoot(dir: &std::path::Path) -> Result<()> {
+    // своё окно: на окне снимков уже есть картинка
+    let ex = WS_EX_NOREDIRECTIONBITMAP;
+    let hwnd = unsafe { CreateWindowExW(ex, w!("STATIC"), None, WS_POPUP, 0, 0, 1262, 825, None, None, None, None)? };
     let mut p = Picker::new(hwnd, (0, 0), (1262, 825), 120.0, 1.0, true, false)?;
     crate::snap::picture(&p.g, dir, "rec-pick", |g| unsafe {
         g.ctx.BeginDraw();

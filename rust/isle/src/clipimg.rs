@@ -116,6 +116,12 @@ impl Worker {
     }
 }
 
+/// Маленькая картинка из файла; не читается — None. Поток должен быть с COM.
+pub fn thumb(path: &Path, side: u32) -> Option<Cover> {
+    let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    load(&f, path, side, side, false).ok()
+}
+
 fn load(f: &IWICImagingFactory, path: &Path, max_w: u32, max_h: u32, straight: bool) -> Result<Cover> {
     unsafe {
         let dec = f.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;

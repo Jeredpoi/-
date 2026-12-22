@@ -23,6 +23,7 @@ mod clipimg;
 mod cliptab;
 mod controls;
 mod dnd;
+mod downloads;
 mod dragdrop;
 mod edit;
 mod flight;
@@ -37,6 +38,7 @@ mod ink;
 mod island;
 mod journal;
 mod launcher;
+mod loadacts;
 mod look;
 mod lyrics;
 mod markup;
@@ -83,6 +85,7 @@ mod voiceacts;
 mod voicecmd;
 mod vpn;
 mod wardrobe;
+mod watch;
 mod weather;
 mod weather_view;
 
@@ -148,6 +151,8 @@ enum Ev {
     Chat,
     /// запись экрана: новости
     Rec,
+    /// загрузки: новости
+    Loads,
     /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
     Shot(usize),
 }
@@ -210,6 +215,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_VOICE => push(Ev::Voice),
         WM_CHAT => push(Ev::Chat),
         recorder::WM_REC => push(Ev::Rec),
+        downloads::WM_LOADS => push(Ev::Loads),
         WM_RBUTTONUP => push(Ev::Right),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
@@ -278,6 +284,7 @@ struct App {
     rec: Option<std::sync::Arc<recorder::Rec>>,
     rec_frame: Option<recpick::Frame>,
     rec_picking: bool,
+    loads: loadacts::Loads,
     last_tick_draw: Instant,
     /// ИИ только что поставил таймер: «и напомни» без времени — на то же время
     ai_timer: Option<(Instant, std::time::Duration)>,
@@ -453,6 +460,7 @@ impl App {
             Ev::Chat => self.on_chat(),
             Ev::Hotkey(hotkeys::HK_RECORD) => self.record(),
             Ev::Rec => self.on_rec(),
+            Ev::Loads => self.on_loads(),
             Ev::Hotkey(_) => {}
             Ev::TrayClick => {
                 if self.island.state == State::Collapsed {
@@ -646,6 +654,7 @@ impl App {
             Ev::Tick => {
                 self.alarms();
                 self.rec_chip();
+                self.loads_tick();
                 if self.island.state == State::Toast && self.island.toasts.expired() {
                     self.next_toast();
                 }
@@ -890,6 +899,7 @@ impl App {
                 self.handle(Ev::Click);
             }
             PillHit::RecSys | PillHit::RecMic | PillHit::RecResume | PillHit::RecStop => self.rec_press(h),
+            PillHit::Folder => self.load_folder(),
         }
         self.dirty = true;
     }
@@ -1510,6 +1520,14 @@ impl App {
         // курсор упёрся в верхний край экрана над островом (чуть шире чёлки) и держится 0,2 с — раскрываем
         let (ix, _, iw, _) = self.island.bounds();
         let at_top = self.settings.expand_on_hover && p.y <= self.origin.1 + 1 && dx >= ix - 12.0 && dx <= ix + iw + 12.0;
+        // поверх полноэкранного окна чёлка сначала выглядывает; уйдёт, когда уйдёт курсор
+        let near = p.y <= self.origin.1 + if self.island.peek { (60.0 * s) as i32 } else { 1 };
+        let peek = self.island.hidden && near && dx >= ix - 12.0 && dx <= ix + iw + 12.0;
+        if peek != self.island.peek {
+            self.island.peek = peek;
+            self.push_block |= peek;
+            self.dirty = true;
+        }
         // тянулись к кнопкам записи — не раскрываем
         let at_top = at_top && !(self.rec.is_some() && self.pill_hit().is_some_and(|h| h != PillHit::Clawd));
         if !at_top {
@@ -1686,6 +1704,7 @@ fn run() -> Result<()> {
             rec: None,
             rec_frame: None,
             rec_picking: false,
+            loads: Default::default(),
             last_tick_draw: Instant::now(),
             ai_timer: None,
             prev_fg: HWND::default(),
@@ -1693,6 +1712,7 @@ fn run() -> Result<()> {
             banners: None,
         };
         obs::watch(hwnd);
+        downloads::start(hwnd);
         clip::listen(hwnd);
         dragdrop::accept(hwnd);
         app.island.panel.clip.attach(hwnd, WM_CLIPIMG);

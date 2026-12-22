@@ -145,6 +145,11 @@ fn adapters() -> Vec<(u32, String, u64, u64)> {
     out
 }
 
+/// Всего принято рабочими адаптерами. Через VPN байты идут дважды (сам он и настоящая карта), поэтому берём больший.
+pub fn received() -> u64 {
+    adapters().iter().map(|a| a.2).max().unwrap_or(0)
+}
+
 fn wide(s: &[u16]) -> String {
     String::from_utf16_lossy(&s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())])
 }
@@ -835,6 +840,17 @@ impl Gpu {
     }
 }
 
+/// Коротко для чёлки: «2,6М», «340К», «0».
+pub fn speed_short(b: f64) -> String {
+    const K: f64 = 1024.0;
+    match b {
+        b if b < K => "0".into(),
+        b if b < K * 1000.0 => format!("{:.0}К", b / K),
+        b if b < K * K * 99.5 => format!("{:.1}М", b / K / K).replace('.', ","),
+        b => format!("{:.0}М", b / K / K),
+    }
+}
+
 /// «2,6 МБ/с», «340 КБ/с», «0 Б/с».
 pub fn speed(b: f64) -> String {
     const K: f64 = 1024.0;
@@ -858,6 +874,7 @@ mod tests {
     #[test]
     fn скорость() {
         assert_eq!(speed(0.0), "0 Б/с");
+        assert_eq!((speed_short(2.6 * 1048576.0), speed_short(500.0)), ("2,6М".into(), "0".into()));
         assert_eq!(speed(3.0 * 1024.0 * 1024.0), "3,0 МБ/с");
         assert_eq!(speed(340.0 * 1024.0), "340 КБ/с");
     }

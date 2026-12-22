@@ -122,6 +122,47 @@ pub fn states(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     isle.set_grown(true);
     save(g, isle, dir, "pill-hover")?;
     isle.set_grown(false);
+    let mut load = crate::downloads::Down {
+        name: "Очень длинное название архива с фотографиями.zip".into(),
+        source: "Chrome",
+        progress: Some(0.42),
+        speed: "8,3 МБ/с".into(),
+        eta: "2 мин".into(),
+        got: 5_476_083_302,
+        total: 13_314_398_618,
+        ..Default::default()
+    };
+    for name in ["file", "steam", "done"] {
+        if name == "steam" {
+            (load.source, load.name) = ("Steam", "Пример игры".into());
+            load.art = Some(Arc::new(media::Cover {
+                w: 96,
+                h: 96,
+                bgra: sample(96, 96),
+            }));
+        }
+        if name == "done" {
+            (load.done, load.folder) = (true, Some("C:\\".into()));
+        }
+        isle.pill.set_load(g, Some(load.clone()));
+        isle.pill_tick();
+        for _ in 0..120 {
+            isle.live(1.0 / 60.0);
+        }
+        save(g, isle, dir, &format!("pill-load-{name}"))?;
+    }
+    isle.pill.set_load(g, None);
+    isle.pill.set_game(Some(crate::sysctl::Load {
+        seq: 1,
+        cpu: 38,
+        ram: 71,
+        gpu: Some(97),
+        down: 2_700_000.0,
+        up: 0.0,
+    }));
+    isle.pill_tick();
+    save(g, isle, dir, "pill-game")?;
+    isle.pill.set_game(None);
     let own = pill::RecChip {
         own: true,
         text: "1:07".into(),

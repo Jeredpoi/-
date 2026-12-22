@@ -27,7 +27,7 @@ type Db = *mut c_void;
 type Stmt = *mut c_void;
 
 /// Нужные функции SQLite из системной библиотеки.
-struct Sqlite {
+pub struct Sqlite {
     lib: HMODULE,
     open: unsafe extern "C" fn(*const c_char, *mut Db, c_int, *const c_char) -> c_int,
     prepare: unsafe extern "C" fn(Db, *const c_char, c_int, *mut Stmt, *mut *const c_char) -> c_int,
@@ -43,7 +43,7 @@ struct Sqlite {
 impl Sqlite {
     // тип каждой функции виден по полю структуры
     #[allow(clippy::missing_transmute_annotations)]
-    fn load() -> Option<Sqlite> {
+    pub fn load() -> Option<Sqlite> {
         unsafe {
             let lib = LoadLibraryExW(w!("winsqlite3.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
             macro_rules! f {
@@ -77,32 +77,55 @@ impl Sqlite {
     fn rows(&self, file: &str, aumid: &str) -> Option<Vec<(i64, i64, String)>> {
         const SQL: &str = "SELECT n.Id, n.ArrivalTime, n.Payload FROM Notification n JOIN NotificationHandler h \
                            ON n.HandlerId = h.RecordId WHERE h.PrimaryId = ?1 ORDER BY n.ArrivalTime DESC LIMIT 40";
-        const READONLY: c_int = 1;
+        self.query(file, SQL, Some(aumid), |r| (r.int(0), r.int(1), r.text(2)))
+    }
+
+    /// Строки запроса; `file` — путь или адрес `file:///…`, `arg` — значение для `?1`. Не прочиталось — None.
+    pub fn query<T>(&self, file: &str, sql: &str, arg: Option<&str>, row: impl Fn(&Cells) -> T) -> Option<Vec<T>> {
+        const READONLY_URI: c_int = 1 | 0x40;
         const ROW: c_int = 100;
-        let (file, sql, id) = (CString::new(file).ok()?, CString::new(SQL).ok()?, CString::new(aumid).ok()?);
+        const DONE: c_int = 101;
+        let (file, sql) = (CString::new(file).ok()?, CString::new(sql).ok()?);
+        let arg = arg.map(CString::new).transpose().ok()?;
         unsafe {
             let (mut db, mut st): (Db, Stmt) = (std::ptr::null_mut(), std::ptr::null_mut());
             let mut out = None;
-            if (self.open)(file.as_ptr(), &mut db, READONLY, std::ptr::null()) == 0
+            if (self.open)(file.as_ptr(), &mut db, READONLY_URI, std::ptr::null()) == 0
                 && (self.prepare)(db, sql.as_ptr(), -1, &mut st, std::ptr::null_mut()) == 0
                 // −1 (SQLITE_TRANSIENT): библиотека снимет копию строки
-                && (self.bind_text)(st, 1, id.as_ptr(), -1, -1) == 0
+                && arg.is_none_or(|a| (self.bind_text)(st, 1, a.as_ptr(), -1, -1) == 0)
             {
                 let mut v = Vec::new();
-                while (self.step)(st) == ROW {
-                    let (p, n) = ((self.blob)(st, 2).cast::<u8>(), (self.bytes)(st, 2));
-                    let xml = if p.is_null() || n <= 0 {
-                        String::new()
-                    } else {
-                        String::from_utf8_lossy(std::slice::from_raw_parts(p, n as usize)).into_owned()
-                    };
-                    v.push(((self.int64)(st, 0), (self.int64)(st, 1), xml));
-                }
-                out = Some(v);
+                let end = loop {
+                    match (self.step)(st) {
+                        ROW => v.push(row(&Cells(self, st))),
+                        r => break r,
+                    }
+                };
+                out = (end == DONE).then_some(v);
             }
             (self.finalize)(st);
             (self.close)(db);
             out
+        }
+    }
+}
+
+/// Текущая строка запроса.
+pub struct Cells<'a>(&'a Sqlite, Stmt);
+
+impl Cells<'_> {
+    pub fn int(&self, i: i32) -> i64 {
+        unsafe { (self.0.int64)(self.1, i) }
+    }
+
+    pub fn text(&self, i: i32) -> String {
+        unsafe {
+            let (p, n) = ((self.0.blob)(self.1, i).cast::<u8>(), (self.0.bytes)(self.1, i));
+            if p.is_null() || n <= 0 {
+                return String::new();
+            }
+            String::from_utf8_lossy(std::slice::from_raw_parts(p, n as usize)).into_owned()
         }
     }
 }
