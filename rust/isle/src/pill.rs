@@ -556,6 +556,12 @@ impl Pill {
         self.cover = self.info.cover.as_ref().and_then(|c| brush_of(g, c).ok());
     }
 
+    /// Снег за окном: сколько осадков, мм/ч.
+    pub fn snow_outside(&self) -> Option<f64> {
+        let d = self.weather.as_ref()?;
+        matches!(d.code, 71..=77 | 85 | 86).then_some(d.precip)
+    }
+
     pub fn set_weather(&mut self, d: Option<Arc<weather::Data>>) {
         let text = d.as_ref().map_or(String::new(), |d| format!("{}°", weather::deg(d.temp)));
         self.weather_text = (text.clone(), self.measure(&text, &self.f.small));

@@ -266,5 +266,24 @@ pub fn states(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     isle.look.set_media(false, None);
     isle.pill.set_weather(None);
     isle.pill_tick();
-    save(g, isle, dir, "pill-back")
+    save(g, isle, dir, "pill-back")?;
+
+    // Новый год: снег и гирлянда в каждом режиме, у чёлки и у панели
+    let mut w = Settings::default();
+    for look in ["blink", "wave"] {
+        w.rest.insert("GarlandMode".into(), look.into());
+        isle.winter.apply(&w);
+        isle.winter.check(12, 31, None, false);
+        save(g, isle, dir, &format!("winter-{look}"))?;
+    }
+    w.rest.insert("SnowAmount".into(), 300.into());
+    isle.winter.apply(&w);
+    isle.expand();
+    save(g, isle, dir, "winter-panel")?;
+    isle.collapse();
+    film(g, isle, dir, "winter-shake", 6, 12)?;
+    w.rest.insert("WinterSnow".into(), "off".into());
+    isle.winter.apply(&w);
+    isle.winter.check(12, 31, None, false);
+    save(g, isle, dir, "winter-off")
 }
