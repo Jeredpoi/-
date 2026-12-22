@@ -290,7 +290,7 @@ fn answer(s: &Settings, history: &[Msg], warn: &impl Fn(String, String)) -> std:
     }
     let _busy = Busy::new();
     let began = Instant::now();
-    let system = format!("{BASE}{}", crate::aiacts::PROMPT);
+    let system = format!("{BASE}{}{}", crate::aiacts::PROMPT, crate::aicmds::context(crate::caldata::now()));
     let http = session(120_000)?;
     let check = |r: &Reply| {
         if let Some((a, b)) = limits(r) {
@@ -305,7 +305,7 @@ fn answer(s: &Settings, history: &[Msg], warn: &impl Fn(String, String)) -> std:
         claude_text(&v) + cut_note(&v)
     } else {
         let mut msgs = chatdata::body(chatdata::fit(history), s, false);
-        let mut max = 800;
+        let mut max = 1000;
         let mut tries = 0;
         loop {
             let all: Vec<&Value> = msgs.iter().collect();

@@ -6,6 +6,7 @@
 mod agenda;
 mod ai;
 mod aiacts;
+mod aicmds;
 mod aisettings;
 mod alarm;
 mod appcatalog;

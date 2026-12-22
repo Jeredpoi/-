@@ -367,6 +367,23 @@ impl NotesView {
         if gone.blank() { Act::None } else { Act::Deleted(i, gone) }
     }
 
+    /// Новая заметка со стороны (ИИ): открытая остаётся открытой, а пустая становится этой.
+    pub fn jot(&mut self, text: &str) {
+        self.flush();
+        if self.note().blank() {
+            self.store.notes[self.cur].text = text.into();
+            self.store.notes[self.cur].updated = caldata::to_json_dt(caldata::now());
+            self.open(self.cur);
+        } else {
+            let n = Note {
+                text: text.into(),
+                ..Note::new()
+            };
+            self.store.notes.push(n);
+        }
+        self.save_now();
+    }
+
     /// Вернуть удалённую заметку (клик по плашке).
     pub fn restore(&mut self, i: usize, n: Note) {
         self.flush();
