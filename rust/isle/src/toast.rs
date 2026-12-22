@@ -52,7 +52,7 @@ const SUB: Rgba = (0x8B as f32 / 255.0, 0x8B as f32 / 255.0, 0x95 as f32 / 255.0
 /// текст на красном фоне звонка
 const SUB_ALARM: Rgba = theme::hex(0xE9C6C8, 1.0);
 /// новая плашка появляется, когда прежняя уже почти погасла, — тексты не накладываются
-const AFTER_OLD: f32 = 0.09;
+const AFTER_OLD: f32 = 0.05;
 const BELL: &str = "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4";
 
 const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
@@ -609,7 +609,7 @@ impl Toasts {
         }
         if src_w > 0.0 {
             let r = gfx::rect(right - src_w + 14.0, top + td, right, top + td + HEAD_H);
-            k.text(g, &c.source, &self.src_fmt, r, theme::MUTED, ta * (1.0 - cross));
+            k.text(g, &c.source, &self.src_fmt, r, theme::MUTED, ta * (1.0 - cross * 1.6).max(0.0));
         }
         if cross > 0.01 && c.alarm.is_none() {
             let (l, t) = (x + w - CLOSE - 10.0, y + 9.0);

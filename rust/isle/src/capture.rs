@@ -1,26 +1,33 @@
 //! Слой выделения области поверх «замороженного» снимка экрана — как `CaptureOverlay` C#-версии.
 //! Своё окно на весь виртуальный экран в отдельном потоке, рисует Direct2D (HwndRenderTarget, пиксель в пиксель):
-//! затемнение вокруг выделения, рамка с размерами, лупа с цветом под курсором, подсветка окна под курсором.
-//! Мышь: тянуть — область, клик — окно под курсором. Enter — выделенное или весь экран под курсором, Esc / правая кнопка — отмена.
+//! затемнение вокруг выделения, рамка с размерами, подсветка окна под курсором. Выделили область — на ней же пометки
+//! (`markup.rs`), «Сохранить» отдаёт картинку, и снимок улетает в остров (`flight.rs`).
+//! Лупа — в пипетке, пока держат Ctrl и пока край ведут стрелками по пикселю.
+//! Мышь: тянуть — область, клик — окно под курсором. Enter — весь экран под курсором, Esc / правая кнопка — отмена.
 
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
+use crate::markup::{Canvas, Do, Markup, color};
 use crate::shots::Shot;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Result, w};
+use windows::core::{Interface, Result, w};
 
 const TIMER_ESC: usize = 1;
+/// Сколько лупа видна после нажатия стрелки.
+const LOUPE_KEYS: Duration = Duration::from_millis(1500);
 /// Сколько пикселей экрана видно в лупе (нечётное — центр ровно под курсором).
 const ZOOM_PX: i32 = 15;
 
@@ -40,7 +47,7 @@ impl R {
     pub fn h(&self) -> i32 {
         self.b - self.t
     }
-    fn contains(&self, x: i32, y: i32) -> bool {
+    pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.l && x < self.r && y >= self.t && y < self.b
     }
     /// Пересечение; пустое — None.
@@ -62,7 +69,7 @@ impl R {
             b: a.1.max(b.1) + 1,
         }
     }
-    fn f(&self) -> D2D_RECT_F {
+    pub fn f(&self) -> D2D_RECT_F {
         D2D_RECT_F {
             left: self.l as f32,
             top: self.t as f32,
@@ -84,7 +91,7 @@ pub enum Mode {
 impl Mode {
     fn hint(self) -> &'static str {
         match self {
-            Mode::Region => "Выдели область или кликни по окну · Enter — весь экран · Esc — отмена",
+            Mode::Region => "Выдели область или кликни по окну · Enter — весь экран · Ctrl — лупа · Esc — отмена",
             Mode::Ocr => "Выдели текст для распознавания · Esc — отмена",
             Mode::Qr => "Выдели QR-код · Esc — отмена",
             Mode::Pipette => "Наведи и кликни, чтобы скопировать цвет · Esc — отмена",
@@ -94,8 +101,40 @@ impl Mode {
 
 enum After {
     Nothing,
+    /// тянем: мышь нужна и за краем окна
     Capture,
+    Release,
+    /// выбор сделан; окно остаётся на экране, пока его не подменит окошко полёта
     Close,
+}
+
+/// Что выбрали. Слой ещё на экране: снять его — `close`.
+pub struct Picked {
+    pub shot: Shot,
+    /// место на экране (пиксели экрана)
+    pub at: RECT,
+    hwnd: HWND,
+    prev: HWND,
+}
+
+impl Picked {
+    pub fn close(&self) {
+        close(self.hwnd, self.prev);
+    }
+}
+
+/// Убрать слой и вернуть фокус туда, где человек работал.
+fn close(hwnd: HWND, prev: HWND) {
+    unsafe {
+        let ours = GetForegroundWindow() == hwnd;
+        let _ = DestroyWindow(hwnd);
+        if ours && IsWindow(Some(prev)).as_bool() {
+            let _ = SetForegroundWindow(prev);
+        }
+        // хвост очереди окна не должен дождаться следующего слоя в этом потоке
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {}
+    }
 }
 
 struct Overlay {
@@ -108,17 +147,22 @@ struct Overlay {
     /// окна сверху вниз по z-порядку — на момент снимка
     wins: Vec<R>,
     scale: f32,
-    rt: ID2D1HwndRenderTarget,
+    cv: Canvas,
     bmp: ID2D1Bitmap,
-    brush: ID2D1SolidColorBrush,
-    dw: IDWriteFactory,
-    fmt: IDWriteTextFormat,
-    small: IDWriteTextFormat,
+    /// где слой на экране
+    origin: (i32, i32),
     cursor: (i32, i32),
     start: Option<(i32, i32)>,
     sel: Option<R>,
     hover: Option<R>,
-    result: Option<R>,
+    /// пометки на выделенной области
+    markup: Option<Markup>,
+    result: Option<(Shot, R)>,
+    /// последний кадр перед полётом: без панели, рамки и точек
+    saving: bool,
+    /// Ctrl зажат или только что вели край стрелками
+    ctrl: bool,
+    keys_at: Option<Instant>,
     esc_was_down: bool,
     esc_armed: bool,
 }
@@ -128,9 +172,10 @@ thread_local! {
 }
 
 /// Открыть слой и дождаться выбора. Вернёт вырезанную область или None (отмена, ошибка).
-pub fn run(mode: Mode) -> Option<Shot> {
+pub fn run(mode: Mode) -> Option<Picked> {
     let t = std::time::Instant::now();
     unsafe {
+        let prev = GetForegroundWindow();
         let full_abs = (
             GetSystemMetrics(SM_XVIRTUALSCREEN),
             GetSystemMetrics(SM_YVIRTUALSCREEN),
@@ -153,23 +198,7 @@ pub fn run(mode: Mode) -> Option<Shot> {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let mon = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-            let m = mi.rcMonitor;
-            R {
-                l: m.left - vx,
-                t: m.top - vy,
-                r: m.right - vx,
-                b: m.bottom - vy,
-            }
-            .clip(&full)
-            .unwrap_or(full)
-        } else {
-            full
-        };
+        let mon = monitor(hmon, (vx, vy), &full);
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let scale = dx.max(96) as f32 / 96.0;
@@ -205,7 +234,7 @@ pub fn run(mode: Mode) -> Option<Shot> {
                 return None;
             }
         };
-        let ov = match Overlay::new(hwnd, mode, shot, full, mon, wins, scale) {
+        let ov = match Overlay::on_window(hwnd, mode, shot, (full, mon, (vx, vy)), wins, scale) {
             Ok(o) => o,
             Err(e) => {
                 crate::journal::error("capture", &format!("отрисовка слоя не создана ({})", e.code()));
@@ -227,13 +256,39 @@ pub fn run(mode: Mode) -> Option<Shot> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let ov = OV.with(|o| o.borrow_mut().take())?;
-        let Some(r) = ov.result.and_then(|r| r.clip(&ov.full)) else {
+        let ov = OV.with(|o| o.borrow_mut().take());
+        let Some((shot, r)) = ov.and_then(|o| o.result) else {
             crate::journal::info("capture", "выделение отменено");
+            close(hwnd, prev);
             return None;
         };
-        Some(ov.shot.crop(r.l as u32, r.t as u32, r.w() as u32, r.h() as u32))
+        let at = RECT {
+            left: r.l + vx,
+            top: r.t + vy,
+            right: r.r + vx,
+            bottom: r.b + vy,
+        };
+        Some(Picked { shot, at, hwnd, prev })
     }
+}
+
+/// Границы монитора в координатах слоя.
+fn monitor(m: HMONITOR, (vx, vy): (i32, i32), full: &R) -> R {
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(m, &mut mi) }.as_bool() {
+        return *full;
+    }
+    let m = mi.rcMonitor;
+    let r = R {
+        l: m.left - vx,
+        t: m.top - vy,
+        r: m.right - vx,
+        b: m.bottom - vy,
+    };
+    r.clip(full).unwrap_or(*full)
 }
 
 /// Весь виртуальный экран (все мониторы).
@@ -368,15 +423,21 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     After::Capture => {
                         SetCapture(hwnd);
                     }
+                    After::Release => {
+                        let _ = ReleaseCapture();
+                    }
                     After::Close => {
                         let _ = ReleaseCapture();
-                        let _ = DestroyWindow(hwnd);
+                        // последний кадр — сразу: ждать WM_PAINT уже некому
+                        let _ = UpdateWindow(hwnd);
+                        PostQuitMessage(0);
                     }
                 }
                 LRESULT(v)
             }
             None => match msg {
-                WM_DESTROY => {
+                // Alt+F4: как отмена
+                WM_CLOSE => {
                     PostQuitMessage(0);
                     LRESULT(0)
                 }
@@ -386,102 +447,78 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
-}
-
-fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { r, g, b, a }
-}
-
 /// Цвет пикселя как «#RRGGBB».
 pub fn hex(b: u8, g: u8, r: u8) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
+/// Подсказка, пока делают пометки.
+const MARK_HINT: &str = "Рисуй прямо на снимке · точки растягивают область · Enter — сохранить · Esc — отмена";
+
 impl Overlay {
-    fn new(hwnd: HWND, mode: Mode, shot: Shot, full: R, mon: R, wins: Vec<R>, scale: f32) -> Result<Self> {
+    /// Слой, который рисует в своё окно.
+    fn on_window(hwnd: HWND, mode: Mode, shot: Shot, place: (R, R, (i32, i32)), wins: Vec<R>, scale: f32) -> Result<Self> {
         unsafe {
-            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let pf = D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_IGNORE,
-            };
-            let props = D2D1_RENDER_TARGET_PROPERTIES {
-                pixelFormat: pf,
-                dpiX: 96.0,
-                dpiY: 96.0,
-                ..Default::default()
-            };
-            let hp = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                hwnd,
-                pixelSize: D2D_SIZE_U {
-                    width: full.w() as u32,
-                    height: full.h() as u32,
-                },
-                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-            };
-            let rt = factory.CreateHwndRenderTarget(&props, &hp)?;
-            rt.SetDpi(96.0, 96.0);
-            let max = rt.GetMaximumBitmapSize();
-            if shot.w > max || shot.h > max {
-                crate::journal::warn("capture", &format!("экран {}×{} больше предела видеокарты {max}", shot.w, shot.h));
-                return Err(E_INVALIDARG.into());
-            }
-            let bp = D2D1_BITMAP_PROPERTIES {
-                pixelFormat: pf,
-                dpiX: 96.0,
-                dpiY: 96.0,
-            };
-            let bmp = rt.CreateBitmap(
-                D2D_SIZE_U { width: shot.w, height: shot.h },
-                Some(shot.bgra.as_ptr() as *const _),
-                shot.w * 4,
-                &bp,
-            )?;
-            let brush = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 1.0), None)?;
-            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let tf = |size: f32| {
-                dw.CreateTextFormat(
-                    w!("Segoe UI"),
-                    None,
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    size * scale,
-                    w!("ru-ru"),
-                )
-            };
-            let fmt = tf(13.0)?;
-            let small = tf(12.0)?;
+            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let rt = window_target(&factory, hwnd, place.0)?;
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let _ = ScreenToClient(hwnd, &mut pt);
-            let mut ov = Overlay {
-                hwnd,
-                mode,
-                shot,
-                full,
-                mon,
-                wins,
-                scale,
-                rt,
-                bmp,
-                brush,
-                dw,
-                fmt,
-                small,
-                cursor: (pt.x, pt.y),
-                start: None,
-                sel: None,
-                hover: None,
-                result: None,
-                esc_was_down: true,
-                esc_armed: false,
-            };
-            ov.hover = ov.window_at(pt.x, pt.y);
-            Ok(ov)
+            Self::new(&factory, rt, hwnd, mode, shot, place, wins, scale, (pt.x, pt.y))
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        factory: &ID2D1Factory1,
+        rt: ID2D1RenderTarget,
+        hwnd: HWND,
+        mode: Mode,
+        shot: Shot,
+        (full, mon, origin): (R, R, (i32, i32)),
+        wins: Vec<R>,
+        scale: f32,
+        cursor: (i32, i32),
+    ) -> Result<Self> {
+        let max = unsafe { rt.GetMaximumBitmapSize() };
+        if shot.w > max || shot.h > max {
+            crate::journal::warn("capture", &format!("экран {}×{} больше предела видеокарты {max}", shot.w, shot.h));
+            return Err(E_INVALIDARG.into());
+        }
+        let cv = Canvas::new(factory, rt, scale)?;
+        let mut ov = Overlay {
+            hwnd,
+            mode,
+            bmp: cv.bitmap(shot.w, shot.h, &shot.bgra)?,
+            shot,
+            full,
+            mon,
+            wins,
+            scale,
+            cv,
+            origin,
+            cursor,
+            start: None,
+            sel: None,
+            hover: None,
+            markup: None,
+            result: None,
+            saving: false,
+            ctrl: false,
+            keys_at: None,
+            esc_was_down: true,
+            esc_armed: false,
+        };
+        ov.hover = ov.window_at(cursor.0, cursor.1);
+        Ok(ov)
+    }
+
+    /// Видеокарта сбросилась — собрать отрисовку заново, иначе слой остался бы пустым.
+    fn revive(&mut self) -> Result<()> {
+        let rt = window_target(&self.cv.factory, self.hwnd, self.full)?;
+        self.cv = Canvas::new(&self.cv.factory.clone(), rt, self.scale)?;
+        self.bmp = self.cv.bitmap(self.shot.w, self.shot.h, &self.shot.bgra)?;
+        Ok(())
     }
 
     fn window_at(&self, x: i32, y: i32) -> Option<R> {
@@ -499,7 +536,10 @@ impl Overlay {
         match msg {
             WM_MOUSEMOVE => {
                 self.cursor = pos();
-                if let Some(s) = self.start {
+                self.ctrl = wp.0 & 0x0008 != 0; // MK_CONTROL
+                if let Some(m) = &mut self.markup {
+                    m.moved(&self.shot, self.cursor);
+                } else if let Some(s) = self.start {
                     let moved = (self.cursor.0 - s.0).abs() > 3 || (self.cursor.1 - s.1).abs() > 3;
                     if moved || self.sel.is_some() {
                         self.sel = R::span(s, self.cursor).clip(&self.full);
@@ -513,69 +553,102 @@ impl Overlay {
             }
             WM_LBUTTONDOWN => {
                 self.cursor = pos();
-                if self.mode == Mode::Pipette {
-                    let (x, y) = self.cursor;
-                    return self.finish(Some(R {
-                        l: x,
-                        t: y,
-                        r: x + 1,
-                        b: y + 1,
-                    }));
+                self.invalidate();
+                if let Some(m) = &mut self.markup {
+                    let d = m.down(&self.shot, self.cursor);
+                    return self.act(d);
                 }
                 self.start = Some(self.cursor);
                 self.sel = None;
                 Some((0, After::Capture))
             }
             WM_LBUTTONUP => {
+                self.cursor = pos();
+                self.invalidate();
+                if let Some(m) = &mut self.markup {
+                    let d = m.up(&self.cv, self.cursor, false);
+                    return match self.act(d) {
+                        Some((v, After::Nothing)) => Some((v, After::Release)),
+                        r => r,
+                    };
+                }
                 if self.start.take().is_none() {
                     return done;
                 }
-                self.cursor = pos();
+                if self.mode == Mode::Pipette {
+                    return self.pixel_pick();
+                }
                 // протянули совсем чуть-чуть — считаем кликом по окну под курсором
                 let pick = match self.sel.take() {
                     Some(r) if r.w() >= 4 && r.h() >= 4 => Some(r),
                     _ => self.window_at(self.cursor.0, self.cursor.1),
                 };
-                self.finish(pick)
+                match self.picked(pick) {
+                    Some((v, After::Nothing)) => Some((v, After::Release)),
+                    r => r,
+                }
             }
-            WM_RBUTTONDOWN => self.finish(None),
-            WM_KEYDOWN => match VIRTUAL_KEY(wp.0 as u16) {
-                VK_ESCAPE => self.finish(None),
-                VK_RETURN if self.mode == Mode::Pipette => {
-                    let (x, y) = self.cursor;
-                    self.finish(Some(R {
-                        l: x,
-                        t: y,
-                        r: x + 1,
-                        b: y + 1,
-                    }))
+            // мышь отобрали (Alt+Tab, другое окно) — заканчиваем начатое, а не тянем дальше без кнопки
+            WM_CAPTURECHANGED => {
+                if let Some(m) = &mut self.markup {
+                    m.up(&self.cv, self.cursor, true);
                 }
-                VK_RETURN => {
-                    let r = self.sel.unwrap_or(self.mon);
-                    self.finish(Some(r))
+                (self.start, self.sel) = (None, None);
+                self.invalidate();
+                done
+            }
+            // отмена — по отпусканию: иначе отпускание досталось бы окну под слоем и открыло там меню
+            WM_RBUTTONUP if self.markup.is_none() => self.cancel(),
+            WM_RBUTTONDOWN | WM_RBUTTONUP => done,
+            WM_CHAR => {
+                if let Some(m) = &mut self.markup {
+                    m.char(wp.0 as u16);
+                    self.invalidate();
                 }
-                _ => done,
-            },
+                done
+            }
+            WM_KEYDOWN => self.key(VIRTUAL_KEY(wp.0 as u16)),
+            WM_KEYUP if wp.0 as u16 == VK_CONTROL.0 => {
+                self.ctrl = false;
+                self.invalidate();
+                done
+            }
             WM_TIMER => {
                 // запасной путь для Esc: если Windows не сделала слой передним окном, клавиша до него не дойдёт
-                let down = unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0;
-                let fire = down && !self.esc_was_down && self.esc_armed;
+                let (down, front) = unsafe { (GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0, GetForegroundWindow() == self.hwnd) };
+                // слой впереди — нажатие придёт само; второй раз его не считаем (Esc в надписи закрывал бы весь снимок)
+                let fire = down && !self.esc_was_down && self.esc_armed && !front;
+                if self.keys_at.is_some_and(|t| t.elapsed() > LOUPE_KEYS) {
+                    self.keys_at = None;
+                    self.invalidate();
+                }
                 self.esc_was_down = down;
                 self.esc_armed = true; // Esc, зажатый ещё до открытия слоя, не считается
-                if fire { self.finish(None) } else { done }
+                if fire { self.escape() } else { done }
             }
             WM_SETCURSOR => {
                 unsafe {
-                    if let Ok(c) = LoadCursorW(None, IDC_CROSS) {
+                    if let Ok(c) = LoadCursorW(None, self.markup.as_ref().map_or(IDC_CROSS, |m| m.cursor(self.cursor))) {
                         SetCursor(Some(c));
                     }
                 }
                 Some((1, After::Nothing))
             }
             WM_PAINT => {
-                self.draw();
                 unsafe {
                     let _ = ValidateRect(Some(self.hwnd), None);
+                }
+                if let Err(e) = self.draw() {
+                    crate::journal::debug("capture", &format!("кадр слоя не нарисован ({})", e.code()));
+                    if e.code() == D2DERR_RECREATE_TARGET {
+                        if self.revive().is_err() {
+                            return self.cancel();
+                        }
+                        self.invalidate();
+                    }
+                }
+                if !self.saving && self.markup.as_ref().is_some_and(Markup::animating) {
+                    self.invalidate();
                 }
                 done
             }
@@ -587,85 +660,146 @@ impl Overlay {
         }
     }
 
-    fn finish(&mut self, r: Option<R>) -> Option<(isize, After)> {
-        self.result = r;
+    fn key(&mut self, vk: VIRTUAL_KEY) -> Option<(isize, After)> {
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        self.invalidate();
+        match vk {
+            VK_ESCAPE => return self.escape(),
+            VK_CONTROL if self.markup.is_none() => self.ctrl = true,
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if self.markup.is_none() => {
+                // по пикселю, с Shift — по десять: курсор сдвинется, а выделение пойдёт за ним само
+                let d = if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 { 10 } else { 1 };
+                let (dx, dy) = match vk {
+                    VK_LEFT => (-d, 0),
+                    VK_RIGHT => (d, 0),
+                    VK_UP => (0, -d),
+                    _ => (0, d),
+                };
+                self.keys_at = Some(Instant::now());
+                unsafe {
+                    let _ = SetCursorPos(self.cursor.0 + self.origin.0 + dx, self.cursor.1 + self.origin.1 + dy);
+                }
+            }
+            VK_RETURN => {
+                return match &mut self.markup {
+                    Some(m) => {
+                        let d = m.enter();
+                        self.act(d)
+                    }
+                    None if self.mode == Mode::Pipette => self.pixel_pick(),
+                    None => {
+                        self.start = None;
+                        let r = self.sel.take().unwrap_or(self.mon);
+                        self.picked(Some(r))
+                    }
+                };
+            }
+            _ => {
+                if let Some(m) = &mut self.markup
+                    && ctrl
+                {
+                    match vk {
+                        VK_Z => m.undo(),
+                        VK_V if m.typing() => {
+                            if let Some(t) = crate::clip::paste_text(self.hwnd) {
+                                m.insert(&t);
+                            }
+                        }
+                        // привычные «скопировать» и «сохранить»
+                        VK_C | VK_S if !m.typing() => return self.save(),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Some((0, After::Nothing))
+    }
+
+    fn act(&mut self, d: Do) -> Option<(isize, After)> {
+        match d {
+            Do::Nothing => Some((0, After::Nothing)),
+            Do::Grab => Some((0, After::Capture)),
+            Do::Cancel => self.cancel(),
+            Do::Save => self.save(),
+        }
+    }
+
+    fn escape(&mut self) -> Option<(isize, After)> {
+        self.invalidate();
+        let d = self.markup.as_mut().map_or(Do::Cancel, Markup::escape);
+        self.act(d)
+    }
+
+    fn cancel(&mut self) -> Option<(isize, After)> {
+        self.result = None;
         Some((0, After::Close))
     }
 
-    fn invalidate(&self) {
-        unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
-        }
+    /// Пипетка: один пиксель под курсором.
+    fn pixel_pick(&mut self) -> Option<(isize, After)> {
+        let (x, y) = self.cursor;
+        self.picked(Some(R {
+            l: x,
+            t: y,
+            r: x + 1,
+            b: y + 1,
+        }))
     }
 
-    fn fill(&self, r: D2D_RECT_F, c: D2D1_COLOR_F) {
-        unsafe {
-            self.brush.SetColor(&c);
-            self.rt.FillRectangle(&r, &self.brush);
-        }
-    }
-
-    fn frame(&self, r: D2D_RECT_F, c: D2D1_COLOR_F, width: f32) {
-        unsafe {
-            self.brush.SetColor(&c);
-            let h = width / 2.0;
-            let r = D2D_RECT_F {
-                left: r.left + h,
-                top: r.top + h,
-                right: r.right - h,
-                bottom: r.bottom - h,
+    /// Область выбрана: обычный снимок — к пометкам, инструментам хватает самого куска.
+    fn picked(&mut self, r: Option<R>) -> Option<(isize, After)> {
+        let Some(r) = r.and_then(|r| r.clip(&self.full)) else { return self.cancel() };
+        if self.mode == Mode::Region {
+            let mon = if self.hwnd.is_invalid() {
+                self.mon
+            } else {
+                let c = POINT {
+                    x: (r.l + r.r) / 2 + self.origin.0,
+                    y: (r.t + r.b) / 2 + self.origin.1,
+                };
+                monitor(unsafe { MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST) }, self.origin, &self.full)
             };
-            self.rt.DrawRectangle(&r, &self.brush, width, None);
+            match Markup::new(&self.cv, r, self.full, mon) {
+                Ok(m) => {
+                    (self.markup, self.hover, self.ctrl, self.keys_at) = (Some(m), None, false, None);
+                    self.invalidate();
+                    return Some((0, After::Nothing));
+                }
+                // без пометок, но снимок будет
+                Err(e) => crate::journal::warn("capture", &format!("пометки не открылись ({})", e.code())),
+            }
+        }
+        self.result = Some((self.shot.crop(r.l as u32, r.t as u32, r.w() as u32, r.h() as u32), r));
+        Some((0, After::Close))
+    }
+
+    /// «Сохранить»: склеить снимок с пометками.
+    fn save(&mut self) -> Option<(isize, After)> {
+        let Some(m) = &mut self.markup else { return self.cancel() };
+        m.finish(&self.cv);
+        let r = m.area;
+        let crop = self.shot.crop(r.l as u32, r.t as u32, r.w() as u32, r.h() as u32);
+        match compose(&self.cv, m, crop) {
+            Ok(s) => {
+                self.result = Some((s, r));
+                self.saving = true;
+                self.invalidate();
+                Some((0, After::Close))
+            }
+            Err(e) => {
+                // без пометок не отдаём: под мозаикой мог быть пароль
+                crate::journal::error("capture", &format!("снимок с пометками не склеен ({})", e.code()));
+                self.cancel()
+            }
         }
     }
 
-    fn round(&self, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
-        unsafe {
-            self.brush.SetColor(&c);
-            self.rt.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: r,
-                    radiusX: radius,
-                    radiusY: radius,
-                },
-                &self.brush,
-            );
+    fn invalidate(&self) {
+        if !self.hwnd.is_invalid() {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
         }
-    }
-
-    /// Размер надписи.
-    fn measure(&self, s: &[u16], fmt: &IDWriteTextFormat) -> Option<(IDWriteTextLayout, f32, f32)> {
-        unsafe {
-            let lay = self.dw.CreateTextLayout(s, fmt, 4000.0, 400.0).ok()?;
-            let mut m = DWRITE_TEXT_METRICS::default();
-            lay.GetMetrics(&mut m).ok()?;
-            Some((lay, m.widthIncludingTrailingWhitespace, m.height))
-        }
-    }
-
-    /// Плашка с текстом; (x, y) — левый верхний угол, вернёт размер плашки.
-    fn pill(&self, text: &str, fmt: &IDWriteTextFormat, x: f32, y: f32, bg: D2D1_COLOR_F) -> (f32, f32) {
-        let s = self.scale;
-        let Some((lay, tw, th)) = self.measure(&wide(text), fmt) else {
-            return (0.0, 0.0);
-        };
-        let (pw, ph) = (tw + 20.0 * s, th + 10.0 * s);
-        self.round(
-            D2D_RECT_F {
-                left: x,
-                top: y,
-                right: x + pw,
-                bottom: y + ph,
-            },
-            ph / 2.0,
-            bg,
-        );
-        unsafe {
-            self.brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
-            self.rt
-                .DrawTextLayout(crate::gfx::pt(x + 10.0 * s, y + 5.0 * s), &lay, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-        }
-        (pw, ph)
     }
 
     fn pixel(&self, x: i32, y: i32) -> (u8, u8, u8) {
@@ -675,23 +809,29 @@ impl Overlay {
         (self.shot.bgra[i], self.shot.bgra[i + 1], self.shot.bgra[i + 2])
     }
 
-    fn draw(&self) {
+    /// Лупа — только когда нужна точность.
+    fn loupe_on(&self) -> bool {
+        self.markup.is_none() && (self.mode == Mode::Pipette || self.ctrl || self.keys_at.is_some())
+    }
+
+    fn draw(&self) -> Result<()> {
         let s = self.scale;
+        let cv = &self.cv;
         let dim = color(0.0, 0.0, 0.0, 0.43);
         let dark = color(8.0 / 255.0, 8.0 / 255.0, 10.0 / 255.0, 0.92);
         unsafe {
-            self.rt.BeginDraw();
-            self.rt.DrawBitmap(&self.bmp, None, 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
+            cv.rt.BeginDraw();
+            cv.rt.DrawBitmap(&self.bmp, None, 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
         }
-        let area = self.sel.or(self.hover);
+        let area = self.markup.as_ref().map(|m| m.area).or(self.sel).or(self.hover);
         let f = self.full.f();
         match area {
             Some(a) => {
                 let a = a.f();
                 // затемнение — четыре полосы вокруг выделения
-                self.fill(D2D_RECT_F { bottom: a.top, ..f }, dim);
-                self.fill(D2D_RECT_F { top: a.bottom, ..f }, dim);
-                self.fill(
+                cv.fill(D2D_RECT_F { bottom: a.top, ..f }, dim);
+                cv.fill(D2D_RECT_F { top: a.bottom, ..f }, dim);
+                cv.fill(
                     D2D_RECT_F {
                         left: f.left,
                         top: a.top,
@@ -700,7 +840,7 @@ impl Overlay {
                     },
                     dim,
                 );
-                self.fill(
+                cv.fill(
                     D2D_RECT_F {
                         left: a.right,
                         top: a.top,
@@ -710,65 +850,81 @@ impl Overlay {
                     dim,
                 );
                 let stroke = if self.sel.is_some() { 1.5 } else { 2.0 };
-                self.frame(
-                    a,
-                    color(1.0, 1.0, 1.0, if self.sel.is_some() { 1.0 } else { 0.85 }),
-                    (stroke * s).round().max(1.0),
-                );
+                if self.markup.is_none() {
+                    cv.frame(
+                        a,
+                        color(1.0, 1.0, 1.0, if self.sel.is_some() { 1.0 } else { 0.85 }),
+                        (stroke * s).round().max(1.0),
+                    );
+                }
             }
             None if self.mode == Mode::Pipette => {} // цвета не затемняем
-            None => self.fill(f, dim),
+            None => cv.fill(f, dim),
         }
 
-        // размер области — под её левым нижним углом (у края экрана — внутри)
+        if let Some(m) = &self.markup {
+            m.draw_items(cv);
+            if self.saving {
+                return unsafe { cv.rt.EndDraw(None, None) };
+            }
+            m.draw_ui(cv);
+        }
+
+        // размер области — под её левым нижним углом (у края экрана — внутри); с пометками — над левым верхним
         if let Some(a) = area {
             let text = format!("{} × {}", a.w(), a.h());
-            let ph = self.measure(&wide(&text), &self.small).map_or(20.0, |m| m.2 + 10.0 * s);
+            let ph = cv.measure(&text, &cv.small).map_or(20.0, |m| m.2 + 10.0 * s);
             let mut y = a.b as f32 + 6.0 * s;
-            if y + ph > self.full.b as f32 {
+            if self.markup.is_some() {
+                y = a.t as f32 - ph - 9.0 * s;
+            } else if y + ph > self.full.b as f32 {
                 y = a.b as f32 - ph - 6.0 * s;
             }
-            self.pill(&text, &self.small, a.l as f32, y.max(0.0), dark);
+            cv.pill(&text, &cv.small, a.l as f32, y.max(0.0), dark);
         }
 
         // подсказка сверху по центру монитора, нижние углы скруглены
-        {
-            let hint = self.mode.hint();
-            if let Some((lay, tw, th)) = self.measure(&wide(hint), &self.fmt) {
+        // пока тянут — не мешает увидеть, что под ней
+        if self.start.is_none() {
+            let hint = if self.markup.is_some() { MARK_HINT } else { self.mode.hint() };
+            if let Some((lay, tw, th)) = cv.measure(hint, &cv.fmt) {
                 let (pw, ph) = (tw + 36.0 * s, th + 20.0 * s);
                 let x = (self.mon.l + self.mon.r) as f32 / 2.0 - pw / 2.0;
                 let y = self.mon.t as f32;
                 let r = 16.0 * s;
-                self.round(
-                    D2D_RECT_F {
-                        left: x,
-                        top: y - r,
-                        right: x + pw,
-                        bottom: y + ph,
-                    },
-                    r,
-                    color(8.0 / 255.0, 8.0 / 255.0, 10.0 / 255.0, 1.0),
-                );
-                unsafe {
-                    self.brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
-                    self.rt
-                        .DrawTextLayout(crate::gfx::pt(x + 18.0 * s, y + 10.0 * s), &lay, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                // пометки под подсказкой не прячем
+                let under = R {
+                    l: x as i32,
+                    t: y as i32,
+                    r: (x + pw) as i32,
+                    b: (y + ph) as i32,
+                };
+                if self.markup.as_ref().is_none_or(|m| m.area.clip(&under).is_none()) {
+                    cv.round(
+                        D2D_RECT_F {
+                            left: x,
+                            top: y - r,
+                            right: x + pw,
+                            bottom: y + ph,
+                        },
+                        r,
+                        color(8.0 / 255.0, 8.0 / 255.0, 10.0 / 255.0, 1.0),
+                    );
+                    cv.layout(x + 18.0 * s, y + 10.0 * s, &lay, color(1.0, 1.0, 1.0, 1.0));
                 }
             }
         }
 
-        self.draw_loupe();
-
-        unsafe {
-            if let Err(e) = self.rt.EndDraw(None, None) {
-                crate::journal::debug("capture", &format!("кадр слоя не нарисован ({})", e.code()));
-            }
+        if self.loupe_on() {
+            self.draw_loupe();
         }
+        unsafe { cv.rt.EndDraw(None, None) }
     }
 
     /// Лупа у курсора: пиксели крупно, центральный обведён, под ней цвет и координаты.
     fn draw_loupe(&self) {
         let s = self.scale;
+        let cv = &self.cv;
         let (cx, cy) = self.cursor;
         let size = (120.0 * s).round();
         let cell = size / ZOOM_PX as f32;
@@ -790,7 +946,7 @@ impl Overlay {
             right: x + size,
             bottom: y + size,
         };
-        self.fill(bx, color(0.0, 0.0, 0.0, 1.0));
+        cv.fill(bx, color(0.0, 0.0, 0.0, 1.0));
         // видимая часть экрана в лупе (у краёв экрана — только то, что есть)
         let half = ZOOM_PX / 2;
         let (sx0, sy0) = (cx - half, cy - half);
@@ -808,13 +964,13 @@ impl Overlay {
                 bottom: y + (v.b - sy0) as f32 * cell,
             };
             unsafe {
-                self.rt
+                cv.rt
                     .DrawBitmap(&self.bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&v.f()));
             }
         }
         let c0 = x + half as f32 * cell;
         let r0 = y + half as f32 * cell;
-        self.frame(
+        cv.frame(
             D2D_RECT_F {
                 left: c0,
                 top: r0,
@@ -824,12 +980,12 @@ impl Overlay {
             color(1.0, 1.0, 1.0, 1.0),
             (1.5 * s).max(1.0),
         );
-        self.frame(bx, color(1.0, 1.0, 1.0, 0.9), (1.5 * s).max(1.0));
+        cv.frame(bx, color(1.0, 1.0, 1.0, 0.9), (1.5 * s).max(1.0));
         let (b, g, r) = self.pixel(cx, cy);
         let text = format!("      {}   {}, {}", hex(b, g, r), cx, cy);
         let sw = 12.0 * s;
         let top = y + size + 4.0 * s;
-        let (pw, ph) = self.pill(&text, &self.small, x, top, color(8.0 / 255.0, 8.0 / 255.0, 10.0 / 255.0, 0.92));
+        let (pw, ph) = cv.pill(&text, &cv.small, x, top, color(8.0 / 255.0, 8.0 / 255.0, 10.0 / 255.0, 0.92));
         // квадратик цвета в начале плашки (место под него — пробелы в тексте)
         let ly = top + (ph - sw) / 2.0;
         let sq = D2D_RECT_F {
@@ -839,10 +995,126 @@ impl Overlay {
             bottom: ly + sw,
         };
         if pw > 0.0 {
-            self.fill(sq, color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0));
-            self.frame(sq, color(1.0, 1.0, 1.0, 0.8), 1.0);
+            cv.fill(sq, color(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0));
+            cv.frame(sq, color(1.0, 1.0, 1.0, 0.8), 1.0);
         }
     }
+}
+
+fn window_target(factory: &ID2D1Factory1, hwnd: HWND, full: R) -> Result<ID2D1RenderTarget> {
+    let hp = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+        hwnd,
+        pixelSize: D2D_SIZE_U {
+            width: full.w() as u32,
+            height: full.h() as u32,
+        },
+        presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+    };
+    unsafe { factory.CreateHwndRenderTarget(&target_props(D2D1_ALPHA_MODE_IGNORE), &hp)?.cast() }
+}
+
+fn target_props(alpha: D2D1_ALPHA_MODE) -> D2D1_RENDER_TARGET_PROPERTIES {
+    D2D1_RENDER_TARGET_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: alpha,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        ..Default::default()
+    }
+}
+
+/// Картинка в памяти, в которую можно рисовать.
+fn paper(factory: &ID2D1Factory1, s: &Shot) -> Result<(IWICBitmap, ID2D1RenderTarget)> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let bmp = wic.CreateBitmapFromMemory(s.w, s.h, &GUID_WICPixelFormat32bppPBGRA, s.w * 4, &s.bgra)?;
+        let rt = factory.CreateWicBitmapRenderTarget(&bmp, &target_props(D2D1_ALPHA_MODE_PREMULTIPLIED))?;
+        Ok((bmp, rt))
+    }
+}
+
+/// Снимок с пометками: сам снимок — пиксель в пиксель, пометки поверх.
+fn compose(cv: &Canvas, m: &Markup, crop: Shot) -> Result<Shot> {
+    let (bmp, rt) = paper(&cv.factory, &crop)?;
+    let c = Canvas::new(&cv.factory, rt, cv.scale)?;
+    let mut out = crop;
+    unsafe {
+        c.rt.BeginDraw();
+        c.rt.SetTransform(&windows_numerics::Matrix3x2::translation(-m.area.l as f32, -m.area.t as f32));
+        m.draw_items(&c);
+        c.rt.EndDraw(None, None)?;
+        bmp.CopyPixels(std::ptr::null(), out.w * 4, &mut out.bgra)?;
+    }
+    for p in out.bgra.as_chunks_mut::<4>().0 {
+        p[3] = 255;
+    }
+    Ok(out)
+}
+
+/// Слой без окна для снимков CI: те же сообщения мыши, что и вживую, и готовый кадр после каждого шага.
+#[cfg(test)]
+pub fn film(shot: Shot, mut frame: impl FnMut(&str, Shot)) -> Result<()> {
+    let factory: ID2D1Factory1 = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+    let full = R {
+        l: 0,
+        t: 0,
+        r: shot.w as i32,
+        b: shot.h as i32,
+    };
+    let (bmp, rt) = paper(&factory, &shot)?;
+    let wins = vec![R { l: 60, t: 90, r: 700, b: 500 }];
+    let (w, h) = (shot.w, shot.h);
+    let mut ov = Overlay::new(&factory, rt, HWND::default(), Mode::Region, shot, (full, full, (0, 0)), wins, 1.25, (300, 300))?;
+    let mut snap = |ov: &Overlay, name: &str| -> Result<()> {
+        ov.draw()?;
+        let mut bgra = vec![0; (w * h * 4) as usize];
+        unsafe { bmp.CopyPixels(std::ptr::null(), w * 4, &mut bgra)? };
+        frame(name, Shot { w, h, bgra });
+        Ok(())
+    };
+    let send = |ov: &mut Overlay, m: u32, x: i32, y: i32| {
+        ov.on(m, WPARAM(0), LPARAM((y << 16 | x) as isize));
+    };
+    let pull = |ov: &mut Overlay, pts: &[(i32, i32)]| {
+        send(ov, WM_LBUTTONDOWN, pts[0].0, pts[0].1);
+        pts.iter().for_each(|p| send(ov, WM_MOUSEMOVE, p.0, p.1));
+        let l = pts[pts.len() - 1];
+        send(ov, WM_LBUTTONUP, l.0, l.1);
+    };
+    snap(&ov, "shot-1-window")?;
+    ov.ctrl = true;
+    snap(&ov, "shot-2-loupe")?;
+    ov.ctrl = false;
+    send(&mut ov, WM_LBUTTONDOWN, 200, 150);
+    send(&mut ov, WM_MOUSEMOVE, 1050, 600);
+    snap(&ov, "shot-3-drag")?;
+    send(&mut ov, WM_LBUTTONUP, 1050, 600);
+    assert!(ov.markup.is_some(), "после выделения — пометки");
+    std::thread::sleep(Duration::from_millis(400));
+    pull(&mut ov, &[(240, 190), (520, 260)]);
+    for (tool, colour, pts) in [
+        (1, 0, vec![(560, 190), (800, 300)]),
+        (2, 1, vec![(300, 520), (560, 330)]),
+        (3, 3, (0..60).map(|i| (640 + i * 5, 430 + ((i as f32 / 6.0).sin() * 40.0) as i32)).collect()),
+        (4, 2, vec![(620, 540), (980, 540)]),
+        (5, 4, vec![(840, 220)]),
+    ] {
+        if let Some(m) = &mut ov.markup {
+            m.choose(tool, colour);
+        }
+        pull(&mut ov, &pts);
+    }
+    "Смотри сюда".encode_utf16().for_each(|u| {
+        ov.on(WM_CHAR, WPARAM(u as usize), LPARAM(0));
+    });
+    snap(&ov, "shot-4-markup")?;
+    ov.save();
+    let (s, _) = ov.result.take().expect("снимок склеен");
+    assert_eq!((s.w, s.h), (851, 451));
+    frame("shot-5-result", s);
+    Ok(())
 }
 
 #[cfg(test)]

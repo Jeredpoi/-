@@ -154,24 +154,47 @@ pub fn start_tool(tool: Tool, delay: u64) {
         if hide {
             exclude(main, true);
         }
-        let res = match tool {
-            Tool::Area(m) => crate::capture::run(m),
-            Tool::Full => crate::capture::screen(),
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let (full, area) = match tool {
+            Tool::Area(m) => (None, crate::capture::run(m).map(|p| (m, p))),
+            Tool::Full => (crate::capture::screen(), None),
         };
         if hide {
             exclude(main, false);
         }
+        if let Some(shot) = full {
+            push(Done::Shot(store(&shot)));
+        }
+        if let Some((mode, p)) = area {
+            if mode == Mode::Region {
+                // в буфер — сразу, не дожидаясь полёта: быстрая вставка не должна взять прошлую картинку
+                let shot = &p.shot;
+                let out = std::thread::scope(|s| {
+                    let work = s.spawn(|| {
+                        unsafe {
+                            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                        }
+                        store(shot)
+                    });
+                    crate::flight::fly(main, shot, p.at, || p.close());
+                    work.join()
+                });
+                match out {
+                    Ok(o) => push(Done::Shot(o)),
+                    Err(_) => crate::journal::error("capture", "снимок не сохранён: сбой при записи"),
+                }
+            } else {
+                p.close();
+                say(match mode {
+                    Mode::Ocr => crate::screentools::ocr(main, &p.shot),
+                    Mode::Qr => crate::screentools::qr(main, &p.shot),
+                    _ => crate::screentools::color(main, &p.shot),
+                });
+            }
+        }
         BUSY.store(false, Ordering::Release);
-        let Some(shot) = res else { return };
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        match tool {
-            Tool::Area(Mode::Ocr) => say(crate::screentools::ocr(main, &shot)),
-            Tool::Area(Mode::Qr) => say(crate::screentools::qr(main, &shot)),
-            Tool::Area(Mode::Pipette) => say(crate::screentools::color(main, &shot)),
-            _ => done(shot),
-        }
     });
     if spawned.is_err() {
         BUSY.store(false, Ordering::Release);
@@ -244,10 +267,10 @@ pub fn note(o: &Outcome) -> Note {
     }
 }
 
-/// Как `Tools.Done`: буфер обмена (DIB + PNG), файл в «Изображения\Isle», плашка.
-fn done(shot: Shot) {
+/// Как `Tools.Done`: буфер обмена (DIB + PNG), файл в «Изображения\Isle»; вернёт итог для плашки.
+fn store(shot: &Shot) -> Outcome {
     let t = Instant::now();
-    let png = match encode_png(&shot) {
+    let png = match encode_png(shot) {
         Ok(p) => Some(p),
         Err(e) => {
             crate::journal::error("capture", &format!("PNG не собран ({})", e.code()));
@@ -255,7 +278,7 @@ fn done(shot: Shot) {
         }
     };
     let main = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
-    let copied = copy_image(main, &shot, png.as_deref());
+    let copied = copy_image(main, shot, png.as_deref());
     let copy_ms = t.elapsed().as_millis();
     let (mut saved, mut save_failed) = (None, false);
     if SAVE.load(Ordering::Relaxed)
@@ -281,15 +304,14 @@ fn done(shot: Shot) {
             if saved.is_some() { "да" } else { "нет" }
         ),
     );
-    let o = Outcome {
+    Outcome {
         w: shot.w,
         h: shot.h,
         copied,
         saved,
         save_failed,
-        thumb: Some(Arc::new(thumb(&shot, 96))),
-    };
-    push(Done::Shot(o));
+        thumb: Some(Arc::new(thumb(shot, 96))),
+    }
 }
 
 /// Уменьшенная копия (сторона не больше `max`) — значок плашки.

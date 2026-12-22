@@ -115,6 +115,26 @@ fn sample(w: u32, h: u32) -> Vec<u8> {
     px
 }
 
+/// Экран-пример для слоя снимка: цветной фон и «окно» со строками.
+fn desk(w: u32, h: u32) -> shots::Shot {
+    let mut bgra = sample(w, h);
+    for y in 90..500u32.min(h) {
+        for x in 60..700u32.min(w) {
+            let line = y > 140 && (y - 140) % 34 < 12 && x > 90 && x < 640 - (y * 7) % 190 && (x / 5 + y / 34) % 6 != 0;
+            let v = if y < 125 {
+                0x2C
+            } else if line {
+                0x46
+            } else {
+                0xF4
+            };
+            let i = ((y * w + x) * 4) as usize;
+            bgra[i..i + 3].fill(v);
+        }
+    }
+    shots::Shot { w, h, bgra }
+}
+
 /// Уведомления: обычное, длинное, со счётчиком, с кодом, «стопка» и движение между ними.
 fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     use crate::{media, notify::Note};
@@ -439,5 +459,8 @@ fn snapshots() -> Result<()> {
         }
         let _ = DestroyWindow(hwnd);
     }
-    Ok(())
+    // снимок экрана: выделение, лупа, пометки, готовая картинка
+    crate::capture::film(desk(1280, 800), |name, s| {
+        std::fs::write(dir.join(format!("{name}.png")), shots::encode_png(&s).expect("png")).expect("снимок не записался");
+    })
 }
