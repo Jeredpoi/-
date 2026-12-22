@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::DirectWrite::{DWRITE_HIT_TEST_METRICS, IDWriteTextLayout};
 use windows::Win32::Networking::WinHttp::*;
@@ -40,16 +41,17 @@ pub struct Credit {
 pub type Times = Vec<(f64, f64)>;
 
 impl Line {
-    pub fn times(&self, next: Option<f64>) -> Times {
+    /// `pace` — сколько секунд в этой песне уходит на букву (см. `pace`).
+    pub fn times(&self, next: Option<f64>, pace: f64) -> Times {
         let text: Vec<u16> = self.text.encode_utf16().collect();
         if !self.words.is_empty() {
             return self.by_words(&text, next);
         }
-        // строку поют почти всю паузу до следующей, но не медленнее 0,22 с на букву
         let gap = next.map_or(4.0, |n| n - self.at);
         let span = match self.end {
             Some(e) => e - self.at,
-            None => (gap * 0.85).min((text.len() as f64 * 0.22).max(1.5)).max(0.8),
+            // после строки часто проигрыш: длину берём по скорости песни, а не до самой следующей строки
+            None => (text.len() as f64 * pace * 1.1).max(0.8).min((gap * 0.92).max(0.3)),
         };
         // пробел не поётся
         let space = |c: u16| c == 32 || c == 160;
@@ -92,6 +94,22 @@ impl Line {
     }
 }
 
+/// Скорость пения, секунд на букву: по самым плотным строкам, где следующая начинается сразу за этой.
+pub fn pace(lines: &[Line]) -> f64 {
+    let mut v: Vec<f64> = lines
+        .windows(2)
+        .filter_map(|w| {
+            let n = w[0].text.chars().count();
+            (n >= 8 && w[1].at > w[0].at).then(|| (w[1].at - w[0].at) / n as f64)
+        })
+        .collect();
+    if v.len() < 4 {
+        return 0.11;
+    }
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 4].clamp(0.05, 0.17)
+}
+
 /// Сколько букв уже спето — с долей текущей.
 pub fn sung(t: &[(f64, f64)], pos: f64) -> f32 {
     let Some(i) = t.iter().rposition(|x| x.0 < pos) else { return 0.0 };
@@ -108,8 +126,12 @@ pub fn edge(lay: &IDWriteTextLayout, n: f32) -> Option<(f32, f32, f32)> {
 
 pub type Lines = Arc<Vec<Line>>;
 
-/// Ответ потока: ключ трека и строки (None — текста нет, Err — сеть упала).
-type Reply = (String, Result<Song, ()>);
+/// Ответ потока: ключ трека, его длина при поиске и строки (None — текста нет, Err — сеть упала).
+type Reply = (String, f64, Result<Song, ()>);
+
+/// Сколько раз спросить ещё, если сеть подвела, и через сколько секунд.
+const RETRIES: u32 = 3;
+const RETRY: u64 = 15;
 
 /// Строки и подпись; `Later` в ответе — не запоминать: в другой раз сервис может ответить.
 #[derive(Clone, Default)]
@@ -117,12 +139,26 @@ struct Song {
     lines: Option<Lines>,
     credit: Option<Arc<Credit>>,
     later: bool,
+    dur: f64,
+}
+
+/// Длины одной и той же записи: плеер узнаёт её не сразу и округляет.
+fn close(a: f64, b: f64) -> bool {
+    a <= 0.0 || b <= 0.0 || (a - b).abs() <= 2.0
 }
 
 #[derive(Default)]
 pub struct Lyrics {
     key: String,
-    reply: Arc<Mutex<Option<Reply>>>,
+    /// исполнитель, название и длина для поиска
+    ask: (String, String, f64),
+    /// когда спросить ещё раз и сколько попыток было
+    again: Option<Instant>,
+    tries: u32,
+    /// сколько раз уточняли длину
+    moved: u32,
+    /// ответы копятся: прошлый поиск не должен затереть нынешний
+    reply: Arc<Mutex<Vec<Reply>>>,
     cache: HashMap<String, Song>,
     /// с каким ключом Spicy Lyrics искали
     spicy: u32,
@@ -144,16 +180,26 @@ impl Lyrics {
             self.spicy = v;
             self.cache.clear();
         } else if key == self.key {
+            // плеер прислал настоящую длину — у другой версии песни другое время строк
+            // (у эфира длина растёт без конца — больше трёх раз не уточняем)
+            if title.is_empty() || dur <= 0.0 || self.moved >= 3 || self.ask.2 > 0.0 && close(dur, self.ask.2) {
+                return false;
+            }
+            self.ask.2 = dur;
+            self.moved += 1;
+            self.search();
             return false;
         }
         self.key = key.clone();
+        self.ask = (clean_artist(artist), title.clone(), dur);
+        (self.again, self.tries, self.moved) = (None, 0, 0);
         self.credit = None;
         if title.is_empty() {
             self.loading = false;
             self.lines = None;
             return true;
         }
-        if let Some(c) = self.cache.get(&key) {
+        if let Some(c) = self.cache.get(&key).filter(|c| close(c.dur, dur)) {
             self.loading = false;
             (self.lines, self.credit) = (c.lines.clone(), c.credit.clone());
             return true;
@@ -165,24 +211,35 @@ impl Lyrics {
             return true;
         }
         self.loading = true;
-        let reply = self.reply.clone();
-        let artist = clean_artist(artist);
+        self.search();
+        true
+    }
+
+    fn search(&self) {
+        if cfg!(test) {
+            return;
+        }
+        let (reply, key, (artist, title, dur)) = (self.reply.clone(), self.key.clone(), self.ask.clone());
         std::thread::spawn(move || {
             let r = song(&artist, &title, dur);
-            if let Ok(mut g) = reply.lock() {
-                *g = Some((key, r));
-            }
+            reply.lock().unwrap_or_else(|e| e.into_inner()).push((key, dur, r));
         });
-        true
     }
 
     /// Забрать готовый ответ потока. `true` — текст пришёл (или выяснилось, что его нет).
     pub fn poll(&mut self) -> bool {
-        let Some((key, r)) = self.reply.try_lock().ok().and_then(|mut g| g.take()) else {
-            return false;
-        };
+        if self.again.is_some_and(|t| t <= Instant::now()) {
+            self.again = None;
+            self.search();
+        }
+        let got = self.reply.try_lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+        got.into_iter().fold(false, |any, r| self.accept(r) | any)
+    }
+
+    fn accept(&mut self, (key, dur, r): Reply) -> bool {
         let ok = r.is_ok();
-        let r = r.unwrap_or_default();
+        let mut r = r.unwrap_or_default();
+        r.dur = dur;
         if ok && !r.later {
             // программа работает днями — не копим тексты всех песен подряд
             if self.cache.len() >= 300 {
@@ -190,8 +247,16 @@ impl Lyrics {
             }
             self.cache.insert(key.clone(), r.clone());
         }
-        if key != self.key {
-            return false; // ответ на прошлый трек
+        if key != self.key || !close(dur, self.ask.2) {
+            return false; // ответ на прошлый трек или на прежнюю длину
+        }
+        // не ответили — спросим ещё, а не оставим песню без слов до конца
+        if (!ok || r.later && r.lines.is_none()) && self.tries < RETRIES {
+            self.tries += 1;
+            self.again = Some(Instant::now() + Duration::from_secs(RETRY));
+        }
+        if r.lines.is_none() && self.lines.is_some() {
+            return false; // уточняли длину и ничего лучше не нашли
         }
         self.loading = false;
         (self.lines, self.credit) = (r.lines, r.credit);
@@ -211,15 +276,15 @@ fn song(artist: &str, title: &str, dur: f64) -> Result<Song, ()> {
             return Ok(Song {
                 lines: Some(Arc::new(l)),
                 credit: Some(Arc::new(c)),
-                later: false,
+                ..Default::default()
             });
         }
         a => matches!(a, Answer::Later),
     };
     Ok(Song {
         lines: fetch(artist, title, dur)?,
-        credit: None,
         later,
+        ..Default::default()
     })
 }
 
@@ -419,7 +484,7 @@ mod tests {
             end: Some(13.0),
             words: vec![w(10.0, 10.6, "При"), w(10.6, 11.2, "вет,"), w(12.0, 12.6, "мир")],
         };
-        let t = l.times(None);
+        let t = l.times(None, 0.1);
         assert_eq!(t.len(), 11);
         assert_eq!(sung(&t, 9.0), 0.0);
         assert!((sung(&t, 10.3) - 1.5).abs() < 0.01);
@@ -433,8 +498,51 @@ mod tests {
             text: "аб вг".into(),
             ..Default::default()
         };
-        let t = l.times(Some(7.0));
-        assert!((t[4].1 - 6.5).abs() < 0.01 && t[2].0 == t[2].1);
+        let t = l.times(Some(7.0), 0.2);
+        assert!((t[4].1 - 6.1).abs() < 0.01 && t[2].0 == t[2].1);
+        // дальше длинный проигрыш — строка не растягивается на него
+        assert_eq!(l.times(Some(30.0), 0.2), t);
+    }
+
+    #[test]
+    fn скорость_песни_по_плотным_строкам() {
+        let line = |at: f64| Line {
+            at,
+            text: "двадцать букв строка".into(),
+            ..Default::default()
+        };
+        let l: Vec<_> = [0.0, 2.0, 4.0, 14.0, 16.0, 30.0].map(line).into();
+        assert!((pace(&l) - 0.1).abs() < 1e-9);
+        assert_eq!(pace(&l[..3]), 0.11);
+    }
+
+    #[test]
+    fn ответы_не_теряются_и_сеть_спрашивают_снова() {
+        let lines = |t: &str| {
+            Some(Arc::new(vec![Line {
+                text: t.into(),
+                ..Default::default()
+            }]))
+        };
+        let song = |t: &str| {
+            Ok(Song {
+                lines: lines(t),
+                ..Default::default()
+            })
+        };
+        let mut l = Lyrics::default();
+        l.want("а", "первая", 100.0);
+        l.want("а", "вторая", 200.0);
+        // ответ на прошлую песню пришёл последним — нынешний на месте
+        l.reply
+            .lock()
+            .unwrap()
+            .extend([("а|вторая".into(), 200.0, song("вторая")), ("а|первая".into(), 100.0, song("первая"))]);
+        assert!(l.poll());
+        assert_eq!(l.lines, lines("вторая"));
+        // вторая попытка после сбоя сети назначена, найденное не пропало
+        l.reply.lock().unwrap().push(("а|вторая".into(), 200.0, Err(())));
+        assert!(!l.poll() && l.again.is_some() && l.lines.is_some());
     }
 
     #[test]

@@ -450,7 +450,9 @@ impl Home {
             // колонку очистили: при возвращении трека текст построится заново
             self.set_lines(None);
             self.lyr_shown = false;
-        } else if self.lyrics.want(&self.info.artist, &self.info.title, self.info.dur) {
+        } else {
+            self.lyrics.want(&self.info.artist, &self.info.title, self.info.dur);
+            // и когда песня та же: после паузы колонка пуста, хотя текст давно найден
             self.apply_lyrics();
         }
     }
@@ -708,6 +710,7 @@ impl Home {
             self.items.push(gap(0.0));
         }
         // текст: ширина колонки − поля строки 6+6 − запас справа 4
+        let pace = lyrics::pace(&lines);
         let tw = LYR_W - 16.0;
         for (n, l) in lines.iter().enumerate() {
             if l.text.trim().is_empty() {
@@ -725,7 +728,7 @@ impl Home {
                 .unwrap_or(LYR_FONT * LH);
             self.items.push(LyrItem {
                 start: l.at,
-                times: l.times(lines.get(n + 1).map(|x| x.at)),
+                times: l.times(lines.get(n + 1).map(|x| x.at), pace),
                 layout,
                 h: th + 3.0 + 4.0 + 5.0,
                 op: 0.3,

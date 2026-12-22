@@ -262,6 +262,8 @@ pub struct Pill {
     h24: bool,
     media_on: bool,
     lyrics_on: bool,
+    /// секунд на букву в этой песне
+    pace: f64,
     pub max_fps: f64,
     /// частота монитора
     pub hz: f64,
@@ -450,6 +452,7 @@ impl Pill {
             h24: true,
             media_on: true,
             lyrics_on: true,
+            pace: 0.11,
             max_fps: 60.0,
             hz: 60.0,
             clock: (String::new(), 0.0),
@@ -570,7 +573,11 @@ impl Pill {
 
     /// Строки песни; ищет и помнит их «Главная».
     pub fn set_lines(&mut self, lines: Option<Lines>) {
-        self.lines = lines.filter(|l| self.lyrics_on && !l.is_empty());
+        let lines = lines.filter(|l| self.lyrics_on && !l.is_empty());
+        if let Some(l) = lines.as_ref().filter(|l| self.lines.as_ref().is_none_or(|o| !std::sync::Arc::ptr_eq(o, l))) {
+            self.pace = crate::lyrics::pace(l);
+        }
+        self.lines = lines;
     }
 
     pub fn wants_lines(&self) -> bool {
@@ -990,7 +997,7 @@ impl Pill {
                     line: Some(n),
                     at: lines[n].at,
                     end: lines.get(n + 1).map_or(i.dur, |l| l.at),
-                    times: lines[n].times(lines.get(n + 1).map(|l| l.at)),
+                    times: lines[n].times(lines.get(n + 1).map(|l| l.at), self.pace),
                     ..Default::default()
                 };
             }
@@ -1758,7 +1765,7 @@ mod tests {
             ..Default::default()
         };
         let s = Slot {
-            times: l.times(Some(12.0)),
+            times: l.times(Some(12.0), 0.05),
             text: l.text,
             line: Some(0),
             at: 10.0,

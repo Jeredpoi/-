@@ -31,6 +31,7 @@ pub struct Aurora {
     t: f64,
     level: f64,
     energy: f64,
+    beat: f64,
     since: f64,
     px: Vec<Rgb>,
     fresh: Cell<bool>,
@@ -46,6 +47,7 @@ impl Aurora {
             t: 0.0,
             level: 0.0,
             energy: 0.0,
+            beat: 0.0,
             since: 0.0,
             px: vec![[0.0; 3]; W * H],
             fresh: Cell::new(true),
@@ -75,16 +77,18 @@ impl Aurora {
         let dt = dt.min(0.1);
         let lvl = (h.bands.iter().take(4).sum::<f32>() / 4.0).clamp(0.0, 1.0) as f64;
         let ease = |tau: f64| 1.0 - (-dt / tau).exp();
-        self.level += (lvl - self.level) * ease(if lvl > self.level { 0.06 } else { 0.35 });
+        // мягко в обе стороны: резкий скачок на ударе выглядел как рывок кадров
+        self.level += (lvl - self.level) * ease(if lvl > self.level { 0.2 } else { 0.5 });
+        let hit = (-h.since_beat() * 3.5).exp();
+        self.beat += (hit - self.beat) * ease(if hit > self.beat { 0.09 } else { 0.25 });
         self.energy += (h.energy - self.energy) * ease(2.5);
         self.t += dt * (1.0 + 1.2 * self.energy + 0.6 * self.level);
         self.fade = (self.fade + dt as f32 / 1.1).min(1.0);
-        // тридцати расчётов в секунду глазу хватает
         self.since += dt;
-        if self.since >= 1.0 / 31.0 {
+        if self.since >= 1.0 / 61.0 {
             self.since = 0.0;
             // на ударе фон чуть «вздыхает»
-            self.render(1.0 + 0.15 * self.level + 0.12 * (-h.since_beat() * 6.0).exp());
+            self.render(1.0 + 0.15 * self.level + 0.12 * self.beat);
         }
     }
 
