@@ -278,6 +278,7 @@ impl WeatherView {
         if let Err(e) = self.draw_hero(g, k, ox, oy, hover, alpha) {
             crate::journal::debug("weather", &format!("карточка: {e}"));
         }
+        g.ground.set(gfx::DARK);
         let data = self.snap.data.as_deref();
         self.draw_hours(g, k, ox + RIGHT_X, oy, data, alpha);
         if let Err(e) = self.draw_days(g, k, ox + RIGHT_X, oy + DAYS_Y, data, alpha) {
@@ -302,6 +303,10 @@ impl WeatherView {
         // фон: цвет по погоде сверху вниз, поверх — тёмная подложка под текст
         let (top, bottom) = data.map(|d| palette(d.code, d.is_day)).unwrap_or((rgb(0x243246, 1.0), rgb(0x243246, 1.0)));
         let bg = linear(g, &[(0.0, top, alpha), (1.0, bottom, alpha)], (ox, oy), (ox, oy + H))?;
+        // дальше рисуем не по чёрному, а по цветному небу — прозрачность считается под его яркость
+        let sky = |c: Rgba| 0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2;
+        let sky = (sky(top) + sky(bottom)) / 2.0;
+        g.ground.set(sky);
         let shade = linear(
             g,
             &[
@@ -316,6 +321,7 @@ impl WeatherView {
             g.ctx.FillRoundedRectangle(&card, &bg);
             g.ctx.FillRoundedRectangle(&card, &shade);
         }
+        g.ground.set(sky * 0.68); // небо под подложкой
         k.stroke_round(g, ox, oy, HERO_W, H, 16.0, theme::CARD_BORDER, alpha);
 
         let (l, r) = (ox + M, ox + M + IN_W);

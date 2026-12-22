@@ -49,6 +49,10 @@ const LEAVE: f32 = 0.16;
 const ENTER: f32 = 0.75;
 const TILE_BG: Rgba = (0x0E as f32 / 255.0, 0x0E as f32 / 255.0, 0x10 as f32 / 255.0, 1.0);
 const SUB: Rgba = (0x8B as f32 / 255.0, 0x8B as f32 / 255.0, 0x95 as f32 / 255.0, 1.0);
+/// текст на красном фоне звонка
+const SUB_ALARM: Rgba = theme::hex(0xE9C6C8, 1.0);
+/// новая плашка появляется, когда прежняя уже почти погасла, — тексты не накладываются
+const AFTER_OLD: f32 = 0.09;
 const BELL: &str = "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4";
 
 const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
@@ -251,7 +255,7 @@ impl Toasts {
     fn change(&mut self, s: Option<Shown>, calm: bool) {
         self.old = std::mem::replace(&mut self.cur, s);
         self.old_t = 0.0;
-        self.t = 0.0;
+        self.t = if self.old.is_some() && !calm { -AFTER_OLD } else { 0.0 };
         self.calm = calm;
         self.hover = None;
         self.restart();
@@ -506,16 +510,20 @@ impl Toasts {
     }
 
     /// Нарисовать плашки: уходящую и текущую. `cx` — середина острова, `y` — его верх.
-    pub fn draw(&self, g: &Gfx, cx: f32, y: f32, alpha: f32) {
+    /// `width` — ширина острова сейчас: пока он уже плашки, содержимое уменьшено вместе с ним и край его не режет.
+    pub fn draw(&self, g: &Gfx, cx: f32, y: f32, width: f32, alpha: f32) {
+        let fit = |c: &Shown| (width / c.w.max(1.0) as f32).clamp(0.5, 1.0);
         let swap = self.old.is_some() && self.cur.is_some();
         if let Some(o) = &self.old {
             let p = motion::out(span(self.old_t, 0.0, LEAVE));
             // без замены — гаснет на месте и чуть сжимается вместе с островом
             let (dy, s) = if swap { (-12.0 * p, 1.0) } else { (0.0, 1.0 - 0.05 * p) };
-            placed(g, s, 0.0, (cx, y + 20.0), (0.0, dy), || self.one(g, o, cx, y, alpha * (1.0 - p), ENTER, false));
+            placed(g, s * fit(o), 0.0, (cx, y), (0.0, dy), || {
+                self.one(g, o, cx, y, alpha * (1.0 - p), ENTER, false)
+            });
         }
         if let Some(c) = &self.cur {
-            self.one(g, c, cx, y, alpha, self.t, true);
+            placed(g, fit(c), 0.0, (cx, y), (0.0, 0.0), || self.one(g, c, cx, y, alpha, self.t, true));
         }
     }
 
@@ -631,10 +639,19 @@ impl Toasts {
         if !c.sub.is_empty() {
             let fmt = if c.sub_placeholder { &self.sub_italic } else { &self.sub_fmt };
             let wide: Vec<u16> = c.sub.encode_utf16().collect();
+            // под курсором текст белеет: плашка живая, по клику откроется (как `SetToastHover` в C#)
+            let sub = if c.alarm.is_some() {
+                SUB_ALARM
+            } else if c.id.is_some() && c.action != Action::None {
+                let m = |v: f32| v + (1.0 - v) * cross;
+                (m(SUB.0), m(SUB.1), m(SUB.2), 1.0)
+            } else {
+                SUB
+            };
             let r = gfx::rect(left, top + HEAD_H + sd, sub_right, top + block + sd + 1.0);
             unsafe {
                 g.ctx
-                    .DrawText(&wide, fmt, &r, k.color(g, SUB, sa), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    .DrawText(&wide, fmt, &r, k.color(g, sub, sa), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
         }
         if c.code.is_some() {

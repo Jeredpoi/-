@@ -438,7 +438,7 @@ impl Island {
             }
             if toast || self.toasts.visible() {
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
-                self.toasts.draw(g, xf + wf / 2.0, yf, 1.0);
+                self.toasts.draw(g, xf + wf / 2.0, yf, wf, 1.0);
                 g.ctx.PopAxisAlignedClip();
             }
             if panel_a > 0.01 {
@@ -449,7 +449,6 @@ impl Island {
                 motion::placed(g, s, 0.0, (xf + wf / 2.0, yf), (0.0, 0.0), || {
                     self.panel.draw(g, ox, oy, PANEL.1 as f32, panel_a);
                     self.panel.draw_vpn_card(g, ox, oy, panel_a);
-                    self.panel.draw_tip(g, ox, oy, panel_a);
                 });
                 g.ctx.PopAxisAlignedClip();
             }
@@ -459,6 +458,11 @@ impl Island {
                 self.panel.draw_drop_hint(g, xf, yf, wf, hf);
             }
             self.look.over(g, f)?;
+            // подсказка может выходить за нижний край острова
+            if panel_a > 0.01 {
+                let (ox, oy) = self.panel_origin();
+                self.panel.draw_tip(g, ox, oy, panel_a);
+            }
             g.ctx.EndDraw(None, None)?;
         }
         Ok(())

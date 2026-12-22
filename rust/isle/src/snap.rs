@@ -148,6 +148,9 @@ fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     let (w, h) = isle.toasts.cur.as_ref().map(|c| (c.w, c.h)).expect("плашка");
     isle.show_toast(w, h);
     save(g, isle, dir, "note-count")?;
+    isle.toasts.hold(g, true);
+    film(g, isle, dir, "note-hover", 5, 3)?;
+    isle.toasts.hold(g, false);
     isle.toasts.push(g, note("Почта", "Команда проекта", long, true));
     isle.toasts.push(
         g,

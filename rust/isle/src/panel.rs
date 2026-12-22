@@ -407,9 +407,13 @@ impl Panel {
         let Some(s) = self.tip() else { return };
         let w = (cliptab::measure(g, &s, &self.tip_fmt).ceil() + 22.0).min(CONTENT_W);
         let (cx, cy) = self.tip_at;
-        let x = cx.min(CONTENT_W + 2.0 * PAD_L - w - 6.0).max(6.0);
-        // под курсором, а у нижнего края панели — над ним
-        let y = if cy + 50.0 > BODY_T + 400.0 { cy - 38.0 } else { cy + 20.0 };
+        let x = (cx - w / 2.0).min(CONTENT_W + 2.0 * PAD_L - w - 6.0).max(6.0);
+        // под курсором, а у нижнего края панели — целиком под кнопками, на краю острова: соседние кнопки не закрывает
+        let y = if cy + 50.0 > BODY_T + 400.0 {
+            (cy + 24.0).max(BODY_T + 404.0)
+        } else {
+            cy + 24.0
+        };
         self.kit.fill_round(g, ox + x, oy + y, w, 30.0, 10.0, theme::CHIP_BG, alpha);
         self.kit.stroke_round(g, ox + x, oy + y, w, 30.0, 10.0, theme::CARD_BORDER, alpha);
         let r = gfx::rect(ox + x + 11.0, oy + y, ox + x + w - 9.0, oy + y + 30.0);
