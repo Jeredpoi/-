@@ -407,9 +407,9 @@ impl Worker {
         let slot = self.slots.entry(key).or_default();
         let mut wait = REPARSE_EVERY;
         if slot.due.is_none_or(|d| Instant::now() >= d) {
-            // название города в журнал не пишем (это пользовательский текст), только координаты
+            // ни города, ни координат: журнал люди присылают нам, а это место, где они живут
             let (lat, lon) = (key.0 as f64 / 1e4, key.1 as f64 / 1e4);
-            journal::debug("weather", &format!("запрос ({lat:.3},{lon:.3})"));
+            journal::debug("weather", "запрос");
             let mut got = fetch(&self.client, lat, lon);
             if let Err(e) = &got {
                 journal::warn("weather", &format!("Open-Meteo недоступен: {}", e.code()));

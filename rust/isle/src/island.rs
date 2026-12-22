@@ -156,6 +156,7 @@ impl Island {
 
     fn pill_size(&self) -> (f64, f64) {
         let (w, h) = self.pill.size();
+        let w = if self.drop_hint { w.max(self.panel.drop_hint_w()) } else { w };
         if self.grown { (w + 16.0, h.max(38.0)) } else { (w, h) }
     }
 

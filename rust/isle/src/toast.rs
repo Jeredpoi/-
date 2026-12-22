@@ -13,6 +13,7 @@ use crate::motion::{self, placed, span};
 use crate::noteopen::Launch;
 use crate::notify::{self, Note};
 use crate::theme::{self, Rgba};
+use crate::tiny::{self, Live};
 use crate::ui::{self, Kit};
 use crate::voice::SharedWave;
 use windows::Win32::Graphics::Direct2D::*;
@@ -52,7 +53,7 @@ const QUEUE: usize = 6;
 /// прежняя плашка гаснет за столько секунд
 const LEAVE: f32 = 0.16;
 /// всё появление целиком
-const ENTER: f32 = 0.75;
+const ENTER: f32 = crate::tiny::TIME;
 const TILE_BG: Rgba = (0x0E as f32 / 255.0, 0x0E as f32 / 255.0, 0x10 as f32 / 255.0, 1.0);
 const SUB: Rgba = (0x8B as f32 / 255.0, 0x8B as f32 / 255.0, 0x95 as f32 / 255.0, 1.0);
 /// текст на красном фоне звонка
@@ -60,6 +61,10 @@ const SUB_ALARM: Rgba = theme::hex(0xE9C6C8, 1.0);
 /// новая плашка появляется, когда прежняя уже почти погасла, — тексты не накладываются
 const AFTER_OLD: f32 = 0.05;
 const BELL: &str = "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4";
+/// звенящий колокольчик по частям: купол, язычок и волны звука слева и справа
+const DOME: &str = "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z";
+const CLAPPER: &str = "M10 20.5h4";
+const WAVES: [&str; 2] = ["M2.6 5.5a9 9 0 0 0 0 8", "M21.4 5.5a9 9 0 0 1 0 8"];
 
 pub const DONE: &str = CHECK;
 const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
@@ -118,6 +123,8 @@ pub struct Shown {
     pub missed: bool,
     /// значок вместо колокольчика (плашки самого Isle) и его цвет
     glyph: Option<(ID2D1PathGeometry, Rgba)>,
+    /// как значок оживает при появлении
+    live: Live,
     /// плитка целиком этого цвета (пипетка)
     swatch: Option<Rgba>,
     /// волна голоса под текстом, пока идёт запись
@@ -231,6 +238,7 @@ pub struct Toasts {
     check: ID2D1PathGeometry,
     since: Instant,
     bell: ID2D1PathGeometry,
+    ring: [ID2D1PathGeometry; 4],
     cross: ID2D1PathGeometry,
     badge_fmt: IDWriteTextFormat,
     /// прежняя плашка, пока гаснет, и сколько секунд уже гаснет
@@ -292,6 +300,7 @@ impl Toasts {
             check: ui::geo(g, CHECK)?,
             since: Instant::now(),
             bell: ui::geo(g, BELL)?,
+            ring: [ui::geo(g, DOME)?, ui::geo(g, CLAPPER)?, ui::geo(g, WAVES[0])?, ui::geo(g, WAVES[1])?],
             cross: ui::geo(g, CROSS)?,
             badge_fmt: ui::one_line(g, 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
             old: None,
@@ -451,6 +460,7 @@ impl Toasts {
             sub: s.sub,
             action: s.action,
             glyph: ui::geo(g, s.icon).ok().map(|i| (i, s.accent)),
+            live: lively(s.icon),
             swatch,
             logo: self.face.take(),
             dur: Duration::from_millis(s.ms),
@@ -566,12 +576,20 @@ impl Toasts {
             later: repeat.is_none().then(|| (sub.to_string(), at.to_string())),
             alarm: Some(repeat),
             glyph: ui::geo(g, BELL).ok().map(|i| (i, ALARM)),
+            live: Live::Bell,
             dur: crate::alarm::MAX,
             ..blank()
         };
         self.measure(g, &mut n, false);
         self.queue.push_front(n);
         self.since = Instant::now();
+    }
+
+    /// Для снимков: звонок и появление начались `s` секунд назад.
+    #[cfg(test)]
+    pub fn rewind(&mut self, s: f32) {
+        self.since = Instant::now() - Duration::from_secs_f32(s);
+        self.t = s.min(ENTER);
     }
 
     pub fn ringing(&self) -> bool {
@@ -1030,17 +1048,37 @@ impl Toasts {
                 let (geo, col) = c.glyph.as_ref().map_or((&self.bell, theme::accent()), |i| (&i.0, i.1));
                 let (ix, iy) = (tl + (TILE - 18.0) / 2.0, tt + (TILE - 18.0) / 2.0);
                 if c.alarm.is_some() {
-                    // колокольчик качается вокруг своего верха и мигает
-                    let ang = (0.5 - wave(self.since, 0.9)) * 2.0 * 22f32.to_radians();
-                    let a = alpha * (0.3 + 0.7 * wave(self.since, 0.52));
-                    placed(g, 1.0, ang, (ix + 9.0, iy + 2.5), (0.0, 0.0), || k.icon(g, geo, ix, iy, 18.0, 1.7, col, a));
+                    // звенит в такт звуку: купол качается, язычок отстаёт, по бокам расходятся волны
+                    let (ang, tongue, wave) = tiny::ringing(self.since.elapsed().as_secs_f32());
+                    let [dome, clapper, waves @ ..] = &self.ring;
+                    placed(g, 1.0, ang, (ix + 9.0, iy + 2.5), (0.0, 0.0), || {
+                        k.icon(g, clapper, ix - 2.2 * tongue, iy, 18.0, 1.7, col, alpha);
+                        k.icon(g, dome, ix, iy, 18.0, 1.7, col, alpha);
+                    });
+                    for (geo, side) in waves.iter().zip([-1.0, 1.0]) {
+                        let dx = side * (0.5 + 3.0 * (1.0 - wave));
+                        k.icon(g, geo, ix + dx, iy, 18.0, 1.5, col, alpha * wave * 0.9);
+                    }
                 } else {
-                    // значок разок качнётся: «смотри сюда»
-                    let ang = if c.glyph.is_none() { 0.28 * (t * 17.0).sin() * (-t * 4.5).exp() } else { 0.0 };
-                    placed(g, 1.0, ang, (ix + 9.0, iy + 2.5), (0.0, 0.0), || k.icon(g, geo, ix, iy, 18.0, 1.7, col, alpha));
+                    // значок разок оживает: «смотри сюда»
+                    let live = if c.glyph.is_none() { Live::Bell } else { c.live };
+                    tiny::icon(k, g, geo, live, t, ix, iy, 18.0, 1.7, col, alpha);
                 }
             }
         }
+    }
+}
+
+/// Чем оживает значок плашки.
+fn lively(icon: &str) -> Live {
+    match icon {
+        CHECK => Live::Draw,
+        BELL => Live::Bell,
+        crate::DOWNLOAD | crate::shelf::TRAY => Live::Drop,
+        crate::CLOCK => Live::Buzz,
+        crate::keys::BOLT => Live::Flash,
+        crate::calendar::CAL | crate::textview::COPY => Live::Hop,
+        _ => Live::Rock,
     }
 }
 
@@ -1072,6 +1110,7 @@ fn blank() -> Shown {
         later: None,
         missed: false,
         glyph: None,
+        live: Live::Still,
         swatch: None,
         wave: None,
         level: None,

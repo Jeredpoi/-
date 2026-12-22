@@ -807,6 +807,10 @@ fn snapshots() -> Result<()> {
             }
             save(&g, &mut isle, &dir, name)?;
         }
+        for (i, at) in [0.06, 0.14, 0.5, 1.3].into_iter().enumerate() {
+            isle.toasts.rewind(at);
+            save(&g, &mut isle, &dir, &format!("bell-{i}"))?;
+        }
         // никто не подошёл: осталось тихой плашкой, уступило уведомлению и вернулось
         if let Some((w, h)) = isle.toasts.miss(&g) {
             isle.show_toast(w, h);

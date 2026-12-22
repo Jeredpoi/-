@@ -101,6 +101,7 @@ mod texttools;
 mod textview;
 mod theme;
 mod timer;
+mod tiny;
 mod toast;
 mod tray;
 mod ui;

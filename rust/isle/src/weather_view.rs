@@ -1222,7 +1222,17 @@ impl WeatherView {
     fn draw_hours(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, data: Option<&Data>, alpha: f32) {
         k.fill_round(g, ox, oy, RIGHT_W, HOURS_H, 16.0, theme::CARD, alpha);
         k.stroke_round(g, ox, oy, RIGHT_W, HOURS_H, 16.0, theme::CARD_BORDER, alpha);
-        let Some(d) = data else { return };
+        let Some(d) = data else {
+            // погоды ещё нет — бледные заготовки вместо пустой карточки
+            let cw = (RIGHT_W - 16.0) / 8.0;
+            for i in 0..8 {
+                let cx = ox + 8.0 + (i as f32 + 0.5) * cw;
+                for (y, w, h) in [(13.0, 22.0, 7.0), (27.0, 18.0, 18.0), (53.0, 16.0, 9.0)] {
+                    k.fill_round(g, cx - w / 2.0, oy + y, w, h, h / 2.0, theme::PLATE, alpha);
+                }
+            }
+            return;
+        };
         let n = d.hours.len().max(1) as f32;
         let cw = (RIGHT_W - 16.0) / n;
         for (i, h) in d.hours.iter().enumerate() {
@@ -1253,7 +1263,16 @@ impl WeatherView {
             theme::MUTED,
             alpha,
         );
-        let Some(d) = data else { return Ok(()) };
+        let Some(d) = data else {
+            let rows = ((h - 40.0) / 36.0).floor().min(7.0) as usize;
+            for i in 0..rows {
+                let y = oy + 44.0 + i as f32 * 36.0;
+                for (x, w) in [(l, 64.0), (l + 84.0, 20.0), (l + 124.0, r - l - 124.0)] {
+                    k.fill_round(g, x, y, w, 9.0, 4.5, theme::PLATE, alpha);
+                }
+            }
+            return Ok(());
+        };
         // полоски «от минимума до максимума» — в общей шкале недели
         let gmin = d.days.iter().map(|x| x.min).fold(f64::INFINITY, f64::min);
         let gmax = d.days.iter().map(|x| x.max).fold(f64::NEG_INFINITY, f64::max);
