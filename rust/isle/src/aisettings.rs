@@ -210,6 +210,8 @@ pub enum Press {
     GameFile,
     GameRunning,
     GameScan,
+    /// перезапустить Steam с доступом к загрузкам
+    Steam,
 }
 
 impl Press {
@@ -219,6 +221,7 @@ impl Press {
             Press::City => "Найти",
             Press::GameFile | Press::GameRunning => "Выбрать",
             Press::GameScan => "Искать",
+            Press::Steam => "Подключить",
             Press::NotifyAccess | Press::Releases | Press::DataDir => "Открыть",
             Press::DropKey | Press::VoiceDropKey => "Удалить",
             Press::Models | Press::VoiceModels => "Список",
@@ -236,6 +239,7 @@ impl Press {
             Press::GameFile => "Добавить файл",
             Press::GameRunning => "Добавить из запущенных",
             Press::GameScan => "Поискать снова",
+            Press::Steam => "Подключить Steam",
             // эти кнопки стоят рядом с полем, своей строки у них нет
             _ => "",
         }
@@ -249,6 +253,7 @@ impl Press {
             Press::NotifyAccess => "Без него Windows не отдаёт уведомления",
             Press::GameFile => "Программа .exe, которой нет в списке",
             Press::GameRunning => "Запусти игру и выбери её здесь",
+            Press::Steam => "Один раз закроет и откроет Steam",
             Press::GameScan => "Steam, Epic, GOG, Ubisoft, Riot, EA, Xbox…",
             Press::Releases => "Изменения и установщики на GitHub",
             Press::DataDir => "Настройки, заметки, история и журнал",
@@ -325,6 +330,7 @@ fn work(p: Press, s: &Settings) -> Ready {
     let said = |r: std::result::Result<String, String>| Ready::Said(p, r.unwrap_or_else(|e| format!("Ошибка: {e}")));
     match p {
         Press::Test => said(ai::test(s)),
+        Press::Steam => said(crate::steamlive::connect()),
         Press::VoiceTest => said(voice::test(s)),
         Press::ObsTest => said(crate::obs::test(s)),
         _ => {

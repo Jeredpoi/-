@@ -82,6 +82,7 @@ mod snap;
 mod snap_pill;
 mod spectrum;
 mod spring;
+mod steamlive;
 mod storage;
 mod svgpath;
 mod sysctl;
@@ -844,6 +845,7 @@ impl App {
         shots::apply(&s);
         keys::apply(&s);
         devbat::apply(&s);
+        steamlive::apply(&s);
         games::apply(&s.rest);
         self.island.panel.notes.h24 = h24(&s);
         self.island.panel.home.set_shortcuts(homeacts::shortcuts_of(&s));
@@ -2001,6 +2003,7 @@ fn run() -> Result<()> {
         keys::apply(&app.settings);
         keys::start(hwnd);
         devbat::apply(&app.settings);
+        steamlive::apply(&app.settings);
         devbat::start(hwnd);
         games::apply(&app.settings.rest);
         games::scan(std::time::Duration::from_secs(6));

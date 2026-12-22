@@ -823,7 +823,7 @@ impl Win {
         }
         self.games_at = now;
         let old = std::mem::replace(&mut self.games, games::list());
-        if old.len() != self.games.len() || self.sections[list::GAMES].rows.len() < 7 {
+        if old.len() != self.games.len() || self.sections[list::GAMES].rows.len() < 10 {
             self.sections[list::GAMES].rows = list::games(self.games.len());
         }
         if self.current == list::GAMES && old.iter().map(|g| &g.key).ne(self.games.iter().map(|g| &g.key)) {
@@ -1353,7 +1353,12 @@ impl Win {
             // клик мимо поля уже запустил поиск города (`commit`)
             Press::City => {}
             _ => {
-                self.tell(p, "Проверяю…".into());
+                let t = if p == Press::Steam {
+                    "Перезапускаю Steam, это до пары минут…"
+                } else {
+                    "Проверяю…"
+                };
+                self.tell(p, t.into());
                 aisettings::run(p, self.hwnd);
             }
         }

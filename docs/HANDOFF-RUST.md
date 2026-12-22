@@ -48,6 +48,7 @@
 | Запись экрана в MP4 и OBS | `recorder.rs`, `recpick.rs`, `recacts.rs`, `obs.rs` |
 | Командная строка Alt+Пробел: программы, файлы, действия, калькулятор | `launcher.rs`, `appcatalog.rs`, `fileindex.rs` |
 | Плашки громкости и батареи устройств (Bluetooth, G HUB) | `volume.rs`, `devbat.rs`, `toast.rs` |
+| Точная скорость загрузок Steam | `steamlive.rs` |
 | Список игр: магазины, выключатели, добавленные вручную | `games.rs`, `watch.rs` |
 | Загрузки, нагрузка в играх, полный экран, раскладка, Caps, батарея ПК | `downloads.rs`, `loadacts.rs`, `keys.rs` |
 
@@ -62,9 +63,9 @@
 
 По порядку. В скобках — ключи `settings.json` и откуда переносить. Строку в окно настроек добавлять **вместе с функцией**: переключателей, которые ничего не делают, быть не должно.
 
-Пункты 1–4 (погода, календари, редактор картинок, плашки) сделаны.
+Пункты 1–5 (погода, календари, редактор картинок, плашки, игры) сделаны.
 
-5. **Игры**: осталась точная скорость Steam (`SteamExactSpeed`, `SteamClientApi.cs`); websocket для неё уже есть — `http::Socket`.
+5. **Игры** сделаны. Против C#: Steam перезапускается только кнопкой в настройках (не сам), ключ пишется в автозапуск, но не в ярлыки Steam (`steamlive.rs`).
 6. **Музыка**: Spotify (`SpotifyAuth.cs`, `SpotifyControl.cs`, `SpotifyLinkPanel`), Spicy Lyrics со своим ключом (`SpicyKeyProtected`, `SpicyLyrics.cs`), вид плеера (`HomePlayer`).
 7. **Внешний вид**: акцент (`AccentHex`), вырез сверху (`NotchMode`, `Helpers/NotchBar.cs`), защита OLED (`OledMode`, `OledRevealSeconds`).
 8. **Праздники**: снег, сугробы, гирлянда (`SnowEnabled`, `SnowAmount`, `PileSpeed`, `SnowFullScreen`, `GarlandMode`, `WindowSnowPiles`, даты `SnowFrom*`/`SnowTo*`, `Helpers/IslandFx.cs`), отсчёт до Нового года (`HomeView.NewYear.cs`), свечение края (`EdgeDance`, `Helpers/LiquidEdge.cs`).

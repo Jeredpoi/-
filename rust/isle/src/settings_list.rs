@@ -143,6 +143,7 @@ fn press(p: Press) -> Row {
         Press::DataDir | Press::GameFile => FOLDER,
         Press::GameRunning => MONITOR,
         Press::GameScan => FIND,
+        Press::Steam => GAUGE,
         _ => CHECK,
     };
     row(Kind::Press(p), icon, "", "")
@@ -200,6 +201,9 @@ pub fn games(n: usize) -> Vec<Row> {
         press(Press::GameRunning),
         press(Press::GameFile),
         press(Press::GameScan),
+        group("ЗАГРУЗКИ STEAM"),
+        flag(GAUGE, "SteamExactSpeed", true, "Точная скорость", "Скорость и остаток — как в самом Steam"),
+        press(Press::Steam).under("SteamExactSpeed"),
         group("ИГРЫ НА ЭТОМ ПК"),
     ];
     v.extend((0..n).map(|i| row(Kind::Game(i), GAMEPAD, "", "").under("LoadInGames")));

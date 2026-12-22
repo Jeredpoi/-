@@ -25,6 +25,8 @@ pub struct Down {
     pub name: String,
     /// «Steam», «Chrome»…
     pub source: &'static str,
+    /// этап, если его сказал сам Steam
+    pub phase: &'static str,
     /// доля 0…1; None — размер неизвестен
     pub progress: Option<f64>,
     pub speed: String,
@@ -54,7 +56,7 @@ impl Down {
         }
         let mut v = Vec::new();
         if self.speed.is_empty() {
-            v.push(self.source.to_string());
+            v.push(if self.phase.is_empty() { self.source } else { self.phase }.to_string());
         }
         if self.total > 0 {
             v.push(pair(self.got.min(self.total), self.total));
@@ -170,6 +172,15 @@ fn pair(got: u64, total: u64) -> String {
     format!("{} из {} {u}", num(got as f64 / d), num(total as f64 / d))
 }
 
+/// Как в Steam: мегабайт — миллион байт.
+fn steam_speed(v: f64) -> String {
+    if v >= 1e6 {
+        format!("{:.1} МБ/с", v / 1e6).replace('.', ",")
+    } else {
+        format!("{:.0} КБ/с", (v / 1e3).max(1.0))
+    }
+}
+
 fn left(secs: f64) -> String {
     let s = secs as u64;
     match s {
@@ -267,6 +278,26 @@ impl Steam {
                 news.push(if done { News::Done(d) } else { News::Paused(d) });
             }
         }
+        // сводка от самого Steam точнее журнала
+        if let Some(o) = crate::steamlive::last() {
+            if !o.active() {
+                return None;
+            }
+            let m = manifest(&root, o.app);
+            return Some(Down {
+                name: title(m.as_ref(), o.app),
+                source: "Steam",
+                phase: o.phase(),
+                progress: Some(o.progress()),
+                speed: if o.net >= 1.0 { steam_speed(o.net) } else { String::new() },
+                eta: if o.left > 0.0 { left(o.left) } else { String::new() },
+                got: o.got,
+                total: o.total,
+                art: self.cover(&root, o.app),
+                folder: m.and_then(|m| m.dir),
+                done: false,
+            });
+        }
         let live = |a: &App| a.active && !a.paused && !a.cancelled && !a.finished && a.updated > 0;
         let (&id, &a) = self.apps.iter().filter(|(_, a)| live(a)).max_by_key(|(_, a)| a.updated)?;
         // журнал остаётся «на загрузке», если Steam закрыли посреди неё
@@ -302,6 +333,7 @@ impl Steam {
             name: title(m.as_ref(), id),
             source: "Steam",
             progress: Some(shown(got, total, &a, m.as_ref())),
+            phase: "",
             speed: if rate > 0.0 { sysctl::speed(rate) } else { String::new() },
             eta,
             got,
