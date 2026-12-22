@@ -126,6 +126,8 @@ pub enum Btn {
 }
 
 const VOICE: &str = "voice";
+/// раскладка и Caps Lock
+const BRIEF: &str = "brief";
 const WAVE_H: f32 = 34.0;
 const WAVE_W: f32 = 380.0;
 
@@ -336,6 +338,32 @@ impl Toasts {
         self.queue.retain(|q| q.key != n.key);
         self.queue.push_back(n);
         self.cur.is_none()
+    }
+
+    /// Мгновенная плашка (раскладка, Caps Lock): сменяет такую же на месте (`true`), иначе встаёт первой,
+    /// а нынешняя покажется снова после неё. Диктовку не перебивает.
+    pub fn brief(&mut self, g: &Gfx, s: Status) -> bool {
+        let mut n = Shown {
+            key: BRIEF.into(),
+            title: s.title,
+            sub: s.sub,
+            glyph: ui::geo(g, s.icon).ok().map(|i| (i, s.accent)),
+            dur: Duration::from_millis(s.ms),
+            ..blank()
+        };
+        self.measure(g, &mut n, false);
+        self.queue.retain(|q| q.key != BRIEF);
+        match self.cur.as_ref().map(|c| c.key.as_str()) {
+            Some(BRIEF) => {
+                self.change(Some(n), true);
+                return true;
+            }
+            Some(VOICE) => return true,
+            Some(_) => self.queue.extend(self.cur.clone()),
+            None => {}
+        }
+        self.queue.push_front(n);
+        false
     }
 
     /// Плашка диктовки: одна на всё, сменяется на месте («Слушаю…» → «Распознаю…» → текст).

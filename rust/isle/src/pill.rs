@@ -633,6 +633,11 @@ impl Pill {
         !matches!(self.want_row(), Row::Music | Row::Timer) && !self.rec.as_ref().is_some_and(|r| r.own)
     }
 
+    /// Заряд и идёт ли зарядка; None — батареи нет.
+    pub fn power(&self) -> Option<(u8, bool)> {
+        self.battery.map(|b| (b.0, b.1))
+    }
+
     pub fn load(&self) -> Option<&Down> {
         self.load.as_ref()
     }

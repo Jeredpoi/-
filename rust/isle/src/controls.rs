@@ -114,6 +114,8 @@ const I_BACK: usize = 21;
 const I_ARC: usize = 22;
 const COUNT: usize = 26;
 
+/// значок плашки раскладки
+pub const KEYBOARD: &str = ICONS[I_KEYBOARD];
 /// значок плашки «Подключено»
 pub const WIFI: &str = ICONS[I_WIFI];
 

@@ -37,6 +37,7 @@ mod icons;
 mod ink;
 mod island;
 mod journal;
+mod keys;
 mod launcher;
 mod loadacts;
 mod look;
@@ -153,6 +154,8 @@ enum Ev {
     Rec,
     /// загрузки: новости
     Loads,
+    /// раскладка или Caps Lock
+    Keys,
     /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
     Shot(usize),
 }
@@ -216,6 +219,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_CHAT => push(Ev::Chat),
         recorder::WM_REC => push(Ev::Rec),
         downloads::WM_LOADS => push(Ev::Loads),
+        keys::WM_KEYS => push(Ev::Keys),
         WM_RBUTTONUP => push(Ev::Right),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
@@ -285,6 +289,7 @@ struct App {
     rec_frame: Option<recpick::Frame>,
     rec_picking: bool,
     loads: loadacts::Loads,
+    power: keys::Power,
     last_tick_draw: Instant,
     /// ИИ только что поставил таймер: «и напомни» без времени — на то же время
     ai_timer: Option<(Instant, std::time::Duration)>,
@@ -461,6 +466,7 @@ impl App {
             Ev::Hotkey(hotkeys::HK_RECORD) => self.record(),
             Ev::Rec => self.on_rec(),
             Ev::Loads => self.on_loads(),
+            Ev::Keys => self.on_keys(),
             Ev::Hotkey(_) => {}
             Ev::TrayClick => {
                 if self.island.state == State::Collapsed {
@@ -655,6 +661,7 @@ impl App {
                 self.alarms();
                 self.rec_chip();
                 self.loads_tick();
+                self.power_tick();
                 if self.island.state == State::Toast && self.island.toasts.expired() {
                     self.next_toast();
                 }
@@ -723,6 +730,7 @@ impl App {
         notify::ONLY_IN_ISLAND.store(s.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
         register_keys(self.hwnd, &s);
         shots::apply(&s);
+        keys::apply(&s);
         self.island.panel.notes.h24 = h24(&s);
         self.island.panel.home.set_shortcuts(homeacts::shortcuts_of(&s));
         self.island.pill.apply(&s);
@@ -1705,6 +1713,7 @@ fn run() -> Result<()> {
             rec_frame: None,
             rec_picking: false,
             loads: Default::default(),
+            power: Default::default(),
             last_tick_draw: Instant::now(),
             ai_timer: None,
             prev_fg: HWND::default(),
@@ -1713,6 +1722,8 @@ fn run() -> Result<()> {
         };
         obs::watch(hwnd);
         downloads::start(hwnd);
+        keys::apply(&app.settings);
+        keys::start(hwnd);
         clip::listen(hwnd);
         dragdrop::accept(hwnd);
         app.island.panel.clip.attach(hwnd, WM_CLIPIMG);
