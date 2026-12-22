@@ -1034,11 +1034,18 @@ pub fn dance_props(i: &mut Ink, n: u8, b: f32, mix: f32, arm: &[(f32, f32); 2]) 
             })
         }),
         // лимбо: полосатая планка на стойках
-        34 => i.dim(mix * smooth((0.8 - (b / 8.0).fract()) * 8.0) * smooth((b / 8.0).fract() * 12.0), |i| {
-            for k in 0..8 {
-                i.rect([RED, WHITE][k % 2], -1.5 + k as f32 * 2.0, -1.6, 2.0, 0.5);
-            }
-        }),
+        34 => {
+            let ph = (b / 8.0).fract();
+            // тело откинуто назад — планка остаётся ровной
+            let lean = 17.0 * smooth((ph - 0.06) * 7.0) * smooth((0.74 - ph) * 7.0);
+            i.dim(mix * smooth((0.8 - ph) * 8.0) * smooth(ph * 12.0), |i| {
+                i.with(ink::turn(lean, 6.5, 9.0), |i| {
+                    for k in 0..8 {
+                        i.rect([RED, WHITE][k % 2], -1.5 + k as f32 * 2.0, -2.6, 2.0, 0.5);
+                    }
+                })
+            })
+        }
         // хула-хуп: спереди обруч поверх тела, сзади его не видно
         35 => i.dim(mix, |i| {
             let a = b * TAU / 2.0;
