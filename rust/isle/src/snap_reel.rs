@@ -48,11 +48,12 @@ impl Reel<'_> {
             });
             self.info.pos += 1.0 / FPS as f64;
             isle.panel.home.set(self.g, self.info.clone());
-            let a = &mut isle.panel.home.audio;
-            (a.name, a.level, a.muted) = ("Наушники".into(), 0.45, false);
             isle.pill.set_media(self.g, self.info.clone());
             isle.panel.tick();
             isle.pill_tick();
+            // звука на проверочной машине нет, а вкладка время от времени перечитывает устройство
+            let a = &mut isle.panel.home.audio;
+            (a.name, a.level, a.muted) = ("Наушники".into(), 0.45, false);
             picture(self.g, self.dir, &format!("hero-{:03}", self.n), |g| isle.draw(g))?;
             self.n += 1;
         }
