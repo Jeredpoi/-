@@ -151,6 +151,8 @@ struct Win {
     dpi: u32,
     /// высота окна и середина карточки по y
     mid: f32,
+    /// во сколько раз карточка крупнее обычного
+    zoom: f32,
     scenes: Vec<Scene>,
     cur: usize,
     /// с начала всего, сцены, ухода сцены и полёта в чёлку
@@ -252,7 +254,11 @@ fn create(owner: HWND, key: &str, found: Found) -> Result<()> {
         };
         let _ = GetMonitorInfoW(mon, &mut mi);
         let m = mi.rcMonitor;
-        let s = dx.max(96) as f32 / 96.0;
+        let real = dx.max(96) as f32 / 96.0;
+        let zoom = zoom((m.right - m.left) as f32 / real, (m.bottom - m.top) as f32 / real);
+        // всё рисуется как при большем масштабе Windows: и карточка, и буквы, и Клоди
+        let dpi = (dx.max(96) as f32 * zoom).round() as u32;
+        let s = dpi as f32 / 96.0;
         let mid = ((m.bottom - m.top) as f32 / s / 2.0).max(H / 2.0 + 20.0);
         let (pw, ph) = ((WIN_W * s).round() as i32, ((mid + H / 2.0 + PAD) * s).round() as i32);
         let hwnd = CreateWindowExW(
@@ -270,7 +276,7 @@ fn create(owner: HWND, key: &str, found: Found) -> Result<()> {
             None,
         )?;
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
-        let win = Win::new(hwnd, owner, (pw as u32, ph as u32, dx.max(96)), mid, key, found).inspect_err(|_| {
+        let win = Win::new(hwnd, owner, (pw as u32, ph as u32, dpi), (mid, zoom), key, found).inspect_err(|_| {
             let _ = DestroyWindow(hwnd);
         })?;
         WIN.set(Some(win));
@@ -300,6 +306,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     LRESULT(0)
 }
 
+/// Карточка занимает заметную часть экрана: на 4K — почти вдвое крупнее исходной, на маленьком ноутбуке — как есть.
+fn zoom(w: f32, h: f32) -> f32 {
+    (w * 0.45 / W).min(h * 0.52 / H).clamp(1.0, 1.9)
+}
+
 fn inside(r: [f32; 4], (x, y): (f32, f32)) -> bool {
     x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
 }
@@ -323,7 +334,7 @@ fn cover(c: [u32; 5]) -> Cover {
 }
 
 impl Win {
-    fn new(hwnd: HWND, owner: HWND, (pw, ph, dpi): (u32, u32, u32), mid: f32, key: &str, found: Found) -> Result<Self> {
+    fn new(hwnd: HWND, owner: HWND, (pw, ph, dpi): (u32, u32, u32), (mid, zoom): (f32, f32), key: &str, found: Found) -> Result<Self> {
         let mut g = Gfx::new(hwnd, pw, ph, dpi as f32)?;
         g.white = crate::hdr::sdr_white(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) });
         let (mid_a, lead) = (DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -367,6 +378,7 @@ impl Win {
             icons,
             dpi,
             mid,
+            zoom,
             scenes,
             cur: 0,
             total: 0.0,
@@ -542,10 +554,12 @@ impl Win {
         let (small, up) = (both(span(f, 0.0, 0.42)), both(span(f, 0.18, 0.52)));
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         // из точки — в карточку, из карточки — в чёлку
-        let w = lerp(lerp(70.0, W, grow), NOTCH.0, small);
-        let h = lerp(lerp(NOTCH.1, H, grow), NOTCH.1, small);
-        let r = lerp(28.0, 17.0, small).min(h / 2.0);
-        let (cx, cy) = (WIN_W / 2.0, lerp(self.mid, NOTCH.1 / 2.0, up));
+        // чёлка настоящая, её размер от увеличения не зависит
+        let notch = (NOTCH.0 / self.zoom, NOTCH.1 / self.zoom);
+        let w = lerp(lerp(70.0, W, grow), notch.0, small);
+        let h = lerp(lerp(notch.1, H, grow), notch.1, small);
+        let r = lerp(28.0, notch.1 / 2.0, small).min(h / 2.0);
+        let (cx, cy) = (WIN_W / 2.0, lerp(self.mid, notch.1 / 2.0, up));
         let (l, t) = (cx - w / 2.0, cy - h / 2.0);
         // долетела — растворяется в настоящей чёлке
         let a = span(self.total, 0.0, 0.12) * (1.0 - span(f, 0.72, 0.12));
@@ -841,6 +855,10 @@ mod tests {
     fn приветствие_короткое_и_без_пустых_плиток() {
         let secs: f32 = [Scene::Hello, Scene::Move, Scene::Data].iter().map(|s| s.secs()).sum();
         assert!(secs < 15.0);
+        // 4K при 125 %, обычный Full HD и маленький экран
+        assert_eq!(zoom(3072.0, 1728.0), 1.9);
+        assert!((1.3..1.4).contains(&zoom(1920.0, 1080.0)));
+        assert_eq!(zoom(1024.0, 600.0), 1.0);
         assert!(tiles(&Found::default()).is_empty());
         let f = Found {
             clips: 3,
