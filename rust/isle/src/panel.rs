@@ -3,6 +3,7 @@
 
 use crate::calendar::{self, Calendar};
 use crate::cliptab::{self, ClipTab};
+use crate::controls::{self, Controls};
 use crate::edit::Field;
 use crate::gfx::{self, Gfx};
 use crate::home::{self, Home};
@@ -104,6 +105,7 @@ pub enum Target {
     Shelf(shelf::Hit),
     Text(textview::Hit),
     Notes(notesview::Hit),
+    Controls(controls::Hit),
     /// чип VPN
     Vpn,
 }
@@ -157,6 +159,7 @@ pub struct Panel {
     pub shelf: Shelf,
     pub text: TextView,
     pub notes: NotesView,
+    pub controls: Controls,
     /// когда курсор пришёл на `hover` и показана ли уже подсказка
     hover_at: Instant,
     tip_on: bool,
@@ -175,6 +178,7 @@ pub const SHELF: usize = 2;
 pub const TEXT: usize = 4;
 pub const CHAT: usize = 5;
 pub const NOTES: usize = 6;
+pub const CONTROLS: usize = 9;
 
 impl Panel {
     pub fn new(g: &Gfx) -> Result<Self> {
@@ -224,6 +228,7 @@ impl Panel {
             shelf: Shelf::new(g)?,
             text: TextView::new(g)?,
             notes: NotesView::new(g)?,
+            controls: Controls::new(g)?,
             hover_at: Instant::now(),
             tip_on: false,
             tip_at: (0.0, 0.0),
@@ -293,9 +298,19 @@ impl Panel {
         if i == CLIP {
             self.clip.shown();
         }
+        if i == CONTROLS {
+            self.controls.shown();
+        }
         let (x, w) = self.tab_final();
         self.ind_x.retarget(x as f64, 300.0, 1.0, 3.0);
         self.ind_w.retarget(w as f64, 300.0, 1.0, 3.0);
+    }
+
+    /// Остров раскрыли: открытая вкладка перечитывает своё.
+    pub fn opened(&mut self) {
+        if self.current == CONTROLS {
+            self.controls.shown();
+        }
     }
 
     pub fn animating(&self) -> bool {
@@ -306,6 +321,7 @@ impl Panel {
             || self.clip.animating()
             || self.shelf.animating()
             || (self.current == 0 && self.home.animating())
+            || (self.current == CONTROLS && self.controls.animating())
     }
 
     pub fn step(&mut self, dt: f64) {
@@ -319,6 +335,7 @@ impl Panel {
         self.clip.step(dt);
         self.shelf.step(dt);
         self.home.step(dt);
+        self.controls.step(dt);
         if self.ind_x.settled() && self.ind_w.settled() {
             self.ind_x.snap();
             self.ind_w.snap();
@@ -333,6 +350,7 @@ impl Panel {
             SHELF => self.shelf.wheel(delta),
             TEXT => self.text.wheel(px - PAD_L, py - BODY_T, delta),
             NOTES => self.notes.wheel(px - PAD_L, py - BODY_T, delta),
+            CONTROLS => self.controls.wheel(px - PAD_L, py - BODY_T, delta, &mut self.home.audio),
             0 => self.home.wheel(px - PAD_L, py - BODY_T, delta),
             _ => false,
         }
@@ -348,6 +366,7 @@ impl Panel {
         match self.current {
             TEXT => self.text.edit.char(c),
             NOTES => self.notes.char(c),
+            CONTROLS => self.controls.char(c),
             _ => false,
         }
     }
@@ -357,6 +376,7 @@ impl Panel {
         match self.current {
             TEXT => self.text.edit.key(vk, ctrl, shift, hwnd),
             NOTES => self.notes.key(vk, ctrl, shift, hwnd),
+            CONTROLS => self.controls.type_key(vk, ctrl, shift, hwnd),
             _ => false,
         }
     }
@@ -366,6 +386,7 @@ impl Panel {
         match self.current {
             TEXT => self.text.edit.drag(x, y),
             NOTES => self.notes.drag(x, y),
+            CONTROLS => self.controls.drag(x, y, &mut self.home.audio),
             _ => false,
         }
     }
@@ -374,6 +395,7 @@ impl Panel {
     pub fn mouse_up(&mut self) -> bool {
         self.shelf.up();
         self.text.edit.up();
+        self.controls.up();
         self.notes.up()
     }
 
@@ -394,6 +416,7 @@ impl Panel {
             Target::Shelf(h) => self.shelf.tip(h),
             Target::Text(h) => TextView::tip(h).into(),
             Target::Notes(h) => self.notes.tip(h),
+            Target::Controls(h) => self.controls.tip(h),
             _ => return None,
         };
         (!s.is_empty()).then_some(s)
@@ -428,6 +451,7 @@ impl Panel {
     pub fn key(&mut self, vk: u16) -> bool {
         match self.current {
             CALENDAR => self.calendar.key(vk),
+            CONTROLS => self.controls.key(vk, &mut self.home.audio),
             _ => false,
         }
     }
@@ -443,6 +467,7 @@ impl Panel {
             TEXT => self.text.edit.tick(),
             0 => self.home.tick(),
             CALENDAR => self.calendar.tick(),
+            CONTROLS => self.controls.tick(&mut self.home.audio),
             _ => false,
         }
     }
@@ -459,6 +484,7 @@ impl Panel {
                 SHELF => self.shelf.hit(px - PAD_L, py - BODY_T).map(Target::Shelf),
                 TEXT => self.text.hit(px - PAD_L, py - BODY_T).map(Target::Text),
                 NOTES => self.notes.hit(px - PAD_L, py - BODY_T).map(Target::Notes),
+                CONTROLS => self.controls.hit(px - PAD_L, py - BODY_T).map(Target::Controls),
                 _ => None,
             };
         }
@@ -621,6 +647,14 @@ impl Panel {
                 _ => None,
             };
             self.notes.draw(g, &self.kit, x0, top, hov, alpha);
+            return;
+        }
+        if tab == CONTROLS {
+            let hov = match self.hover {
+                Some(Target::Controls(h)) => Some(h),
+                _ => None,
+            };
+            self.controls.draw(g, &self.kit, x0, top, hov, alpha, &self.home.audio);
             return;
         }
         // остальные вкладки — пока заглушка: переносятся по одной

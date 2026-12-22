@@ -113,6 +113,7 @@ impl Island {
             return;
         }
         self.state = State::Expanded;
+        self.panel.opened();
         self.look.glow(None); // панель раскрывается — цветная подсветка всплывашки не нужна
         // поверх открытой панели уведомления не показываем — подождут, пока она свернётся
         self.toasts.hide();

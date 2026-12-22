@@ -129,7 +129,7 @@ impl App {
         }
     }
 
-    fn collapse(&mut self) {
+    pub fn collapse(&mut self) {
         self.wake();
         self.island.panel.notes.flush();
         self.island.collapse();
@@ -222,7 +222,7 @@ impl App {
         }
     }
 
-    fn devices_menu(&mut self) {
+    pub fn devices_menu(&mut self) {
         let audio = &mut self.island.panel.home.audio;
         let list = audio.devices();
         let mut items: Vec<_> = list

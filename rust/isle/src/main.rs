@@ -14,6 +14,7 @@ mod capture;
 mod clip;
 mod clipimg;
 mod cliptab;
+mod controls;
 mod dnd;
 mod dragdrop;
 mod edit;
@@ -52,6 +53,7 @@ mod snap;
 mod spring;
 mod storage;
 mod svgpath;
+mod sysctl;
 mod textbuf;
 mod texttools;
 mod textview;
@@ -367,6 +369,9 @@ impl App {
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == 0 && self.island.panel.home.close_mixer() => {
                 self.dirty = true;
             }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CONTROLS && self.island.panel.controls.escape() => {
+                self.dirty = true;
+            }
             Ev::Escape if alarm::ringing() => self.alarm_off(),
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::NOTES && self.island.panel.notes.escape() => {
                 self.dirty = true;
@@ -577,6 +582,9 @@ impl App {
                 }
                 if self.island.state == State::Expanded && self.island.panel.tick() {
                     self.dirty = true;
+                }
+                if let Some((title, sub)) = self.island.panel.controls.said.take() {
+                    self.status(&title, &sub, controls::WIFI, 3000);
                 }
                 // пока играет музыка, полоса и время бегут — 4 кадра в секунду хватает
                 if self.island.state == State::Expanded
@@ -933,6 +941,24 @@ impl App {
                 }
                 if self.island.panel.notes.dragging() {
                     unsafe { SetCapture(self.hwnd) };
+                }
+            }
+            Some(Target::Controls(h)) => {
+                let at = self.body_xy();
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let p = &mut self.island.panel;
+                let act = p.controls.press(h, at, shift, &mut p.home.audio);
+                if p.controls.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
+                match act {
+                    controls::Act::None => {}
+                    controls::Act::Output => self.devices_menu(),
+                    controls::Act::Say(t, icon) => self.status(t, "", icon, 1600),
+                    controls::Act::Power(i) => {
+                        self.collapse();
+                        sysctl::power(i);
+                    }
                 }
             }
             Some(Target::Chip(Chip::Settings)) => settings_window::open(self.hwnd),

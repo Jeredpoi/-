@@ -43,6 +43,8 @@ pub struct Edit {
     pub focused: bool,
     /// в поле ошибка — рамка красная
     pub error: bool,
+    /// пароль: вместо букв — точки, в буфер обмена не отдаём
+    pub secret: bool,
     multi: bool,
     hint: &'static str,
     w: f32,
@@ -71,6 +73,7 @@ impl Edit {
             buf: TextBuf::new(),
             focused: false,
             error: false,
+            secret: false,
             multi,
             hint,
             w,
@@ -101,7 +104,14 @@ impl Edit {
             return Some(l.clone());
         }
         let (w, _) = self.inner();
-        let l = unsafe { self.dwrite.CreateTextLayout(self.buf.units(), &self.fmt, w, 100_000.0) }.ok()?;
+        let dots;
+        let units = if self.secret {
+            dots = vec!['●' as u16; self.buf.units().len()];
+            &dots
+        } else {
+            self.buf.units()
+        };
+        let l = unsafe { self.dwrite.CreateTextLayout(units, &self.fmt, w, 100_000.0) }.ok()?;
         *slot = Some((self.buf.rev, l.clone()));
         Some(l)
     }
@@ -209,6 +219,13 @@ impl Edit {
         self.buf.text()
     }
 
+    /// Забыть всё: текст, отмену и готовую раскладку.
+    pub fn wipe(&mut self) {
+        self.buf = TextBuf::new();
+        *self.layout.borrow_mut() = None;
+        self.scroll = (0.0, 0.0);
+    }
+
     pub fn set_text(&mut self, s: &str) {
         self.buf.set(s);
         self.touched();
@@ -303,7 +320,7 @@ impl Edit {
     /// Меню правой кнопки: вырезать, скопировать, вставить (как у `TextBox`).
     pub fn menu(&mut self, hwnd: HWND) {
         let (a, b) = self.buf.sel();
-        let part = if a == b { MF_GRAYED } else { MENU_ITEM_FLAGS(0) };
+        let part = if a == b || self.secret { MF_GRAYED } else { MENU_ITEM_FLAGS(0) };
         let items = [
             (1, "Вырезать".to_string(), part),
             (2, "Копировать".into(), part),
@@ -450,6 +467,8 @@ impl Field for Edit {
             VK_DOWN if self.multi => self.vertical(line_h, shift),
             VK_PRIOR if self.multi => self.vertical(-page, shift),
             VK_NEXT if self.multi => self.vertical(page, shift),
+            VK_INSERT | VK_C | VK_X if ctrl && self.secret => {}
+            VK_DELETE if shift && self.secret => {}
             VK_DELETE if shift && a != b => self.cut(hwnd),
             VK_BACK | VK_DELETE => {
                 self.buf.erase(vk == VK_DELETE, ctrl);

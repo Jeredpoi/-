@@ -377,6 +377,17 @@ fn snapshots() -> Result<()> {
         isle.panel.tick();
         save(&g, &mut isle, &dir, "text")?;
 
+        isle.panel.select(panel::CONTROLS);
+        for (list, name) in [("", "controls"), ("wifi", "controls-wifi"), ("bt", "controls-bt")] {
+            isle.panel.controls.fake(list);
+            if list == "wifi" {
+                isle.panel.controls.fake_password();
+            }
+            isle.panel
+                .set_hover((list.is_empty()).then_some(panel::Target::Controls(crate::controls::Hit::Nets)));
+            save(&g, &mut isle, &dir, name)?;
+        }
+
         // заметка: оформление, списки, галочки, поиск выключен; таймер идёт, напоминания есть
         isle.panel.select(panel::NOTES);
         isle.panel.set_hover(None);

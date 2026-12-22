@@ -237,6 +237,24 @@ impl Audio {
         }
     }
 
+    fn mic(&self) -> Option<IAudioEndpointVolume> {
+        let dev = unsafe { self.en.as_ref()?.GetDefaultAudioEndpoint(eCapture, eCommunications).ok()? };
+        unsafe { dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok() }
+    }
+
+    /// Микрофон выключен? Нет микрофона — считаем, что включён, как в C#-версии.
+    pub fn mic_muted(&self) -> bool {
+        self.mic().and_then(|m| unsafe { m.GetMute().ok() }).is_some_and(|b| b.as_bool())
+    }
+
+    pub fn set_mic_muted(&self, on: bool) {
+        if let Some(m) = self.mic() {
+            unsafe {
+                let _ = m.SetMute(on, std::ptr::null());
+            }
+        }
+    }
+
     pub fn toggle_mute(&mut self) {
         if let Some(vol) = &self.vol {
             unsafe {
