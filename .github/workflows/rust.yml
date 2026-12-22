@@ -1,6 +1,6 @@
 name: Rust
 
-# Isle на Rust (папка rust/): сборка, тесты, clippy. Выпуски пока делает build.yml (C#) — до версии 0.4.
+# Isle на Rust (папка rust/): сборка, тесты, clippy, снимки окон и кадры для README. Выпуски делает build.yml.
 on:
   push:
     branches: ["**"]
@@ -41,7 +41,7 @@ jobs:
         with:
           name: Isle-snaps
           path: snaps
-      # кадры для анимаций README — только по коммиту со словом «ролик»
+      # кадры для анимаций README — только по коммиту со словом «ролик», в котором менялась папка rust или этот файл
       - name: Ролик
         if: github.event_name == 'push' && contains(github.event.head_commit.message, 'ролик')
         env:
