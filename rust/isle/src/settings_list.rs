@@ -294,7 +294,15 @@ pub fn sections() -> Vec<Section> {
                 group("СИСТЕМНЫЕ СОБЫТИЯ"),
                 flag(KEYBOARD, "LayoutToasts", true, "Смена раскладки", "Короткая подсказка RU / EN"),
                 flag(CAPS, "CapsToasts", true, "Caps Lock", "Включился или выключился"),
+                flag(SOUND, "VolumeToasts", true, "Громкость", "Полоска при смене громкости"),
                 flag(BATTERY, "BatteryToasts", true, "Зарядка и низкий заряд", "Подключили зарядку, ноутбук садится"),
+                flag(
+                    crate::controls::MOUSE,
+                    "DeviceBatteryToasts",
+                    true,
+                    "Мышь и наушники садятся",
+                    "Bluetooth и Logitech G HUB: на 20, 10 и 5 %",
+                ),
                 flag(SHIELD, "VpnStatus", true, "VPN и страна", "При подключении VPN и смене страны"),
                 group("КАЛЕНДАРЬ"),
                 flag(

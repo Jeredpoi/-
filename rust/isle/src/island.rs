@@ -398,6 +398,7 @@ impl Island {
                 self.panel.draw_drop_hint(g, xf, yf, wf, hf);
             }
             self.look.over(g, f)?;
+            self.pill.draw_tip(g, &self.kit, xf + wf / 2.0, yf + hf, pill_a);
             // подсказка может выходить за нижний край острова
             if panel_a > 0.01 {
                 let (ox, oy) = self.panel_origin();

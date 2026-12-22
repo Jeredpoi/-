@@ -484,6 +484,20 @@ fn snapshots() -> Result<()> {
         save(&g, &mut isle, &dir, "toast-shot")?;
         assert!(isle.toasts.cur.as_ref().is_some_and(|c| c.edit.is_some()));
 
+        // громкость, севшая мышь, подсказка у кнопки в чёлке
+        isle.toasts.volume(&g, 0.45, false);
+        if let Some((w, h)) = isle.toasts.next(&g) {
+            isle.show_toast(w, h);
+        }
+        save(&g, &mut isle, &dir, "toast-volume")?;
+        assert!(isle.toasts.volume(&g, 0.0, true), "та же плашка, а не вторая");
+        save(&g, &mut isle, &dir, "toast-mute")?;
+        isle.toasts.status(&g, crate::devbat::sample());
+        if let Some((w, h)) = isle.toasts.next(&g) {
+            isle.show_toast(w, h);
+        }
+        save(&g, &mut isle, &dir, "toast-mouse")?;
+
         let status = crate::toast::Status {
             title: "Скопировано".into(),
             sub: String::new(),

@@ -25,6 +25,7 @@ mod clip;
 mod clipimg;
 mod cliptab;
 mod controls;
+mod devbat;
 mod dnd;
 mod downloads;
 mod dragdrop;
@@ -94,6 +95,7 @@ mod ui;
 mod voice;
 mod voiceacts;
 mod voicecmd;
+mod volume;
 mod vpn;
 mod wardrobe;
 mod watch;
@@ -169,6 +171,7 @@ enum Ev {
     Phone,
     /// раскладка или Caps Lock
     Keys,
+    Devices,
     /// действие из командной строки
     Bar,
     /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
@@ -239,6 +242,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         recorder::WM_REC => push(Ev::Rec),
         downloads::WM_LOADS => push(Ev::Loads),
         keys::WM_KEYS => push(Ev::Keys),
+        devbat::WM_DEVBAT => push(Ev::Devices),
         launcher::WM_BAR => push(Ev::Bar),
         phonelink::WM_PHONE => push(Ev::Phone),
         WM_RBUTTONUP => push(Ev::Right),
@@ -536,6 +540,7 @@ impl App {
             Ev::Rec => self.on_rec(),
             Ev::Loads => self.on_loads(),
             Ev::Keys => self.on_keys(),
+            Ev::Devices => self.on_devices(),
             Ev::Bar => self.on_bar(),
             Ev::Phone => self.on_phone(),
             Ev::Hotkey(_) => {}
@@ -837,6 +842,7 @@ impl App {
         register_keys(self.hwnd, &s);
         shots::apply(&s);
         keys::apply(&s);
+        devbat::apply(&s);
         self.island.panel.notes.h24 = h24(&s);
         self.island.panel.home.set_shortcuts(homeacts::shortcuts_of(&s));
         self.island.pill.apply(&s);
@@ -1747,9 +1753,10 @@ impl App {
             CURSOR.set(if hov.is_some() { IDC_HAND } else { IDC_ARROW });
         }
         if hov != self.island.pill.hover {
-            self.island.pill.hover = hov;
+            self.island.pill.set_hover(hov);
             self.dirty = true;
         }
+        self.dirty |= self.island.pill.tip_tick();
 
         let now = Instant::now();
         if self.island.state == State::Collapsed {
@@ -1991,6 +1998,8 @@ fn run() -> Result<()> {
         downloads::start(hwnd);
         keys::apply(&app.settings);
         keys::start(hwnd);
+        devbat::apply(&app.settings);
+        devbat::start(hwnd);
         app.phone_boot();
         clip::listen(hwnd);
         dragdrop::accept(hwnd);

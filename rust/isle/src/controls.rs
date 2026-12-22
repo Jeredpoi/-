@@ -116,6 +116,11 @@ const COUNT: usize = 26;
 
 /// значок плашки раскладки
 pub const KEYBOARD: &str = ICONS[I_KEYBOARD];
+/// значок строки «Мышь и наушники садятся»
+pub const MOUSE: &str = ICONS[I_MOUSE];
+/// значки плашки громкости
+pub const VOLUME: &str = ICONS[I_VOLUME];
+pub const MUTE: &str = ICONS[I_MUTE];
 /// значок плашки «Подключено»
 pub const WIFI: &str = ICONS[I_WIFI];
 
@@ -270,6 +275,11 @@ fn kind_icon(k: Kind) -> (usize, &'static str) {
     }
 }
 
+/// Значок устройства для плашки «садится».
+pub fn kind_path(k: Kind) -> &'static str {
+    ICONS[if k == Kind::Other { I_BATTERY } else { kind_icon(k).0 }]
+}
+
 fn inside(x: f32, y: f32, l: f32, t: f32, w: f32, h: f32) -> bool {
     x >= l && x < l + w && y >= t && y < t + h
 }
@@ -407,7 +417,11 @@ impl Controls {
             self.bt_busy = true;
             self.ask(|tx| {
                 let on = sysctl::bluetooth();
-                let list = if on == Some(true) { sysctl::bt_paired() } else { Vec::new() };
+                let list = if on == Some(true) {
+                    crate::devbat::with_ghub(sysctl::bt_paired())
+                } else {
+                    Vec::new()
+                };
                 let _ = tx.send(Msg::Paired(on, list));
             });
         }
@@ -834,7 +848,11 @@ impl Controls {
                         let _ = tx.send(Msg::Names(turn, sysctl::bt_connected()));
                     }
                     if list {
-                        let all = if on == Some(true) { sysctl::bt_paired() } else { Vec::new() };
+                        let all = if on == Some(true) {
+                            crate::devbat::with_ghub(sysctl::bt_paired())
+                        } else {
+                            Vec::new()
+                        };
                         let _ = tx.send(Msg::Paired(on, all));
                     }
                 });

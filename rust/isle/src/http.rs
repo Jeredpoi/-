@@ -113,6 +113,76 @@ impl Session {
     }
 }
 
+/// Разговор по websocket со своим компьютером (G HUB): мимо системного прокси.
+pub struct Socket {
+    ws: Handle,
+    // закрываются после самого сокета
+    _conn: Handle,
+    _session: Session,
+}
+
+impl Socket {
+    /// `headers` — готовые строки с переносами; `timeout_ms` — срок на каждый шаг, и на ожидание сообщения тоже.
+    pub fn open(host: &str, port: u16, path: &str, headers: &str, timeout_ms: i32) -> Result<Self> {
+        let head: Vec<u16> = headers.encode_utf16().collect();
+        let (host, path) = (HSTRING::from(host), HSTRING::from(path));
+        unsafe {
+            let h = WinHttpOpen(windows::core::w!("Isle"), WINHTTP_ACCESS_TYPE_NO_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+            if h.is_null() {
+                return Err(Error::from_thread());
+            }
+            let session = Session(h);
+            WinHttpSetTimeouts(h, timeout_ms, timeout_ms, timeout_ms, timeout_ms)?;
+            let conn = check(WinHttpConnect(h, &host, port, 0))?;
+            let get = windows::core::w!("GET");
+            let none = PCWSTR::null();
+            let req = check(WinHttpOpenRequest(
+                conn.0,
+                get,
+                &path,
+                none,
+                none,
+                std::ptr::null(),
+                WINHTTP_OPEN_REQUEST_FLAGS(0),
+            ))?;
+            WinHttpSetOption(Some(req.0), WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, None)?;
+            WinHttpSendRequest(req.0, Some(&head), None, 0, 0, 0)?;
+            WinHttpReceiveResponse(req.0, std::ptr::null_mut())?;
+            let ws = check(WinHttpWebSocketCompleteUpgrade(req.0, None))?;
+            Ok(Self {
+                ws,
+                _conn: conn,
+                _session: session,
+            })
+        }
+    }
+
+    pub fn send(&self, text: &str) -> Result<()> {
+        code(unsafe { WinHttpWebSocketSend(self.ws.0, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, Some(text.as_bytes())) })
+    }
+
+    /// Одно сообщение целиком (может прийти кусками), не больше мегабайта; `None` — разговор закрыт.
+    pub fn receive(&self) -> Result<Option<String>> {
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            let (mut n, mut kind) = (0u32, WINHTTP_WEB_SOCKET_BUFFER_TYPE::default());
+            code(unsafe { WinHttpWebSocketReceive(self.ws.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n, &mut kind) })?;
+            if kind == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE || out.len() > 1 << 20 {
+                return Ok(None);
+            }
+            out.extend_from_slice(&buf[..n as usize]);
+            if kind == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE || kind == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE {
+                return Ok(Some(String::from_utf8_lossy(&out).into_owned()));
+            }
+        }
+    }
+}
+
+fn code(e: u32) -> Result<()> {
+    windows::Win32::Foundation::WIN32_ERROR(e).ok()
+}
+
 pub struct Reply {
     pub status: u32,
     pub body: String,

@@ -3,11 +3,12 @@
 //! отдельный — чтобы зависшая игра не подвесила остров. Сами нажатия нигде не хранятся.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
+use crate::gfx::Gfx;
 use crate::island::State;
-use crate::toast::{Action, Status};
+use crate::toast::{Action, Status, Toasts};
 use crate::{App, ai, theme};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::{GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SISO639LANGNAME, LOCALE_SNATIVELANGUAGENAME};
@@ -27,26 +28,40 @@ pub enum News {
     Caps(bool),
     /// язык ввода
     Layout(u16),
+    /// громкость 0…1 и «без звука»
+    Volume(f32, bool),
 }
 
 static NEWS: Mutex<Vec<News>> = Mutex::new(Vec::new());
 /// какие плашки нужны
 static WANT_CAPS: AtomicBool = AtomicBool::new(true);
 static WANT_LAYOUT: AtomicBool = AtomicBool::new(true);
+static WANT_VOLUME: AtomicBool = AtomicBool::new(true);
+static MAIN: AtomicIsize = AtomicIsize::new(0);
 
 pub fn apply(s: &crate::settings::Settings) {
     WANT_CAPS.store(ai::flag(s, "CapsToasts", true), Relaxed);
     WANT_LAYOUT.store(ai::flag(s, "LayoutToasts", true), Relaxed);
+    WANT_VOLUME.store(ai::flag(s, "VolumeToasts", true), Relaxed);
+}
+
+fn tell(news: Vec<News>) {
+    NEWS.lock().unwrap_or_else(|e| e.into_inner()).extend(news);
+    unsafe {
+        let _ = PostMessageW(Some(HWND(MAIN.load(Relaxed) as *mut _)), WM_KEYS, WPARAM(0), LPARAM(0));
+    }
 }
 
 pub fn start(hwnd: HWND) {
-    let hwnd = hwnd.0 as isize;
+    MAIN.store(hwnd.0 as isize, Relaxed);
     let _ = std::thread::Builder::new().name("isle-keys".into()).spawn(move || {
+        let mut volume = crate::volume::Watch::new(|v, muted| tell(vec![News::Volume(v, muted)]));
         let mut caps = None;
         let mut lang = (0isize, 0u16);
         let mut combo: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_millis(120));
+            volume.tick(WANT_VOLUME.load(Relaxed));
             let (want_caps, want_lang) = (WANT_CAPS.load(Relaxed), WANT_LAYOUT.load(Relaxed));
             if !want_caps {
                 caps = None;
@@ -77,10 +92,7 @@ pub fn start(hwnd: HWND) {
                 }
             }
             if !news.is_empty() {
-                NEWS.lock().unwrap_or_else(|e| e.into_inner()).extend(news);
-                unsafe {
-                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_KEYS, WPARAM(0), LPARAM(0));
-                }
+                tell(news);
             }
         }
     });
@@ -183,17 +195,18 @@ impl App {
                     let (name, code) = language(id);
                     brief(&name, &code, crate::controls::KEYBOARD, true, 1200)
                 }
+                News::Volume(v, muted) => return self.show_brief(|t, g| t.volume(g, v, muted)),
             };
-            self.show_brief(s);
+            self.show_brief(|t, g| t.brief(g, s));
         }
     }
 
     /// Мгновенная плашка: не ждёт в очереди, а текущая вернётся после неё.
-    fn show_brief(&mut self, s: Status) {
+    fn show_brief(&mut self, push: impl FnOnce(&mut Toasts, &Gfx) -> bool) {
         if self.island.state == State::Expanded || self.island.toasts.ringing() {
             return;
         }
-        if self.island.toasts.brief(&self.gfx, s) {
+        if push(&mut self.island.toasts, &self.gfx) {
             if let Some((w, h)) = self.island.toasts.cur.as_ref().map(|c| (c.w, c.h)) {
                 self.island.show_toast(w, h);
             }

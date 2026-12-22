@@ -299,6 +299,10 @@ pub struct Pill {
     old_slot: Slot,
     slot_t: f32,
     pub hover: Option<PillHit>,
+    /// когда курсор пришёл на кнопку и показана ли её подсказка
+    hover_at: Instant,
+    tip_on: bool,
+    tip_fmt: IDWriteTextFormat,
 
     idle_secs: f64,
     hour: u16,
@@ -471,6 +475,9 @@ impl Pill {
             old_slot: Slot::default(),
             slot_t: 1.0,
             hover: None,
+            hover_at: Instant::now(),
+            tip_on: false,
+            tip_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             idle_secs: 0.0,
             hour: 12,
             date: (6, 1),
@@ -1092,6 +1099,46 @@ impl Pill {
             }
         }
         (self.row == Row::Timer).then_some(PillHit::Timer)
+    }
+
+    pub fn set_hover(&mut self, h: Option<PillHit>) {
+        (self.hover, self.hover_at, self.tip_on) = (h, Instant::now(), false);
+    }
+
+    /// Пора ли показать подсказку. `true` — перерисовать.
+    pub fn tip_tick(&mut self) -> bool {
+        let show = !self.tip_on && self.tip().is_some() && self.hover_at.elapsed().as_millis() >= 500;
+        self.tip_on |= show;
+        show
+    }
+
+    fn tip(&self) -> Option<&'static str> {
+        let r = self.rec.as_ref();
+        Some(match self.hover? {
+            PillHit::Cancel => "Отменить таймер",
+            PillHit::Timer => "Правый клик — отменить · средний — пауза или продолжить",
+            PillHit::Prev => "Предыдущий",
+            PillHit::Play => "Пауза / играть",
+            PillHit::Next => "Следующий",
+            PillHit::RecSys if r?.sys => "Не писать звук компьютера",
+            PillHit::RecSys => "Писать звук компьютера",
+            PillHit::RecMic if r?.mic => "Не писать микрофон",
+            PillHit::RecMic => "Писать микрофон",
+            PillHit::RecResume => "Продолжить запись",
+            PillHit::RecStop => "Закончить запись и сохранить",
+            PillHit::Folder => "Открыть папку",
+            PillHit::Clawd => return None,
+        })
+    }
+
+    /// Подсказка под чёлкой: `cx` — её середина, `b` — нижний край.
+    pub fn draw_tip(&self, g: &Gfx, k: &Kit, cx: f32, b: f32, alpha: f32) {
+        let Some(s) = self.tip().filter(|_| self.tip_on) else { return };
+        let w = self.measure(s, &self.tip_fmt).ceil() + 22.0;
+        let (l, t) = ((cx - w / 2.0).round(), b + 8.0);
+        k.fill_round(g, l, t, w, 30.0, 10.0, theme::CHIP_BG, alpha);
+        k.stroke_round(g, l, t, w, 30.0, 10.0, theme::CARD_BORDER, alpha);
+        k.text(g, s, &self.tip_fmt, crate::gfx::rect(l + 11.0, t, l + w - 9.0, t + 30.0), theme::FG, alpha);
     }
 
     // ---------- рисунок ----------

@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use crate::journal;
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
-use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind};
+use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher};
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
-use windows::Foundation::IPropertyValue;
+use windows::Foundation::{IPropertyValue, TypedEventHandler};
 use windows::Networking::Connectivity::NetworkInformation;
 use windows::Win32::Foundation::*;
 use windows::Win32::NetworkManagement::IpHelper::*;
@@ -624,6 +624,44 @@ pub fn bt_paired() -> Vec<Device> {
     }
     out.sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
     out
+}
+
+/// Звать `hit`, когда подключается сопряжённое устройство. Наблюдатели живут, пока жив ответ.
+pub fn bt_watch(hit: impl Fn() + Send + Sync + Clone + 'static) -> Vec<DeviceWatcher> {
+    let make = |le: bool| -> Result<DeviceWatcher> {
+        let sel = if le {
+            BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)?
+        } else {
+            BluetoothDevice::GetDeviceSelectorFromPairingState(true)?
+        };
+        let props = windows_collections::IIterable::<HSTRING>::from(vec![HSTRING::from(CONNECTED)]);
+        let kind = DeviceInformationKind::AssociationEndpoint;
+        let w = DeviceInformation::CreateWatcherWithKindAqsFilterAndAdditionalProperties(&sel, &props, kind)?;
+        // без обработчиков «появилось» и «пропало» Windows не присылает и изменений
+        w.Added(&TypedEventHandler::new(|_, _| Ok(())))?;
+        w.Removed(&TypedEventHandler::new(|_, _| Ok(())))?;
+        let hit = hit.clone();
+        w.Updated(&TypedEventHandler::new(move |_, u: windows::core::Ref<DeviceInformationUpdate>| {
+            let on = || -> Result<bool> {
+                let v: IPropertyValue = u.ok()?.Properties()?.Lookup(&HSTRING::from(CONNECTED))?.cast()?;
+                v.GetBoolean()
+            };
+            if on().unwrap_or(false) {
+                hit();
+            }
+            Ok(())
+        }))?;
+        w.Start()?;
+        Ok(w)
+    };
+    [false, true]
+        .into_iter()
+        .filter_map(|le| {
+            make(le)
+                .inspect_err(|e| journal::warn("bluetooth", &format!("наблюдатель не запустился: {:#x}", e.code().0)))
+                .ok()
+        })
+        .collect()
 }
 
 fn battery(container: &str) -> Option<u8> {

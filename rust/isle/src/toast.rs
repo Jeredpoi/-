@@ -108,6 +108,8 @@ pub struct Shown {
     swatch: Option<Rgba>,
     /// волна голоса под текстом, пока идёт запись
     wave: Option<SharedWave>,
+    /// полоска громкости 0…1 под заголовком
+    level: Option<f32>,
     logo: Option<Arc<Cover>>,
     icon: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
     pub w: f64,
@@ -144,6 +146,9 @@ const VOICE: &str = "voice";
 const BRIEF: &str = "brief";
 const WAVE_H: f32 = 34.0;
 const WAVE_W: f32 = 380.0;
+/// плашка громкости и её полоска
+const LEVEL_W: f32 = 290.0;
+const LEVEL_H: f32 = 5.0;
 
 /// Плашка самого Isle: «Скопировано», «Положено на полку»…
 pub struct Status {
@@ -187,6 +192,8 @@ pub struct Toasts {
     /// курсор над плашкой: показывает крестик (плавно)
     over: bool,
     cross_a: f32,
+    /// где полоска громкости сейчас: доезжает плавно
+    bar: f32,
     /// сколько ещё ждёт: «стопка» под плашкой (плавно)
     stack: f32,
     pub hover: Option<Btn>,
@@ -242,6 +249,7 @@ impl Toasts {
             calm: false,
             over: false,
             cross_a: 0.0,
+            bar: 0.0,
             stack: 0.0,
             hover: None,
         })
@@ -321,9 +329,14 @@ impl Toasts {
                 self.old = None;
             }
         }
-        let (cross, stack) = (self.cross_to(), self.stack_to());
+        let (cross, stack, bar) = (self.cross_to(), self.stack_to(), self.bar_to());
         motion::toward(&mut self.cross_a, cross, 16.0, dt);
         motion::toward(&mut self.stack, stack, 11.0, dt);
+        motion::toward(&mut self.bar, bar, 22.0, dt);
+    }
+
+    fn bar_to(&self) -> f32 {
+        self.cur.as_ref().and_then(|c| c.level).unwrap_or(self.bar)
     }
 
     fn cross_to(&self) -> f32 {
@@ -341,6 +354,7 @@ impl Toasts {
             || (self.cur.is_some() && self.t < ENTER)
             || self.cross_a != self.cross_to()
             || self.stack != self.stack_to()
+            || self.bar != self.bar_to()
     }
 
     /// На острове ещё есть что рисовать.
@@ -377,7 +391,7 @@ impl Toasts {
     /// Мгновенная плашка (раскладка, Caps Lock): сменяет такую же на месте (`true`), иначе встаёт первой,
     /// а нынешняя покажется снова после неё. Диктовку не перебивает.
     pub fn brief(&mut self, g: &Gfx, s: Status) -> bool {
-        let mut n = Shown {
+        let n = Shown {
             key: BRIEF.into(),
             title: s.title,
             sub: s.sub,
@@ -385,6 +399,42 @@ impl Toasts {
             dur: Duration::from_millis(s.ms),
             ..blank()
         };
+        self.put_brief(g, n)
+    }
+
+    /// Громкость поменяли не из Isle: полоска, пока крутят — та же плашка.
+    pub fn volume(&mut self, g: &Gfx, level: f32, muted: bool) -> bool {
+        let level = if muted { 0.0 } else { level.clamp(0.0, 1.0) };
+        let (title, icon) = if muted {
+            ("Звук выключен", crate::controls::MUTE)
+        } else {
+            ("Громкость", crate::controls::VOLUME)
+        };
+        let source = if muted {
+            String::new()
+        } else {
+            format!("{}\u{a0}%", (level * 100.0).round())
+        };
+        let glyph = ui::geo(g, icon).ok().map(|i| (i, if muted { theme::MUTED } else { theme::FG }));
+        if let Some(c) = self.cur.as_mut().filter(|c| c.level.is_some()) {
+            (c.title, c.source, c.glyph, c.level) = (title.into(), source, glyph, Some(level));
+            self.restart();
+            return true;
+        }
+        self.bar = level;
+        let n = Shown {
+            key: BRIEF.into(),
+            title: title.into(),
+            source,
+            glyph,
+            level: Some(level),
+            dur: Duration::from_millis(1300),
+            ..blank()
+        };
+        self.put_brief(g, n)
+    }
+
+    fn put_brief(&mut self, g: &Gfx, mut n: Shown) -> bool {
         self.measure(g, &mut n, false);
         self.queue.retain(|q| q.key != BRIEF);
         match self.cur.as_ref().map(|c| c.key.as_str()) {
@@ -559,6 +609,8 @@ impl Toasts {
         // короткая плашка самого Isle — без лишней ширины
         let min = if c.wave.is_some() {
             WAVE_W
+        } else if c.level.is_some() {
+            LEVEL_W
         } else if c.id.is_none() && c.source.is_empty() {
             220.0
         } else {
@@ -678,7 +730,13 @@ impl Toasts {
             right = al - 10.0;
         }
         let sub_right = if c.side_btn().is_some() { right - CODE_W - 12.0 } else { right };
-        let block = if c.sub.is_empty() { HEAD_H } else { h - PAD_Y * 2.0 };
+        let block = if c.level.is_some() {
+            HEAD_H + 7.0 + LEVEL_H
+        } else if c.sub.is_empty() {
+            HEAD_H
+        } else {
+            h - PAD_Y * 2.0
+        };
         let top = y + (h - block) / 2.0;
 
         // заголовок, «+N», источник
@@ -776,6 +834,14 @@ impl Toasts {
                 k.fill_round(g, left + bx, mid - bh / 2.0, bw, bh, bw / 2.0, theme::FG, sa * o);
             }
         }
+        if let Some(v) = c.level {
+            let (w, t) = (right - left, top + td + HEAD_H + 7.0);
+            k.fill_round(g, left, t, w, LEVEL_H, LEVEL_H / 2.0, theme::hex(0x2C2C33, 1.0), ta);
+            let on = w * if live { self.bar } else { v };
+            if on >= 1.0 {
+                k.fill_round(g, left, t, on.max(LEVEL_H), LEVEL_H, LEVEL_H / 2.0, theme::FG, ta);
+            }
+        }
         if let Some((btn, text)) = c.side_btn() {
             let (l, t) = (right - CODE_W, y + code_y(c));
             let bg = if live && self.hover == Some(btn) { 0x3A3A43 } else { 0x2C2C33 };
@@ -868,6 +934,7 @@ fn blank() -> Shown {
         glyph: None,
         swatch: None,
         wave: None,
+        level: None,
         logo: None,
         icon: None,
         w: 0.0,

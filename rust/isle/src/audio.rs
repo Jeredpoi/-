@@ -231,7 +231,7 @@ impl Audio {
         let v = v.clamp(0.0, 1.0);
         if let Some(vol) = &self.vol {
             unsafe {
-                let _ = vol.SetMasterVolumeLevelScalar(v, std::ptr::null());
+                let _ = vol.SetMasterVolumeLevelScalar(v, &crate::volume::OURS);
             }
             self.level = v;
         }
@@ -258,7 +258,7 @@ impl Audio {
     pub fn toggle_mute(&mut self) {
         if let Some(vol) = &self.vol {
             unsafe {
-                let _ = vol.SetMute(!self.muted, std::ptr::null());
+                let _ = vol.SetMute(!self.muted, &crate::volume::OURS);
             }
             self.muted = !self.muted;
         }
