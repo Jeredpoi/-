@@ -1,5 +1,5 @@
 //! Снимки вкладок без человека и без показа окна: остров рисуется во внеэкранный кадр и сохраняется в PNG.
-//! Запуск: `ISLE_SNAPS=папка cargo test --release snapshots -- --ignored` (в CI — артефакт «Isle-snaps»).
+//! Запуск: `ISLE_SNAPS=папка cargo test --profile quick snapshots -- --ignored` (в CI — артефакт «Isle-snaps»).
 
 use std::path::Path;
 

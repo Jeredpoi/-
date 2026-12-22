@@ -1,5 +1,5 @@
 //! Кадры для анимаций README: тот же рендер, что у живого острова, по кадрам в PNG.
-//! Запуск: `ISLE_REEL=папка cargo test --release reel -- --ignored`; в CI — коммит со словом «ролик» в заголовке.
+//! Запуск: `ISLE_REEL=папка cargo test --profile quick reel -- --ignored`; в CI — коммит со словом «ролик» в заголовке.
 
 use std::path::Path;
 use std::sync::Arc;
