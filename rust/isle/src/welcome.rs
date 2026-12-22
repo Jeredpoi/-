@@ -1,6 +1,6 @@
-//! Приветствие Rust-версии: короткая сценка о переезде. Клоди здоровается, перекидывает вещи из старого острова в новый,
+//! Приветствие Rust-версии: рассказ о переезде и о том, что умеет остров. Клоди здоровается, перекидывает вещи из старого острова в новый,
 //! показывает, что все данные на месте, а в конце карточка сжимается в чёлку и улетает наверх.
-//! Идёт само (секунд пятнадцать), клик листает дальше, Esc и «Пропустить» — сразу к полёту.
+//! Дальше — музыка, командная строка, снимки и чат в движении. Идёт само (с полминуты), клик листает дальше, Esc и «Пропустить» — сразу к полёту.
 
 use std::cell::RefCell;
 #[cfg(test)]
@@ -63,13 +63,18 @@ const BELL: &str = "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4";
 const CHAT: &str = "M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5h-7l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z";
 const SHELF: &str = "M4 13l2.5-7.5h11L20 13v5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18zM4 13h4.5l1.5 2.5h4l1.5-2.5H20";
 const CHECK: &str = "M5.5 12.5l4 4 9-9.5";
-const ICONS: [&str; 7] = [CLIP, CALENDAR, NOTE, CHAT, BELL, SHELF, CHECK];
+const FIND: &str = "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M15.5 15.5L20 20";
+const ICONS: [&str; 8] = [CLIP, CALENDAR, NOTE, CHAT, BELL, SHELF, CHECK, FIND];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Scene {
     Hello,
     Move,
     Data,
+    Music,
+    Search,
+    Shot,
+    Chat,
     Ready,
 }
 
@@ -80,6 +85,10 @@ impl Scene {
             Scene::Hello => 3.2,
             Scene::Move => 5.0,
             Scene::Data => 4.8,
+            Scene::Music => 5.2,
+            Scene::Search => 5.4,
+            Scene::Shot => 4.8,
+            Scene::Chat => 5.0,
             Scene::Ready => 20.0,
         }
     }
@@ -91,6 +100,10 @@ impl Scene {
             Scene::Move => (W / 2.0, 262.0, 8.0),
             // сидит на верхнем крае карточки
             Scene::Data => (96.0, 1.0, 6.0),
+            Scene::Music => (126.0, 268.0, 9.0),
+            Scene::Search => (548.0, 345.0, 6.0),
+            Scene::Shot => (556.0, 300.0, 7.0),
+            Scene::Chat => (104.0, 322.0, 8.0),
             Scene::Ready => (W / 2.0, 178.0, 10.0),
         }
     }
@@ -101,6 +114,10 @@ impl Scene {
             Scene::Hello => [0x4B2A8C, 0xC2497A, 0x2A2350, 0xD8693C, 0xF0A35A],
             Scene::Move => [0x26304A, 0xB4491F, 0x1B1D2E, 0xE0702E, 0xF2B15C],
             Scene::Data => [0x14405A, 0x1F8A70, 0x15233F, 0x2C6FA8, 0x6FD3A6],
+            Scene::Music => [0x5A1E6E, 0xC23A6B, 0x23154A, 0x7A35C8, 0xF29A4A],
+            Scene::Search => [0x1D3557, 0x3A5FB0, 0x141C33, 0x5B4BC4, 0x63C5E8],
+            Scene::Shot => [0x5A2A3C, 0xC2553A, 0x2A1830, 0xE08A3C, 0xF4C067],
+            Scene::Chat => [0x123A4A, 0x2A7F8C, 0x141F38, 0x4C5FC0, 0x8FE0C8],
             Scene::Ready => [0x3A2A9C, 0x7A3FC4, 0x1C2A6E, 0xC64C8E, 0x5FA8F0],
         }
     }
@@ -139,6 +156,8 @@ struct Fonts {
     chip: IDWriteTextFormat,
     num: IDWriteTextFormat,
     label: IDWriteTextFormat,
+    song: IDWriteTextFormat,
+    row: IDWriteTextFormat,
 }
 
 struct Win {
@@ -356,6 +375,8 @@ impl Win {
             chip: ui::one_line(&g, 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, mid_a)?,
             num: ui::one_line(&g, 24.0, DWRITE_FONT_WEIGHT_BOLD, lead)?,
             label: ui::one_line(&g, 12.5, DWRITE_FONT_WEIGHT_MEDIUM, lead)?,
+            song: ui::one_line(&g, 22.0, DWRITE_FONT_WEIGHT_BOLD, lead)?,
+            row: ui::one_line(&g, 14.5, DWRITE_FONT_WEIGHT_MEDIUM, lead)?,
         };
         let text = "Привет!";
         let left = (W - measure(&g, text, &fonts.hello)) / 2.0;
@@ -368,7 +389,16 @@ impl Win {
             .collect();
         let icons = ICONS.iter().map(|d| ui::geo(&g, d)).collect::<Result<_>>()?;
         let kit = Kit::new(&g)?;
-        let mut scenes = vec![Scene::Hello, Scene::Move, Scene::Data, Scene::Ready];
+        let mut scenes = vec![
+            Scene::Hello,
+            Scene::Move,
+            Scene::Data,
+            Scene::Music,
+            Scene::Search,
+            Scene::Shot,
+            Scene::Chat,
+            Scene::Ready,
+        ];
         if tiles(&found).is_empty() {
             scenes.retain(|s| *s != Scene::Data);
         }
@@ -528,6 +558,10 @@ impl Win {
             Scene::Hello => Act::Wave,
             Scene::Move => Act::Juggle,
             Scene::Data => Act::Sit,
+            Scene::Music => Act::Guitar,
+            Scene::Search => Act::Look,
+            Scene::Shot => Act::Camera,
+            Scene::Chat => Act::Phone,
             Scene::Ready => Act::Hop,
         });
         if s == Scene::Ready {
@@ -595,6 +629,10 @@ impl Win {
                     Scene::Hello => self.hello(g, a),
                     Scene::Move => self.moving(g, a),
                     Scene::Data => self.data(g, a),
+                    Scene::Music => self.music(g, a),
+                    Scene::Search => self.search(g, a),
+                    Scene::Shot => self.shot(g, a),
+                    Scene::Chat => self.chat(g, a),
                     Scene::Ready => self.ready(g, a),
                 }
             });
@@ -762,6 +800,157 @@ impl Win {
         }
     }
 
+    /// Караоке: строки загораются по буквам, внизу пляшут полоски.
+    fn music(&self, g: &Gfx, a: f32) {
+        let k = &self.kit;
+        self.line(g, "Музыка с караоке", &self.fonts.title, 36.0, 0.05, WHITE, a);
+        self.line(g, "Слова загораются в такт, фон — в цветах обложки", &self.fonts.sub, 74.0, 0.18, SOFT, a);
+        const SONG: [(&str, f32); 3] = [
+            ("Остров плывёт по экрану", 0.8),
+            ("Буквы горят одна за другой", 2.1),
+            ("Клоди играет в такт", 3.5),
+        ];
+        for (i, (text, from)) in SONG.iter().enumerate() {
+            let p = out(span(self.at, 0.3 + i as f32 * 0.12, 0.45));
+            let (x, y) = (232.0, 138.0 + i as f32 * 46.0 + 18.0 * (1.0 - p));
+            let sung = span(self.at, *from, 1.15);
+            let rect = gfx::rect(x, y, W - 16.0, y + 36.0);
+            k.text(g, text, &self.fonts.song, rect, WHITE, a * p * 0.36);
+            if sung > 0.0 {
+                let w = measure(g, text, &self.fonts.song);
+                let clip = gfx::rect(x - 2.0, y - 4.0, x + w * sung, y + 40.0);
+                unsafe { g.ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                k.text(g, text, &self.fonts.song, rect, WHITE, a * p);
+                unsafe { g.ctx.PopAxisAlignedClip() };
+            }
+        }
+        let p = out(span(self.at, 0.6, 0.6));
+        for i in 0..32 {
+            let t = self.at * 5.2 + i as f32 * 0.9;
+            let h = 6.0 + 30.0 * ((t.sin() * 0.5 + 0.5) * ((t * 0.37 + i as f32).cos() * 0.4 + 0.6)) * p;
+            k.fill_round(g, 232.0 + i as f32 * 11.4, 344.0 - h, 6.0, h, 3.0, WHITE, a * p * 0.75);
+        }
+    }
+
+    /// Командная строка: печатается запрос, под ним сразу ответ; сначала пример, потом поиск файла.
+    fn search(&self, g: &Gfx, a: f32) {
+        let k = &self.kit;
+        self.line(g, "Всё в одной строке", &self.fonts.title, 36.0, 0.05, WHITE, a);
+        let sub = "Alt + Пробел: программы, файлы и калькулятор";
+        self.line(g, sub, &self.fonts.sub, 74.0, 0.18, SOFT, a);
+        // что набрано, когда начали печатать, что нашлось
+        type Ask = (&'static str, f32, &'static [(usize, &'static str)]);
+        const ASKS: [Ask; 2] = [
+            ("245 * 12", 0.7, &[(6, "= 2940")]),
+            ("отчёт", 2.9, &[(2, "Отчёт за декабрь.docx"), (5, "Папка «Отчёты»")]),
+        ];
+        let (text, from, found) = ASKS[(self.at >= ASKS[1].1) as usize];
+        let p = span(self.at, 0.3, 0.45);
+        let (x, y, w) = (90.0, 134.0, 400.0);
+        placed(g, 0.86 + 0.14 * back(p), 0.0, (x + w / 2.0, y + 24.0), (0.0, 0.0), || {
+            let a = a * out(p);
+            k.fill_round(g, x, y, w, 48.0, 16.0, BLACK, 0.62 * a);
+            k.stroke_round(g, x, y, w, 48.0, 16.0, WHITE, 0.16 * a);
+            k.icon(g, &self.icons[7], x + 16.0, y + 14.0, 20.0, 1.8, SOFT, a);
+            let n = ((self.at - from).max(0.0) / 0.085) as usize;
+            let typed: String = text.chars().take(n).collect();
+            k.text(g, &typed, &self.fonts.row, gfx::rect(x + 50.0, y, x + w - 16.0, y + 48.0), WHITE, a);
+            // точка вместо пробела: ширину хвостового пробела измерение не видит
+            let cx = x + 52.0 + measure(g, &typed.replace(' ', "."), &self.fonts.row);
+            let blink = if self.at % 1.0 < 0.6 { 0.9 } else { 0.0 };
+            k.line(g, (cx, y + 15.0), (cx, y + 33.0), 1.6, WHITE, a * blink);
+        });
+        let ready = from + text.chars().count() as f32 * 0.085 + 0.12;
+        for (i, (icon, name)) in found.iter().enumerate() {
+            let p = span(self.at, ready + i as f32 * 0.1, 0.4);
+            let t = y + 58.0 + i as f32 * 52.0 + 14.0 * (1.0 - out(p));
+            let a = a * out(p);
+            k.fill_round(g, x, t, w, 46.0, 14.0, BLACK, a * if i == 0 { 0.5 } else { 0.32 });
+            k.icon(g, &self.icons[*icon], x + 16.0, t + 13.0, 20.0, 1.7, WHITE, a);
+            k.text(g, name, &self.fonts.row, gfx::rect(x + 50.0, t, x + w - 16.0, t + 46.0), WHITE, a);
+        }
+    }
+
+    /// Снимок: рамка выделяет область, рисуется стрелка, снимок улетает в маленький остров.
+    fn shot(&self, g: &Gfx, a: f32) {
+        let k = &self.kit;
+        self.line(g, "Снимок — и сразу в остров", &self.fonts.title, 36.0, 0.05, WHITE, a);
+        self.line(g, "Выдели область, отметь важное, запиши видео", &self.fonts.sub, 74.0, 0.18, SOFT, a);
+        let p = span(self.at, 0.25, 0.45);
+        // маленький экран
+        let (x, y, w, h) = (96.0, 126.0, 372.0, 216.0);
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        placed(g, 0.9 + 0.1 * back(p), 0.0, (x + w / 2.0, y + h / 2.0), (0.0, 0.0), || {
+            let a = a * out(p);
+            k.fill_round(g, x, y, w, h, 16.0, BLACK, 0.42 * a);
+            k.stroke_round(g, x, y, w, h, 16.0, WHITE, 0.16 * a);
+            for (i, len) in [150.0, 110.0, 134.0].into_iter().enumerate() {
+                k.fill_round(g, x + 26.0, y + 58.0 + i as f32 * 24.0, len, 9.0, 4.5, WHITE, 0.2 * a);
+            }
+            let sel = out(span(self.at, 0.9, 0.7));
+            let fly = both(span(self.at, 2.9, 0.65));
+            // остров принимает снимок и пружинит
+            let hit = (self.at - 3.5).max(0.0);
+            let kick = if hit > 0.0 { (-hit * 6.0).exp() * (hit * 22.0).sin() } else { 0.0 };
+            let (nw, nh) = (86.0 + 26.0 * kick, 20.0 + 6.0 * kick);
+            let (sx, sy) = (x + 196.0, y + 52.0);
+            let (l, t) = (lerp(sx, x + w / 2.0 - 10.0, fly), lerp(sy, y + 4.0, fly));
+            let (sw, sh) = (lerp(150.0 * sel, 20.0, fly), lerp(126.0 * sel, 14.0, fly));
+            if sel > 0.0 && fly < 1.0 {
+                let r = lerp(4.0, 5.0, fly);
+                k.fill_round(g, l, t, sw, sh, r, RUST, a * (0.3 + 0.6 * fly));
+                k.stroke_round(g, l, t, sw, sh, r, WHITE, a);
+                // стрелка пометки
+                let arrow = out(span(self.at, 1.8, 0.45)) * (1.0 - span(fly, 0.0, 0.25));
+                if arrow > 0.0 {
+                    let (ax, ay) = (l + 28.0, t + 98.0);
+                    let (bx, by) = (ax + 80.0 * arrow, ay - 62.0 * arrow);
+                    for (dx, dy) in [(-80.0 * arrow, 62.0 * arrow), (-20.0, 1.0), (-7.0, 19.0)] {
+                        k.line(g, (bx, by), (bx + dx, by + dy), 4.0, WHITE, a * arrow.min(1.0));
+                    }
+                }
+                // вспышка
+                let flash = span(self.at, 2.5, 0.08) * (1.0 - span(self.at, 2.58, 0.3));
+                k.fill_round(g, l, t, sw, sh, r, WHITE, a * flash * 0.85);
+            }
+            k.fill_round(g, x + (w - nw) / 2.0, y + 1.0, nw, nh, nh / 2.0, BLACK, a);
+            let ok = span(self.at, 3.6, 0.3);
+            k.icon(g, &self.icons[6], x + w / 2.0 - 6.0, y + 5.0, 12.0, 1.8, DONE, a * ok);
+        });
+    }
+
+    /// Чат: вопрос, точки ожидания, ответ.
+    fn chat(&self, g: &Gfx, a: f32) {
+        let k = &self.kit;
+        self.line(g, "Спроси или попроси", &self.fonts.title, 36.0, 0.05, WHITE, a);
+        self.line(g, "Чат с ИИ отвечает и сам ставит напоминания", &self.fonts.sub, 74.0, 0.18, SOFT, a);
+        let bubble = |text: &str, right: bool, y: f32, from: f32, back_c: Rgba, back_a: f32, c: Rgba| {
+            let p = span(self.at, from, 0.45);
+            if p <= 0.0 {
+                return;
+            }
+            let w = measure(g, text, &self.fonts.row) + 36.0;
+            let x = if right { W - 56.0 - w } else { 184.0 };
+            let corner = (if right { x + w } else { x }, y + 46.0);
+            placed(g, (0.4 + 0.6 * back(p)).max(0.01), 0.0, corner, (0.0, 0.0), || {
+                k.fill_round(g, x, y, w, 46.0, 20.0, back_c, back_a * a * out(p));
+                k.text(g, text, &self.fonts.row, gfx::rect(x + 18.0, y, x + w, y + 46.0), c, a * out(p));
+            });
+        };
+        bubble("Напомни в шесть забрать посылку", true, 138.0, 0.6, WHITE, 0.94, BLACK);
+        // думает
+        let wait = span(self.at, 1.3, 0.25) * (1.0 - span(self.at, 2.3, 0.15));
+        if wait > 0.0 {
+            k.fill_round(g, 184.0, 204.0, 74.0, 46.0, 20.0, BLACK, 0.5 * a * wait);
+            for i in 0..3 {
+                let up = (self.at * 7.0 - i as f32 * 0.8).sin().max(0.0) * 5.0;
+                k.circle(g, 205.0 + i as f32 * 16.0, 227.0 - up, 3.4, WHITE, a * wait);
+            }
+        }
+        bubble("Готово, напомню в 18:00", false, 204.0, 2.4, BLACK, 0.5, WHITE);
+        bubble("Включить музыку на дорогу?", false, 262.0, 3.1, BLACK, 0.5, WHITE);
+    }
+
     fn ready(&self, g: &Gfx, a: f32) {
         let k = &self.kit;
         self.line(g, "Добро пожаловать домой", &self.fonts.title, 200.0, 0.1, WHITE, a);
@@ -845,15 +1034,23 @@ pub fn shoot(dir: &Path) -> Result<()> {
         (1, 4.4, "1-end"),
         (2, 0.9, "2-count"),
         (2, 3.6, "2-data"),
-        (3, 0.4, "3-confetti"),
-        (3, 2.5, "3-ready"),
+        (3, 0.7, "3-music-a"),
+        (3, 2.9, "3-music-b"),
+        (4, 2.4, "4-search-a"),
+        (4, 4.6, "4-search-b"),
+        (5, 2.3, "5-shot-a"),
+        (5, 3.25, "5-shot-b"),
+        (6, 1.8, "6-chat-a"),
+        (6, 4.4, "6-chat-b"),
+        (7, 0.4, "7-confetti"),
+        (7, 2.5, "7-ready"),
     ] {
         go(&mut w, scene, at, name)?;
     }
     w.finish();
     for (i, n) in [9, 10, 12].into_iter().enumerate() {
         (0..n).for_each(|_| _ = w.advance(1.0 / 60.0));
-        crate::snap::picture(&w.gfx, dir, &format!("welcome-4-fly-{i}"), |g| w.frame(g))?;
+        crate::snap::picture(&w.gfx, dir, &format!("welcome-8-fly-{i}"), |g| w.frame(g))?;
     }
     unsafe { DestroyWindow(w.hwnd) }
 }
@@ -863,9 +1060,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn приветствие_короткое_и_без_пустых_плиток() {
-        let secs: f32 = [Scene::Hello, Scene::Move, Scene::Data].iter().map(|s| s.secs()).sum();
-        assert!(secs < 15.0);
+    fn приветствие_не_затянуто_и_без_пустых_плиток() {
+        let all = [Scene::Hello, Scene::Move, Scene::Data, Scene::Music, Scene::Search, Scene::Shot, Scene::Chat];
+        assert!(all.iter().map(|s| s.secs()).sum::<f32>() < 36.0);
         // 4K при 125 %, обычный Full HD и маленький экран
         assert_eq!(zoom(3072.0, 1728.0), 1.9);
         assert!((1.3..1.4).contains(&zoom(1920.0, 1080.0)));
