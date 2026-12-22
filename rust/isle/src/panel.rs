@@ -365,6 +365,7 @@ impl Panel {
             Target::Chip(Chip::Dnd) => "Не беспокоить: уведомления приложений не показываются".into(),
             Target::Chip(Chip::Pin) => "Закрепить: остров не сворачивается".into(),
             Target::Chip(Chip::Settings) => "Настройки".into(),
+            Target::Home(h) => self.home.tip(h),
             Target::Shelf(h) => self.shelf.tip(h),
             Target::Text(h) => TextView::tip(h).into(),
             Target::Notes(h) => self.notes.tip(h),

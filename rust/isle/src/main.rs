@@ -19,8 +19,10 @@ mod edit;
 mod gfx;
 mod hdr;
 mod home;
+mod homeacts;
 mod hotkeys;
 mod http;
+mod icons;
 mod island;
 mod journal;
 mod launcher;
@@ -34,6 +36,8 @@ mod panel;
 mod remind;
 mod rich;
 mod richedit;
+mod running;
+mod screentools;
 mod settings;
 mod settings_window;
 mod shelf;
@@ -108,6 +112,7 @@ enum Ev {
     /// напечатанный символ (поиск в буфере, имя папки)
     Char(char),
     ClipImg,
+    PasteFail,
     /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
     Shot(usize),
 }
@@ -122,6 +127,8 @@ const WM_NOTIFY: u32 = WM_APP + 3;
 const WM_VPN: u32 = WM_APP + 0x40;
 /// фоновый поток картинок буфера закончил работу
 const WM_CLIPIMG: u32 = WM_APP + 0x60;
+/// вставить не вышло: окно не стало активным
+const WM_PASTE_FAIL: u32 = WM_APP + 0x61;
 
 thread_local! {
     /// вид курсора над островом
@@ -166,6 +173,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
         WM_CLIPIMG => push(Ev::ClipImg),
+        WM_PASTE_FAIL => push(Ev::PasteFail),
         WM_CHAR => {
             // эмодзи приходит двумя половинками
             let u = wp.0 as u16;
@@ -222,6 +230,8 @@ struct App {
     last_tick_draw: Instant,
     /// окно, где работали до острова: туда вставляется запись из буфера
     prev_fg: HWND,
+    /// последнее замеченное активное окно (чтобы не узнавать о нём каждый раз заново)
+    seen_fg: HWND,
 }
 
 fn scale(dpi: u32) -> f64 {
@@ -294,6 +304,15 @@ impl App {
                     let _ = ReleaseCapture();
                 }
                 self.dirty |= self.island.panel.mouse_up();
+                if self.island.panel.clip.pressed() {
+                    let act = self.island.panel.clip.up();
+                    self.clip_act(act);
+                    self.dirty = true;
+                }
+                if let Some(cmd) = self.island.panel.home.up() {
+                    self.media_cmd(cmd);
+                    self.dirty = true;
+                }
             }
             Ev::DragOver(on) => {
                 self.island.drop_hint = on;
@@ -336,6 +355,9 @@ impl App {
                 self.begin_anim();
             }
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP && self.island.panel.clip.escape() => {
+                self.dirty = true;
+            }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == 0 && self.island.panel.home.close_mixer() => {
                 self.dirty = true;
             }
             Ev::Escape if alarm::ringing() => self.alarm_off(),
@@ -403,10 +425,12 @@ impl App {
                         self.after_put(only);
                     } else {
                         journal::debug("clipboard", "картинка не легла в буфер");
+                        self.clip_busy();
                     }
                 }
                 self.dirty |= self.island.state == State::Expanded && self.island.panel.current == panel::CLIP;
             }
+            Ev::PasteFail => self.status("Скопировано", "Окно не открылось — вставь сам: Ctrl+V", textview::COPY, 3000),
             Ev::Weather => {
                 if let Some(w) = &self.weather {
                     let snap = w.snap();
@@ -461,6 +485,11 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Home(home::Hit::Shortcut(_)))) => {
+                if let Some(panel::Target::Home(home::Hit::Shortcut(i))) = self.panel_target() {
+                    self.remove_shortcut(i as usize);
+                }
+            }
             // правый клик по таймеру в чёлке — отменить
             Ev::Right if self.pill_hit().is_some() => self.cancel_timer(),
             Ev::Right => {
@@ -472,9 +501,33 @@ impl App {
                 }
             }
             Ev::Settings => self.apply_settings(),
-            Ev::Shot(0) => shots::region(),
+            Ev::Shot(0) => {
+                let open = self.island.state == State::Expanded;
+                if open {
+                    self.handle(Ev::Escape);
+                }
+                shots::start_tool(shots::Tool::Area(capture::Mode::Region), if open { 420 } else { 0 });
+            }
             Ev::Shot(_) => {
-                for o in shots::take() {
+                for d in shots::take() {
+                    let o = match d {
+                        shots::Done::Shot(o) => o,
+                        shots::Done::Said(s) => {
+                            match s.swatch {
+                                Some((r, g, b)) => self.show_status(toast::Status {
+                                    title: s.title,
+                                    sub: s.sub,
+                                    icon: s.icon,
+                                    accent: (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0),
+                                    action: toast::Action::None,
+                                    ms: 3500,
+                                    important: true,
+                                }),
+                                None => self.said(&s.title, &s.sub, s.icon, s.ok),
+                            }
+                            continue;
+                        }
+                    };
                     if self.island.state == State::Expanded {
                         continue;
                     }
@@ -569,6 +622,7 @@ impl App {
         hotkeys::register(self.hwnd, hotkeys::HK_TOGGLE, "остров", &s.hotkey);
         shots::apply(&s);
         self.island.panel.notes.h24 = h24(&s);
+        self.island.panel.home.set_shortcuts(homeacts::shortcuts_of(&s));
         self.settings = s;
         self.dirty = true;
     }
@@ -777,7 +831,11 @@ impl App {
             Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
             Some(Target::Clip(h)) => {
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-                let act = self.island.panel.clip.press(h, self.hwnd, shift, &mut self.settings);
+                let at = self.body_xy();
+                let act = self.island.panel.clip.press(h, at, self.hwnd, shift, &mut self.settings);
+                if self.island.panel.clip.pressed() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
                 self.clip_act(act);
             }
             Some(Target::Shelf(h)) => {
@@ -829,20 +887,13 @@ impl App {
                     self.begin_anim();
                 }
             }
-            Some(Target::Home(h)) => match self.island.panel.home.press(h) {
-                home::Act::Media(cmd) => {
-                    if let Some(m) = &self.media {
-                        m.send(cmd);
-                    }
+            Some(Target::Home(h)) => {
+                let act = self.island.panel.home.press(h);
+                if self.island.panel.home.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
                 }
-                home::Act::Paste(i) => self.paste_clip(i, false),
-                home::Act::OpenClipboard => {
-                    self.wake();
-                    self.island.panel.select(panel::CLIP);
-                }
-                home::Act::Settings => settings_window::open(self.hwnd),
-                home::Act::None => {}
-            },
+                self.home_act(act);
+            }
             Some(Target::Vpn) => {
                 if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 {
                     // Shift+клик — выключить VPN, итог придёт плашкой
@@ -908,6 +959,19 @@ impl App {
         }
         let (x, y) = self.body_xy();
         self.dirty |= self.island.panel.select_drag(x, y);
+        self.dirty |= self.island.panel.home.drag(x);
+        if self.island.panel.current == panel::CLIP {
+            let (moved, out) = self.island.panel.clip.drag(x, y);
+            self.dirty |= moved;
+            if let Some((files, text)) = out {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                dragdrop::drag_clip(self.hwnd, &files, &text);
+                self.after_drag();
+            }
+            return;
+        }
         if self.island.panel.current != panel::SHELF {
             return;
         }
@@ -916,20 +980,30 @@ impl App {
                 let _ = ReleaseCapture();
             }
             dragdrop::drag_out(self.hwnd, &path);
-            // пока тащили, остров терял фокус и копил таймеры — это не повод сворачиваться
-            EVENTS.with(|q| {
-                q.borrow_mut()
-                    .retain(|e| !matches!(e, Ev::Deactivated | Ev::Tick | Ev::Mouse | Ev::Press | Ev::Release))
-            });
-            self.away_since = None;
-            self.last = Instant::now();
+            self.after_drag();
             self.island.panel.shelf.dragged(path);
             self.dirty = true;
         }
     }
 
+    /// Пока тащили, остров терял фокус и копил таймеры — это не повод сворачиваться.
+    fn after_drag(&mut self) {
+        EVENTS.with(|q| {
+            q.borrow_mut()
+                .retain(|e| !matches!(e, Ev::Deactivated | Ev::Tick | Ev::Mouse | Ev::Press | Ev::Release))
+        });
+        self.away_since = None;
+        self.last = Instant::now();
+        self.dirty = true;
+    }
+
     /// Файлы бросили на остров — на полку.
     fn dropped(&mut self, files: Vec<String>) {
+        // на нижнюю строку «Главной» — ярлыки, в остальных местах — полка
+        if self.island.state == State::Expanded && self.island.panel.current == 0 && self.body_xy().1 >= home::LAUNCH_T {
+            self.add_shortcuts(files);
+            return;
+        }
         let one = (files.len() == 1).then(|| shelf::name_of(&files[0]).to_string());
         let n = files.len();
         let added = self.island.panel.shelf.add(files);
@@ -1040,9 +1114,19 @@ impl App {
         };
         if !ok {
             journal::debug("clipboard", "запись не легла в буфер");
+            self.clip_busy();
             return;
         }
         self.after_put(only);
+    }
+
+    fn clip_busy(&mut self) {
+        self.said(
+            "Буфер обмена занят",
+            "Другая программа его не отпускает — попробуй ещё раз",
+            textview::COPY,
+            false,
+        );
     }
 
     /// Запись легла в буфер: свернуться и вставить в прежнее окно (или только скопировать).
@@ -1050,6 +1134,7 @@ impl App {
         self.island.collapse();
         self.begin_anim();
         if only {
+            self.status("Скопировано", "", textview::COPY, 1200);
             return;
         }
         let target = self.prev_fg;
@@ -1059,10 +1144,14 @@ impl App {
         unsafe {
             let _ = SetForegroundWindow(target);
         }
-        // окну нужно мгновение, чтобы принять фокус, иначе Ctrl+V уйдёт в никуда
-        std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(120));
-            clip::send_ctrl_v();
+        // нажимаем, только когда окно действительно вышло вперёд, иначе Ctrl+V уйдёт в никуда
+        let (target, me) = (target.0 as isize, self.hwnd.0 as isize);
+        std::thread::spawn(move || {
+            if !clip::paste_into(target) {
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(me as *mut _)), WM_PASTE_FAIL, WPARAM(0), LPARAM(0));
+                }
+            }
         });
     }
 
@@ -1100,8 +1189,11 @@ impl App {
     /// Мышь: сквозные клики вне острова, «вытягивание» чёлки под курсором, раскрытие толчком в верхний край.
     fn update_hit(&mut self) {
         let fg = unsafe { GetForegroundWindow() };
-        if !fg.is_invalid() && fg != self.hwnd {
-            self.prev_fg = fg;
+        if fg != self.hwnd && fg != self.seen_fg {
+            self.seen_fg = fg;
+            if worked_in(fg) {
+                self.prev_fg = fg;
+            }
         }
         let mut p = POINT::default();
         unsafe {
@@ -1224,6 +1316,25 @@ impl App {
     }
 }
 
+/// Окно, в котором человек работал: не панель задач, не рабочий стол и не наши собственные окна.
+fn worked_in(h: HWND) -> bool {
+    if h.is_invalid() {
+        return false;
+    }
+    let mut pid = 0u32;
+    let mut buf = [0u16; 64];
+    let class = unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let n = GetClassNameW(h, &mut buf);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    };
+    pid != std::process::id()
+        && !matches!(
+            class.as_str(),
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland"
+        )
+}
+
 fn run() -> Result<()> {
     unsafe {
         // перетаскивание файлов требует OLE в потоке окна
@@ -1284,6 +1395,7 @@ fn run() -> Result<()> {
         notify::ONLY_IN_ISLAND.store(settings.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
         island.clock = clock_text();
         island.panel.notes.h24 = h24(&settings);
+        island.panel.home.set_shortcuts(homeacts::shortcuts_of(&settings));
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
         tray::add(hwnd, &settings.hotkey);
         shots::start(hwnd, &settings);
@@ -1311,6 +1423,7 @@ fn run() -> Result<()> {
             vpn: Some(vpn::Vpn::start(hwnd, WM_VPN)),
             last_tick_draw: Instant::now(),
             prev_fg: HWND::default(),
+            seen_fg: HWND::default(),
         };
         clip::listen(hwnd);
         dragdrop::accept(hwnd);

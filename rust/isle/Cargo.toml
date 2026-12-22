@@ -9,6 +9,7 @@ name = "Isle"
 path = "src/main.rs"
 
 [dependencies]
+rqrr = { version = "0.11", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 windows-core = "0.101"
@@ -23,6 +24,8 @@ features = [
     "Graphics_Imaging",
     "Media",
     "Media_Control",
+    "Media_Ocr",
+    "Globalization",
     "Networking_Connectivity",
     "Storage",
     "Storage_Streams",
@@ -50,6 +53,7 @@ features = [
   "Win32_Security",
   "Win32_Security_Cryptography",
     "Win32_System_Com",
+  "Win32_Storage_FileSystem",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
   "Win32_System_DataExchange",
@@ -69,6 +73,7 @@ features = [
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
   "UI_Notifications",

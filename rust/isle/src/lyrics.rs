@@ -50,6 +50,12 @@ impl Lyrics {
             self.lines = c.clone();
             return true;
         }
+        // тесты в сеть не ходят
+        if cfg!(test) {
+            self.loading = false;
+            self.lines = None;
+            return true;
+        }
         self.loading = true;
         let reply = self.reply.clone();
         let artist = clean_artist(artist);

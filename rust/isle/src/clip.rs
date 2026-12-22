@@ -261,6 +261,34 @@ impl History {
         }
     }
 
+    /// В какую папку сами идут снимки этого приложения.
+    pub fn folder_for(&self, app: &str) -> Option<String> {
+        self.folders().into_iter().find(|f| self.apps_of(f).iter().any(|a| a.eq_ignore_ascii_case(app)))
+    }
+
+    /// Включить или выключить «снимки из приложения → в папку». У приложения — только одна папка.
+    pub fn set_folder_app(&mut self, folder: &str, app: &str, on: bool) {
+        if on && !self.folders().iter().any(|f| f == folder) {
+            return;
+        }
+        let m = self.folder_apps_mut();
+        for v in m.values_mut() {
+            if let Value::Array(a) = v {
+                a.retain(|x| x.as_str().is_none_or(|x| !x.eq_ignore_ascii_case(app)));
+            }
+        }
+        if on {
+            match m.get_mut(folder) {
+                Some(Value::Array(a)) => a.push(json!(app)),
+                _ => {
+                    m.insert(folder.into(), json!([app]));
+                }
+            }
+        }
+        m.retain(|_, v| v.as_array().is_some_and(|a| !a.is_empty()));
+        self.save();
+    }
+
     fn folder_apps_mut(&mut self) -> &mut Map<String, Value> {
         let e = self.rest.entry("FolderApps").or_insert_with(|| Value::Object(Map::new()));
         if !e.is_object() {
@@ -608,7 +636,7 @@ fn secret() -> bool {
 
 /// Открыть буфер (другая программа может держать его мгновение — несколько попыток).
 fn with_clipboard<T>(hwnd: Option<HWND>, f: impl FnOnce() -> T) -> Option<T> {
-    for i in 0..5 {
+    for i in 0..8 {
         if unsafe { OpenClipboard(hwnd) }.is_ok() {
             let r = f();
             let _ = unsafe { CloseClipboard() };
@@ -764,7 +792,7 @@ fn owner_app() -> String {
 
 // ---------- запись в буфер ----------
 
-fn global_of(bytes: &[u8]) -> Result<HGLOBAL> {
+pub fn global_of(bytes: &[u8]) -> Result<HGLOBAL> {
     unsafe {
         let mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len())?;
         let p = GlobalLock(mem) as *mut u8;
@@ -792,20 +820,7 @@ pub fn copy_text(hwnd: HWND, text: &str) -> bool {
 
 /// Файлы в буфер — как «Копировать» в Проводнике (CF_HDROP + «копировать, а не перемещать»).
 pub fn copy_files(hwnd: HWND, files: &[String]) -> bool {
-    let alive: Vec<&String> = files.iter().filter(|f| std::path::Path::new(f.as_str()).exists()).collect();
-    if alive.is_empty() {
-        return false;
-    }
-    let head = DROPFILES {
-        pFiles: size_of::<DROPFILES>() as u32,
-        fWide: true.into(),
-        ..Default::default()
-    };
-    let mut bytes = unsafe { std::slice::from_raw_parts((&head as *const DROPFILES).cast::<u8>(), size_of::<DROPFILES>()) }.to_vec();
-    for f in &alive {
-        bytes.extend(f.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    }
-    bytes.extend([0, 0]);
+    let Some(bytes) = hdrop(files) else { return false };
     let effect = fmt("Preferred DropEffect");
     with_clipboard(Some(hwnd), || unsafe {
         let _ = EmptyClipboard();
@@ -818,19 +833,53 @@ pub fn copy_files(hwnd: HWND, files: &[String]) -> bool {
     .unwrap_or(false)
 }
 
+/// Содержимое CF_HDROP для файлов, которые ещё существуют; None — таких нет.
+pub fn hdrop(files: &[String]) -> Option<Vec<u8>> {
+    let alive: Vec<&String> = files.iter().filter(|f| std::path::Path::new(f.as_str()).exists()).collect();
+    if alive.is_empty() {
+        return None;
+    }
+    let head = DROPFILES {
+        pFiles: size_of::<DROPFILES>() as u32,
+        fWide: true.into(),
+        ..Default::default()
+    };
+    let mut bytes = unsafe { std::slice::from_raw_parts((&head as *const DROPFILES).cast::<u8>(), size_of::<DROPFILES>()) }.to_vec();
+    for f in &alive {
+        bytes.extend(f.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    }
+    bytes.extend([0, 0]);
+    Some(bytes)
+}
+
 static IGNORE_IMAGE_UNTIL: AtomicU64 = AtomicU64::new(0);
 
-/// Картинку в буфер: пиксели (CF_DIB, 32 бита) и сам PNG (формат «PNG» — с прозрачностью для браузеров и мессенджеров).
-/// `bgra` — непрозрачные или с прямой альфой, сверху вниз.
-pub fn copy_image(hwnd: HWND, bgra: &[u8], w: u32, h: u32, png: Option<&[u8]>) -> bool {
+/// CF_DIB: 32 бита, строки снизу вверх — так его ждут все (перевёрнутую высоту часть программ, и Telegram тоже,
+/// не понимает), прозрачное — на белом: альфу в этом формате почти никто не читает.
+fn dib_of(bgra: &[u8], w: u32, h: u32) -> Vec<u8> {
     let mut dib = Vec::with_capacity(40 + bgra.len());
-    for v in [40u32, w, (-(h as i32)) as u32] {
+    for v in [40u32, w, h] {
         dib.extend(v.to_le_bytes());
     }
     dib.extend(1u16.to_le_bytes());
     dib.extend(32u16.to_le_bytes());
-    dib.extend([0u8; 24]); // BI_RGB, размер, разрешение, палитра — нули
-    dib.extend_from_slice(bgra);
+    dib.extend(0u32.to_le_bytes()); // BI_RGB
+    dib.extend((w * h * 4).to_le_bytes());
+    dib.extend([0u8; 16]); // разрешение, палитра
+    for row in bgra.chunks_exact((w * 4) as usize).rev() {
+        for p in row.as_chunks::<4>().0 {
+            let a = p[3] as u32;
+            let on_white = |v: u8| ((v as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+            dib.extend([on_white(p[0]), on_white(p[1]), on_white(p[2]), 255]);
+        }
+    }
+    dib
+}
+
+/// Картинку в буфер: пиксели (CF_DIB, 32 бита) и сам PNG (формат «PNG» — с прозрачностью для браузеров и мессенджеров).
+/// `bgra` — непрозрачные или с прямой альфой, сверху вниз.
+pub fn copy_image(hwnd: HWND, bgra: &[u8], w: u32, h: u32, png: Option<&[u8]>) -> bool {
+    let dib = dib_of(bgra, w, h);
     IGNORE_IMAGE_UNTIL.store(unsafe { GetTickCount64() } + 1500, Ordering::Relaxed);
     let png_fmt = fmt("PNG");
     with_clipboard(Some(hwnd), || unsafe {
@@ -844,14 +893,57 @@ pub fn copy_image(hwnd: HWND, bgra: &[u8], w: u32, h: u32, png: Option<&[u8]>) -
     .unwrap_or(false)
 }
 
+/// Дождаться, пока окно `target` станет активным, а Ctrl, Shift, Alt и Win отпустят, и нажать Ctrl+V.
+/// `false` — окно так и не вышло вперёд: запись лежит в буфере, вставлять её некуда.
+pub fn paste_into(target: isize) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId};
+    let step = std::time::Duration::from_millis(15);
+    let target = HWND(target as *mut _);
+    let pid = |h: HWND| unsafe {
+        let mut p = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut p));
+        p
+    };
+    let ready = |_| unsafe {
+        let fg = GetForegroundWindow();
+        let ok = !fg.is_invalid() && (fg == target || GetAncestor(fg, GA_ROOTOWNER) == target || pid(fg) == pid(target));
+        if !ok {
+            std::thread::sleep(step);
+        }
+        ok
+    };
+    if !(0..80).any(ready) {
+        crate::journal::debug("clipboard", "окно не вышло вперёд — не вставлено");
+        return false;
+    }
+    // окно уже впереди, но поле ввода получает фокус чуть позже (Telegram, Electron)
+    std::thread::sleep(std::time::Duration::from_millis(90));
+    let held = || {
+        [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+            .iter()
+            .any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+    };
+    for _ in 0..60 {
+        if !held() {
+            break;
+        }
+        std::thread::sleep(step);
+    }
+    send_ctrl_v();
+    true
+}
+
 /// Нажать Ctrl+V в активном окне.
-pub fn send_ctrl_v() {
+fn send_ctrl_v() {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
+                // и аппаратный код: без него Qt-программы путают нажатия в русской раскладке
+                wScan: unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16,
                 dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
                 ..Default::default()
             },
@@ -1043,6 +1135,15 @@ mod tests {
         let (px, w, h) = parse_dib(&b).unwrap();
         assert_eq!((w, h), (2, 1));
         assert_eq!(px, vec![1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    #[test]
+    fn картинка_снизу_вверх_и_без_прозрачности() {
+        // верхняя строка — красный, нижняя — прозрачный
+        let d = dib_of(&[0, 0, 255, 255, 10, 20, 30, 0], 1, 2);
+        assert_eq!(d.len(), 48);
+        assert_eq!(&d[40..], &[255, 255, 255, 255, 0, 0, 255, 255]);
+        assert_eq!(parse_dib(&d).map(|p| (p.1, p.2)), Some((1, 2)));
     }
 
     #[test]

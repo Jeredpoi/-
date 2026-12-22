@@ -510,7 +510,7 @@ fn post<T>(m: &Mutex<T>, f: impl FnOnce(&mut T)) {
 }
 
 /// Системный значок файла или папки, пиксели BGRA с умноженной альфой.
-fn shell_icon(path: &str) -> Result<Cover> {
+pub fn shell_icon(path: &str) -> Result<Cover> {
     unsafe {
         let f: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
         let bmp = f.GetImage(SIZE { cx: ICON_PX, cy: ICON_PX }, SIIGBF_ICONONLY)?;

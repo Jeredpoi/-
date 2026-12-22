@@ -74,10 +74,6 @@ thread_local! {
 
 /// Создать скрытое окно и зарегистрировать Alt+Пробел (если не выключено настройкой `CommandBarHotkey`).
 pub fn start(settings: &crate::settings::Settings) {
-    if settings.rest.get("CommandBarHotkey").and_then(Value::as_bool) == Some(false) {
-        crate::journal::info("launcher", "Alt+Пробел выключен в настройках");
-        return;
-    }
     let hwnd = match unsafe { create() } {
         Ok(h) => h,
         Err(e) => {
@@ -85,7 +81,11 @@ pub fn start(settings: &crate::settings::Settings) {
             return;
         }
     };
-    crate::hotkeys::register(hwnd, HK_LAUNCHER, "запускалка", "Alt+Space");
+    if settings.rest.get("CommandBarHotkey").and_then(Value::as_bool) == Some(false) {
+        crate::journal::info("launcher", "Alt+Пробел выключен в настройках");
+    } else {
+        crate::hotkeys::register(hwnd, HK_LAUNCHER, "запускалка", "Alt+Space");
+    }
     let stats = parse_stats(settings.rest.get("LaunchStats"));
     STATE.with(|s| {
         *s.borrow_mut() = Some(Launcher {
@@ -146,6 +146,14 @@ unsafe fn create() -> Result<HWND> {
             None,
         )
     }
+}
+/// Открыть запускалку кнопкой «Команда». Состояние создаётся при старте, даже если Alt+Пробел выключен.
+pub fn show() {
+    with(|l| {
+        if !l.visible {
+            l.open()
+        }
+    });
 }
 
 /// Сделать что-то с состоянием; при повторном входе (SetForegroundWindow, ShowWindow шлют сообщения сами) — пропуск.

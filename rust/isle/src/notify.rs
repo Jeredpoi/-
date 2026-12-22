@@ -133,7 +133,10 @@ fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Err(RecvTimeoutError::Timeout) => {}
         }
-        let list = match listener.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op| op.join()) {
+        let list = match listener
+            .GetNotificationsAsync(NotificationKinds::Toast)
+            .and_then(|op| crate::media::wait(&op, Duration::from_secs(3)))
+        {
             Ok(l) => l,
             Err(e) => {
                 journal::debug("notify", &format!("опрос: {e}"));

@@ -72,6 +72,26 @@ impl R {
     }
 }
 
+/// Для чего выделяют область: от этого подсказка, а для пипетки — один пиксель по клику.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Region,
+    Ocr,
+    Qr,
+    Pipette,
+}
+
+impl Mode {
+    fn hint(self) -> &'static str {
+        match self {
+            Mode::Region => "Выдели область или кликни по окну · Enter — весь экран · Esc — отмена",
+            Mode::Ocr => "Выдели текст для распознавания · Esc — отмена",
+            Mode::Qr => "Выдели QR-код · Esc — отмена",
+            Mode::Pipette => "Наведи и кликни, чтобы скопировать цвет · Esc — отмена",
+        }
+    }
+}
+
 enum After {
     Nothing,
     Capture,
@@ -80,6 +100,7 @@ enum After {
 
 struct Overlay {
     hwnd: HWND,
+    mode: Mode,
     shot: Shot,
     full: R,
     /// монитор под курсором при открытии (для подсказки и Enter)
@@ -107,7 +128,7 @@ thread_local! {
 }
 
 /// Открыть слой и дождаться выбора. Вернёт вырезанную область или None (отмена, ошибка).
-pub fn run() -> Option<Shot> {
+pub fn run(mode: Mode) -> Option<Shot> {
     let t = std::time::Instant::now();
     unsafe {
         let full_abs = (
@@ -184,7 +205,7 @@ pub fn run() -> Option<Shot> {
                 return None;
             }
         };
-        let ov = match Overlay::new(hwnd, shot, full, mon, wins, scale) {
+        let ov = match Overlay::new(hwnd, mode, shot, full, mon, wins, scale) {
             Ok(o) => o,
             Err(e) => {
                 crate::journal::error("capture", &format!("отрисовка слоя не создана ({})", e.code()));
@@ -215,9 +236,21 @@ pub fn run() -> Option<Shot> {
     }
 }
 
+/// Весь виртуальный экран (все мониторы).
+pub fn screen() -> Option<Shot> {
+    let m = |i| unsafe { GetSystemMetrics(i) };
+    let (w, h) = (m(SM_CXVIRTUALSCREEN), m(SM_CYVIRTUALSCREEN));
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    grab(m(SM_XVIRTUALSCREEN), m(SM_YVIRTUALSCREEN), w, h)
+        .inspect_err(|e| crate::journal::error("capture", &format!("экран не снят ({})", e.code())))
+        .ok()
+}
+
 /// Снять виртуальный экран целиком (GDI, как в C#): BGRA сверху вниз, альфа — 255
 /// (BitBlt при DWM оставляет в ней нули у окон Chromium/Electron).
-fn grab(x: i32, y: i32, w: i32, h: i32) -> Result<Shot> {
+pub fn grab(x: i32, y: i32, w: i32, h: i32) -> Result<Shot> {
     unsafe {
         let screen = GetDC(None);
         let mem = CreateCompatibleDC(Some(screen));
@@ -367,7 +400,7 @@ pub fn hex(b: u8, g: u8, r: u8) -> String {
 }
 
 impl Overlay {
-    fn new(hwnd: HWND, shot: Shot, full: R, mon: R, wins: Vec<R>, scale: f32) -> Result<Self> {
+    fn new(hwnd: HWND, mode: Mode, shot: Shot, full: R, mon: R, wins: Vec<R>, scale: f32) -> Result<Self> {
         unsafe {
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let pf = D2D1_PIXEL_FORMAT {
@@ -426,6 +459,7 @@ impl Overlay {
             let _ = ScreenToClient(hwnd, &mut pt);
             let mut ov = Overlay {
                 hwnd,
+                mode,
                 shot,
                 full,
                 mon,
@@ -451,6 +485,9 @@ impl Overlay {
     }
 
     fn window_at(&self, x: i32, y: i32) -> Option<R> {
+        if self.mode == Mode::Pipette {
+            return None;
+        }
         self.wins.iter().find(|r| r.contains(x, y)).copied()
     }
 
@@ -476,6 +513,15 @@ impl Overlay {
             }
             WM_LBUTTONDOWN => {
                 self.cursor = pos();
+                if self.mode == Mode::Pipette {
+                    let (x, y) = self.cursor;
+                    return self.finish(Some(R {
+                        l: x,
+                        t: y,
+                        r: x + 1,
+                        b: y + 1,
+                    }));
+                }
                 self.start = Some(self.cursor);
                 self.sel = None;
                 Some((0, After::Capture))
@@ -495,6 +541,15 @@ impl Overlay {
             WM_RBUTTONDOWN => self.finish(None),
             WM_KEYDOWN => match VIRTUAL_KEY(wp.0 as u16) {
                 VK_ESCAPE => self.finish(None),
+                VK_RETURN if self.mode == Mode::Pipette => {
+                    let (x, y) = self.cursor;
+                    self.finish(Some(R {
+                        l: x,
+                        t: y,
+                        r: x + 1,
+                        b: y + 1,
+                    }))
+                }
                 VK_RETURN => {
                     let r = self.sel.unwrap_or(self.mon);
                     self.finish(Some(r))
@@ -661,6 +716,7 @@ impl Overlay {
                     (stroke * s).round().max(1.0),
                 );
             }
+            None if self.mode == Mode::Pipette => {} // цвета не затемняем
             None => self.fill(f, dim),
         }
 
@@ -677,7 +733,7 @@ impl Overlay {
 
         // подсказка сверху по центру монитора, нижние углы скруглены
         {
-            let hint = "Выдели область или кликни по окну · Enter — весь экран · Esc — отмена";
+            let hint = self.mode.hint();
             if let Some((lay, tw, th)) = self.measure(&wide(hint), &self.fmt) {
                 let (pw, ph) = (tw + 36.0 * s, th + 20.0 * s);
                 let x = (self.mon.l + self.mon.r) as f32 / 2.0 - pw / 2.0;

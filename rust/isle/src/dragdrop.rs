@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crate::{Ev, push};
 use windows::Win32::Foundation::{HWND, POINTL};
-use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
+use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::UI::Shell::{BHID_DataObject, DragQueryFileW, HDROP, IShellItem, SHCreateItemFromParsingName, SHDoDragDrop};
+use windows::Win32::UI::Shell::{BHID_DataObject, DragQueryFileW, HDROP, IShellItem, SHCreateDataObject, SHCreateItemFromParsingName, SHDoDragDrop};
 use windows::core::{HSTRING, Ref, Result, implement};
 
 #[implement(IDropTarget)]
@@ -99,6 +99,42 @@ pub fn accept(hwnd: HWND) {
     let t: IDropTarget = Target { files: AtomicBool::new(false) }.into();
     if let Err(e) = unsafe { RegisterDragDrop(hwnd, &t) } {
         crate::journal::warn("shelf", &format!("приём файлов не включился: {:08X}", e.code().0));
+    }
+}
+
+/// Тащить запись буфера: файлы или текст. Только «копировать»: с «переместить» Проводник забирал бы сам файл.
+pub fn drag_clip(hwnd: HWND, files: &[String], text: &str) {
+    let r = (|| -> Result<()> {
+        unsafe {
+            let data: IDataObject = if let [one] = files {
+                // один файл — системным объектом: у курсора будет его миниатюра
+                let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(one.as_str()), None)?;
+                item.BindToHandler(None, &BHID_DataObject)?
+            } else {
+                let (fmt, bytes) = match crate::clip::hdrop(files) {
+                    Some(b) => (CF_HDROP, b),
+                    None => (CF_UNICODETEXT, text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()),
+                };
+                let d: IDataObject = SHCreateDataObject(None, None, None)?;
+                let mut m = STGMEDIUM {
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                    ..Default::default()
+                };
+                m.u.hGlobal = crate::clip::global_of(&bytes)?;
+                let f = FORMATETC { cfFormat: fmt.0, ..format() };
+                // после успеха памятью владеет объект
+                if let Err(e) = d.SetData(&f, &m, true) {
+                    ReleaseStgMedium(&mut m);
+                    return Err(e);
+                }
+                d
+            };
+            SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = r {
+        crate::journal::debug("clipboard", &format!("перетаскивание не вышло: {:08X}", e.code().0));
     }
 }
 

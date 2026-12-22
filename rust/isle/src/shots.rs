@@ -8,9 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::capture::Mode;
 use crate::media::Cover;
 use crate::notify::Note;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
@@ -56,16 +58,33 @@ pub struct Outcome {
     pub thumb: Option<Arc<Cover>>,
 }
 
+/// Итог инструмента: снимок или ответ словами (текст распознан, цвет скопирован…).
+pub enum Done {
+    Shot(Outcome),
+    Said(Said),
+}
+
+pub struct Said {
+    pub title: String,
+    pub sub: String,
+    pub icon: &'static str,
+    pub ok: bool,
+    /// цвет пипетки
+    pub swatch: Option<(u8, u8, u8)>,
+}
+
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static SAVE: AtomicBool = AtomicBool::new(true);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static MAIN: AtomicIsize = AtomicIsize::new(0);
-static DONE: Mutex<VecDeque<Outcome>> = Mutex::new(VecDeque::new());
+static SHOW: AtomicBool = AtomicBool::new(false);
+static DONE: Mutex<VecDeque<Done>> = Mutex::new(VecDeque::new());
 
 /// Перечитать настройки снимков (PrintScreenIsle по умолчанию выключен, SaveScreenshots — включён).
 pub fn apply(s: &crate::settings::Settings) {
     let flag = |k: &str, d: bool| s.rest.get(k).and_then(serde_json::Value::as_bool).unwrap_or(d);
     ENABLED.store(flag("PrintScreenIsle", false), Ordering::Relaxed);
+    SHOW.store(flag("ShowInCaptures", false), Ordering::Relaxed);
     SAVE.store(flag("SaveScreenshots", true), Ordering::Relaxed);
 }
 
@@ -110,17 +129,46 @@ extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     }
 }
 
-/// Снимок области: слой выделения в своём потоке, итог — в буфер и файл. Слой уже открыт — второй не открываем.
-pub fn region() {
+/// Что сделать со снятым.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Area(Mode),
+    /// весь экран, все мониторы
+    Full,
+}
+
+/// Инструмент со снимком экрана: слой выделения в своём потоке, итог — плашкой. Слой уже открыт — второй не открываем.
+/// `delay` — мс до снимка: панель успевает свернуться и не попадает в кадр.
+pub fn start_tool(tool: Tool, delay: u64) {
     if BUSY.swap(true, Ordering::AcqRel) {
         crate::journal::debug("capture", "слой выделения уже открыт");
         return;
     }
-    let spawned = std::thread::Builder::new().name("isle-capture".into()).spawn(|| {
-        let res = crate::capture::run();
+    let spawned = std::thread::Builder::new().name("isle-capture".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        let main = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
+        // остров в снимок не попадает, если это не разрешено настройкой: Windows сама вырезает окно из кадра
+        let hide = !SHOW.load(Ordering::Relaxed);
+        if hide {
+            exclude(main, true);
+        }
+        let res = match tool {
+            Tool::Area(m) => crate::capture::run(m),
+            Tool::Full => crate::capture::screen(),
+        };
+        if hide {
+            exclude(main, false);
+        }
         BUSY.store(false, Ordering::Release);
-        if let Some(shot) = res {
-            done(shot);
+        let Some(shot) = res else { return };
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        match tool {
+            Tool::Area(Mode::Ocr) => say(crate::screentools::ocr(main, &shot)),
+            Tool::Area(Mode::Qr) => say(crate::screentools::qr(main, &shot)),
+            Tool::Area(Mode::Pipette) => say(crate::screentools::color(main, &shot)),
+            _ => done(shot),
         }
     });
     if spawned.is_err() {
@@ -128,8 +176,34 @@ pub fn region() {
     }
 }
 
+/// Убрать остров из снимков экрана (и вернуть).
+fn exclude(hwnd: HWND, on: bool) {
+    unsafe {
+        if SetWindowDisplayAffinity(hwnd, if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }).is_ok() && on {
+            // пока Windows не перерисует экран без окна, снимок застал бы его чёрным прямоугольником
+            let _ = DwmFlush();
+            let _ = DwmFlush();
+        }
+    }
+}
+
+/// Плашку инструмента — главному потоку.
+fn say(s: Said) {
+    push(Done::Said(s));
+}
+
+fn push(d: Done) {
+    if let Ok(mut q) = DONE.lock() {
+        q.push_back(d);
+    }
+    unsafe {
+        let main = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
+        let _ = PostMessageW(Some(main), WM_SHOT, WPARAM(1), LPARAM(0));
+    }
+}
+
 /// Итоги, накопившиеся с прошлого раза.
-pub fn take() -> Vec<Outcome> {
+pub fn take() -> Vec<Done> {
     DONE.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
 }
 
@@ -161,9 +235,6 @@ pub fn note(o: &Outcome) -> Note {
 /// Как `Tools.Done`: буфер обмена (DIB + PNG), файл в «Изображения\Isle», плашка.
 fn done(shot: Shot) {
     let t = Instant::now();
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
     let png = match encode_png(&shot) {
         Ok(p) => Some(p),
         Err(e) => {
@@ -206,12 +277,7 @@ fn done(shot: Shot) {
         save_failed,
         thumb: Some(Arc::new(thumb(&shot, 96))),
     };
-    if let Ok(mut q) = DONE.lock() {
-        q.push_back(o);
-    }
-    unsafe {
-        let _ = PostMessageW(Some(main), WM_SHOT, WPARAM(1), LPARAM(0));
-    }
+    push(Done::Shot(o));
 }
 
 /// Уменьшенная копия (сторона не больше `max`) — значок плашки.

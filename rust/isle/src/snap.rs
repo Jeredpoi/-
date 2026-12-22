@@ -81,6 +81,109 @@ fn save(g: &Gfx, isle: &mut Island, dir: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Картинка-пример: плавный переход с кругом.
+fn sample(w: u32, h: u32) -> Vec<u8> {
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
+            let c = (((fx - 0.62) * w as f32 / h as f32).powi(2) + (fy - 0.4).powi(2)).sqrt() < 0.22;
+            let v = if c {
+                [120, 200, 255]
+            } else {
+                [150 - (fy * 90.0) as u8, 60 + (fx * 60.0) as u8, 90 + (fx * 130.0) as u8]
+            };
+            px.extend([v[0], v[1], v[2], 255]);
+        }
+    }
+    px
+}
+
+/// «Главная» и «Буфер» с выдуманными данными.
+fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
+    use crate::{caldata, clip, cliptab, home, media};
+    let shot = shots::Shot {
+        w: 640,
+        h: 400,
+        bgra: sample(640, 400),
+    };
+    std::fs::create_dir_all(clip::images_dir()).expect("папка картинок");
+    std::fs::write(clip::images_dir().join("пример.png"), shots::encode_png(&shot)?).expect("картинка");
+    let (now, h) = (caldata::now(), &mut isle.panel.clip.history);
+    for (text, source, days, more) in [
+        ("Встреча в четверг в 15:00, возьми ноутбук и зарядку", "Telegram", 0, ""),
+        ("https://www.rust-lang.org/learn", "chrome", 0, ""),
+        ("Картинка", "Telegram", 0, r#""Image":"пример.png""#),
+        ("#E07A5F", "Figma", 0, r#""Pinned":true"#),
+        ("let mut map = HashMap::new();\nmap.insert(1, 2);", "Code", -1, r#""Folder":"Работа""#),
+        ("+7 900 000-00-00", "chrome", -1, ""),
+        (
+            "Длинный текст, который не помещается в одну строку списка и поэтому заканчивается многоточием справа",
+            "Word",
+            -3,
+            "",
+        ),
+    ] {
+        let (y, m, d) = now.date().add_days(days).ymd_parts();
+        let mut it: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!("{{{more}}}")).expect("json");
+        it.insert("Text".into(), text.into());
+        it.insert("Source".into(), source.into());
+        it.insert("Time".into(), format!("{y:04}-{m:02}-{d:02}T12:30:00").into());
+        h.items.push(clip::Item(it));
+    }
+    h.add_folder("Работа");
+    h.add_folder("Рецепты");
+    h.set_folder_app("Работа", "Code", true);
+
+    isle.panel.select(0);
+    isle.panel.set_hover(None);
+    save(g, isle, dir, "home-recent")?;
+    isle.panel.home.set_shortcuts(vec![
+        r"C:\Windows\notepad.exe".into(),
+        r"C:\Windows\explorer.exe".into(),
+        r"C:\Windows\regedit.exe".into(),
+    ]);
+    let info = media::Info {
+        has_session: true,
+        title: "Название песни".into(),
+        artist: "Исполнитель".into(),
+        source: "Spotify".into(),
+        playing: false,
+        sources: 2,
+        cover: Some(std::sync::Arc::new(media::Cover {
+            w: 300,
+            h: 300,
+            bgra: sample(300, 300),
+        })),
+        ..Default::default()
+    };
+    isle.panel.home.set(g, info);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    isle.panel.tick();
+    save(g, isle, dir, "home-player")?;
+    isle.panel.home.press(home::Hit::Mixer);
+    save(g, isle, dir, "home-mixer")?;
+    isle.panel.home.close_mixer();
+    isle.panel.home.set(g, Default::default());
+
+    isle.panel.select(panel::CLIP);
+    save(g, isle, dir, "clip-load")?; // первый кадр просит миниатюры
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let _ = isle.panel.clip.on_worker(g, &Default::default());
+    isle.panel.set_hover(Some(panel::Target::Clip(cliptab::Hit::Row(1))));
+    save(g, isle, dir, "clip")?;
+    // тащим запись на папку
+    let (clip, mut s) = (&mut isle.panel.clip, crate::settings::Settings::default());
+    clip.press(cliptab::Hit::Row(0), (400.0, 150.0), HWND::default(), false, &mut s);
+    clip.drag(90.0, 125.0);
+    save(g, isle, dir, "clip-drag")?;
+    isle.panel.clip.up();
+    let clip = &mut isle.panel.clip;
+    clip.press(cliptab::Hit::Folder(2), (0.0, 0.0), HWND::default(), false, &mut s);
+    isle.panel.set_hover(None);
+    save(g, isle, dir, "clip-folder")
+}
+
 #[test]
 #[ignore = "нужен рабочий стол Windows; запускается отдельно"]
 fn snapshots() -> Result<()> {
@@ -145,6 +248,7 @@ fn snapshots() -> Result<()> {
         save(&g, &mut isle, &dir, "toast")?;
 
         isle.expand();
+        home_and_clip(&g, &mut isle, &dir)?;
         isle.panel.select(panel::SHELF);
         save(&g, &mut isle, &dir, "shelf-empty")?;
         isle.panel.shelf.add(paths.iter().map(|p| p.to_string_lossy().into_owned()).collect());
