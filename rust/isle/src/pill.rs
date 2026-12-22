@@ -609,6 +609,20 @@ impl Pill {
         }
     }
 
+    /// Погода, время и наряд — для Клоди в чате.
+    pub fn world(&self) -> Input {
+        let code = self.weather.as_ref().map_or(0, |w| w.code);
+        Input {
+            outfit: self.wear(),
+            holiday: character::holiday(self.date.0, self.date.1),
+            night: self.night(),
+            snowing: matches!(code, 71..=77 | 85 | 86),
+            screen: self.screen,
+            hour: self.hour,
+            ..Default::default()
+        }
+    }
+
     fn night(&self) -> bool {
         !(6..23).contains(&self.hour)
     }

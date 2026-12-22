@@ -67,8 +67,8 @@ pub enum Act {
     None,
     /// текст ушёл в буфер — плашка «Скопировано»
     Copied,
-    /// открыть чат с этим текстом
-    Ask,
+    /// спросить этот текст в чате
+    Ask(String),
 }
 
 /// Строки по правилам языка Windows, без учёта регистра.
@@ -193,7 +193,7 @@ impl TextView {
                     return Act::None;
                 }
                 if i == ASK_AI {
-                    return if src.trim().is_empty() { Act::None } else { Act::Ask };
+                    return if src.trim().is_empty() { Act::None } else { Act::Ask(src) };
                 }
                 match run(i, &src) {
                     Ok(r) if r == src => {}

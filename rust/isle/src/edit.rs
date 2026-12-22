@@ -209,6 +209,19 @@ impl Edit {
         }
     }
 
+    /// Высота по тексту: поле растёт вместе с ним до `max`.
+    pub fn fit(&mut self, min: f32, max: f32) {
+        let h = (self.content().1 + 2.0 * self.pad.1).clamp(min, max);
+        if h != self.h {
+            self.h = h;
+            self.touched();
+        }
+    }
+
+    pub fn height(&self) -> f32 {
+        self.h
+    }
+
     pub fn focus(&mut self, on: bool) {
         self.focused = on;
         self.dragging &= on;
@@ -368,6 +381,11 @@ impl Edit {
         self.draw_w(g, k, x, y, self.w, alpha);
     }
 
+    /// Только текст, без подложки и рамки: они свои у того, кто рисует.
+    pub fn draw_bare(&self, g: &Gfx, k: &Kit, x: f32, y: f32, alpha: f32) {
+        self.draw_text(g, k, x, y, self.w, alpha);
+    }
+
     /// Нарисовать поле уже его обычной ширины (рядом появилась кнопка).
     pub fn draw_w(&self, g: &Gfx, k: &Kit, x: f32, y: f32, w: f32, alpha: f32) {
         k.fill_round(g, x, y, w, self.h, RADIUS, theme::CARD, alpha);
@@ -395,16 +413,7 @@ impl Edit {
             } else if let Some(l) = self.layout() {
                 let (a, b) = self.buf.sel();
                 if a != b {
-                    let mut n = 0;
-                    let _ = l.HitTestTextRange(a as u32, (b - a) as u32, ox, oy, None, &mut n);
-                    let mut m = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
-                    if l.HitTestTextRange(a as u32, (b - a) as u32, ox, oy, Some(&mut m), &mut n).is_ok() {
-                        for m in &m {
-                            // у пустой строки виден хотя бы узкий след выделения
-                            let r = gfx::rect(m.left, m.top, m.left + m.width.max(4.0), m.top + m.height);
-                            g.ctx.FillRectangle(&r, k.color(g, SELECTION, alpha));
-                        }
-                    }
+                    highlight(g, k, &l, a, b, ox, oy, alpha);
                 }
                 g.ctx
                     .DrawTextLayout(gfx::pt(ox, oy), &l, k.color(g, theme::FG, alpha), D2D1_DRAW_TEXT_OPTIONS_NONE);
@@ -497,6 +506,23 @@ impl Field for Edit {
         }
         self.touched();
         true
+    }
+}
+
+/// Подложка выделенного текста `a..b`; (ox, oy) — начало раскладки.
+#[allow(clippy::too_many_arguments)]
+pub fn highlight(g: &Gfx, k: &Kit, l: &IDWriteTextLayout, a: usize, b: usize, ox: f32, oy: f32, alpha: f32) {
+    unsafe {
+        let mut n = 0;
+        let _ = l.HitTestTextRange(a as u32, (b - a) as u32, ox, oy, None, &mut n);
+        let mut m = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
+        if l.HitTestTextRange(a as u32, (b - a) as u32, ox, oy, Some(&mut m), &mut n).is_ok() {
+            for m in &m {
+                // у пустой строки виден хотя бы узкий след выделения
+                let r = gfx::rect(m.left, m.top, m.left + m.width.max(4.0), m.top + m.height);
+                g.ctx.FillRectangle(&r, k.color(g, SELECTION, alpha));
+            }
+        }
     }
 }
 

@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{HSTRING, Result};
+use windows::core::{GUID, HSTRING, Result};
 
 /// Готовая картинка из фона: ключ запроса и пиксели (или None — файла нет / не прочитался).
 pub struct Done {
@@ -119,10 +119,15 @@ impl Worker {
 fn load(f: &IWICImagingFactory, path: &Path, max_w: u32, max_h: u32, straight: bool) -> Result<Cover> {
     unsafe {
         let dec = f.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-        let frame = dec.GetFrame(0)?;
+        fitted(f, dec.GetFrame(0)?.into(), max_w, max_h, straight)
+    }
+}
+
+/// Пиксели картинки, вписанной в рамку (0 — как есть).
+fn fitted(f: &IWICImagingFactory, src: IWICBitmapSource, max_w: u32, max_h: u32, straight: bool) -> Result<Cover> {
+    unsafe {
         let (mut w, mut h) = (0u32, 0u32);
-        frame.GetSize(&mut w, &mut h)?;
-        let src: IWICBitmapSource = frame.into();
+        src.GetSize(&mut w, &mut h)?;
         let (src, w, h) = if max_w > 0 && (w > max_w || h > max_h) {
             let k = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
             let (nw, nh) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
@@ -145,6 +150,47 @@ fn load(f: &IWICImagingFactory, path: &Path, max_w: u32, max_h: u32, straight: b
     }
 }
 
+/// Что уменьшить для чата.
+pub enum Source {
+    File(PathBuf),
+    /// BGRA сверху вниз, альфа не умножена
+    Pixels(Vec<u8>, u32, u32),
+}
+
+/// Копия картинки для ИИ: не больше 1568 точек по стороне, JPEG на белом. Возвращает путь.
+pub fn shrink(src: Source, dir: &Path) -> Option<String> {
+    const MAX: u32 = 1568;
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let made = || -> Result<PathBuf> {
+        unsafe {
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let c = match src {
+                Source::File(p) => load(&f, &p, MAX, MAX, true)?,
+                Source::Pixels(px, w, h) => {
+                    let b = f.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGRA, w * 4, &px)?;
+                    fitted(&f, b.into(), MAX, MAX, true)?
+                }
+            };
+            let mut bgr = Vec::with_capacity((c.w * c.h * 3) as usize);
+            for p in c.bgra.as_chunks::<4>().0 {
+                let a = p[3] as u32;
+                bgr.extend(p[..3].iter().map(|&v| ((v as u32 * a + 255 * (255 - a)) / 255) as u8));
+            }
+            let _ = std::fs::create_dir_all(dir);
+            let path = dir.join(format!("{}.jpg", new_id()));
+            write(&f, &GUID_ContainerFormatJpeg, &GUID_WICPixelFormat24bppBGR, &bgr, c.w, c.h, 3, &path)?;
+            Ok(path)
+        }
+    };
+    match made() {
+        Ok(p) => Some(p.to_string_lossy().into_owned()),
+        Err(e) => {
+            crate::journal::debug("chat", &format!("картинка не уменьшилась: {:#x}", e.code().0));
+            None
+        }
+    }
+}
+
 fn save(f: &IWICImagingFactory, bgra: &[u8], w: u32, h: u32, dir: &Path, source: String) -> Option<Saved> {
     let hash = sha1_hex(bgra)?;
     let _ = std::fs::create_dir_all(dir);
@@ -160,19 +206,24 @@ fn save(f: &IWICImagingFactory, bgra: &[u8], w: u32, h: u32, dir: &Path, source:
 }
 
 unsafe fn write_png(f: &IWICImagingFactory, bgra: &[u8], w: u32, h: u32, path: &Path) -> Result<()> {
+    unsafe { write(f, &GUID_ContainerFormatPng, &GUID_WICPixelFormat32bppBGRA, bgra, w, h, 4, path) }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn write(f: &IWICImagingFactory, kind: &GUID, pixel: &GUID, px: &[u8], w: u32, h: u32, bytes: u32, path: &Path) -> Result<()> {
     unsafe {
         let stream = f.CreateStream()?;
         stream.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
-        let enc = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        let enc = f.CreateEncoder(kind, std::ptr::null())?;
         enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
         let mut frame = None;
         enc.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
         let frame = frame.ok_or_else(windows::core::Error::empty)?;
         frame.Initialize(None)?;
         frame.SetSize(w, h)?;
-        let mut fmt = GUID_WICPixelFormat32bppBGRA;
+        let mut fmt = *pixel;
         frame.SetPixelFormat(&mut fmt)?;
-        frame.WritePixels(h, w * 4, bgra)?;
+        frame.WritePixels(h, w * bytes, px)?;
         frame.Commit()?;
         enc.Commit()
     }

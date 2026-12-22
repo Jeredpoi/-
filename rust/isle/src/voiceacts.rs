@@ -6,13 +6,18 @@ use crate::voice::{self, Say};
 use crate::{App, ai, clip, theme, toast};
 use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 
-const MIC: &str = "M12 3.5a3 3 0 0 0-3 3V12a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3M18 11.5a6 6 0 0 1-12 0M12 17.5v3";
+pub const MIC: &str = "M12 3.5a3 3 0 0 0-3 3V12a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3M18 11.5a6 6 0 0 1-12 0M12 17.5v3";
 
 impl App {
     /// Ctrl+Alt+D, кнопка на «Главной» или клик по плашке: начать запись, второй раз — распознать.
     pub fn voice_toggle(&mut self) {
         if self.voice.recording() {
             self.voice.stop(true);
+            if self.island.panel.chat.owns_voice() {
+                self.island.panel.chat.rec_busy();
+                self.dirty = true;
+                return;
+            }
             return self.voice_say("Распознаю…", "", MIC, theme::ACCENT, 90_000, false);
         }
         // с открытой панели — фокус обратно в прежнее окно: текст вставится туда
@@ -68,6 +73,10 @@ impl App {
         for s in self.voice.take() {
             // пока распознавали прошлую запись, начали новую — её плашку не трогаем
             let busy = self.voice.recording();
+            if self.island.panel.chat.owns_voice() && !matches!(s, Say::Limit(..)) {
+                self.chat_voice(s);
+                continue;
+            }
             match s {
                 Say::Limit(a, b) => self.show_status(Status {
                     title: a,

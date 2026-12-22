@@ -150,6 +150,9 @@ impl Island {
     pub fn live(&mut self, dt: f64) {
         if self.state == State::Collapsed {
             self.pill.step(dt);
+        } else if self.state == State::Expanded && self.panel.current == crate::panel::CHAT {
+            self.panel.chat.world = self.pill.world();
+            self.panel.chat.live(dt);
         }
     }
 
@@ -157,6 +160,8 @@ impl Island {
     pub fn pill_wait(&self) -> Option<f64> {
         if self.state == State::Collapsed && !self.drop_hint {
             self.pill.wait()
+        } else if self.state == State::Expanded && self.panel.current == crate::panel::CHAT {
+            self.panel.chat.wait()
         } else {
             None
         }

@@ -597,7 +597,7 @@ fn delete_image_files(it: &Item) {
 
 // ---------- что лежит в буфере ----------
 
-enum Got {
+pub enum Got {
     Text(String),
     Files(Vec<String>),
     /// BGRA сверху вниз
@@ -699,27 +699,42 @@ fn read(hwnd: HWND, images: bool) -> Option<Got> {
             let s = global_text(HGLOBAL(h.0))?;
             return Some(Got::Text(s));
         }
-        if images {
-            for f in [CF_DIBV5.0 as u32, CF_DIB.0 as u32] {
-                if IsClipboardFormatAvailable(f).is_ok()
-                    && let Ok(h) = GetClipboardData(f)
-                {
-                    let g = HGLOBAL(h.0);
-                    let p = GlobalLock(g) as *const u8;
-                    if p.is_null() {
-                        continue;
-                    }
-                    let img = parse_dib(std::slice::from_raw_parts(p, GlobalSize(g)));
-                    let _ = GlobalUnlock(g);
-                    if let Some((px, w, h)) = img {
-                        return Some(Got::Image(px, w, h));
-                    }
+        if images { image() } else { None }
+    })
+    .flatten()
+}
+
+/// Картинка из открытого буфера.
+fn image() -> Option<Got> {
+    unsafe {
+        for f in [CF_DIBV5.0 as u32, CF_DIB.0 as u32] {
+            if IsClipboardFormatAvailable(f).is_ok()
+                && let Ok(h) = GetClipboardData(f)
+            {
+                let g = HGLOBAL(h.0);
+                let p = GlobalLock(g) as *const u8;
+                if p.is_null() {
+                    continue;
+                }
+                let img = parse_dib(std::slice::from_raw_parts(p, GlobalSize(g)));
+                let _ = GlobalUnlock(g);
+                if let Some((px, w, h)) = img {
+                    return Some(Got::Image(px, w, h));
                 }
             }
         }
         None
-    })
-    .flatten()
+    }
+}
+
+/// Что прикрепить к сообщению по Ctrl+V: файлы или картинку. Текст важнее картинки (Excel кладёт и то и другое),
+/// но не ссылка: её Firefox добавляет к «Копировать изображение».
+pub fn for_chat(hwnd: HWND) -> Option<Got> {
+    match read(hwnd, true)? {
+        Got::Text(t) if !(t.trim().starts_with("http") && t.trim().contains("://") && !t.trim().contains(char::is_whitespace)) => None,
+        Got::Text(_) => with_clipboard(Some(hwnd), image).flatten(),
+        g => Some(g),
+    }
 }
 
 fn u32_at(b: &[u8], o: usize) -> Option<u32> {

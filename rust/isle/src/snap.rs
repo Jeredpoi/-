@@ -414,6 +414,22 @@ fn snapshots() -> Result<()> {
         isle.panel.tick();
         save(&g, &mut isle, &dir, "text")?;
 
+        isle.panel.select(panel::CHAT);
+        isle.panel.set_hover(None);
+        save(&g, &mut isle, &dir, "chat-empty")?;
+        use crate::chatview::Hit as Ch;
+        for (what, hover) in [
+            ("recent", Some(Ch::Recent(1))),
+            ("talk", Some(Ch::Add)),
+            ("ask", Some(Ch::File(0))),
+            ("rec", None),
+            ("menu", Some(Ch::Chat(2))),
+        ] {
+            isle.panel.chat.fake(what);
+            isle.panel.set_hover(hover.map(panel::Target::Chat));
+            save(&g, &mut isle, &dir, &format!("chat-{what}"))?;
+        }
+
         isle.panel.select(panel::CONTROLS);
         for (list, name) in [("", "controls"), ("wifi", "controls-wifi"), ("bt", "controls-bt")] {
             isle.panel.controls.fake(list);

@@ -4,6 +4,7 @@
 #![allow(clippy::too_many_arguments)]
 
 mod ai;
+mod aiacts;
 mod alarm;
 mod appcatalog;
 mod audio;
@@ -13,6 +14,9 @@ mod caldata;
 mod calendar;
 mod capture;
 mod character;
+mod chatacts;
+mod chatdata;
+mod chatview;
 mod clip;
 mod clipimg;
 mod cliptab;
@@ -134,6 +138,8 @@ enum Ev {
     PasteFail,
     /// диктовка: есть новости
     Voice,
+    /// новости чата: ответ ИИ, картинка, вложение
+    Chat,
     /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
     Shot(usize),
 }
@@ -148,6 +154,7 @@ const WM_NOTIFY: u32 = WM_APP + 3;
 const WM_VPN: u32 = WM_APP + 0x40;
 /// поток диктовки что-то сказал
 const WM_VOICE: u32 = WM_APP + 0x41;
+const WM_CHAT: u32 = WM_APP + 0x42;
 /// фоновый поток картинок буфера закончил работу
 const WM_CLIPIMG: u32 = WM_APP + 0x60;
 /// вставить не вышло: окно не стало активным
@@ -193,6 +200,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_NOTIFY => push(Ev::Notify),
         WM_VPN => push(Ev::Vpn),
         WM_VOICE => push(Ev::Voice),
+        WM_CHAT => push(Ev::Chat),
         WM_RBUTTONUP => push(Ev::Right),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
@@ -256,6 +264,8 @@ struct App {
     voice: voice::Voice,
     wave: voice::SharedWave,
     last_tick_draw: Instant,
+    /// ИИ только что поставил таймер: «и напомни» без времени — на то же время
+    ai_timer: Option<(Instant, std::time::Duration)>,
     /// окно, где работали до острова: туда вставляется запись из буфера
     prev_fg: HWND,
     /// последнее замеченное активное окно (чтобы не узнавать о нём каждый раз заново)
@@ -350,6 +360,7 @@ impl App {
                 self.wake();
                 self.island.set_grown(on);
                 self.island.panel.shelf.over = on && self.island.panel.current == panel::SHELF;
+                self.island.panel.chat.over = on && self.island.panel.current == panel::CHAT;
                 self.dirty = true;
             }
             Ev::Dropped(files) => self.dropped(files),
@@ -394,6 +405,12 @@ impl App {
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CONTROLS && self.island.panel.controls.escape() => {
                 self.dirty = true;
             }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CHAT && self.island.panel.chat.recording() => {
+                self.chat_mic_cancel();
+            }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CHAT && self.island.panel.chat.escape() => {
+                self.dirty = true;
+            }
             Ev::Escape if alarm::ringing() => self.alarm_off(),
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::NOTES && self.island.panel.notes.escape() => {
                 self.dirty = true;
@@ -417,6 +434,7 @@ impl App {
             }
             Ev::Hotkey(hotkeys::HK_VOICE) => self.voice_toggle(),
             Ev::Voice => self.on_voice(),
+            Ev::Chat => self.on_chat(),
             Ev::Hotkey(_) => {}
             Ev::TrayClick => {
                 if self.island.state == State::Collapsed {
@@ -517,6 +535,12 @@ impl App {
                 if let Some(panel::Target::Shelf(h)) = self.panel_target() {
                     let act = self.island.panel.shelf.right(h, self.hwnd);
                     self.shelf_act(act);
+                }
+            }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Chat(_))) => {
+                if let Some(panel::Target::Chat(h)) = self.panel_target() {
+                    self.island.panel.chat.menu(h, self.hwnd);
+                    self.dirty = true;
                 }
             }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Notes(_))) => {
@@ -645,6 +669,7 @@ impl App {
                 self.island.toasts.rebuild(&self.gfx);
                 self.island.panel.clip.rebuild();
                 self.island.panel.shelf.rebuild();
+                self.island.panel.chat.rebuild();
                 self.dirty = true;
             }
             Ev::Dpi(dpi) => {
@@ -680,6 +705,7 @@ impl App {
         self.island.panel.notes.h24 = h24(&s);
         self.island.panel.home.set_shortcuts(homeacts::shortcuts_of(&s));
         self.island.pill.apply(&s);
+        self.island.panel.chat.apply(&s);
         self.sync_pill();
         self.settings = s;
         self.sync_banners();
@@ -807,6 +833,7 @@ impl App {
             Some(toast::Action::Shelf(paths)) => {
                 self.island.panel.shelf.add(paths);
             }
+            Some(toast::Action::Chat(s)) => self.island.panel.chat.restore(&s),
             Some(toast::Action::Note(i, n)) => self.island.panel.notes.restore(i, *n),
             _ => {}
         }
@@ -1000,15 +1027,13 @@ impl App {
                 match self.island.panel.text.press(h, x, y, shift, self.hwnd) {
                     textview::Act::None => {}
                     textview::Act::Copied => self.status("Скопировано", "", textview::COPY, 1200),
-                    textview::Act::Ask => {
-                        self.wake();
-                        self.island.panel.select(panel::CHAT);
-                    }
+                    textview::Act::Ask(t) => self.chat_ask(&t),
                 }
                 if self.island.panel.text.edit.dragging() {
                     unsafe { SetCapture(self.hwnd) };
                 }
             }
+            Some(Target::Chat(h)) => self.chat_press(h),
             Some(Target::Notes(h)) => {
                 let (x, y) = self.body_xy();
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -1104,7 +1129,7 @@ impl App {
     }
 
     /// Курсор мыши в координатах содержимого вкладки.
-    fn body_xy(&self) -> (f32, f32) {
+    pub fn body_xy(&self) -> (f32, f32) {
         let (dx, dy) = self.cursor_dip();
         let (ox, oy) = self.island.panel_origin();
         panel::Panel::body(dx as f32 - ox, dy as f32 - oy)
@@ -1155,7 +1180,7 @@ impl App {
     }
 
     /// Пока тащили, остров терял фокус и копил таймеры — это не повод сворачиваться.
-    fn after_drag(&mut self) {
+    pub fn after_drag(&mut self) {
         EVENTS.with(|q| {
             q.borrow_mut()
                 .retain(|e| !matches!(e, Ev::Deactivated | Ev::Tick | Ev::Mouse | Ev::Press | Ev::Release))
@@ -1170,6 +1195,11 @@ impl App {
         // на нижнюю строку «Главной» — ярлыки, в остальных местах — полка
         if self.island.state == State::Expanded && self.island.panel.current == 0 && self.body_xy().1 >= home::LAUNCH_T {
             self.add_shortcuts(files);
+            return;
+        }
+        if self.island.state == State::Expanded && self.island.panel.current == panel::CHAT {
+            self.island.panel.chat.attach(files);
+            self.dirty = true;
             return;
         }
         let one = (files.len() == 1).then(|| shelf::name_of(&files[0]).to_string());
@@ -1246,7 +1276,7 @@ impl App {
     }
 
     /// При открытой панели важная плашка ждёт в очереди и показывается, когда панель свернётся.
-    fn show_status(&mut self, s: toast::Status) {
+    pub fn show_status(&mut self, s: toast::Status) {
         if self.island.state == State::Expanded && !s.important {
             return;
         }
@@ -1349,7 +1379,7 @@ impl App {
     }
 
     /// Пружина стартует из покоя — отсчёт времени кадра с этого момента, иначе первый шаг будет огромным.
-    fn wake(&mut self) {
+    pub fn wake(&mut self) {
         if !self.island.animating() {
             self.last = Instant::now();
         }
@@ -1408,6 +1438,8 @@ impl App {
             CURSOR.set(match hov {
                 Some(panel::Target::Text(textview::Hit::Edit)) => IDC_IBEAM,
                 Some(panel::Target::Notes(h)) if h.is_text() => IDC_IBEAM,
+                Some(panel::Target::Chat(h)) if h.is_text() => IDC_IBEAM,
+                Some(panel::Target::Chat(h)) if h.is_blank() => IDC_ARROW,
                 Some(_) => IDC_HAND,
                 None => IDC_ARROW,
             });
@@ -1483,18 +1515,20 @@ impl App {
         self.last = now;
         let was = self.island.animating();
         if was {
-            if self.voice.recording()
-                && let Ok(mut w) = self.wave.lock()
-            {
-                w.step(self.voice.level(), dt as f32);
-            }
             self.island.step(dt);
             self.anim_frames += 1;
         }
         // диктуют — Клоди слушает и кивает
         self.island.pill.listening = self.voice.recording();
-        self.island.pill.voice = if self.island.pill.listening { self.voice.level() } else { 0.0 };
-        self.island.live(now.duration_since(self.pill_last).as_secs_f64());
+        let live = now.duration_since(self.pill_last).as_secs_f64();
+        // громкость спрашиваем один раз за кадр: вопрос сбрасывает пик
+        self.island.pill.voice = self.voice.level();
+        if self.island.pill.listening
+            && let Ok(mut w) = self.wave.lock()
+        {
+            w.step(self.island.pill.voice, live as f32);
+        }
+        self.island.live(live);
         self.pill_last = now;
         self.island.draw(&self.gfx)?;
         self.gfx.present()?;
@@ -1593,6 +1627,8 @@ fn run() -> Result<()> {
         island.look.tint_on = settings.rest.get("CoverTint").and_then(|v| v.as_bool()).unwrap_or(true);
         notify::ONLY_IN_ISLAND.store(settings.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
         island.pill.apply(&settings);
+        island.panel.chat.apply(&settings);
+        island.panel.chat.attach_to(hwnd, WM_CHAT);
         island.pill.hz = refresh_rate(hwnd);
         island.panel.notes.h24 = h24(&settings);
         island.panel.home.set_shortcuts(homeacts::shortcuts_of(&settings));
@@ -1626,6 +1662,7 @@ fn run() -> Result<()> {
             voice: voice::Voice::new(hwnd, WM_VOICE),
             wave: Default::default(),
             last_tick_draw: Instant::now(),
+            ai_timer: None,
             prev_fg: HWND::default(),
             seen_fg: HWND::default(),
             banners: None,

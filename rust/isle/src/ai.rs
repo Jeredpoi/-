@@ -1,8 +1,10 @@
 //! Сервисы ИИ: адреса и ключи из настроек, тексты ошибок, лимиты и расстановка знаков — как `AiService` C#-версии.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::chatdata::{self, Msg};
 use crate::http::{Reply, Session};
 use crate::settings::Settings;
 use serde_json::{Value, json};
@@ -178,42 +180,267 @@ pub fn strip_thinking(s: &str) -> String {
     out.trim().into()
 }
 
+// ---------- чат ----------
+
+const BASE: &str = "Ты — помощник, встроенный в панель Isle на рабочем столе Windows. Отвечай кратко и по делу, на языке пользователя. \
+    Используй простой текст без лишней разметки. \
+    Учитывай весь разговор: короткая реплика — продолжение предыдущего вопроса. Если пользователь спросил «столица Италии», \
+    а потом пишет просто «Германия», он спрашивает столицу Германии — ответь так же коротко (например: «Берлин»), а не рассказывай про страну. \
+    Так же с «а для 7?», «а если в евро?», «а завтра?» — подставляй новое значение в прошлый вопрос и отвечай в том же формате.";
+
+/// ИИ подключён: есть ключ или модель работает на этом компьютере.
+pub fn ready(s: &Settings) -> bool {
+    text(s, "AiPreset", "groq") == "ollama" || !secret(s, "AiKeyProtected").is_empty()
+}
+
+pub fn model(s: &Settings) -> String {
+    text(s, "AiModel", "llama-3.3-70b-versatile")
+}
+
+pub fn service(s: &Settings) -> &'static str {
+    match text(s, "AiPreset", "groq").as_str() {
+        "groq" => "Groq",
+        "gemini" => "Gemini",
+        "openrouter" => "OpenRouter",
+        "polza" => "Polza.ai",
+        "openai" => "OpenAI",
+        "anthropic" => "Claude",
+        "ollama" => "Ollama (на этом ПК)",
+        _ => "ИИ",
+    }
+}
+
+/// Запрос к Claude: ответ целиком.
+fn claude(s: &Settings, http: &Session, body: &Value) -> std::result::Result<Reply, String> {
+    let key = secret(s, "AiKeyProtected");
+    let head = [
+        ("Content-Type", "application/json"),
+        ("x-api-key", key.as_str()),
+        ("anthropic-version", "2023-06-01"),
+    ];
+    http.send("POST", "https://api.anthropic.com/v1/messages", &head, body.to_string().as_bytes())
+        .map_err(offline)
+}
+
+/// Запрос к OpenAI-совместимому сервису.
+fn openai(s: &Settings, http: &Session, body: &Value) -> std::result::Result<Reply, String> {
+    let key = secret(s, "AiKeyProtected");
+    let auth = format!("Bearer {key}");
+    let head = [("Content-Type", "application/json"), ("Authorization", auth.as_str())];
+    let url = format!("{}/chat/completions", text(s, "AiBaseUrl", GROQ).trim_end_matches('/'));
+    http.send("POST", &url, &head[..1 + !key.is_empty() as usize], body.to_string().as_bytes())
+        .map_err(offline)
+}
+
+fn claude_text(v: &Value) -> String {
+    let all = v["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str());
+    all.collect::<String>().trim().into()
+}
+
+fn openai_text(v: &Value) -> String {
+    strip_thinking(v["choices"][0]["message"]["content"].as_str().unwrap_or(""))
+}
+
+fn is_claude(s: &Settings) -> bool {
+    text(s, "AiPreset", "groq") == "anthropic"
+}
+
+/// Ответ на разговор; ошибка — готовой фразой для ленты.
+pub fn ask(s: &Settings, history: &[Msg], warn: &impl Fn(String, String)) -> std::result::Result<String, String> {
+    answer(s, history, warn).map_err(|e| {
+        let kind = match e.as_str() {
+            e if e.starts_with("Нужен API-ключ") => return e.into(),
+            "Нет связи" | "Не дождался ответа" => "Ошибка сети",
+            _ => "Ошибка",
+        };
+        format!("{kind}: {e}")
+    })
+}
+
+/// Ответ на разговор. `warn` — заканчивается лимит сервиса.
+fn answer(s: &Settings, history: &[Msg], warn: &impl Fn(String, String)) -> std::result::Result<String, String> {
+    if !ready(s) {
+        return Err("Нужен API-ключ: открой Настройки → ИИ, выбери сервис (например, бесплатный Groq) и вставь ключ.".into());
+    }
+    let began = Instant::now();
+    let system = format!("{BASE}{}", crate::aiacts::PROMPT);
+    let http = session(120_000)?;
+    let check = |r: &Reply| {
+        if let Some((a, b)) = limits(r) {
+            warn(a, b);
+        }
+    };
+    let out = if is_claude(s) {
+        let body = json!({"model": model(s), "max_tokens": 2048, "system": system, "messages": chatdata::body(history, s, true)});
+        let r = claude(s, &http, &body)?;
+        check(&r);
+        claude_text(&parse(&r)?)
+    } else {
+        let mut msgs = chatdata::body(chatdata::fit(history), s, false);
+        let mut max = 800;
+        let mut tries = 0;
+        loop {
+            let all: Vec<&Value> = msgs.iter().collect();
+            let system = json!({"role": "system", "content": system});
+            let list: Vec<&Value> = std::iter::once(&system).chain(all).collect();
+            let r = openai(s, &http, &json!({"model": model(s), "messages": list, "max_tokens": max}))?;
+            check(&r);
+            match parse(&r) {
+                Ok(v) => break openai_text(&v),
+                // «Request too large … Limit 1000» — короче ответ и короче история
+                Err(e) if tries < 2 => {
+                    let Some(limit) = limit_of(&e) else { return Err(e) };
+                    max = (limit - 150).max(150);
+                    let cut = msgs.len().saturating_sub(4).min(6);
+                    msgs.drain(..cut);
+                    tries += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    };
+    let (ms, n) = (began.elapsed().as_millis(), out.chars().count());
+    crate::journal::debug("ai", &format!("ответ за {ms} мс: {n} симв."));
+    Ok(out)
+}
+
+/// «… Limit 6000, Requested 9000 …» → 6000.
+fn limit_of(e: &str) -> Option<i64> {
+    let t = e[e.find("Limit")? + 5..].trim_start();
+    t[..t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len())].parse().ok()
+}
+
+/// Короткое название разговора по первому вопросу. Не вышло — `None`.
+pub fn title(s: &Settings, question: &str, answer: &str) -> Option<String> {
+    const SYS: &str = "Придумай короткое название для разговора: 2–5 слов, на языке вопроса, с заглавной буквы, \
+        без кавычек, точки в конце и эмодзи. Название передаёт суть, а не пересказывает вопрос. \
+        Примеры: «Столицы стран Европы», «Подсчёт синуса и степеней», «Рецепт блинов». Верни только название.";
+    let cut = |t: &str, n| t.chars().take(n).collect::<String>();
+    let user = format!("Вопрос: {}\nОтвет: {}", cut(question, 600), cut(answer, 400));
+    let t = quick(s, SYS, &user, 40, 10_000)?;
+    let t = t.lines().next()?.trim_matches([' ', '"', '«', '»', '.', '*', '#']).to_string();
+    (2..=60).contains(&t.chars().count()).then_some(t)
+}
+
+/// Один короткий запрос «система + пользователь» без истории.
+fn quick(s: &Settings, sys: &str, user: &str, max: u32, ms: i32) -> Option<String> {
+    if !ready(s) {
+        return None;
+    }
+    let http = session(ms).ok()?;
+    if is_claude(s) {
+        let body = json!({"model": model(s), "max_tokens": max, "system": sys, "messages": [{"role": "user", "content": user}]});
+        return Some(claude_text(&parse(&claude(s, &http, &body).ok()?).ok()?));
+    }
+    let body = json!({"model": model(s), "max_tokens": max, "temperature": 0.2,
+        "messages": [{"role": "system", "content": sys}, {"role": "user", "content": user}]});
+    Some(openai_text(&parse(&openai(s, &http, &body).ok()?).ok()?))
+}
+
+// ---------- видит ли модель картинки ----------
+
+/// Что сказал сам сервис: «пресет|модель» → видит.
+static SEES: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
+
+pub fn vision(s: &Settings) -> bool {
+    let (preset, model) = (text(s, "AiPreset", "groq"), model(s));
+    let known = SEES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = known.as_ref().and_then(|m| m.get(&format!("{preset}|{model}"))) {
+        return *v;
+    }
+    preset == "anthropic" || by_name(&model)
+}
+
+fn by_name(model: &str) -> bool {
+    const YES: [&str; 27] = [
+        "gpt-4o",
+        "gpt-4.1",
+        "gpt-5",
+        "o3",
+        "o4",
+        "claude",
+        "gemini",
+        "gemma-3",
+        "llava",
+        "vision",
+        "-vl",
+        "vl-",
+        "pixtral",
+        "llama-4",
+        "qwen2.5-vl",
+        "qwen-vl",
+        "grok-4",
+        "grok-2-vision",
+        "mistral-small-3",
+        "mistral-medium",
+        "minicpm-v",
+        "internvl",
+        "glm-4v",
+        "kimi-vl",
+        "gemma3",
+        "llama3.2-vision",
+        "moondream",
+    ];
+    let low = model.to_lowercase();
+    YES.iter().any(|y| low.contains(y))
+}
+
+/// Модели сервиса; заодно запоминаем, какие из них видят картинки.
+pub fn models(s: &Settings) -> std::result::Result<Vec<String>, String> {
+    let (preset, key) = (text(s, "AiPreset", "groq"), secret(s, "AiKeyProtected"));
+    let http = session(20_000)?;
+    let auth = format!("Bearer {key}");
+    let r = if is_claude(s) {
+        let head = [("x-api-key", key.as_str()), ("anthropic-version", "2023-06-01")];
+        http.send("GET", "https://api.anthropic.com/v1/models", &head, &[])
+    } else {
+        let url = format!("{}/models", text(s, "AiBaseUrl", GROQ).trim_end_matches('/'));
+        http.send("GET", &url, &[("Authorization", auth.as_str())][..!key.is_empty() as usize], &[])
+    };
+    let v = parse(&r.map_err(offline)?)?;
+    let mut list = Vec::new();
+    let mut known = SEES.lock().unwrap_or_else(|e| e.into_inner());
+    for m in v["data"].as_array().into_iter().flatten() {
+        let Some(id) = m["id"].as_str() else { continue };
+        let id = id.trim_start_matches("models/");
+        if let Some(sees) = sees_of(m) {
+            known.get_or_insert_default().insert(format!("{preset}|{id}"), sees);
+        }
+        list.push(id.to_string());
+    }
+    list.sort();
+    Ok(list)
+}
+
+fn sees_of(m: &Value) -> Option<bool> {
+    let has = |v: &Value| {
+        let a = v["input_modalities"].as_array()?;
+        Some(a.iter().any(|x| x.as_str().is_some_and(|x| x.contains("image"))))
+    };
+    has(&m["architecture"]).or_else(|| has(m)).or_else(|| m["capabilities"]["vision"].as_bool())
+}
+
+pub fn base64(b: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { ABC[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
 /// Расставить знаки препинания. Не вышло или модель «переписала» текст — остаётся исходный.
 pub fn punctuate(s: &Settings, t: &str) -> String {
     const SYS: &str = "Ты корректор. Расставь знаки препинания и заглавные буквы в тексте пользователя. \
         Не меняй, не добавляй и не убирай слова, не переводи, не отвечай на текст. Верни только исправленный текст.";
-    let key = secret(s, "AiKeyProtected");
-    let preset = text(s, "AiPreset", "groq");
     let len = t.chars().count();
-    if len == 0 || len > 4000 || (key.is_empty() && preset != "ollama") {
+    if len == 0 || len > 4000 {
         return t.into();
     }
-    let model = text(s, "AiModel", "llama-3.3-70b-versatile");
-    let ask = || -> Option<String> {
-        let http = session(12_000).ok()?;
-        let kind = ("Content-Type", "application/json");
-        let answer = if preset == "anthropic" {
-            let body = json!({"model": model, "max_tokens": 600, "system": SYS, "messages": [{"role": "user", "content": t}]});
-            let head = [kind, ("x-api-key", key.as_str()), ("anthropic-version", "2023-06-01")];
-            let r = http
-                .send("POST", "https://api.anthropic.com/v1/messages", &head, body.to_string().as_bytes())
-                .ok()?;
-            let v = parse(&r).ok()?;
-            v["content"].as_array()?.iter().filter_map(|b| b["text"].as_str()).collect::<String>()
-        } else {
-            let body = json!({"model": model, "max_tokens": 600, "temperature": 0,
-                "messages": [{"role": "system", "content": SYS}, {"role": "user", "content": t}]});
-            let auth = format!("Bearer {key}");
-            let head = [kind, ("Authorization", auth.as_str())];
-            let url = format!("{}/chat/completions", text(s, "AiBaseUrl", GROQ).trim_end_matches('/'));
-            let r = http
-                .send("POST", &url, &head[..1 + !key.is_empty() as usize], body.to_string().as_bytes())
-                .ok()?;
-            parse(&r).ok()?["choices"][0]["message"]["content"].as_str()?.to_string()
-        };
-        Some(strip_thinking(&answer).trim_matches(['"', '«', '»']).to_string())
-    };
-    match ask() {
+    match quick(s, SYS, t, 600, 12_000).map(|r| r.trim_matches(['"', '«', '»']).to_string()) {
         Some(r) if similar(&r, len) => r,
         _ => t.into(),
     }
@@ -256,6 +483,12 @@ mod tests {
 
     #[test]
     fn адрес_и_base64() {
+        for t in [&b"a"[..], b"ab", b"abc", b"abcd"] {
+            assert_eq!(unbase64(&base64(t)).as_deref(), Some(t));
+        }
+        assert_eq!(limit_of("Request too large. Limit 6000, Requested 9000"), Some(6000));
+        assert_eq!(limit_of("нет"), None);
+        assert!(by_name("GPT-4o-mini") && !by_name("llama-3.3-70b-versatile"));
         assert_eq!(host("https://api.groq.com/openai/v1"), "api.groq.com");
         assert_eq!(unbase64("YWI="), Some(b"ab".to_vec()));
         assert!(similar("Привет, мир!", 10) && !similar("", 10));

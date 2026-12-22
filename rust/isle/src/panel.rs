@@ -2,6 +2,7 @@
 //! Раскладка — как в `MainWindow.xaml` C#-версии: поля 16/10/16/16, вкладки высотой 32, иконки 18, подписи 12.
 
 use crate::calendar::{self, Calendar};
+use crate::chatview::{self, ChatView};
 use crate::cliptab::{self, ClipTab};
 use crate::controls::{self, Controls};
 use crate::edit::Field;
@@ -104,6 +105,7 @@ pub enum Target {
     Clip(cliptab::Hit),
     Shelf(shelf::Hit),
     Text(textview::Hit),
+    Chat(chatview::Hit),
     Notes(notesview::Hit),
     Controls(controls::Hit),
     /// чип VPN
@@ -158,6 +160,7 @@ pub struct Panel {
     pub clip: ClipTab,
     pub shelf: Shelf,
     pub text: TextView,
+    pub chat: ChatView,
     pub notes: NotesView,
     pub controls: Controls,
     /// когда курсор пришёл на `hover` и показана ли уже подсказка
@@ -227,6 +230,7 @@ impl Panel {
             clip,
             shelf: Shelf::new(g)?,
             text: TextView::new(g)?,
+            chat: ChatView::new(g)?,
             notes: NotesView::new(g)?,
             controls: Controls::new(g)?,
             hover_at: Instant::now(),
@@ -287,6 +291,11 @@ impl Panel {
         self.tab_t = 0.0;
         self.current = i;
         self.text.edit.focus(false);
+        if i == CHAT {
+            self.chat.shown();
+        } else {
+            self.chat.edit.focus(false);
+        }
         self.notes.focus(None);
         self.notes.flush();
         if i == NOTES {
@@ -308,6 +317,9 @@ impl Panel {
 
     /// Остров раскрыли: открытая вкладка перечитывает своё.
     pub fn opened(&mut self) {
+        if self.current == CHAT {
+            self.chat.shown();
+        }
         if self.current == CONTROLS {
             self.controls.shown();
         }
@@ -321,6 +333,7 @@ impl Panel {
             || self.clip.animating()
             || self.shelf.animating()
             || (self.current == 0 && self.home.animating())
+            || (self.current == CHAT && self.chat.animating())
             || (self.current == CONTROLS && self.controls.animating())
     }
 
@@ -336,6 +349,7 @@ impl Panel {
         self.shelf.step(dt);
         self.home.step(dt);
         self.controls.step(dt);
+        self.chat.step(dt);
         if self.ind_x.settled() && self.ind_w.settled() {
             self.ind_x.snap();
             self.ind_w.snap();
@@ -348,6 +362,7 @@ impl Panel {
             CALENDAR => self.calendar.wheel(px - PAD_L, py - BODY_T, delta),
             CLIP => self.clip.wheel(px - PAD_L, py - BODY_T, delta),
             SHELF => self.shelf.wheel(delta),
+            CHAT => self.chat.wheel(px - PAD_L, py - BODY_T, delta),
             TEXT => self.text.wheel(px - PAD_L, py - BODY_T, delta),
             NOTES => self.notes.wheel(px - PAD_L, py - BODY_T, delta),
             CONTROLS => self.controls.wheel(px - PAD_L, py - BODY_T, delta, &mut self.home.audio),
@@ -364,6 +379,7 @@ impl Panel {
     /// Набранный символ — полю ввода, если курсор в нём.
     pub fn type_char(&mut self, c: char) -> bool {
         match self.current {
+            CHAT => self.chat.char(c),
             TEXT => self.text.edit.char(c),
             NOTES => self.notes.char(c),
             CONTROLS => self.controls.char(c),
@@ -374,6 +390,7 @@ impl Panel {
     /// Клавиша — полю ввода, если курсор в нём. `true` — обработана.
     pub fn type_key(&mut self, vk: u16, ctrl: bool, shift: bool, hwnd: HWND) -> bool {
         match self.current {
+            CHAT => self.chat.key(vk, ctrl, shift, hwnd),
             TEXT => self.text.edit.key(vk, ctrl, shift, hwnd),
             NOTES => self.notes.key(vk, ctrl, shift, hwnd),
             CONTROLS => self.controls.type_key(vk, ctrl, shift, hwnd),
@@ -384,6 +401,7 @@ impl Panel {
     /// Мышь тянет выделение в поле ввода. `true` — надо перерисовать.
     pub fn select_drag(&mut self, x: f32, y: f32) -> bool {
         match self.current {
+            CHAT => self.chat.drag(x, y),
             TEXT => self.text.edit.drag(x, y),
             NOTES => self.notes.drag(x, y),
             CONTROLS => self.controls.drag(x, y, &mut self.home.audio),
@@ -395,6 +413,7 @@ impl Panel {
     pub fn mouse_up(&mut self) -> bool {
         self.shelf.up();
         self.text.edit.up();
+        self.chat.up();
         self.controls.up();
         self.notes.up()
     }
@@ -415,6 +434,7 @@ impl Panel {
             Target::Home(h) => self.home.tip(h),
             Target::Shelf(h) => self.shelf.tip(h),
             Target::Text(h) => TextView::tip(h).into(),
+            Target::Chat(h) => self.chat.tip(h),
             Target::Notes(h) => self.notes.tip(h),
             Target::Controls(h) => self.controls.tip(h),
             _ => return None,
@@ -464,6 +484,7 @@ impl Panel {
             return true;
         }
         match self.current {
+            CHAT => self.chat.tick(),
             TEXT => self.text.edit.tick(),
             0 => self.home.tick(),
             CALENDAR => self.calendar.tick(),
@@ -482,6 +503,7 @@ impl Panel {
                 CALENDAR => self.calendar.hit(px - PAD_L, py - BODY_T).map(Target::Calendar),
                 CLIP => self.clip.hit(px - PAD_L, py - BODY_T).map(Target::Clip),
                 SHELF => self.shelf.hit(px - PAD_L, py - BODY_T).map(Target::Shelf),
+                CHAT => self.chat.hit(px - PAD_L, py - BODY_T).map(Target::Chat),
                 TEXT => self.text.hit(px - PAD_L, py - BODY_T).map(Target::Text),
                 NOTES => self.notes.hit(px - PAD_L, py - BODY_T).map(Target::Notes),
                 CONTROLS => self.controls.hit(px - PAD_L, py - BODY_T).map(Target::Controls),
@@ -639,6 +661,14 @@ impl Panel {
                 _ => None,
             };
             self.text.draw(g, &self.kit, x0, top, hov, alpha);
+            return;
+        }
+        if tab == CHAT {
+            let hov = match self.hover {
+                Some(Target::Chat(h)) => Some(h),
+                _ => None,
+            };
+            self.chat.draw(g, &self.kit, x0, top, hov, alpha);
             return;
         }
         if tab == NOTES {

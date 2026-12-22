@@ -77,6 +77,8 @@ pub enum Action {
     Shelf(Vec<String>),
     /// вернуть удалённую заметку на её место
     Note(usize, Box<crate::notedata::Note>),
+    /// вернуть удалённый разговор с ИИ
+    Chat(Box<crate::chatdata::Session>),
     None,
 }
 

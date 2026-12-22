@@ -83,6 +83,13 @@ impl Reminders {
         self.seen = crate::storage::mtime(FILE);
     }
 
+    /// Добавить по фразе и сказать, когда напомнит: «завтра в 9:00».
+    pub fn add_said(&mut self, input: &str, h24: bool) -> Option<String> {
+        let now = caldata::now();
+        let r = parse(input, now)?;
+        self.add(input).then(|| when_text(&r, now, h24))
+    }
+
     /// Добавить по фразе. `false` — не поняли, когда напомнить.
     pub fn add(&mut self, input: &str) -> bool {
         let Some(mut r) = parse(input, caldata::now()) else { return false };

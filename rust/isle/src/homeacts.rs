@@ -21,7 +21,7 @@ const SPEAKER: &str = "M4 9.5h3l4.5-4v13L7 14.5H4zM15 9a4 4 0 0 1 0 6M17.8 6.5a7
 /// Ярлыков в нижней строке — не больше.
 const MAX_SHORTCUTS: usize = 16;
 /// Сколько ждать сворачивания панели перед снимком, мс.
-const COLLAPSE_MS: u64 = 420;
+pub const COLLAPSE_MS: u64 = 420;
 
 const NONE: MENU_ITEM_FLAGS = MENU_ITEM_FLAGS(0);
 
@@ -96,6 +96,32 @@ fn pick_file(hwnd: HWND) -> Option<String> {
         let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         String::from_utf16_lossy(&buf[..n])
     })
+}
+
+/// Выбор нескольких файлов.
+pub fn pick_files(hwnd: HWND, filter: &str, title: &str) -> Vec<String> {
+    let mut buf = vec![0u16; 32_768];
+    let filter: Vec<u16> = filter.encode_utf16().collect();
+    let title: Vec<u16> = title.encode_utf16().collect();
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        lpstrFile: PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT | OFN_EXPLORER,
+        ..Default::default()
+    };
+    if !unsafe { GetOpenFileNameW(&mut ofn) }.as_bool() {
+        return Vec::new();
+    }
+    // один файл — полный путь; несколько — папка и имена через ноль
+    let parts: Vec<String> = buf.split(|&c| c == 0).take_while(|p| !p.is_empty()).map(String::from_utf16_lossy).collect();
+    match parts.as_slice() {
+        [dir, names @ ..] if !names.is_empty() => names.iter().map(|n| Path::new(dir).join(n).to_string_lossy().into_owned()).collect(),
+        _ => parts,
+    }
 }
 
 impl App {
