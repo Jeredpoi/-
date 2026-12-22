@@ -17,7 +17,7 @@ pub struct Loads {
     now: Option<Down>,
     done_at: Option<Instant>,
     meter: Option<crate::sysctl::Meter>,
-    front: crate::watch::Watch,
+    pub front: crate::watch::Watch,
     /// игра, о которой уже сказали, и когда её видели
     game: (String, Option<Instant>),
 }

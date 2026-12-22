@@ -33,10 +33,15 @@ pub enum State {
     Toast,
 }
 
+/// Дальше чёлки с тенью и подсказкой.
+const UP: f64 = -90.0;
+
 pub struct Island {
     pub state: State,
     w: Spring,
     h: Spring,
+    /// сдвиг вверх в режиме OLED: 0 — на месте, `UP` — за краем
+    slide: Spring,
     /// проявление содержимого панели и чёлки, 0…1
     show: f32,
     pill_a: f32,
@@ -72,6 +77,7 @@ impl Island {
             state: State::Collapsed,
             w: Spring::new(w),
             h: Spring::new(h),
+            slide: Spring::new(0.0),
             show: 0.0,
             pill_a: 1.0,
             frames: 0,
@@ -212,6 +218,17 @@ impl Island {
         }
     }
 
+    /// Режим OLED: увезти чёлку за край экрана или вернуть.
+    pub fn slide(&mut self, away: bool) {
+        self.slide.retarget(if away { UP } else { 0.0 }, 210.0, 1.0, 0.5);
+        self.frames = 0;
+    }
+
+    /// Насколько остров сейчас сдвинут (DIP, не больше нуля: щели у края экрана быть не должно).
+    pub fn shift(&self) -> f64 {
+        self.slide.x.min(0.0)
+    }
+
     pub fn toggle(&mut self) {
         match self.state {
             State::Collapsed | State::Toast => self.expand(),
@@ -223,6 +240,7 @@ impl Island {
         !(self.w.settled() && self.h.settled())
             || self.w.x != self.w.target
             || self.h.x != self.h.target
+            || self.slide.x != self.slide.target
             || self.panel.animating()
             || self.look.animating(self.state == State::Collapsed)
             || self.toasts.animating()
@@ -254,6 +272,10 @@ impl Island {
         self.frames += 1;
         self.w.step(dt);
         self.h.step(dt);
+        self.slide.step(dt);
+        if self.slide.settled() {
+            self.slide.snap();
+        }
         self.panel.step(dt);
         self.toasts.step(dt as f32);
         let go = |x: f32, to: f32, up: f32, down: f32| {
@@ -417,11 +439,11 @@ impl Island {
     /// Курсор над островом? Координаты — DIP внутри окна, `m` — запас вокруг края в точках.
     /// Чёлки сейчас не видно.
     pub fn away(&self) -> bool {
-        self.hidden && !self.peek && self.state == State::Collapsed
+        self.state == State::Collapsed && (self.hidden && !self.peek || self.slide.x == UP)
     }
 
     pub fn hit(&self, px: f64, py: f64, m: f64) -> bool {
-        if self.away() {
+        if self.away() || self.slide.target != 0.0 {
             return false;
         }
         let (x, y, w, h) = self.bounds();

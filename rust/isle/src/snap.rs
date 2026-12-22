@@ -607,6 +607,7 @@ fn snapshots() -> Result<()> {
         for (what, hover) in [
             ("recent", Some(Ch::Recent(1))),
             ("talk", Some(Ch::Add)),
+            ("retry", Some(Ch::Retry)),
             ("ask", Some(Ch::File(0))),
             ("rec", None),
             ("menu", Some(Ch::Chat(2))),

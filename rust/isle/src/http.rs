@@ -34,9 +34,18 @@ fn check(h: *mut core::ffi::c_void) -> Result<Handle> {
 impl Session {
     /// `agent` — заголовок User-Agent, `timeout_ms` — срок на каждый шаг (соединение, отправка, ответ).
     pub fn new(agent: &str, timeout_ms: i32) -> Result<Self> {
+        Self::open(agent, timeout_ms, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY)
+    }
+
+    /// То же мимо системного прокси.
+    pub fn direct(agent: &str, timeout_ms: i32) -> Result<Self> {
+        Self::open(agent, timeout_ms, WINHTTP_ACCESS_TYPE_NO_PROXY)
+    }
+
+    fn open(agent: &str, timeout_ms: i32, proxy: WINHTTP_ACCESS_TYPE) -> Result<Self> {
         let ua = HSTRING::from(agent);
         unsafe {
-            let h = WinHttpOpen(&ua, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+            let h = WinHttpOpen(&ua, proxy, PCWSTR::null(), PCWSTR::null(), 0);
             if h.is_null() {
                 return Err(Error::from_thread());
             }
@@ -57,6 +66,20 @@ impl Session {
 
     /// Любой запрос; ответ отдаётся как есть, с кодом и заголовками. `http://` — для своих серверов (Ollama).
     pub fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Reply> {
+        let (status, out, headers) = self.raw(method, url, headers, body)?;
+        Ok(Reply {
+            status,
+            body: String::from_utf8_lossy(&out).into_owned(),
+            headers,
+        })
+    }
+
+    /// GET файла: код ответа и содержимое как есть.
+    pub fn bytes(&self, url: &str, headers: &[(&str, &str)]) -> Result<(u32, Vec<u8>)> {
+        self.raw("GET", url, headers, &[]).map(|r| (r.0, r.1))
+    }
+
+    fn raw(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<(u32, Vec<u8>, String)> {
         let bad = || Error::new(windows::Win32::Foundation::E_INVALIDARG, "нужен адрес https:// или http://");
         let (secure, host, port, path) = split(url).ok_or_else(bad)?;
         let (host, path, method) = (HSTRING::from(host), HSTRING::from(path), HSTRING::from(method));
@@ -104,11 +127,7 @@ impl Session {
                     break;
                 }
             }
-            Ok(Reply {
-                status,
-                body: String::from_utf8_lossy(&out).into_owned(),
-                headers: raw_headers(req.0),
-            })
+            Ok((status, out, raw_headers(req.0)))
         }
     }
 }

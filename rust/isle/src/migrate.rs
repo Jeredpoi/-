@@ -72,10 +72,15 @@ fn whole(src: &Path, dst: &Path) -> bool {
 
 /// Прежняя (C#) версия запущена прямо сейчас.
 pub fn old_running() -> bool {
+    running(windows::core::w!("Isle.SingleInstance.7f1c"))
+}
+
+/// Живо приложение, которое держит этот мьютекс.
+pub fn running(name: windows::core::PCWSTR) -> bool {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
     unsafe {
-        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, windows::core::w!("Isle.SingleInstance.7f1c")) {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, name) {
             Ok(h) => {
                 let _ = CloseHandle(h);
                 true

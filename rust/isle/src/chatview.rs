@@ -101,6 +101,8 @@ pub enum Hit {
     Text(usize),
     Run(usize),
     Skip(usize),
+    /// вопрос, на который пришла ошибка, — ещё раз
+    Retry,
     // история
     Menu,
     Search,
@@ -144,6 +146,8 @@ pub enum News {
     /// сервис рассказал, какие модели видят картинки
     Models,
 }
+
+const RETRY_W: f32 = 104.0;
 
 struct Row {
     user: bool,
@@ -496,6 +500,9 @@ impl ChatView {
             } else if r.ask.is_some() {
                 h += 8.0 + 30.0;
                 w = w.max(190.0);
+            } else if self.can_retry(i) {
+                h += 8.0 + 30.0;
+                w = w.max(RETRY_W);
             } else if r.text.is_empty() {
                 h = 0.0;
             }
@@ -562,8 +569,6 @@ impl ChatView {
             }
             return;
         }
-        self.busy = true;
-        self.turn += 1;
         // файлы, кроме картинок, — строкой «📎 имя»
         let mut shown = text.to_string();
         for f in files.iter().filter(|f| !chatdata::is_image(f)) {
@@ -574,6 +579,30 @@ impl ChatView {
         }
         let r = self.row(true, shown, files);
         self.push(r);
+        self.dispatch();
+    }
+
+    /// Последним в ленте — ответ с ошибкой: его можно попросить заново.
+    fn can_retry(&self, i: usize) -> bool {
+        let r = &self.rows[i];
+        i + 1 == self.rows.len() && !self.busy && !r.user && !r.wait && r.ask.is_none() && chatdata::service_error(&r.text) && self.rows.iter().any(|r| r.user)
+    }
+
+    fn retry(&mut self) {
+        if self.rows.is_empty() || !self.can_retry(self.rows.len() - 1) {
+            return;
+        }
+        while self.rows.last().is_some_and(|r| !r.user) {
+            self.rows.pop();
+        }
+        self.sel = None;
+        self.dispatch();
+    }
+
+    /// Разговор из ленты — сервису; в ленте появляется «думает».
+    fn dispatch(&mut self) {
+        self.busy = true;
+        self.turn += 1;
         let list = chatdata::wire(&self.msgs());
         let mut wait = self.row(false, String::new(), vec![]);
         wait.wait = true;
@@ -1058,6 +1087,13 @@ impl ChatView {
                     _ => Hit::Pane,
                 };
             }
+            if self.can_retry(i) && y >= by + r.h - BUBBLE_Y - 30.0 {
+                return if (0.0..RETRY_W).contains(&(x - bx - BUBBLE_X)) {
+                    Hit::Retry
+                } else {
+                    Hit::Pane
+                };
+            }
             return if y >= by + self.text_top(r) - 2.0 { Hit::Text(i) } else { Hit::Pane };
         }
         Hit::Pane
@@ -1137,6 +1173,7 @@ impl ChatView {
                     return Act::Run(a);
                 }
             }
+            Hit::Retry => self.retry(),
             Hit::Skip(i) => {
                 if let Some(a) = self.rows.get(i).and_then(|r| r.ask.clone()) {
                     self.resolved(i, format!("Отменено: {}", a.label()));
@@ -1605,6 +1642,10 @@ impl ChatView {
                 g.ctx.DrawTextLayout(gfx::pt(tx, ty), l, k.color(g, theme::FG, a), opt);
             }
         }
+        if self.can_retry(i) {
+            let t = y + r.h - BUBBLE_Y - 30.0;
+            textview::flat(g, k, "Повторить", &self.f.btn, tx, t, RETRY_W, 30.0, hover == Some(Hit::Retry), a);
+        }
         if r.ask.is_some() {
             let t = y + r.h - BUBBLE_Y - 30.0;
             let c = if hover == Some(Hit::Run(i)) { hex(0xFFFFFF, 1.0) } else { theme::ACCENT };
@@ -1784,6 +1825,13 @@ impl ChatView {
                     self.push(r);
                 }
                 self.sel = Some((3, 9, 60));
+            }
+            "retry" => {
+                for (u, t) in [(true, "Сколько будет лететь посылка из Алматы?"), (false, "Ошибка сети: Нет связи")]
+                {
+                    let r = self.row(u, t.into(), vec![]);
+                    self.push(r);
+                }
             }
             "ask" => {
                 let a = Action {

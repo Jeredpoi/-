@@ -205,6 +205,8 @@ pub enum Press {
     /// страница Windows «Доступ к уведомлениям»
     NotifyAccess,
     Releases,
+    /// проверить обновления, а нашлось — установить
+    Update,
     /// приветствие ещё раз
     Welcome,
     DataDir,
@@ -236,6 +238,9 @@ impl Press {
             Press::GameScan => "Искать",
             Press::Steam => "Подключить",
             Press::Welcome => "Показать",
+            Press::Update if crate::update::loading() => "Скачиваю",
+            Press::Update if crate::update::found() => "Установить",
+            Press::Update => "Проверить",
             Press::NotifyAccess | Press::Releases | Press::DataDir | Press::SpotifyApp => "Открыть",
             Press::DropKey | Press::VoiceDropKey | Press::SpicyDropKey => "Удалить",
             Press::Models | Press::VoiceModels => "Список",
@@ -247,6 +252,7 @@ impl Press {
         match self {
             Press::NotifyAccess => "Доступ к уведомлениям",
             Press::Releases => "Все версии",
+            Press::Update => "Обновление",
             Press::Welcome => "Приветствие",
             Press::DataDir => "Папка данных",
             Press::Test | Press::VoiceTest => "Проверка",
@@ -276,6 +282,8 @@ impl Press {
             Press::GameScan => "Steam, Epic, GOG, Ubisoft, Riot, EA, Xbox…",
             Press::Welcome => "Рассказ о переезде ещё раз",
             Press::Releases => "Изменения и установщики на GitHub",
+            Press::Update if crate::update::found() => "Вышла новая версия",
+            Press::Update => "Данные и настройки останутся на месте",
             Press::DataDir => "Настройки, заметки, история и журнал",
             _ => "",
         }
@@ -353,6 +361,7 @@ fn work(p: Press, s: &Settings) -> Ready {
     let said = |r: std::result::Result<String, String>| Ready::Said(p, r.unwrap_or_else(|e| format!("Ошибка: {e}")));
     match p {
         Press::Test => said(ai::test(s)),
+        Press::Update => said(crate::update::check_said()),
         Press::Steam => said(crate::steamlive::connect()),
         Press::Spotify => said(crate::spotify::link(ai::text(s, "SpotifyClientId", "").trim())),
         Press::VoiceTest => said(voice::test(s)),
