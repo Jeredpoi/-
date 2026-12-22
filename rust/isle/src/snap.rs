@@ -38,6 +38,22 @@ fn save(g: &Gfx, isle: &mut Island, dir: &Path, name: &str) -> Result<()> {
     for _ in 0..240 {
         isle.step(1.0 / 60.0);
     }
+    shoot(g, isle, dir, name)
+}
+
+/// Движение по кадрам: `n` снимков через `gap` кадров (60 в секунду).
+fn film(g: &Gfx, isle: &mut Island, dir: &Path, name: &str, n: usize, gap: usize) -> Result<()> {
+    for i in 0..n {
+        shoot(g, isle, dir, &format!("film-{name}-{i:02}"))?;
+        for _ in 0..gap {
+            isle.step(1.0 / 60.0);
+        }
+    }
+    Ok(())
+}
+
+/// Кадр как есть.
+fn shoot(g: &Gfx, isle: &mut Island, dir: &Path, name: &str) -> Result<()> {
     let (w, h) = (g.width, g.height);
     let make = |options| D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
@@ -99,6 +115,61 @@ fn sample(w: u32, h: u32) -> Vec<u8> {
     px
 }
 
+/// Уведомления: обычное, длинное, со счётчиком, с кодом, «стопка» и движение между ними.
+fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
+    use crate::{media, notify::Note};
+    let logo = std::sync::Arc::new(media::Cover {
+        w: 96,
+        h: 96,
+        bgra: sample(96, 96),
+    });
+    let note = |app: &str, title: &str, body: &str, with_logo: bool| Note {
+        id: 1,
+        app: app.into(),
+        app_id: app.into(),
+        title: title.into(),
+        body: body.into(),
+        updated: false,
+        logo: with_logo.then(|| logo.clone()),
+        launch: Default::default(),
+    };
+    let long = "Привет! Я посмотрел макет: в целом всё хорошо, но отступы сверху надо чуть увеличить, а кнопку справа сделать \
+                поменьше. И ещё проверь, пожалуйста, как это выглядит на маленьком экране — там подписи налезают друг на друга.";
+    let next = |g: &Gfx, isle: &mut Island| {
+        if let Some((w, h)) = isle.toasts.next(g) {
+            isle.show_toast(w, h);
+        }
+    };
+    isle.toasts.push(g, note("Telegram", "Анна", "Привет, ты где?", true));
+    next(g, isle);
+    film(g, isle, dir, "note-in", 12, 3)?;
+    save(g, isle, dir, "note")?;
+    isle.toasts.push(g, note("Telegram", "Анна", "Я уже на месте", true));
+    let (w, h) = isle.toasts.cur.as_ref().map(|c| (c.w, c.h)).expect("плашка");
+    isle.show_toast(w, h);
+    save(g, isle, dir, "note-count")?;
+    isle.toasts.push(g, note("Почта", "Команда проекта", long, true));
+    isle.toasts.push(
+        g,
+        note("Банк", "Вход в приложение", "Ваш код подтверждения: 482913. Никому его не сообщайте", false),
+    );
+    save(g, isle, dir, "note-stack")?;
+    next(g, isle);
+    film(g, isle, dir, "note-next", 12, 3)?;
+    save(g, isle, dir, "note-long")?;
+    if let Some((w, h)) = isle.toasts.hold(g, true) {
+        isle.show_toast(w, h);
+    }
+    isle.toasts.hover = Some(crate::toast::Btn::Close);
+    save(g, isle, dir, "note-open")?;
+    isle.toasts.hold(g, false);
+    next(g, isle);
+    save(g, isle, dir, "note-code")?;
+    isle.end_toast();
+    film(g, isle, dir, "note-out", 10, 3)?;
+    save(g, isle, dir, "pill")
+}
+
 /// «Главная» и «Буфер» с выдуманными данными.
 fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     use crate::{caldata, clip, cliptab, home, media};
@@ -112,11 +183,16 @@ fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     let (now, h) = (caldata::now(), &mut isle.panel.clip.history);
     for (text, source, days, more) in [
         ("Встреча в четверг в 15:00, возьми ноутбук и зарядку", "Telegram", 0, ""),
-        ("https://www.rust-lang.org/learn", "chrome", 0, ""),
-        ("Картинка", "Telegram", 0, r#""Image":"пример.png""#),
-        ("#E07A5F", "Figma", 0, r#""Pinned":true"#),
-        ("let mut map = HashMap::new();\nmap.insert(1, 2);", "Code", -1, r#""Folder":"Работа""#),
-        ("+7 900 000-00-00", "chrome", -1, ""),
+        ("https://www.rust-lang.org/learn", "chrome", 0, r#""Kind":"Link""#),
+        ("Картинка", "Telegram", 0, r#""ImageFile":"пример.png""#),
+        ("#E07A5F", "Figma", 0, r#""Pinned":true,"Kind":"Color""#),
+        (
+            "let mut map = HashMap::new();\nmap.insert(1, 2);",
+            "Code",
+            -1,
+            r#""Folder":"Работа","Kind":"Code""#,
+        ),
+        ("+7 900 000-00-00", "chrome", -1, r#""Kind":"Phone""#),
         (
             "Длинный текст, который не помещается в одну строку списка и поэтому заканчивается многоточием справа",
             "Word",
@@ -247,8 +323,15 @@ fn snapshots() -> Result<()> {
         }
         save(&g, &mut isle, &dir, "toast")?;
 
+        isle.end_toast();
+        save(&g, &mut isle, &dir, "pill")?;
+        notes(&g, &mut isle, &dir)?;
+
         isle.expand();
+        film(&g, &mut isle, &dir, "open", 14, 3)?;
         home_and_clip(&g, &mut isle, &dir)?;
+        isle.panel.select(panel::NOTES);
+        film(&g, &mut isle, &dir, "tab", 10, 3)?;
         isle.panel.select(panel::SHELF);
         save(&g, &mut isle, &dir, "shelf-empty")?;
         isle.panel.shelf.add(paths.iter().map(|p| p.to_string_lossy().into_owned()).collect());

@@ -1096,14 +1096,21 @@ impl Home {
         let mut y = ct + 84.0 + 10.0;
         k.text(g, &i.title, &self.f.title, gfx::rect(cx - tw, y, cx + tw, y + 15.0 * LH), theme::FG, alpha);
         y += 15.0 * LH + 2.0;
-        k.text(g, &i.artist, &self.f.artist, gfx::rect(cx - tw, y, cx + tw, y + 12.0 * LH), theme::MUTED, alpha);
+        k.text(
+            g,
+            &i.artist,
+            &self.f.artist,
+            gfx::rect(cx - tw, y, cx + tw, y + 12.0 * LH),
+            rgb(0xFFFFFF, 0.78),
+            alpha,
+        );
         y += 12.0 * LH + 3.0;
         k.text(
             g,
             &i.source.to_uppercase(),
             &self.f.source,
             gfx::rect(cx - cw / 2.0, y, cx + cw / 2.0, y + 9.0 * LH),
-            theme::MUTED,
+            rgb(0xFFFFFF, 0.6),
             alpha,
         );
         unsafe { g.ctx.PopAxisAlignedClip() };
@@ -1217,9 +1224,9 @@ impl Home {
             g.ctx
                 .DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             g.ctx.SetTransform(&old);
-            // FillShade #30000000
+            // затемнение: на светлой обложке подписи должны читаться (в C# было #30)
             let shade = gfx::rect(gl, gt, gl + gw, gt + gh);
-            g.ctx.FillRectangle(&shade, k.color(g, rgb(0x000000, 0x30 as f32 / 255.0), 1.0));
+            g.ctx.FillRectangle(&shade, k.color(g, rgb(0x000000, 0x70 as f32 / 255.0), 1.0));
             g.ctx.PopLayer();
             drop(ManuallyDrop::into_inner(params.geometricMask));
         }

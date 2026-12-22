@@ -7,6 +7,7 @@ mod alarm;
 mod appcatalog;
 mod audio;
 mod badge;
+mod banners;
 mod caldata;
 mod calendar;
 mod capture;
@@ -29,7 +30,9 @@ mod launcher;
 mod look;
 mod lyrics;
 mod media;
+mod motion;
 mod notedata;
+mod noteopen;
 mod notesview;
 mod notify;
 mod panel;
@@ -232,6 +235,8 @@ struct App {
     prev_fg: HWND,
     /// последнее замеченное активное окно (чтобы не узнавать о нём каждый раз заново)
     seen_fg: HWND,
+    /// баннеры Windows сейчас выключены нами (None — ещё не решали)
+    banners: Option<bool>,
 }
 
 fn scale(dpi: u32) -> f64 {
@@ -490,6 +495,8 @@ impl App {
                     self.remove_shortcut(i as usize);
                 }
             }
+            // правый клик по плашке — убрать её
+            Ev::Right if self.island.state == State::Toast && !self.island.toasts.ringing() => self.next_toast(),
             // правый клик по таймеру в чёлке — отменить
             Ev::Right if self.pill_hit().is_some() => self.cancel_timer(),
             Ev::Right => {
@@ -517,7 +524,7 @@ impl App {
                                 Some((r, g, b)) => self.show_status(toast::Status {
                                     title: s.title,
                                     sub: s.sub,
-                                    icon: s.icon,
+                                    icon: "",
                                     accent: (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0),
                                     action: toast::Action::None,
                                     ms: 3500,
@@ -624,6 +631,7 @@ impl App {
         self.island.panel.notes.h24 = h24(&s);
         self.island.panel.home.set_shortcuts(homeacts::shortcuts_of(&s));
         self.settings = s;
+        self.sync_banners();
         self.dirty = true;
     }
 
@@ -634,18 +642,20 @@ impl App {
         let only = self.settings.notifications_only_in_island;
         notify::ONLY_IN_ISLAND.store(only, std::sync::atomic::Ordering::Relaxed);
         for note in notes {
-            if !self.settings.notification_toasts || dnd || self.island.state == State::Expanded {
+            if !self.settings.notification_toasts || dnd {
                 // не показали — оставляем уведомление Windows, чтобы не потерялось
-                journal::debug("notify", "плашка не показана (выключено, «Не беспокоить» или открыта панель)");
+                journal::debug("notify", "плашка не показана (выключено, «Не беспокоить»)");
                 continue;
             }
-            let id = note.id;
-            self.wake();
-            if self.island.toasts.push(&self.gfx, note) && self.island.state != State::Toast {
-                self.next_toast();
+            if only {
+                // следующие от этого приложения — без баннера Windows
+                banners::suppress(&note.app_id);
             }
-            if only && let Some(n) = &self.notify {
-                n.send(notify::Cmd::Remove(id));
+            self.wake();
+            if self.island.toasts.push(&self.gfx, note) && self.island.state == State::Collapsed {
+                self.next_toast();
+            } else {
+                self.toast_shown();
             }
         }
         self.dirty = true;
@@ -658,6 +668,7 @@ impl App {
             Some((w, h)) => {
                 journal::debug("notify", &format!("плашка, в очереди ещё {}", self.island.toasts.waiting()));
                 self.island.show_toast(w, h);
+                self.toast_shown();
             }
             None => self.island.end_toast(),
         }
@@ -665,8 +676,49 @@ impl App {
         self.dirty = true;
     }
 
+    /// Плашка на экране. «Только в острове» — у Windows её можно убирать; непоказанные остаются там, чтобы не потерялись.
+    /// Сменился текст от того же отправителя — остров подстраивается под новый размер.
+    fn toast_shown(&mut self) {
+        if self.island.state != State::Toast {
+            return;
+        }
+        let only = self.settings.notifications_only_in_island;
+        let Some(c) = &mut self.island.toasts.cur else { return };
+        let (w, h) = (c.w, c.h);
+        if only
+            && let Some(id) = c.id.take()
+            && let Some(n) = &self.notify
+        {
+            n.send(notify::Cmd::Remove(id, c.launch.clone()));
+        }
+        self.island.show_toast(w, h);
+    }
+
+    /// Баннеры Windows выключены, только пока уведомления показывает один остров.
+    fn sync_banners(&mut self) {
+        let s = &self.settings;
+        let want = s.notifications_only_in_island && s.notification_toasts && !self.island.panel.dnd;
+        if self.banners != Some(want) {
+            self.banners = Some(want);
+            if want { banners::suppress_all() } else { banners::restore() }
+        }
+    }
+
+    fn toast_btn(&self) -> Option<toast::Btn> {
+        if self.island.state != State::Toast {
+            return None;
+        }
+        let ((cx, cy), (x, y, w, _)) = (self.cursor_dip(), self.island.bounds());
+        self.island.toasts.btn_at((cx - x - w / 2.0) as f32, (cy - y) as f32)
+    }
+
     /// Клик по плашке: ссылка из текста или само приложение-источник.
     fn toast_click(&mut self) {
+        if self.toast_btn() == Some(toast::Btn::Close) {
+            self.next_toast();
+            return;
+        }
+        let launch = self.island.toasts.cur.as_ref().map(|c| c.launch.clone()).unwrap_or_default();
         let action = self.island.toasts.cur.as_ref().map(|c| c.action.clone());
         // код подтверждения — сразу в буфер, его ради этого и открывают
         if let Some(code) = self.island.toasts.cur.as_ref().and_then(|c| c.code.clone()) {
@@ -688,9 +740,10 @@ impl App {
                 shell_open(&u, None);
             }
             Some(toast::Action::App(id)) => {
-                journal::debug("notify", "клик: открыто приложение");
-                // shell:AppsFolder открывает и пакеты, и обычные программы с AUMID из ярлыка «Пуска»
-                shell_open("explorer.exe", Some(&format!("shell:AppsFolder\\{id}")));
+                noteopen::open(id, launch);
+            }
+            Some(toast::Action::Folder(p)) => {
+                shell_open(&p, None);
             }
             Some(toast::Action::Shelf(paths)) => {
                 self.island.panel.shelf.add(paths);
@@ -777,11 +830,9 @@ impl App {
 
     /// Клик по звенящей чёлке: «Ещё раз» заводит таймер заново, любое другое место выключает.
     fn alarm_click(&mut self) {
-        let (cx, cy) = self.cursor_dip();
-        let (x, y, w, h) = self.island.bounds();
-        let again = self.island.toasts.again_at((cx - x) as f32, (cy - y) as f32, w as f32, h as f32);
+        let btn = self.toast_btn();
         self.alarm_off();
-        if let Some(t) = again {
+        if let Some(toast::Btn::Again(t)) = btn {
             self.island.panel.notes.timer.start_new(t);
         }
     }
@@ -827,7 +878,10 @@ impl App {
                 self.island.panel.select(i);
                 journal::debug("panel", &format!("вкладка {}", panel::TABS[i].id));
             }
-            Some(Target::Chip(Chip::Dnd)) => dnd::toggle(&mut self.island.panel.dnd, &mut self.settings),
+            Some(Target::Chip(Chip::Dnd)) => {
+                dnd::toggle(&mut self.island.panel.dnd, &mut self.settings);
+                self.sync_banners();
+            }
             Some(Target::Chip(Chip::Pin)) => self.island.panel.pinned = !self.island.panel.pinned,
             Some(Target::Clip(h)) => {
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -1220,7 +1274,17 @@ impl App {
         };
         // курсор над плашкой — не гасим её
         if self.island.state == State::Toast {
-            self.island.toasts.hold(over);
+            let was = self.island.toasts.animating();
+            if let Some((w, h)) = self.island.toasts.hold(&self.gfx, over) {
+                self.wake();
+                self.island.show_toast(w, h);
+            }
+            let btn = if over { self.toast_btn() } else { None };
+            if btn != self.island.toasts.hover || was != self.island.toasts.animating() {
+                self.island.toasts.hover = btn;
+                self.dirty = true;
+            }
+            CURSOR.set(IDC_HAND);
         }
         let (ox, oy) = self.island.panel_origin();
         self.island.panel.cursor = (dx as f32 - ox, dy as f32 - oy);
@@ -1424,6 +1488,7 @@ fn run() -> Result<()> {
             last_tick_draw: Instant::now(),
             prev_fg: HWND::default(),
             seen_fg: HWND::default(),
+            banners: None,
         };
         clip::listen(hwnd);
         dragdrop::accept(hwnd);
@@ -1433,10 +1498,12 @@ fn run() -> Result<()> {
         SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);
         SetTimer(Some(hwnd), TIMER_HIT, 33, None); // пока клики идут сквозь окно, мышь над островом видна только опросом
 
+        app.sync_banners();
         let mut msg = MSG::default();
         loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
+                    banners::restore();
                     journal::info("app", "выход");
                     journal::flush();
                     return Ok(());

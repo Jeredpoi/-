@@ -630,6 +630,7 @@ pub fn note(title: String, body: String) -> Note {
         body,
         updated: false,
         logo: None,
+        launch: Default::default(),
     }
 }
 

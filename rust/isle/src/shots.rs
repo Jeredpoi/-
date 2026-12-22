@@ -78,6 +78,8 @@ static SAVE: AtomicBool = AtomicBool::new(true);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static MAIN: AtomicIsize = AtomicIsize::new(0);
 static SHOW: AtomicBool = AtomicBool::new(false);
+/// когда сделан последний снимок (мс с запуска Windows)
+static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DONE: Mutex<VecDeque<Done>> = Mutex::new(VecDeque::new());
 
 /// Перечитать настройки снимков (PrintScreenIsle по умолчанию выключен, SaveScreenshots — включён).
@@ -193,6 +195,9 @@ fn say(s: Said) {
 }
 
 fn push(d: Done) {
+    if matches!(d, Done::Shot(_)) {
+        LAST.store(unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }, Ordering::Relaxed);
+    }
     if let Ok(mut q) = DONE.lock() {
         q.push_back(d);
     }
@@ -208,6 +213,12 @@ pub fn take() -> Vec<Done> {
 }
 
 /// Плашка для чёлки по итогу.
+/// Снимок сделан только что — «Ножницы» пришлют о нём и своё уведомление.
+pub fn just_taken() -> bool {
+    let at = LAST.load(Ordering::Relaxed);
+    at != 0 && unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } < at + 15_000
+}
+
 pub fn note(o: &Outcome) -> Note {
     let title = if o.copied {
         "Снимок скопирован"
@@ -229,6 +240,7 @@ pub fn note(o: &Outcome) -> Note {
         body: format!("{}×{} · {body}", o.w, o.h),
         updated: false,
         logo: o.thumb.clone(),
+        launch: Default::default(),
     }
 }
 

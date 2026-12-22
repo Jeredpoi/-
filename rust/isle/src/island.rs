@@ -3,6 +3,7 @@
 
 use crate::gfx::{self, Gfx};
 use crate::look::{Frame, Look};
+use crate::motion;
 use crate::panel::Panel;
 use crate::spring::Spring;
 use crate::theme::{self, Rgba};
@@ -40,6 +41,9 @@ pub struct Island {
     pub state: State,
     w: Spring,
     h: Spring,
+    /// проявление содержимого панели и чёлки, 0…1
+    show: f32,
+    pill: f32,
     frames: u32, // кадров с начала текущей анимации
     /// чёлка «тянется» к курсору: шире на 16 и выше до 38
     pub grown: bool,
@@ -84,6 +88,8 @@ impl Island {
             state: State::Collapsed,
             w: Spring::new(PILL.0),
             h: Spring::new(PILL.1),
+            show: 0.0,
+            pill: 1.0,
             frames: 0,
             grown: false,
             brush,
@@ -108,11 +114,11 @@ impl Island {
         }
         self.state = State::Expanded;
         self.look.glow(None); // панель раскрывается — цветная подсветка всплывашки не нужна
-        // поверх открытой панели уведомления не показываем — они остаются в центре уведомлений Windows
-        self.toasts.clear();
-        // раскрытие — мягкая пружина с заметным перелётом
-        self.w.retarget(PANEL.0, 760.0, 0.9, 16.0);
-        self.h.retarget(PANEL.1, 760.0, 0.9, 7.0);
+        // поверх открытой панели уведомления не показываем — подождут, пока она свернётся
+        self.toasts.hide();
+        // раскрытие — мягкая пружина: остров разливается, высота чуть отстаёт от ширины
+        self.w.retarget(PANEL.0, 250.0, 1.0, 9.0);
+        self.h.retarget(PANEL.1, 215.0, 1.0, 5.0);
         self.frames = 0;
     }
 
@@ -121,18 +127,18 @@ impl Island {
             return;
         }
         self.state = State::Collapsed;
-        // сворачивание в чёлку — жёстче и с меньшим перелётом
+        // сворачивание в чёлку — чуть быстрее и почти без перелёта
         let (w, h) = self.pill_size();
-        self.w.retarget(w, 950.0, 0.8, 8.0);
-        self.h.retarget(h, 950.0, 0.8, 4.0);
+        self.w.retarget(w, 300.0, 1.0, 5.0);
+        self.h.retarget(h, 330.0, 1.0, 2.5);
         self.frames = 0;
     }
 
     /// Показать плашку уведомления размера `w`×`h` (или сменить на следующую).
     pub fn show_toast(&mut self, w: f64, h: f64) {
         self.state = State::Toast;
-        self.w.retarget(w, 700.0, 0.82, 6.0);
-        self.h.retarget(h, 700.0, 0.82, 3.0);
+        self.w.retarget(w, 290.0, 0.95, 7.0);
+        self.h.retarget(h, 290.0, 0.95, 3.0);
         self.frames = 0;
     }
 
@@ -141,7 +147,7 @@ impl Island {
         if self.state != State::Toast {
             return;
         }
-        self.toasts.clear();
+        self.toasts.hide();
         self.look.glow(None);
         self.collapse();
     }
@@ -260,13 +266,24 @@ impl Island {
             || self.h.x != self.h.target
             || self.panel.animating()
             || self.look.animating(self.state == State::Collapsed)
-            || (self.state == State::Toast && self.toasts.ringing())
+            || self.toasts.animating()
+            || self.show != self.show_to()
+            || self.pill != self.pill_to()
     }
 
     /// Левый верхний угол содержимого панели: оно фиксированного размера и стоит по центру острова,
     /// поэтому, пока остров растёт, раскладка не пересчитывается (как FixedCenter в C#-версии).
     pub fn panel_origin(&self) -> (f32, f32) {
         (((FULL_W - PANEL.0) / 2.0) as f32, 0.0)
+    }
+
+    fn show_to(&self) -> f32 {
+        (self.state == State::Expanded) as u8 as f32
+    }
+
+    /// Часы и прочее в чёлке проявляются, когда остров уже почти сжался.
+    fn pill_to(&self) -> f32 {
+        (self.state == State::Collapsed && self.h.x < PILL.1 + 40.0) as u8 as f32
     }
 
     pub fn step(&mut self, dt: f64) {
@@ -279,6 +296,16 @@ impl Island {
         self.w.step(dt);
         self.h.step(dt);
         self.panel.step(dt);
+        self.toasts.step(dt as f32);
+        let go = |x: f32, to: f32, up: f32, down: f32| {
+            if x < to {
+                (x + dt as f32 / up).min(to)
+            } else {
+                (x - dt as f32 / down).max(to)
+            }
+        };
+        self.show = go(self.show, self.show_to(), 0.40, 0.15);
+        self.pill = go(self.pill, self.pill_to(), 0.24, 0.09);
         self.look.step(dt, self.state == State::Collapsed);
         if self.w.settled() && self.h.settled() {
             self.w.snap();
@@ -369,6 +396,20 @@ impl Island {
             };
             self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, 1.0));
             self.look.shadow(g, &shape)?;
+            // ждут ещё уведомления — под плашкой видна «стопка»
+            for i in (0..2).rev() {
+                let p = (self.toasts.stack() - i as f32).clamp(0.0, 1.0);
+                if p > 0.01 && self.state == State::Toast {
+                    let n = (i + 1) as f32;
+                    let (inset, down) = (13.0 * n, 6.0 * n * p);
+                    let c = if i == 0 { 0x1C1C21 } else { 0x131317 };
+                    let r = (self.radius() as f32 - 2.0 * n).max(6.0);
+                    let (hx, hh) = (x as f32 + inset, h as f32 * 0.5);
+                    self.kit
+                        .fill_round(g, hx, h as f32 - hh + down, w as f32 - inset * 2.0, hh, r, theme::hex(c, 1.0), p);
+                }
+            }
+            self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, 1.0));
             g.ctx.FillGeometry(&shape, &self.brush, None);
             let r = self.radius() as f32;
             let f = Frame {
@@ -381,10 +422,10 @@ impl Island {
             };
             self.look.under(g, &shape, f)?;
 
-            // свёрнутое содержимое гаснет, как только остров начал расти, раскрытое — проявляется ближе к концу
             let toast = self.state == State::Toast;
-            let pill_a = if toast { 0.0 } else { (1.0 - (h - PILL.1) / 50.0).clamp(0.0, 1.0) as f32 };
-            let panel_a = ((h - 220.0) / 200.0).clamp(0.0, 1.0) as f32;
+            // свёрнутое содержимое гаснет, как только остров начал расти; содержимое панели всплывает следом за краем
+            let pill_a = motion::both(self.pill);
+            let panel_a = motion::both(motion::span(self.show, 0.2, 0.8));
             let (xf, yf, wf, hf) = (x as f32, y as f32, w as f32, h as f32);
             let hint = self.drop_hint && self.state != State::Expanded;
             let pill_a = if hint { 0.0 } else { pill_a };
@@ -395,20 +436,21 @@ impl Island {
             } else {
                 self.text(g, &self.clock, &self.clock_fmt, gfx::rect(xf, yf, xf + wf, yf + PILL.1 as f32), pill_a * 0.92);
             }
-            if toast {
-                // плашка проявляется, пока чёлка дорастает до её размера
-                let a = ((h - PILL.1 - 8.0) / 16.0).clamp(0.0, 1.0) as f32;
+            if toast || self.toasts.visible() {
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
-                self.toasts.draw(g, xf, yf, wf, hf, a);
+                self.toasts.draw(g, xf + wf / 2.0, yf, 1.0);
                 g.ctx.PopAxisAlignedClip();
             }
             if panel_a > 0.01 {
                 // содержимое не вылезает за остров, пока он ещё не дорос до панели
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
                 let (ox, oy) = self.panel_origin();
-                self.panel.draw(g, ox, oy, PANEL.1 as f32, panel_a);
-                self.panel.draw_vpn_card(g, ox, oy, panel_a);
-                self.panel.draw_tip(g, ox, oy, panel_a);
+                let s = 0.95 + 0.05 * motion::out(self.show);
+                motion::placed(g, s, 0.0, (xf + wf / 2.0, yf), (0.0, 0.0), || {
+                    self.panel.draw(g, ox, oy, PANEL.1 as f32, panel_a);
+                    self.panel.draw_vpn_card(g, ox, oy, panel_a);
+                    self.panel.draw_tip(g, ox, oy, panel_a);
+                });
                 g.ctx.PopAxisAlignedClip();
             }
             if hint {

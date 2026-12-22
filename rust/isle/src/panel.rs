@@ -6,6 +6,7 @@ use crate::cliptab::{self, ClipTab};
 use crate::edit::Field;
 use crate::gfx::{self, Gfx};
 use crate::home::{self, Home};
+use crate::motion;
 use crate::notesview::{self, NotesView};
 use crate::shelf::{self, Shelf};
 use crate::spring::Spring;
@@ -123,6 +124,8 @@ const ROW_H: f32 = 32.0;
 const TAB_PAD: f32 = 9.0;
 const TAB_ICON: f32 = 18.0;
 const TAB_GAP: f32 = 7.0;
+/// смена вкладки целиком, с
+const TAB_TIME: f32 = 0.36;
 const TAB_MARGIN: f32 = 2.0;
 const CHIP: f32 = 28.0;
 const CHIP_ICON: f32 = 13.0;
@@ -136,6 +139,11 @@ pub struct Panel {
     pub pinned: bool,
     ind_x: Spring,
     ind_w: Spring,
+    /// насколько выехала подпись вкладки, 0…1
+    wide: [f32; TABS.len()],
+    /// с какой вкладки ушли и сколько секунд назад
+    prev: usize,
+    tab_t: f32,
     tab_icons: Vec<ID2D1PathGeometry>,
     chip_icons: Vec<ID2D1PathGeometry>,
     label_w: Vec<f32>,
@@ -200,6 +208,9 @@ impl Panel {
             pinned: false,
             ind_x: Spring::new(0.0),
             ind_w: Spring::new(0.0),
+            wide: std::array::from_fn(|i| (i == 0) as u8 as f32),
+            prev: 0,
+            tab_t: TAB_TIME,
             tab_icons,
             chip_icons,
             label_w,
@@ -227,9 +238,15 @@ impl Panel {
     }
 
     /// Ширина вкладки: только иконка, у выбранной — ещё подпись.
+    /// Подпись выезжает плавно, поэтому соседние вкладки раздвигаются, а не прыгают.
     fn tab_w(&self, i: usize) -> f32 {
+        TAB_PAD * 2.0 + TAB_ICON + (TAB_GAP + self.label_w[i]) * self.wide[i]
+    }
+
+    /// Место выбранной вкладки, когда всё доедет.
+    fn tab_final(&self) -> (f32, f32) {
         let base = TAB_PAD * 2.0 + TAB_ICON;
-        if i == self.current { base + TAB_GAP + self.label_w[i] } else { base }
+        (self.current as f32 * (base + TAB_MARGIN), base + TAB_GAP + self.label_w[self.current])
     }
 
     /// (x, ширина) вкладки относительно левого края содержимого.
@@ -261,6 +278,8 @@ impl Panel {
         if i >= TABS.len() || i == self.current {
             return;
         }
+        self.prev = self.current;
+        self.tab_t = 0.0;
         self.current = i;
         self.text.edit.focus(false);
         self.notes.focus(None);
@@ -274,13 +293,15 @@ impl Panel {
         if i == CLIP {
             self.clip.shown();
         }
-        let (x, w) = self.tab_rect(i);
-        self.ind_x.retarget(x as f64, 700.0, 0.9, 3.0);
-        self.ind_w.retarget(w as f64, 700.0, 0.9, 3.0);
+        let (x, w) = self.tab_final();
+        self.ind_x.retarget(x as f64, 300.0, 1.0, 3.0);
+        self.ind_w.retarget(w as f64, 300.0, 1.0, 3.0);
     }
 
     pub fn animating(&self) -> bool {
         !(self.ind_x.settled() && self.ind_w.settled())
+            || self.tab_t < TAB_TIME
+            || self.wide.iter().enumerate().any(|(i, w)| *w != (i == self.current) as u8 as f32)
             || self.calendar.animating()
             || self.clip.animating()
             || self.shelf.animating()
@@ -290,6 +311,10 @@ impl Panel {
     pub fn step(&mut self, dt: f64) {
         self.ind_x.step(dt);
         self.ind_w.step(dt);
+        self.tab_t = (self.tab_t + dt as f32).min(TAB_TIME);
+        for (i, w) in self.wide.iter_mut().enumerate() {
+            motion::toward(w, (i == self.current) as u8 as f32, 13.0, dt as f32);
+        }
         self.calendar.step(dt);
         self.clip.step(dt);
         self.shelf.step(dt);
@@ -474,19 +499,25 @@ impl Panel {
             if hov && !sel {
                 self.kit.fill_round(g, x0 + tx, y0, tw, ROW_H, 16.0, theme::TAB_HOVER, alpha);
             }
-            let fg = if sel || hov { theme::FG } else { theme::MUTED };
+            let mid = |a: f32, b: f32| a + (b - a) * self.wide[i];
+            let fg = if hov {
+                theme::FG
+            } else {
+                let (m, f) = (theme::MUTED, theme::FG);
+                (mid(m.0, f.0), mid(m.1, f.1), mid(m.2, f.2), mid(m.3, f.3))
+            };
             let ix = x0 + tx + TAB_PAD;
             self.kit
                 .icon(g, &self.tab_icons[i], ix, y0 + (ROW_H - TAB_ICON) / 2.0, TAB_ICON, 1.75, fg, alpha);
-            if sel {
+            if self.wide[i] > 0.02 {
                 let lx = ix + TAB_ICON + TAB_GAP;
                 self.kit.text(
                     g,
                     t.title,
                     &self.label_fmt,
-                    gfx::rect(lx, y0, lx + self.label_w[i] + 4.0, y0 + ROW_H),
+                    gfx::rect(lx, y0, lx + (self.label_w[i] + 4.0) * self.wide[i], y0 + ROW_H),
                     fg,
-                    alpha,
+                    alpha * motion::both(self.wide[i]),
                 );
             }
         }
@@ -513,15 +544,34 @@ impl Panel {
         let (vx, vy) = self.vpn_xy();
         self.vpn.draw_chip(g, x0 + vx, y0 + vy, self.hover == Some(Target::Vpn), alpha);
         let top = oy + BODY_T;
+        // прежняя вкладка гаснет и чуть отъезжает, новая въезжает следом с той стороны, куда перешли
+        let dir = if self.current >= self.prev { 1.0 } else { -1.0 };
+        let gone = motion::out(motion::span(self.tab_t, 0.0, 0.11));
+        if self.tab_t < TAB_TIME && gone < 1.0 {
+            motion::placed(g, 1.0, 0.0, (0.0, 0.0), (-10.0 * dir * gone, 0.0), || {
+                self.body_of(self.prev, g, (x0, top), oy + h, alpha * (1.0 - gone))
+            });
+        }
+        let p = motion::out(motion::span(self.tab_t, 0.06, TAB_TIME - 0.06));
+        motion::placed(g, 1.0, 0.0, (0.0, 0.0), (26.0 * dir * (1.0 - p), 0.0), || {
+            self.body_of(self.current, g, (x0, top), oy + h, alpha * p)
+        });
+    }
+
+    /// Содержимое вкладки `tab`.
+    fn body_of(&self, tab: usize, g: &Gfx, (x0, top): (f32, f32), bottom: f32, alpha: f32) {
+        if alpha <= 0.01 {
+            return;
+        }
         let hov = match self.hover {
             Some(Target::Home(h)) => Some(h),
             _ => None,
         };
-        if self.current == 0 {
+        if tab == 0 {
             self.home.draw(g, &self.kit, x0, top, hov, alpha, &self.clip.history);
             return;
         }
-        if self.current == CLIP {
+        if tab == CLIP {
             let hov = match self.hover {
                 Some(Target::Clip(h)) => Some(h),
                 _ => None,
@@ -529,7 +579,7 @@ impl Panel {
             self.clip.draw(g, &self.kit, x0, top, hov, alpha);
             return;
         }
-        if self.current == WEATHER {
+        if tab == WEATHER {
             let hov = match self.hover {
                 Some(Target::Weather(h)) => Some(h),
                 _ => None,
@@ -537,7 +587,7 @@ impl Panel {
             self.weather.draw(g, &self.kit, x0, top, hov, alpha);
             return;
         }
-        if self.current == CALENDAR {
+        if tab == CALENDAR {
             let hov = match self.hover {
                 Some(Target::Calendar(h)) => Some(h),
                 _ => None,
@@ -545,7 +595,7 @@ impl Panel {
             self.calendar.draw(g, &self.kit, x0, top, hov, alpha);
             return;
         }
-        if self.current == SHELF {
+        if tab == SHELF {
             let hov = match self.hover {
                 Some(Target::Shelf(h)) => Some(h),
                 _ => None,
@@ -553,7 +603,7 @@ impl Panel {
             self.shelf.draw(g, &self.kit, x0, top, hov, alpha);
             return;
         }
-        if self.current == TEXT {
+        if tab == TEXT {
             let hov = match self.hover {
                 Some(Target::Text(h)) => Some(h),
                 _ => None,
@@ -561,7 +611,7 @@ impl Panel {
             self.text.draw(g, &self.kit, x0, top, hov, alpha);
             return;
         }
-        if self.current == NOTES {
+        if tab == NOTES {
             let hov = match self.hover {
                 Some(Target::Notes(h)) => Some(h),
                 _ => None,
@@ -570,8 +620,8 @@ impl Panel {
             return;
         }
         // остальные вкладки — пока заглушка: переносятся по одной
-        let msg = format!("«{}» переносится на Rust", TABS[self.current].title);
+        let msg = format!("«{}» переносится на Rust", TABS[tab].title);
         self.kit
-            .text(g, &msg, &self.body_fmt, gfx::rect(x0, top, x0 + CONTENT_W, oy + h - 16.0), theme::MUTED, alpha);
+            .text(g, &msg, &self.body_fmt, gfx::rect(x0, top, x0 + CONTENT_W, bottom - 16.0), theme::MUTED, alpha);
     }
 }
