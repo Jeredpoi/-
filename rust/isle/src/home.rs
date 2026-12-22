@@ -1014,10 +1014,15 @@ impl Home {
                 crate::journal::debug("media", &format!("фон плеера: {e}"));
             }
             k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
+            // под плеером размытая обложка, а не чёрное: полупрозрачные подписи и кнопки считаются под неё
+            if self.info.cover.is_some() {
+                g.ground.set(0.35);
+            }
             self.draw_player(g, k, ox, oy, hover, alpha);
             if self.lyr_col() {
                 self.draw_lyrics(g, k, ox, oy, hover, alpha);
             }
+            g.ground.set(gfx::DARK);
         }
         self.draw_volume(g, k, ox, oy, hover, alpha);
         self.draw_tools(g, k, ox, oy, hover, alpha);
