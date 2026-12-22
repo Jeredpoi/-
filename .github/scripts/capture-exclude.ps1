@@ -30,8 +30,10 @@ function Wait($sec) { $until = (Get-Date).AddSeconds($sec); while ((Get-Date) -l
 $form = New-Object System.Windows.Forms.Form
 $form.FormBorderStyle = "None"; $form.StartPosition = "Manual"; $form.BackColor = [System.Drawing.Color]::Magenta
 $form.Bounds = New-Object System.Drawing.Rectangle 0, 0, $bounds.Width, 320
-$form.TopMost = $true      # консоль сервера сборки иногда поднимается поверх; остров запустится позже и встанет выше
-$form.Show(); Wait 1
+# Консоль сервера сборки иногда стоит поверх — сворачиваем всё лишнее. Подложку поверх всех не закрепляем:
+# после слоя снимка она поднялась бы над островом, и проверять было бы нечего.
+(New-Object -ComObject Shell.Application).MinimizeAll(); Wait 2
+$form.Show(); $form.Activate(); Wait 1
 
 # Два способа чужого снимка: CopyFromScreen (без CAPTUREBLT) и BitBlt с CAPTUREBLT — как в самой Isle.
 function Grab($name, [bool]$layered) {
