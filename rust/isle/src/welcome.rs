@@ -661,7 +661,7 @@ impl Win {
         let near = out(span(self.at, 0.2, 0.5));
         house(118.0, "C#", SOFT, 0.35, 1.0 - 0.14 * moved, a * near * (1.0 - 0.6 * moved));
         house(W - 118.0, "Rust", RUST, 0.6, 0.86 + 0.14 * near + 0.05 * moved + 0.05 * kick, a * near);
-        for i in 0..BOXES {
+        for (i, icon) in self.icons.iter().take(BOXES).enumerate() {
             let p = fall(i);
             if p <= 0.0 || p >= 1.0 {
                 continue;
@@ -671,7 +671,7 @@ impl Win {
             placed(g, size, (p - 0.5) * 2.4, (x, y), (0.0, 0.0), || {
                 let a = a * span(p, 0.0, 0.1);
                 k.fill_round(g, x - 19.0, y - 19.0, 38.0, 38.0, 11.0, WHITE, a);
-                k.icon(g, &self.icons[i], x - 11.0, y - 11.0, 22.0, 1.8, BLACK, a);
+                k.icon(g, icon, x - 11.0, y - 11.0, 22.0, 1.8, BLACK, a);
             });
         }
         // только то, что правда: видно по самой программе
