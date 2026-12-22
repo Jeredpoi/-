@@ -101,6 +101,19 @@ impl App {
             match n {
                 News::Answer(turn, r) => {
                     if !self.island.panel.chat.is_now(turn) {
+                        // команды из такого ответа не выполняем: человек уже занят другим
+                        let text = match r {
+                            Ok(t) => aiacts::extract(&t).0,
+                            Err(e) => e,
+                        };
+                        let text = if text.trim().is_empty() {
+                            "Команда не выполнена: разговор был закрыт".into()
+                        } else {
+                            text
+                        };
+                        if self.island.panel.chat.late(turn, text) && self.island.state != crate::island::State::Expanded {
+                            self.status("ИИ ответил", "Ответ — в прошлом разговоре", crate::INFO, 5000);
+                        }
                         continue;
                     }
                     self.wake();

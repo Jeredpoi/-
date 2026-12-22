@@ -155,10 +155,10 @@ impl Shelf {
         };
         merge(&mut s.items, crate::texttools::paths_of(&crate::storage::load::<Value>(FILE)));
         s.look_up(s.items.clone());
-        // файлы, которых уже нет, не показываем; проверка в фоне — сетевой диск может отвечать секунды
+        // удалённые файлы не показываем, а с отключённого диска — оставляем: диск вернётся; проверка в фоне — сетевой диск может отвечать секунды
         let (all, gone, news) = (s.items.clone(), s.gone.clone(), s.news.clone());
         std::thread::spawn(move || {
-            let dead: Vec<_> = all.into_iter().filter(|p| !Path::new(p).exists()).map(|p| (p, false)).collect();
+            let dead: Vec<_> = all.into_iter().filter(|p| is_gone(p)).map(|p| (p, false)).collect();
             if !dead.is_empty() {
                 post(&gone, |g| g.extend(dead));
                 post(&news, |n| *n = true);

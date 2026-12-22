@@ -1696,6 +1696,7 @@ impl Win {
             Kind::Text(key, _) => (r.title, Press::beside(key, &self.data).and_then(said).unwrap_or(r.hint)),
             Kind::Hotkey(key, ..) if self.busy == Some(key) => (r.title, "Это сочетание занято — выбери другое"),
             Kind::Hotkey(key, ..) if self.recording.is_some_and(|k| k.0 == key) => (r.title, "Esc — отмена, Backspace — убрать"),
+            Kind::Hotkey(_, id, _) if hotkeys::taken(id) => (r.title, "Не работает: занято другой программой"),
             Kind::Tab(n) => {
                 let t = panel::tab_order(&self.data)[n];
                 (panel::TABS[t].title, "")
@@ -1751,7 +1752,7 @@ impl Win {
         } else {
             let m = y + head / 2.0;
             k.text(g, title, &f.row, gfx::rect(tx, m - 19.0, right, m + 1.0), theme::FG, a);
-            let bad = matches!(r.kind, Kind::Hotkey(key, ..) if self.busy == Some(key)) || hint.starts_with("Ошибка");
+            let bad = matches!(r.kind, Kind::Hotkey(key, ..) if self.busy == Some(key)) || hint.starts_with("Ошибка") || hint.starts_with("Не работает");
             let c = if bad { theme::status::ERROR } else { theme::MUTED };
             k.text(g, hint, &f.hint, gfx::rect(tx, m + 1.0, right, m + 19.0), c, a);
         }

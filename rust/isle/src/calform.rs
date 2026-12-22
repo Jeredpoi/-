@@ -113,7 +113,7 @@ const HELP: [(&str, &str); 3] = [
         "«Календарь» на iPhone или iCloud.com → «Поделиться» → «Публичный календарь» → скопировать ссылку",
     ),
 ];
-const FOOT: [&str; 4] = ["Удалить", "Точно удалить?", "Отмена", "Сохранить"];
+const FOOT: [&str; 5] = ["Удалить", "Точно удалить?", "Отмена", "Сохранить", "Удалить всю серию?"];
 const HEAD: [&str; 2] = ["Импорт .ics", "Подключить"];
 
 const CROSS: &str = "M7 7l10 10M17 7L7 17";
@@ -145,7 +145,7 @@ pub struct Side {
     remind_w: [f32; 6],
     repeat_w: [f32; 5],
     help_w: [f32; 3],
-    foot_w: [f32; 4],
+    foot_w: [f32; 5],
     head_w: [f32; 2],
     all_w: f32,
 
@@ -457,6 +457,14 @@ impl Side {
         }
     }
 
+    /// Надпись на кнопке удаления: повторяющееся событие удаляется целиком — предупреждаем.
+    fn del_text(&self) -> usize {
+        match &self.old {
+            Some(e) if self.sure && e.rule.is_some() => 4,
+            _ => self.sure as usize,
+        }
+    }
+
     fn delete(&mut self) -> Out {
         if !std::mem::replace(&mut self.sure, true) {
             return Out::None;
@@ -539,8 +547,8 @@ impl Side {
         match self.pane {
             Pane::List => None,
             Pane::Form => {
-                let [_, sure, cancel, save] = self.foot_w;
-                let del = if self.sure { sure } else { self.foot_w[0] };
+                let [.., cancel, save, _] = self.foot_w;
+                let del = self.foot_w[self.del_text()];
                 Some(match () {
                     _ if within(x, y, 0.0, 0.0, W, 38.0) => Hit::Title,
                     _ if within(x, y, 0.0, ROW2, 34.0, URL_H) => Hit::DayPrev,
@@ -953,10 +961,10 @@ impl Side {
             k.fill_round(g, l, fy, w, FOOT_H, 12.0, if hov { theme::CHIP_HOVER } else { theme::CHIP_BG }, a);
             k.text(g, text, &self.f.btn, gfx::rect(l, fy, l + w, fy + FOOT_H), c, a);
         };
-        let [del, sure, cancel, save] = self.foot_w;
+        let [.., cancel, save, _] = self.foot_w;
         if self.old.is_some() {
-            let (w, t) = if self.sure { (sure, FOOT[1]) } else { (del, FOOT[0]) };
-            ghost(x, w, t, theme::status::ERROR, is(Hit::Delete));
+            let i = self.del_text();
+            ghost(x, self.foot_w[i], FOOT[i], theme::status::ERROR, is(Hit::Delete));
         }
         ghost(x + W - save - 8.0 - cancel, cancel, FOOT[2], theme::FG, is(Hit::Cancel));
         self.primary(g, k, x + W - save, fy, save, FOOT_H, FOOT[3], is(Hit::Save), a);

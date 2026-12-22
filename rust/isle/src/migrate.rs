@@ -70,6 +70,21 @@ fn whole(src: &Path, dst: &Path) -> bool {
     })
 }
 
+/// Прежняя (C#) версия запущена прямо сейчас.
+pub fn old_running() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, windows::core::w!("Isle.SingleInstance.7f1c")) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 /// Показать ли приветствие.
 pub fn greet() -> bool {
     !storage::dir().join(SEEN).exists()

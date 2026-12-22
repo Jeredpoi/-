@@ -152,6 +152,11 @@ impl Item {
     pub fn time(&self) -> Option<Dt> {
         self.str("Time").and_then(caldata::parse_json_dt)
     }
+    /// Та же запись: время, закрепление и папка могли поменяться.
+    fn same(&self, o: &Item) -> bool {
+        let own = |k: &&String| !matches!(k.as_str(), "Time" | "Pinned" | "Folder");
+        self.0.keys().chain(o.0.keys()).filter(own).all(|k| self.0.get(k) == o.0.get(k))
+    }
     fn touch(&mut self) {
         self.0.insert("Time".into(), Value::String(stamp(caldata::now())));
     }
@@ -185,7 +190,7 @@ pub fn images_dir() -> PathBuf {
 pub struct FolderUndo {
     pub name: String,
     pos: usize,
-    members: Vec<usize>,
+    members: Vec<Item>,
     active: bool,
     apps: Option<Value>,
 }
@@ -339,9 +344,11 @@ impl History {
         let pos = f.iter().position(|x| x == name)?;
         f.remove(pos);
         self.set_folders(&f);
-        let members: Vec<usize> = (0..self.items.len()).filter(|&i| self.items[i].folder() == Some(name)).collect();
-        for &i in &members {
-            self.items[i].set_folder(None);
+        // запоминаем сами записи: номера съедут, если за время отмены что-то скопируют
+        let mut members = Vec::new();
+        for it in self.items.iter_mut().filter(|x| x.folder() == Some(name)) {
+            members.push(it.clone());
+            it.set_folder(None);
         }
         let active = self.active_folder().as_deref() == Some(name);
         if active {
@@ -364,8 +371,8 @@ impl History {
             f.insert(u.pos.min(f.len()), u.name.clone());
             self.set_folders(&f);
         }
-        for i in u.members {
-            if let Some(it) = self.items.get_mut(i) {
+        for it in self.items.iter_mut().filter(|x| x.folder().is_none()) {
+            if u.members.iter().any(|m| m.same(it)) {
                 it.set_folder(Some(&u.name));
             }
         }
@@ -1158,6 +1165,23 @@ mod tests {
             Value::Object(m) => Item(m),
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn отмена_удаления_папки_возвращает_свои_записи() {
+        let mut h = History {
+            items: vec![mk("а"), mk("моя"), mk("б")],
+            rest: Map::new(),
+        };
+        h.set_folders(&["Работа".to_string()]);
+        h.items[1].set_folder(Some("Работа"));
+        let u = h.delete_folder("Работа").unwrap();
+        // за время отмены скопировали новое, а свою запись подняли наверх
+        h.insert(None, Some(mk("новая")), 100);
+        h.insert(Some(2), None, 100);
+        h.undo_delete_folder(u);
+        let inside: Vec<_> = h.items.iter().filter(|x| x.folder() == Some("Работа")).map(Item::text).collect();
+        assert_eq!(inside, ["моя"]);
     }
 
     #[test]

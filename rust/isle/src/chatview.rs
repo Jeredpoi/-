@@ -221,6 +221,10 @@ pub struct ChatView {
     files: Vec<String>,
     /// номер запроса: ответ на отменённый не нужен
     turn: u64,
+    /// разговоры, из которых ушли, не дождавшись ответа: номер запроса и чей он
+    away: Vec<(u64, String)>,
+    /// «Очистить историю» нажали первый раз
+    sure: bool,
     busy: bool,
     rec: Rec,
     pub wave: SharedWave,
@@ -275,6 +279,8 @@ impl ChatView {
             rows: Vec::new(),
             files: Vec::new(),
             turn: 0,
+            away: Vec::new(),
+            sure: false,
             busy: false,
             rec: Rec::Off,
             wave: Default::default(),
@@ -610,6 +616,32 @@ impl ChatView {
         }
     }
 
+    /// Ответ пришёл, когда открыт уже другой разговор: дописать в свой. `false` — того разговора больше нет.
+    pub fn late(&mut self, turn: u64, text: String) -> bool {
+        let Some(i) = self.away.iter().position(|a| a.0 == turn) else { return false };
+        let id = self.away.remove(i).1;
+        // успели вернуться
+        if id == self.session.id {
+            let r = self.row(false, text, vec![]);
+            self.push(r);
+            self.save();
+            return true;
+        }
+        self.history.sync();
+        let Some(mut s) = self.history.chats.iter().find(|c| c.id == id).cloned() else {
+            return false;
+        };
+        s.msgs.push(Msg {
+            user: false,
+            text,
+            files: vec![],
+        });
+        s.updated = crate::caldata::now();
+        self.history.save(&s);
+        self.find();
+        true
+    }
+
     /// Голосовая команда, часть которой ждёт подтверждения.
     pub fn add_exchange(&mut self, said: &str, answer: &str, ask: Vec<Action>) {
         let r = self.row(true, format!("🎙 {said}"), vec![]);
@@ -672,6 +704,9 @@ impl ChatView {
     }
 
     fn reset(&mut self, s: Session) {
+        if self.busy {
+            self.away.push((self.turn, self.session.id.clone()));
+        }
         self.busy = false;
         self.turn += 1;
         self.sel = None;
@@ -900,6 +935,7 @@ impl ChatView {
         self.search.wipe();
         self.sync();
         self.menu = true;
+        self.sure = false;
         self.menu_scroll = 0.0;
         self.edit.focus(false);
         self.search.focus(true);
@@ -1111,6 +1147,7 @@ impl ChatView {
                 self.search.down(x - 8.0, y - t - 8.0, shift);
             }
             Hit::New => self.new_chat(),
+            Hit::Clear if !std::mem::replace(&mut self.sure, true) => {}
             Hit::Clear => {
                 self.history.clear();
                 self.close_menu();
@@ -1697,9 +1734,14 @@ impl ChatView {
             edit::bar(g, k, ox + MENU_W - 7.0, lt, lh, self.menu_scroll, max, a);
         }
         if !self.history.chats.is_empty() {
-            let c = if hover == Some(Hit::Clear) { DANGER } else { theme::MUTED };
+            let c = if hover == Some(Hit::Clear) || self.sure { DANGER } else { theme::MUTED };
             let y = lt + lh;
-            k.text(g, "Очистить историю", &self.f.left, gfx::rect(ox + 18.0, y, ox + 170.0, y + MENU_FOOT), c, a);
+            let t = if self.sure {
+                "Точно стереть всё?"
+            } else {
+                "Очистить историю"
+            };
+            k.text(g, t, &self.f.left, gfx::rect(ox + 18.0, y, ox + 170.0, y + MENU_FOOT), c, a);
         }
     }
 

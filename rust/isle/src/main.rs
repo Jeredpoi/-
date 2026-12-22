@@ -146,6 +146,7 @@ enum Ev {
     Dpi(u32),
     Display,
     Tick,
+    Leaving,
     /// приветствие: показать заново или уже долетело до чёлки
     Welcome(bool),
     Hotkey(i32),
@@ -284,6 +285,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_TIMER => push(Ev::Tick),
         WM_DPICHANGED => push(Ev::Dpi((wp.0 & 0xFFFF) as u32)),
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => push(Ev::Display),
+        WM_QUERYENDSESSION => {
+            push(Ev::Leaving);
+            return LRESULT(1);
+        }
+        // после этого сообщения процесс могут снять сразу — баннеры Windows возвращаем прямо здесь
+        WM_ENDSESSION if wp.0 != 0 => {
+            recorder::finish(std::time::Duration::from_secs(3));
+            banners::restore();
+        }
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         WM_MOUSEACTIVATE => return LRESULT(MA_ACTIVATE as isize),
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -565,8 +575,14 @@ impl App {
                 tray::CMD_EXIT => self.handle(Ev::Quit),
                 _ => {}
             },
+            // Windows завершает работу: сохранить то, что ещё не на диске
+            Ev::Leaving => {
+                self.island.panel.notes.flush();
+                recorder::finish(std::time::Duration::from_secs(4));
+            }
             Ev::Quit => unsafe {
                 self.island.panel.notes.flush();
+                recorder::finish(std::time::Duration::from_secs(20));
                 alarm::stop();
                 tray::remove(self.hwnd);
                 let _ = DestroyWindow(self.hwnd);
@@ -778,6 +794,7 @@ impl App {
             Ev::Welcome(false) => welcome::open(self.hwnd, &self.settings.hotkey),
             Ev::Welcome(true) => {
                 self.island.pill.cheer();
+                self.warn_old();
                 self.dirty = true;
             }
             Ev::Tick => {
@@ -1609,6 +1626,14 @@ impl App {
         }
     }
 
+    /// Рядом работает прежняя версия: два острова пишут в одни файлы и могут стереть правки друг друга.
+    fn warn_old(&mut self) {
+        if migrate::old_running() {
+            journal::warn("app", "запущена и прежняя версия");
+            self.status("Запущена и старая Isle", "Закрой её через значок у часов", INFO, 12000);
+        }
+    }
+
     fn clip_act(&mut self, act: cliptab::Act) {
         match act {
             cliptab::Act::None => {}
@@ -2041,6 +2066,9 @@ fn run() -> Result<()> {
 
         app.sync_banners();
         welcome::boot();
+        if !migrate::greet() {
+            app.warn_old();
+        }
         let pause = Pause::new()?;
         let mut msg = MSG::default();
         loop {

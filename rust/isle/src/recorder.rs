@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::journal;
 use windows::Graphics::Capture::*;
@@ -62,6 +62,25 @@ pub struct Rec {
     mic: AtomicBool,
     /// записано, мс
     ms: AtomicU64,
+    /// файл закрыт (или запись не вышла)
+    over: AtomicBool,
+}
+
+static ACTIVE: Mutex<Option<Arc<Rec>>> = Mutex::new(None);
+
+/// Программа закрывается: остановить запись и дождаться готового файла, иначе MP4 не откроется.
+pub fn finish(limit: Duration) {
+    let Some(r) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        return;
+    };
+    r.stop();
+    let t = Instant::now();
+    while !r.over.load(Relaxed) && t.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if !r.over.load(Relaxed) {
+        journal::warn("record", "запись не успела закрыться при выходе");
+    }
 }
 
 impl Rec {
@@ -133,10 +152,12 @@ pub fn start(hwnd: HWND, area: Area, sys: bool, mic: bool) -> Arc<Rec> {
         mic: mic.into(),
         ..Default::default()
     });
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(rec.clone());
     let (r, hwnd) = (rec.clone(), hwnd.0 as isize);
     std::thread::spawn(move || {
         let say = |n| push(HWND(hwnd as *mut _), n);
         let done = run(area, &r, &videos_dir().join("Isle"), || say(News::Started));
+        r.over.store(true, Relaxed);
         say(match done {
             Ok(p) => News::Saved(p),
             Err(e) => {
