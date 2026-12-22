@@ -204,7 +204,7 @@ pub struct Panel {
 }
 
 /// Индекс вкладки «Календарь» в `TABS`.
-const CALENDAR: usize = 7;
+pub const CALENDAR: usize = 7;
 /// Индекс вкладки «Буфер» в `TABS`.
 pub const CLIP: usize = 1;
 pub const SHELF: usize = 2;
@@ -463,6 +463,7 @@ impl Panel {
         match self.current {
             CHAT => self.chat.char(c),
             WEATHER => self.weather.char(c),
+            CALENDAR => self.calendar.char(c),
             TEXT => self.text.edit.char(c),
             NOTES => self.notes.char(c),
             CONTROLS => self.controls.char(c),
@@ -475,6 +476,7 @@ impl Panel {
         match self.current {
             CHAT => self.chat.key(vk, ctrl, shift, hwnd),
             WEATHER => self.weather.type_key(vk, ctrl, shift, hwnd),
+            CALENDAR => self.calendar.type_key(vk, ctrl, shift, hwnd),
             TEXT => self.text.edit.key(vk, ctrl, shift, hwnd),
             NOTES => self.notes.key(vk, ctrl, shift, hwnd),
             CONTROLS => self.controls.type_key(vk, ctrl, shift, hwnd),
@@ -488,6 +490,7 @@ impl Panel {
             CHAT => self.chat.drag(x, y),
             TEXT => self.text.edit.drag(x, y),
             WEATHER => self.weather.drag(x, y),
+            CALENDAR => self.calendar.drag(x, y),
             NOTES => self.notes.drag(x, y),
             CONTROLS => self.controls.drag(x, y, &mut self.home.audio),
             _ => false,
@@ -499,6 +502,7 @@ impl Panel {
         self.shelf.up();
         self.text.edit.up();
         self.weather.edit.up();
+        self.calendar.up();
         self.chat.up();
         self.controls.up();
         self.notes.up()
@@ -519,6 +523,7 @@ impl Panel {
             Target::Chip(Chip::Settings) => "Настройки".into(),
             Target::Home(h) => self.home.tip(h),
             Target::Weather(h) => self.weather.tip(h),
+            Target::Calendar(h) => self.calendar.tip(h),
             Target::Shelf(h) => self.shelf.tip(h),
             Target::Phone(h) => self.phone.tip(h),
             Target::Text(h) => TextView::tip(h).into(),

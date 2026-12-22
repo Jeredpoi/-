@@ -1,13 +1,13 @@
 //! Данные календаря — те же файлы, что у C#-версии (`CalendarService`): `calendar\events.json` (свои события),
-//! `calendar\feeds.json` и `calendar\feed-<id>.ics` (подключённые календари, уже скачанные C#-версией).
-//! Здесь только чтение и развёртка повторов; запись, синхронизация по ссылке и напоминания — пока в C#.
+//! `calendar\feeds.json` и `calendar\feed-<id>.ics` (подключённые календари).
+//! Здесь чтение и развёртка повторов; запись и обновление по ссылке — в `calsync.rs`, напоминания — в `agenda.rs`.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -240,6 +240,19 @@ pub enum Freq {
     Other,
 }
 
+impl Freq {
+    /// Имя из iCalendar — так частота записана в `events.json`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Freq::Daily => "DAILY",
+            Freq::Weekly => "WEEKLY",
+            Freq::Monthly => "MONTHLY",
+            Freq::Yearly => "YEARLY",
+            Freq::Other => "",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Rule {
     pub freq: Freq,
@@ -424,10 +437,29 @@ struct JEvent {
     reminder: Option<i64>,
 }
 
-#[derive(Deserialize, Default)]
+/// Подключённый календарь — строка `feeds.json` (`CalFeed`).
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(rename_all = "PascalCase", default)]
-struct JFeed {
-    id: Option<String>,
+pub struct Feed {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub color: Option<String>,
+    pub last_sync: Option<String>,
+    pub error: Option<String>,
+    pub count: i64,
+}
+
+impl Feed {
+    /// Когда календарь последний раз скачался.
+    pub fn synced(&self) -> Option<Dt> {
+        parse_json_dt(self.last_sync.as_deref()?)
+    }
+}
+
+#[cfg(test)]
+pub fn from_value(v: Value, n: usize) -> Option<Event> {
+    from_json(serde_json::from_value(v).ok()?, n)
 }
 
 fn freq(s: &str) -> Freq {
@@ -500,12 +532,12 @@ pub struct Store {
     pub events: Vec<Event>,
     /// Группы «мастер + изменённые повторы»: (источник, UID или Id) — в порядке первого появления, как `GroupBy` в C#.
     groups: Vec<Vec<usize>>,
-    /// Сколько подключённых календарей.
-    pub feeds: usize,
+    /// Подключённые календари.
+    pub feeds: Vec<Feed>,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
 }
 
-fn dir() -> PathBuf {
+pub fn dir() -> PathBuf {
     crate::storage::dir().join("calendar")
 }
 
@@ -526,7 +558,7 @@ impl Store {
             }
         }
         let local = events.len();
-        let feeds: Vec<JFeed> = read_json(&feeds_path, "feeds.json");
+        let feeds: Vec<Feed> = read_json(&feeds_path, "feeds.json");
         let mut stamps = vec![(local_path.clone(), mtime(&local_path)), (feeds_path.clone(), mtime(&feeds_path))];
         let mut n = 0usize;
         for f in &feeds {
@@ -560,12 +592,7 @@ impl Store {
                 events.len() - local
             ),
         );
-        Store {
-            events,
-            groups,
-            feeds: feeds.len(),
-            stamps,
-        }
+        Store { events, groups, feeds, stamps }
     }
 
     /// Файлы поменялись (C#-версия или синхронизация записали новое).
@@ -602,6 +629,12 @@ impl Store {
 
     pub fn on(&self, day: Dt) -> Vec<Occ> {
         self.between(day.date(), day.date().add_days(1))
+    }
+
+    /// Цвета событий этого дня, кроме события `but`.
+    pub fn colors_on(&self, day: Dt, but: Option<&str>) -> Vec<String> {
+        let list = self.on(day).into_iter().map(|o| &self.events[o.ev]);
+        list.filter(|e| but != Some(e.id.as_str())).map(|e| color_of(e).to_string()).collect()
     }
 }
 

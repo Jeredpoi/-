@@ -14,6 +14,8 @@ mod badge;
 mod banners;
 mod caldata;
 mod calendar;
+mod calform;
+mod calsync;
 mod capture;
 mod character;
 mod chatacts;
@@ -144,6 +146,7 @@ enum Ev {
     /// правая кнопка мыши над окном
     Right,
     Weather,
+    Calendar,
     Key(u16),
     Wheel(i16),
     Notify,
@@ -176,6 +179,8 @@ enum Ev {
 const WM_MEDIA: u32 = WM_APP + 2;
 /// Поток погоды сообщает: прогноз обновился.
 const WM_WEATHER: u32 = WM_APP + 7;
+/// Поток календарей закончил: подключил, перенёс файл или обновил.
+const WM_CALENDAR: u32 = WM_APP + 8;
 /// Поток уведомлений сообщает: пришли новые.
 const WM_NOTIFY: u32 = WM_APP + 3;
 /// Поток VPN сообщает: состояние поменялось или есть плашка.
@@ -225,6 +230,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_HOTKEY => push(Ev::Hotkey(wp.0 as i32)),
         WM_MEDIA => push(Ev::Media),
         WM_WEATHER => push(Ev::Weather),
+        WM_CALENDAR => push(Ev::Calendar),
         WM_NOTIFY => push(Ev::Notify),
         WM_VPN => push(Ev::Vpn),
         settings_window::WM_EXIT => push(Ev::Quit),
@@ -296,6 +302,7 @@ struct App {
     last_fps: f64,
     media: Option<media::Media>,
     weather: Option<weather::Weather>,
+    calsync: calsync::Sync,
     notify: Option<notify::Notify>,
     vpn: Option<vpn::Vpn>,
     voice: voice::Voice,
@@ -487,6 +494,9 @@ impl App {
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::WEATHER && self.island.panel.weather.escape() => {
                 self.dirty = true;
             }
+            Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::CALENDAR && self.island.panel.calendar.escape() => {
+                self.dirty = true;
+            }
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::NOTES && self.island.panel.notes.escape() => {
                 self.dirty = true;
             }
@@ -594,6 +604,12 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Ev::Calendar => {
+                for d in self.calsync.take() {
+                    self.island.panel.calendar.synced(d);
+                }
+                self.dirty = true;
+            }
             Ev::Key(k) => {
                 if self.island.state == State::Expanded && self.island.panel.key(k) {
                     self.dirty = true;
@@ -628,6 +644,12 @@ impl App {
             Ev::Right if self.island.state == State::Expanded && self.panel_target() == Some(panel::Target::Text(textview::Hit::Edit)) => {
                 self.island.panel.text.edit.menu(self.hwnd);
                 self.dirty = true;
+            }
+            Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Calendar(_))) => {
+                if let Some(panel::Target::Calendar(h)) = self.panel_target() {
+                    self.island.panel.calendar.right(h, self.hwnd);
+                    self.dirty = true;
+                }
             }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Weather(_))) => {
                 if let Some(panel::Target::Weather(h)) = self.panel_target() {
@@ -1146,6 +1168,28 @@ impl App {
         });
     }
 
+    /// Что попросил «Календарь»: подключить ссылку, выбрать файл, запомнить вид.
+    fn calendar_acts(&mut self) {
+        use calendar::Act;
+        for act in self.island.panel.calendar.take_acts() {
+            match act {
+                Act::Mode(m) => self.put_setting("CalendarMode", serde_json::json!(m)),
+                Act::Connect(url) => self.calsync.connect(url),
+                Act::Import => {
+                    let filter = "Календарь (*.ics)\0*.ics\0Все файлы\0*.*\0\0";
+                    for f in homeacts::pick_files(self.hwnd, filter, "Импорт календаря\0") {
+                        self.calsync.import(f);
+                    }
+                    self.after_drag(); // пока выбирали, остров терял фокус
+                }
+                Act::Collapse => {
+                    self.island.collapse();
+                    self.begin_anim();
+                }
+            }
+        }
+    }
+
     /// Что попросила вкладка «Погода»: сменить город, обновить, сохранить список.
     fn weather_acts(&mut self) {
         use weather_view::Act;
@@ -1312,9 +1356,11 @@ impl App {
             Some(Target::Chip(Chip::Settings)) => settings_window::open(self.hwnd),
             Some(Target::Calendar(h)) => {
                 self.wake();
-                if self.island.panel.calendar.press(h) {
-                    self.island.collapse();
-                    self.begin_anim();
+                let (x, y) = self.body_xy();
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                self.island.panel.calendar.press(h, x, y, shift);
+                if self.island.panel.calendar.dragging() {
+                    unsafe { SetCapture(self.hwnd) };
                 }
             }
             Some(Target::Home(h)) => {
@@ -1678,6 +1724,7 @@ impl App {
             CURSOR.set(match hov {
                 Some(panel::Target::Text(textview::Hit::Edit)) => IDC_IBEAM,
                 Some(panel::Target::Weather(weather_view::Hit::Field)) => IDC_IBEAM,
+                Some(panel::Target::Calendar(calendar::Hit::Side(h))) if h.is_text() => IDC_IBEAM,
                 Some(panel::Target::Notes(h)) if h.is_text() => IDC_IBEAM,
                 Some(panel::Target::Chat(h)) if h.is_text() => IDC_IBEAM,
                 Some(panel::Target::Chat(h)) if h.is_blank() => IDC_ARROW,
@@ -1912,6 +1959,7 @@ fn run() -> Result<()> {
             last_fps: 0.0,
             media: Some(media::Media::start(hwnd, WM_MEDIA)),
             weather: Some(weather::Weather::start(hwnd, WM_WEATHER)),
+            calsync: calsync::Sync::start(hwnd, WM_CALENDAR),
             notify: Some(notify::Notify::start(hwnd, WM_NOTIFY)),
             vpn: Some(vpn::Vpn::start(hwnd, WM_VPN)),
             voice: voice::Voice::new(hwnd, WM_VOICE),
@@ -1964,6 +2012,7 @@ fn run() -> Result<()> {
                 app.handle(e);
             }
             app.weather_acts();
+            app.calendar_acts();
             // панель свернулась — показываем плашки, которые ждали
             if app.island.state == State::Collapsed && app.island.toasts.waiting() > 0 {
                 app.next_toast();

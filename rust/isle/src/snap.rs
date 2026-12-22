@@ -199,6 +199,72 @@ fn weather_tab(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     save(g, isle, dir, "weather-error")
 }
 
+/// «Календарь»: события в трёх видах, форма, правка, подключённые календари с ошибкой.
+fn calendar_tab(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
+    use crate::caldata::{self, Event, Freq, Rule};
+    use crate::calendar::Hit;
+    use crate::{calform::Hit as Side, calsync};
+    let today = caldata::today();
+    let ev = |title: &str, loc: Option<&str>, from: i64, mins: i64, i: usize| Event {
+        title: title.into(),
+        location: loc.map(Into::into),
+        start: today.add_secs(from * 60),
+        end: today.add_secs((from + mins) * 60),
+        source: "local".into(),
+        color: Some(caldata::PALETTE[i].into()),
+        reminder: Some(10),
+        ..Default::default()
+    };
+    let weekly = Rule {
+        freq: Freq::Weekly,
+        interval: 1,
+        count: None,
+        until: None,
+        by_day: Vec::new(),
+    };
+    for e in [
+        ev("Созвон с командой", None, 600, 45, 1),
+        ev("Обед с Мариной", Some("Кафе на углу"), 13 * 60, 60, 2),
+        Event {
+            rule: Some(weekly),
+            ..ev("Тренировка", Some("Зал, второй этаж"), 19 * 60, 90, 3)
+        },
+        ev("Поезд в Казань", None, 26 * 60, 120, 4),
+    ] {
+        calsync::save_event(e).expect("событие не записалось");
+    }
+    // подключённые: один живой, другой не обновился
+    let feeds = serde_json::json!([
+        {"Id": "a", "Name": "Google", "Url": "https://x", "Color": "#60A5FA", "LastSync": caldata::to_json_dt(today.add_secs(500 * 60)), "Error": null, "Count": 42},
+        {"Id": "b", "Name": "Outlook", "Url": "https://y", "Color": "#F472B6", "LastSync": null, "Error": "нет связи или ссылка закрыта", "Count": 0},
+    ]);
+    std::fs::write(caldata::dir().join("feeds.json"), feeds.to_string()).expect("feeds.json");
+    let press = |isle: &mut Island, h: Hit| isle.panel.calendar.press(h, 0.0, 0.0, false);
+    isle.panel.select(panel::CALENDAR);
+    isle.panel.calendar.reload();
+    for (i, n) in ["day", "week", "month"].into_iter().enumerate() {
+        press(isle, Hit::Mode(i as u8));
+        save(g, isle, dir, &format!("calendar-{n}"))?;
+    }
+    press(isle, Hit::Add);
+    save(g, isle, dir, "calendar-new")?;
+    press(isle, Hit::Side(Side::Save));
+    press(isle, Hit::Item(1));
+    press(isle, Hit::Side(Side::Repeat(2)));
+    press(isle, Hit::Side(Side::Delete));
+    save(g, isle, dir, "calendar-edit")?;
+    press(isle, Hit::Side(Side::All));
+    save(g, isle, dir, "calendar-allday")?;
+    press(isle, Hit::Feeds);
+    press(isle, Hit::Side(Side::Connect));
+    save(g, isle, dir, "calendar-feeds")?;
+    isle.panel.calendar.escape();
+    isle.panel.calendar.take_acts();
+    let _ = std::fs::remove_dir_all(caldata::dir());
+    isle.panel.calendar.reload();
+    save(g, isle, dir, "calendar-empty")
+}
+
 /// Уведомления: обычное, длинное, со счётчиком, с кодом, «стопка» и движение между ними.
 fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     use crate::{media, notify::Note};
@@ -588,6 +654,7 @@ fn snapshots() -> Result<()> {
         isle.panel.select(panel::WEATHER);
         save(&g, &mut isle, &dir, "weather-empty")?;
         weather_tab(&g, &mut isle, &dir)?;
+        calendar_tab(&g, &mut isle, &dir)?;
 
         // таймер в чёлке и звонок
         isle.collapse();
