@@ -313,6 +313,10 @@ impl Winter {
             };
         }
         for f in &mut self.flakes {
+            // остров закрывается: снежинка срывается с кромки, а не едет за ней вверх
+            if f.hung < f.hang && e.h + 0.5 < f.y0 {
+                f.hung = f.hang;
+            }
             if f.hung < f.hang {
                 // набухает на кромке и едет вместе с ней
                 f.hung += dt;
@@ -757,6 +761,19 @@ mod tests {
         }
         assert!(w.flakes.is_empty());
         assert_eq!(w.wait(60.0), Some(1.0 / 20.0), "осталась гирлянда");
+    }
+
+    #[test]
+    fn снег_не_едет_вверх_за_островом() {
+        let mut w = Winter::new();
+        w.check(12, 22, None, false);
+        let open = Edge { h: 470.0, w: 900.0, ..PILL };
+        (0..600).for_each(|_| w.step(1.0 / 60.0, open, &Heard::SILENCE));
+        w.snowing = false;
+        let was: Vec<f64> = w.flakes.iter().map(|f| f.y).collect();
+        assert!(w.flakes.iter().any(|f| f.hung < f.hang), "на кромке никого");
+        w.step(1.0 / 60.0, PILL, &Heard::SILENCE);
+        assert!(w.flakes.iter().all(|f| f.y >= was.iter().copied().fold(f64::MAX, f64::min)));
     }
 
     #[test]
