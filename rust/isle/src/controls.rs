@@ -1051,8 +1051,8 @@ impl Controls {
         let bg = if hover == Some(hit) { HOVER } else { theme::CARD };
         k.fill_round(g, x, oy, w, TILE_H, 18.0, bg, a);
         k.stroke_round(g, x, oy, w, TILE_H, 18.0, if on { ON_BORDER } else { theme::CARD_BORDER }, a);
-        k.fill_round(g, x + IN, oy + IN, DOT, DOT, 14.0, if on { theme::ACCENT } else { theme::PLATE }, a);
-        let ink = if on { theme::BG } else { theme::ACCENT };
+        k.fill_round(g, x + IN, oy + IN, DOT, DOT, 14.0, if on { theme::accent() } else { theme::PLATE }, a);
+        let ink = if on { theme::BG } else { theme::accent() };
         self.icon(g, k, icon, x + IN + 13.0, oy + IN + 13.0, 22.0, ink, a);
         if !badge.is_empty() {
             let bw = measure(g, badge, &self.f.badge).ceil() + 20.0;
@@ -1116,7 +1116,7 @@ impl Controls {
         let (l, w) = (ox + SL_L, SL_R - SL_L);
         k.fill_round(g, l, cy - 2.0, w, 4.0, 2.0, theme::TRACK, a);
         if audio.level > 0.0 {
-            k.fill_round(g, l, cy - 2.0, w * audio.level, 4.0, 2.0, theme::ACCENT, a);
+            k.fill_round(g, l, cy - 2.0, w * audio.level, 4.0, 2.0, theme::accent(), a);
         }
         if hover == Some(Hit::Volume) || self.drag {
             k.circle(g, l + w * audio.level, cy, 6.5, theme::FG, a);
@@ -1157,7 +1157,7 @@ impl Controls {
             x + 12.0,
             cy - 7.0,
             14.0,
-            if self.mic_off { theme::CHIP_FG } else { theme::ACCENT },
+            if self.mic_off { theme::CHIP_FG } else { theme::accent() },
             a,
         );
         if self.mic_off {
@@ -1286,7 +1286,7 @@ impl Controls {
     /// Кнопка-пилюля: светлая — главное действие.
     fn chip(&self, g: &Gfx, k: &Kit, t: &str, (x, y, w): (f32, f32, f32), main: bool, hover: bool, a: f32) {
         let (bg, ink) = match (main, hover) {
-            (true, h) => (theme::ACCENT, if h { hex(0x000000, 0.75) } else { theme::BG }),
+            (true, h) => (theme::accent(), if h { hex(0x000000, 0.75) } else { theme::BG }),
             (_, true) => (theme::SEL_BG, theme::FG),
             _ => (theme::CHIP_HOVER, theme::FG),
         };
@@ -1297,7 +1297,7 @@ impl Controls {
     /// Подложка строки: значок, имя и вторая строка.
     fn draw_row(&self, g: &Gfx, k: &Kit, (l, y, r): (f32, f32, f32), on: bool, hover: bool, name: &str, sub: &str, right: f32, a: f32) {
         k.fill_round(g, l, y, r - l, ROW_H, 14.0, if hover { theme::CHIP_HOVER } else { theme::PLATE }, a);
-        k.fill_round(g, l + 10.0, y + 8.0, 34.0, 34.0, 11.0, if on { theme::ACCENT } else { theme::CHIP_BG }, a);
+        k.fill_round(g, l + 10.0, y + 8.0, 34.0, 34.0, 11.0, if on { theme::accent() } else { theme::CHIP_BG }, a);
         let x = l + 54.0;
         k.text(g, name, &self.f.row, gfx::rect(x, y + 6.0, right, y + 26.0), theme::FG, a);
         k.text(g, sub, &self.f.label, gfx::rect(x, y + 26.0, right, y + 43.0), theme::MUTED, a);

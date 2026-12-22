@@ -94,6 +94,23 @@ pub fn day_month(text: &str) -> Option<(u32, u32)> {
     ((1..=12).contains(&m) && (1..=days).contains(&d)).then_some((d, m))
 }
 
+/// Акценты: цвет или градиент, как у C#-версии.
+pub const ACCENTS: [(&str, &str); 13] = [
+    ("#ECECF1", "Белый"),
+    ("#F5B544", "Янтарный"),
+    ("#D97757", "Терракотовый"),
+    ("#FB7185", "Розовый"),
+    ("#2DD4BF", "Бирюзовый"),
+    ("#6EA8FE", "Голубой"),
+    ("#A78BFA", "Фиолетовый"),
+    ("#22D3EE>#A855F7", "Аврора"),
+    ("#FB923C>#F43F5E", "Персик"),
+    ("#38BDF8>#34D399", "Лагуна"),
+    ("#F472B6>#818CF8", "Неон"),
+    ("#FBBF24>#F97316", "Огонь"),
+    ("#A3E635>#2DD4BF", "Мята"),
+];
+
 /// Заголовки списка изменений — подписи карточек, пункты — строки.
 fn notes() -> Vec<Row> {
     let line = |l: &'static str| {
@@ -138,6 +155,8 @@ pub enum Kind {
     /// живой Клоди в выбранном наряде
     Buddy,
     Autostart,
+    /// цвет акцента
+    Accent,
     /// игра из списка на этом месте
     Game(usize),
     Note,
@@ -318,10 +337,21 @@ pub fn sections() -> Vec<Section> {
             CONTRAST,
             vec![
                 row(Kind::Preview, "", "", ""),
+                group("ЦВЕТ"),
+                seg(
+                    MOON,
+                    "Theme",
+                    "dark",
+                    &[("dark", "Чёрная"), ("sunset", "Закат")],
+                    "Тема панели",
+                    "«Закат» — неон и пальмы за стеклом",
+                ),
+                row(Kind::Accent, SPARK, "Акцент", ""),
+                flag(DISC, "CoverTint", true, "Цвет обложки на острове", "Под музыку низ чёлки чуть подкрашивается"),
+                flag(WAVE, "EdgeDance", true, "Живой край", "Нижний край чёлки пляшет под музыку"),
                 group("РАЗМЕР И ПРОЗРАЧНОСТЬ"),
                 row(Kind::Slide("Scale", 70, 200), RESIZE, "Размер", "На 4K — крупнее"),
                 row(Kind::Slide("IslandOpacity", 50, 100), DROP, "Непрозрачность", "Меньше — виден стол"),
-                flag(DISC, "CoverTint", true, "Цвет обложки на острове", "Под музыку низ чёлки чуть подкрашивается"),
                 group("ЗАЩИТА ЭКРАНА"),
                 flag(MOON, "OledMode", false, "Режим OLED", "Чёлка прячется и выезжает к курсору у края"),
                 Row {
@@ -496,6 +526,20 @@ pub fn sections() -> Vec<Section> {
                 group("СНИМКИ"),
                 flag(SCAN, "PrintScreenIsle", false, "PrintScreen через Isle", "Вместо «Ножниц» Windows"),
                 flag(FOLDER, "SaveScreenshots", true, "Сохранять в файл", "Изображения\\Isle · иначе только в буфер"),
+                flag(
+                    LAYERS,
+                    "ShotsByApp",
+                    false,
+                    "Папка каждому приложению",
+                    "Изображения\\Isle\\Игра — снимки не вперемешку",
+                )
+                .under("SaveScreenshots"),
+                row(
+                    Kind::Note,
+                    CLIPBOARD,
+                    "Папки буфера",
+                    "Правый клик по папке в «Буфере» → «Снимки из приложений»",
+                ),
                 group("ЗАПИСЬ"),
                 flag(HEADPHONES, "RecordSystemAudio", true, "Звук компьютера", "Музыка, игры, видео"),
                 flag(MIC, "RecordMic", false, "Микрофон", "Можно включить и во время записи"),

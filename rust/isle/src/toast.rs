@@ -35,6 +35,8 @@ const CODE_W: f32 = 104.0;
 /// строк текста: обычно и под курсором
 const LINES: u32 = 2;
 const LINES_OPEN: u32 = 8;
+/// Столько последних сообщений одного отправителя помним для списка.
+const PAST: usize = 6;
 /// крестик в углу
 const CLOSE: f32 = 22.0;
 const CROSS: &str = "M7 7l10 10M17 7L7 17";
@@ -95,6 +97,9 @@ pub struct Shown {
     pub title: String,
     sub: String,
     sub_placeholder: bool,
+    /// последние сообщения того же отправителя и показаны ли они списком
+    past: Vec<String>,
+    listed: bool,
     source: String,
     /// сколько раз подряд писал этот отправитель
     count: u32,
@@ -124,6 +129,19 @@ pub struct Shown {
 }
 
 impl Shown {
+    /// Показать последние сообщения отправителя строками.
+    fn list(&mut self) {
+        self.listed = true;
+        self.sub_placeholder = false;
+        self.sub = self
+            .past
+            .iter()
+            .map(|t| format!("•  {}", if t.is_empty() { "без текста" } else { t }))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.dur = Duration::from_secs(12);
+    }
+
     /// Кнопка справа: код — скопировать, снимок — нарисовать пометки.
     fn side_btn(&self) -> Option<(Btn, &'static str)> {
         if self.code.is_some() {
@@ -171,7 +189,7 @@ pub struct Toasts {
     pub face: Option<Arc<Cover>>,
     queue: VecDeque<Shown>,
     /// повторы от того же отправителя подряд — «3 новых», а не очередь одинаковых
-    repeats: HashMap<String, (u32, Instant)>,
+    repeats: HashMap<String, (u32, Instant, Vec<String>)>,
     /// когда погасить текущую; None — не гасим (курсор над плашкой)
     until: Option<Instant>,
     kit: Kit,
@@ -276,18 +294,41 @@ impl Toasts {
     fn push_with(&mut self, g: &Gfx, n: Note, more: impl FnOnce(&mut Shown)) -> bool {
         let key = format!("{}|{}", if n.app_id.is_empty() { &n.app } else { &n.app_id }, n.title);
         let now = Instant::now();
+        let past: Vec<String>;
+        let app_note = !n.app_id.is_empty();
         let count = {
-            let e = self.repeats.entry(key.clone()).or_insert((0, now));
+            let e = self.repeats.entry(key.clone()).or_insert((0, now, Vec::new()));
             if !n.updated {
-                e.0 = if now.duration_since(e.1) < GROUP { e.0 + 1 } else { 1 };
+                let again = now.duration_since(e.1) < GROUP;
+                e.0 = if again { e.0 + 1 } else { 1 };
+                if !again {
+                    e.2.clear();
+                }
+            } else {
+                e.2.pop();
+            }
+            e.2.push(truncate(&n.body.split_whitespace().collect::<Vec<_>>().join(" "), 90));
+            if e.2.len() > PAST {
+                e.2.remove(0);
             }
             e.1 = now;
+            past = e.2.clone();
             e.0.max(1)
         };
-        self.repeats.retain(|_, (_, t)| now.duration_since(*t) < Duration::from_secs(120));
+        self.repeats.retain(|_, (_, t, _)| now.duration_since(*t) < Duration::from_secs(120));
         let mut s = build(n, key, count);
+        // у плашек самого Isle (снимок, VPN) клик делает своё дело, списка у них нет
+        if app_note {
+            s.past = past;
+        }
         more(&mut s);
-        self.measure(g, &mut s, false);
+        // список уже раскрыт — новое сообщение встаёт в него
+        if let Some(c) = self.cur.as_ref().filter(|c| c.key == s.key && c.listed) {
+            s.list();
+            s.dur = c.dur;
+        }
+        let open = s.listed;
+        self.measure(g, &mut s, open);
         if let Some(cur) = &self.cur
             && cur.key == s.key
         {
@@ -510,6 +551,20 @@ impl Toasts {
         self.queue.retain(|q| q.alarm.is_none());
     }
 
+    /// Несколько сообщений от одного отправителя — раскрыть их списком. Возвращает новый размер;
+    /// раскрывать нечего или уже раскрыто — `None`.
+    pub fn unfold(&mut self, g: &Gfx) -> Option<(f64, f64)> {
+        let mut c = self.cur.take_if(|c| c.past.len() > 1 && !c.listed && c.alarm.is_none())?;
+        c.list();
+        self.measure(g, &mut c, true);
+        let size = (c.w, c.h);
+        self.cur = Some(c);
+        // строки проявляются заново, значок остаётся на месте
+        (self.t, self.calm) = (0.0, true);
+        self.until = None;
+        Some(size)
+    }
+
     /// Кнопка под точкой. Координаты — от верхнего края и от середины плашки: она всегда по центру острова.
     pub fn btn_at(&self, x: f32, y: f32) -> Option<Btn> {
         let c = self.cur.as_ref()?;
@@ -582,7 +637,7 @@ impl Toasts {
             self.until = Some(Instant::now() + Duration::from_millis(2500));
         }
         let c = self.cur.as_ref()?;
-        if c.open == on || (on && c.full_h <= c.h + 1.0) {
+        if c.listed || c.open == on || (on && c.full_h <= c.h + 1.0) {
             return None;
         }
         let mut c = self.cur.take()?;
@@ -770,7 +825,7 @@ impl Toasts {
                 1.0
             };
             placed(g, pop, 0.0, (bl + bw / 2.0, bt + 8.5), (0.0, 0.0), || {
-                k.fill_round(g, bl, bt, bw, 17.0, 8.5, theme::ACCENT, ta);
+                k.fill_round(g, bl, bt, bw, 17.0, 8.5, theme::accent(), ta);
                 k.text(
                     g,
                     &badge(c),
@@ -816,7 +871,7 @@ impl Toasts {
             // под курсором текст белеет: плашка живая, по клику откроется (как `SetToastHover` в C#)
             let sub = if c.alarm.is_some() {
                 SUB_ALARM
-            } else if c.id.is_some() && c.action != Action::None {
+            } else if c.action != Action::None {
                 let m = |v: f32| v + (1.0 - v) * cross;
                 (m(SUB.0), m(SUB.1), m(SUB.2), 1.0)
             } else {
@@ -893,7 +948,7 @@ impl Toasts {
                 );
             },
             None => {
-                let (geo, col) = c.glyph.as_ref().map_or((&self.bell, theme::ACCENT), |i| (&i.0, i.1));
+                let (geo, col) = c.glyph.as_ref().map_or((&self.bell, theme::accent()), |i| (&i.0, i.1));
                 let (ix, iy) = (tl + (TILE - 18.0) / 2.0, tt + (TILE - 18.0) / 2.0);
                 if c.alarm.is_some() {
                     // колокольчик качается вокруг своего верха и мигает
@@ -927,6 +982,8 @@ fn blank() -> Shown {
         title: String::new(),
         sub: String::new(),
         sub_placeholder: false,
+        past: Vec::new(),
+        listed: false,
         source: String::new(),
         count: 1,
         code: None,

@@ -230,6 +230,8 @@ fn run(island: HWND, shot: &Shot, at: RECT, shown: &mut Option<impl FnOnce()>) -
         )?;
         let mut go = || -> Result<()> {
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+            // следующий снимок можно сделать, не дожидаясь конца полёта, — летящего в нём быть не должно
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
             let stage = Stage::new(hwnd, shot, 10.0 * scale)?;
             stage.show(local(from), 1.0, (w, h))?;

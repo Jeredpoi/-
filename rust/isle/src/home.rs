@@ -624,7 +624,7 @@ impl Home {
             dirty = true;
         }
         if !self.items.is_empty() && !self.nothing() {
-            let c = self.item_at(self.info.live_pos());
+            let c = self.item_at(self.info.sung_pos());
             if c != self.cur {
                 self.cur = c;
                 self.anim = true;
@@ -726,7 +726,7 @@ impl Home {
         }
         self.sign(tw);
         // текущая строка — сразу, чтобы первый кадр поставил список на место без «въезда»
-        self.cur = self.item_at(self.info.live_pos());
+        self.cur = self.item_at(self.info.sung_pos());
     }
 
     /// Подпись под текстом: авторы песни и чья разметка (условие Spicy Lyrics).
@@ -1245,7 +1245,7 @@ impl Home {
         let (l, r, ty) = (ox + IN, ox + IN + cw, oy + TRACK_Y);
         k.fill_round(g, l, ty - 2.0, r - l, 4.0, 2.0, theme::TRACK, alpha);
         if frac > 0.0 {
-            k.fill_round(g, l, ty - 2.0, (r - l) * frac, 4.0, 2.0, theme::ACCENT, alpha);
+            k.fill_round(g, l, ty - 2.0, (r - l) * frac, 4.0, 2.0, theme::accent(), alpha);
         }
         let t = gfx::rect(l, oy + TIME_T, r, oy + TIME_T + 10.0 * LH);
         k.text(g, &clock(pos), &self.f.time_l, t, theme::TIME, alpha);
@@ -1270,11 +1270,11 @@ impl Home {
                         _ => (matches!(i.repeat, Some(Repeat::All | Repeat::One)), i.repeat.is_some()),
                     };
                     if on {
-                        k.fill_round(g, bx - 15.0, by - 15.0, 30.0, 30.0, 10.0, theme::ACCENT, alpha * 0.14);
-                        k.circle(g, bx, by + 12.0, 2.0, theme::ACCENT, alpha);
+                        k.fill_round(g, bx - 15.0, by - 15.0, 30.0, 30.0, 10.0, theme::accent(), alpha * 0.14);
+                        k.circle(g, bx, by + 12.0, 2.0, theme::accent(), alpha);
                     }
                     let (fg, a) = if on {
-                        (theme::ACCENT, 1.0)
+                        (theme::accent(), 1.0)
                     } else if supported {
                         (theme::MUTED, 0.6)
                     } else {
@@ -1284,7 +1284,7 @@ impl Home {
                     self.icon(g, k, ic, bx - 8.0, by - 8.0, 16.0, 2.0, fg, alpha * a);
                     if h == Hit::Repeat && i.repeat == Some(Repeat::One) {
                         // «1» в кружке — повтор одного трека
-                        k.circle(g, bx + 8.5, by - 8.5, 5.5, theme::ACCENT, alpha);
+                        k.circle(g, bx + 8.5, by - 8.5, 5.5, theme::accent(), alpha);
                         let r = gfx::rect(bx + 3.0, by - 15.0, bx + 14.0, by - 3.0);
                         k.text(g, "1", &self.f.badge, r, BLACK, alpha);
                     }
@@ -1402,7 +1402,7 @@ impl Home {
     /// Поющаяся строка: спетое — белое, дальше — приглушённое, граница мягко едет по буквам.
     unsafe fn karaoke(&self, g: &Gfx, k: &Kit, it: &LyrItem, lay: &IDWriteTextLayout, x: f32, y: f32) -> Result<()> {
         let plain = |a: f32| unsafe { g.ctx.DrawTextLayout(gfx::pt(x, y), lay, k.color(g, theme::FG, a), D2D1_DRAW_TEXT_OPTIONS_NONE) };
-        let n = lyrics::sung(&it.times, self.info.live_pos());
+        let n = lyrics::sung(&it.times, self.info.sung_pos());
         if it.times.is_empty() || n >= it.times.len() as f32 - 0.01 {
             plain(it.op);
             return Ok(());
@@ -1552,7 +1552,7 @@ impl Home {
                 k.fill_round(g, ox + bl, oy + bt, bw, bh, 12.0, CARD_HOVER, alpha);
             }
             let tr = gfx::rect(ox + bl + 10.0, oy + bt, ox + bl + bw, oy + bt + bh);
-            k.text(g, "Настроить музыку", &self.f.semi12, tr, theme::ACCENT, alpha);
+            k.text(g, "Настроить музыку", &self.f.semi12, tr, theme::accent(), alpha);
             return;
         }
         for (i, it) in items.iter().enumerate() {
@@ -1615,7 +1615,7 @@ impl Home {
             k.fill_round(g, sl, cy - 2.0, sr - sl, 4.0, 2.0, theme::TRACK, dim);
             let vx = sl + (sr - sl) * a.volume;
             if a.volume > 0.0 {
-                k.fill_round(g, sl, cy - 2.0, vx - sl, 4.0, 2.0, theme::ACCENT, dim);
+                k.fill_round(g, sl, cy - 2.0, vx - sl, 4.0, 2.0, theme::accent(), dim);
             }
             if matches!(hover, Some(Hit::MixVol(h, _)) if h as usize == i) || matches!(self.drag, Some(Hit::MixVol(h, _)) if h as usize == i) {
                 k.circle(g, vx, cy, 6.0, theme::FG, dim);
@@ -1652,7 +1652,7 @@ impl Home {
         let (sl, sr) = (ox + SLIDER_L, ox + SLIDER_R);
         k.fill_round(g, sl, cy - 2.0, sr - sl, 4.0, 2.0, theme::TRACK, alpha);
         if a.level > 0.0 {
-            k.fill_round(g, sl, cy - 2.0, (sr - sl) * a.level, 4.0, 2.0, theme::ACCENT, alpha);
+            k.fill_round(g, sl, cy - 2.0, (sr - sl) * a.level, 4.0, 2.0, theme::accent(), alpha);
         }
         if matches!(hover, Some(Hit::Volume(_))) || matches!(self.drag, Some(Hit::Volume(_))) {
             k.circle(g, sl + (sr - sl) * a.level, cy, 6.5, theme::FG, alpha);

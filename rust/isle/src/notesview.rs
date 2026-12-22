@@ -763,7 +763,7 @@ impl NotesView {
                 theme::CHIP_BG
             };
             k.fill_round(g, x, ry, *w, BTN, 13.0, bg, a);
-            let fg = if on { theme::ACCENT } else { theme::CHIP_FG };
+            let fg = if on { theme::accent() } else { theme::CHIP_FG };
             k.text(g, name, &self.f_chip, gfx::rect(x, ry, x + w, ry + BTN), fg, a);
         }
         unsafe { g.ctx.PopAxisAlignedClip() };
@@ -808,14 +808,14 @@ impl NotesView {
     fn draw_timer(&self, g: &Gfx, k: &Kit, x: f32, y: f32, hover: Option<Hit>, a: f32) {
         let t = &self.timer;
         let c = RING / 2.0;
-        k.ring(g, x + c, y + c, 39.5, 5.0, t.fraction() as f32, theme::TRACK, theme::ACCENT, a);
+        k.ring(g, x + c, y + c, 39.5, 5.0, t.fraction() as f32, theme::TRACK, theme::accent(), a);
         let secs = t.left().as_secs();
         let f = if secs >= 3600 { &self.f_time_long } else { &self.f_time };
         k.text(g, &timer::format(secs), f, gfx::rect(x, y, x + RING, y + RING), theme::FG, a);
 
         let (sx, sy) = (x + COL_X, y + START_Y);
         let dim = if hover == Some(Hit::Start) { 0.9 } else { 1.0 };
-        k.fill_round(g, sx, sy, COL_W, START_H, 12.0, theme::ACCENT, a * dim);
+        k.fill_round(g, sx, sy, COL_W, START_H, 12.0, theme::accent(), a * dim);
         let (icon, label) = if t.running() {
             (&self.i_pause, "Пауза")
         } else {

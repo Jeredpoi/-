@@ -30,6 +30,7 @@ mod devbat;
 mod dnd;
 mod downloads;
 mod dragdrop;
+mod edge;
 mod edit;
 mod fileindex;
 mod flight;
@@ -172,6 +173,8 @@ enum Ev {
     Middle,
     Clipboard,
     Settings,
+    /// ползунок в настройках тянут
+    Live,
     /// напечатанный символ (поиск в буфере, имя папки)
     Char(char),
     ClipImg,
@@ -278,6 +281,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
         }
         settings_window::WM_SETTINGS => push(Ev::Settings),
+        settings_window::WM_LIVE => push(Ev::Live),
         update::WM_UPDATE => push(Ev::Update(wp.0 == 1)),
         welcome::WM_WELCOME => push(Ev::Welcome(wp.0 == 1)),
         shots::WM_SHOT => push(Ev::Shot(wp.0)),
@@ -313,7 +317,6 @@ struct App {
     hwnd: HWND,
     oled: oled::Oled,
     /// сдвиг картинки, который уже стоит
-    shifted: f64,
     settings: settings::Settings,
     gfx: gfx::Gfx,
     island: Island,
@@ -747,6 +750,7 @@ impl App {
                 }
             }
             Ev::Settings => self.apply_settings(),
+            Ev::Live => self.live_setting(),
             Ev::Shot(0) => {
                 let open = self.island.state == State::Expanded;
                 if open {
@@ -926,6 +930,18 @@ impl App {
         self.dirty = true;
     }
 
+    /// Ползунок в настройках ещё тянут: показать значение сразу, в файл оно ляжет, когда отпустят.
+    fn live_setting(&mut self) {
+        let Some((key, v)) = settings_window::live() else { return };
+        self.settings.rest.insert(key.into(), (v as f64 / 100.0).into());
+        if key == "IslandOpacity" {
+            self.island.opacity = v as f32 / 100.0;
+        } else if sized(self.hwnd, self.real_dpi, &self.settings) != self.dpi {
+            self.handle(Ev::Dpi(self.real_dpi));
+        }
+        self.dirty = true;
+    }
+
     /// Вид и вкладки из настроек.
     /// Не пора ли снегу и гирлянде начаться или закончиться.
     fn winter_tick(&mut self) {
@@ -945,9 +961,11 @@ impl App {
         let s = &self.settings;
         let on = |k: &str| ai::flag(s, k, true);
         self.island.look.tint_on = on("CoverTint");
+        theme::apply(&ai::text(s, "AccentHex", "#ECECF1"), ai::text(s, "Theme", "dark") == "sunset");
         self.island.opacity = s.rest.get("IslandOpacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 1.0) as f32;
         self.island.panel.set_tabs(s);
         self.island.winter.apply(s);
+        self.island.rim.dance = on("EdgeDance");
         let stay = s.rest.get("OledRevealSeconds").and_then(|v| v.as_f64()).unwrap_or(10.0);
         self.oled.apply(ai::flag(s, "OledMode", false), stay, Instant::now());
         self.island.panel.home.set_lyrics_on(on("LyricsEnabled") && on("LyricsOnHome"));
@@ -1057,6 +1075,14 @@ impl App {
         // клик по «Слушаю…» — готово, распознаём
         if self.island.toasts.listening() {
             return self.voice_toggle();
+        }
+        // несколько сообщений подряд: первый клик показывает их списком, второй открывает
+        if let Some((w, h)) = self.island.toasts.unfold(&self.gfx) {
+            journal::debug("notify", "клик: сообщения списком");
+            self.wake();
+            self.island.show_toast(w, h);
+            self.dirty = true;
+            return;
         }
         let launch = self.island.toasts.cur.as_ref().map(|c| c.launch.clone()).unwrap_or_default();
         let action = self.island.toasts.cur.as_ref().map(|c| c.action.clone());
@@ -1251,7 +1277,7 @@ impl App {
             title: a.title,
             sub: weather::cities(&self.settings.rest)[0].name.clone(),
             icon: weather_view::alert_icon(a.kind),
-            accent: theme::ACCENT,
+            accent: theme::accent(),
             action: toast::Action::None,
             ms: if severe { 7000 } else { 5000 },
             important: severe,
@@ -1415,7 +1441,7 @@ impl App {
                         title: "Заметка удалена".into(),
                         sub: "Нажми, чтобы вернуть".into(),
                         icon: INFO,
-                        accent: theme::ACCENT,
+                        accent: theme::accent(),
                         action: toast::Action::Note(i, Box::new(n)),
                         ms: 6000,
                         important: true,
@@ -1615,7 +1641,7 @@ impl App {
                 title: title.into(),
                 sub: "Нажми, чтобы вернуть".into(),
                 icon: INFO,
-                accent: theme::ACCENT,
+                accent: theme::accent(),
                 action: toast::Action::Shelf(paths),
                 ms: 5000,
                 important: true,
@@ -1644,7 +1670,7 @@ impl App {
             title: title.into(),
             sub: sub.into(),
             icon,
-            accent: theme::ACCENT,
+            accent: theme::accent(),
             action: toast::Action::None,
             ms,
             important: true,
@@ -1834,6 +1860,7 @@ impl App {
             self.seen_fg = fg;
             if worked_in(fg) {
                 self.prev_fg = fg;
+                shots::front(fg);
             }
         }
         let mut p = POINT::default();
@@ -2002,11 +2029,6 @@ impl App {
         }
         self.island.live(live);
         self.pill_last = now;
-        let shift = self.island.shift();
-        if shift != self.shifted {
-            self.shifted = shift;
-            self.gfx.shift((shift * scale(self.dpi)) as f32)?;
-        }
         self.island.draw(&self.gfx)?;
         self.gfx.present()?;
         if was
@@ -2088,6 +2110,7 @@ fn run() -> Result<()> {
         journal::start();
         journal::catch_panics();
         migrate::backup(); // до первого чтения и записи
+        migrate::tidy();
         let settings = settings::load();
         vpn::set_enabled(settings.vpn_status);
         journal::info("app", &format!("Isle на Rust {} запущен", update::VERSION));
@@ -2148,7 +2171,6 @@ fn run() -> Result<()> {
         let mut app = App {
             hwnd,
             oled: Default::default(),
-            shifted: 0.0,
             settings,
             gfx,
             island,

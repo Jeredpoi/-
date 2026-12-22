@@ -886,7 +886,7 @@ impl Side {
     /// Главная кнопка: светлая, с тёмным текстом.
     #[allow(clippy::too_many_arguments)]
     fn primary(&self, g: &Gfx, k: &Kit, x: f32, y: f32, w: f32, h: f32, text: &str, hov: bool, a: f32) {
-        k.fill_round(g, x, y, w, h, 12.0, theme::ACCENT, a * if hov { 0.88 } else { 1.0 });
+        k.fill_round(g, x, y, w, h, 12.0, theme::accent(), a * if hov { 0.88 } else { 1.0 });
         k.text(g, text, &self.f.btn, gfx::rect(x, y, x + w, y + h), theme::BG, a);
     }
 

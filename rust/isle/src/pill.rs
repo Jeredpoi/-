@@ -963,7 +963,7 @@ impl Pill {
         self.slot_t = (self.slot_t + d / 0.34).min(1.0);
         // строка длиннее места — едет за поющимся словом
         let view = self.view_w();
-        let pos = self.info.live_pos();
+        let pos = self.info.sung_pos();
         if let Some(Some((lay, w))) = self.slot.laid.get()
             && self.slot.line.is_some()
         {
@@ -983,7 +983,7 @@ impl Pill {
         if self.look == Look::Lyrics
             && let Some(lines) = &self.lines
         {
-            let pos = i.live_pos();
+            let pos = i.sung_pos();
             if let Some(n) = lines.iter().rposition(|l| l.at <= pos) {
                 return Slot {
                     text: lines[n].text.trim().to_string(),
@@ -1415,11 +1415,11 @@ impl Pill {
         k.text(g, "Таймер", &self.f.label, gfx::rect(l, y, x + w * 0.62, y + h), theme::MUTED, a);
         let right = x + w - PAD;
         let (text, color) = if t.done {
-            ("Готово".to_string(), theme::ACCENT)
+            ("Готово".to_string(), theme::accent())
         } else if t.paused {
             (format!("❚❚ {}", timer::format(t.secs)), theme::MUTED)
         } else {
-            (timer::format(t.secs), if t.warn() { WARN } else { theme::ACCENT })
+            (timer::format(t.secs), if t.warn() { WARN } else { theme::accent() })
         };
         k.text(
             g,
@@ -1477,7 +1477,7 @@ impl Pill {
         // полоски спектра: стоят на одной линии
         let bl = x + w - PAD - BARS_W;
         for (i, &b) in self.bars.iter().enumerate() {
-            k.fill_round(g, bl + i as f32 * 5.0, cy + 9.0 - b, 3.0, b, 1.5, theme::ACCENT, a);
+            k.fill_round(g, bl + i as f32 * 5.0, cy + 9.0 - b, 3.0, b, 1.5, theme::accent(), a);
         }
         let mut right = bl;
         if let Some(d) = &self.load {
@@ -1487,15 +1487,15 @@ impl Pill {
                 Some(p) => format!("↓ {}%", (p * 100.0) as u32),
                 None => "↓ …".to_string(),
             };
-            k.text(g, &s, &self.f.label, gfx::rect(right, y, right + 50.0, y + h), theme::ACCENT, a);
+            k.text(g, &s, &self.f.label, gfx::rect(right, y, right + 50.0, y + h), theme::accent(), a);
         }
         if self.timer.shown() {
             right -= 60.0;
             let t = &self.timer;
             let (s, c) = match t {
-                _ if t.done => ("Готово".to_string(), theme::ACCENT),
+                _ if t.done => ("Готово".to_string(), theme::accent()),
                 _ if t.paused => (timer::format(t.secs), theme::MUTED),
-                _ => (timer::format(t.secs), if t.warn() { WARN } else { theme::ACCENT }),
+                _ => (timer::format(t.secs), if t.warn() { WARN } else { theme::accent() }),
             };
             k.text(g, &s, &self.f.label, gfx::rect(right + 8.0, y, right + 58.0, y + h), c, a * self.timer_blink());
         }
@@ -1510,7 +1510,7 @@ impl Pill {
             k.fill_round(g, l, ty, r - l, 3.0, 1.5, TRACK, a);
             if self.info.dur > 0.0 {
                 let f = (self.info.live_pos() / self.info.dur).clamp(0.0, 1.0) as f32;
-                k.fill_round(g, l, ty, ((r - l) * f).max(3.0), 3.0, 1.5, theme::ACCENT, a);
+                k.fill_round(g, l, ty, ((r - l) * f).max(3.0), 3.0, 1.5, theme::accent(), a);
             }
         };
         match self.look {
@@ -1557,7 +1557,7 @@ impl Pill {
         }
         if s.text.is_empty() {
             // проигрыш: три точки загораются по очереди к началу следующей строки
-            let f = ((self.info.live_pos() - s.at) / (s.end - s.at).max(0.1)).clamp(0.0, 1.0) as f32;
+            let f = ((self.info.sung_pos() - s.at) / (s.end - s.at).max(0.1)).clamp(0.0, 1.0) as f32;
             for i in 0..3 {
                 let on = if gone { 1.0 } else { both((f * 3.0 - i as f32).clamp(0.0, 1.0)) };
                 let puff = 1.0 + 0.12 * (self.t as f32 * 3.0 - i as f32 * 0.7).sin();
@@ -1569,8 +1569,8 @@ impl Pill {
             return;
         };
         let view = r - l;
-        let sung = if gone { 1.0 } else { s.sung(self.info.live_pos()) };
-        let edge = l - s.scroll + if gone { *w } else { s.reach(lay, *w, self.info.live_pos()) };
+        let sung = if gone { 1.0 } else { s.sung(self.info.sung_pos()) };
+        let edge = l - s.scroll + if gone { *w } else { s.reach(lay, *w, self.info.sung_pos()) };
         // одна кисть на всё: спетое — белое, впереди — серое, у обрезанных краёв текст тает
         let at = |px: f32| ((px - l) / view).clamp(0.0, 1.0);
         let over = *w > view + 0.5;

@@ -106,7 +106,7 @@ impl App {
                 return self.voice_toggle();
             }
             self.voice.finish_command();
-            return self.voice_say("Распознаю…", "", crate::voiceacts::MIC, theme::ACCENT, 90_000, false);
+            return self.voice_say("Распознаю…", "", crate::voiceacts::MIC, theme::accent(), 90_000, false);
         }
         self.voice_begin("Говори команду и отпусти клавиши: «открой телеграм»");
         let Some(end) = self.voice.command_end() else { return };
@@ -128,7 +128,7 @@ impl App {
         if is_edit(&t) {
             return self.command_edit(t);
         }
-        self.voice_say(&quoted(&t), "Думаю…", TALK, theme::ACCENT, 125_000, false);
+        self.voice_say(&quoted(&t), "Думаю…", TALK, theme::accent(), 125_000, false);
         self.said_before.retain(|c| c.0.elapsed() < MEMORY);
         let mut list: Vec<Msg> = self.said_before.iter().map(|c| c.1.clone()).collect();
         list.push(msg(true, format!("{t}{TAIL}")));
@@ -139,7 +139,7 @@ impl App {
     }
 
     fn command_edit(&mut self, request: String) {
-        self.voice_say(&quoted(&request), "Беру текст из поля…", TALK, theme::ACCENT, 60_000, false);
+        self.voice_say(&quoted(&request), "Беру текст из поля…", TALK, theme::accent(), 60_000, false);
         let hwnd = self.hwnd.0 as isize;
         self.voice.job(&self.settings, move |s, say| {
             let r = rewrite(s, &request, HWND(hwnd as *mut _), say);

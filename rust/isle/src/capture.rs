@@ -140,9 +140,15 @@ fn close(hwnd: HWND, prev: HWND) {
         if ours && IsWindow(Some(prev)).as_bool() {
             let _ = SetForegroundWindow(prev);
         }
-        // хвост очереди окна не должен дождаться следующего слоя в этом потоке
+        // Хвост очереди не должен дождаться следующего слоя в этом потоке. Сообщения именно обрабатываем: WM_PAINT соседнего
+        // окна (полёт снимка) из очереди не выбросить — без обработки оно приходит снова и снова, и цикл не кончается.
         let mut msg = MSG::default();
-        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {}
+        for _ in 0..500 {
+            if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                break;
+            }
+            DispatchMessageW(&msg);
+        }
     }
 }
 
@@ -1312,6 +1318,24 @@ pub fn film(shot: Shot, mut frame: impl FnMut(&str, Shot)) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Рядом живёт окно полёта с незакрашенной областью: раньше очередь у слоя не кончалась, и снимки больше не делались.
+    #[test]
+    fn слой_закрывается_при_соседнем_окне() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            let window = || {
+                let style = WS_POPUP | WS_VISIBLE;
+                CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), None, style, 0, 0, 40, 40, None, None, None, None).expect("окно")
+            };
+            let (near, layer) = (window(), window());
+            let _ = InvalidateRect(Some(near), None, true);
+            close(layer, HWND::default());
+            let _ = tx.send(IsWindow(Some(layer)).as_bool());
+            let _ = DestroyWindow(near);
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)), Ok(false));
+    }
 
     #[test]
     fn область_по_двум_углам() {

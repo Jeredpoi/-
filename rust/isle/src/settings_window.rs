@@ -23,17 +23,30 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::aisettings::{self, Pick, Press, Ready};
 use crate::character::{Character, Input, Outfit};
-use crate::cliptab::{measure, popup, shell};
+use crate::cliptab::{measure, shell};
 use crate::edit::{Edit, Field};
 use crate::gfx::{self, Gfx};
 use crate::ink::Ink;
-use crate::settings_list::{self as list, Kind, OUTFITS, Row, STATS, Section};
+use crate::settings_list::{self as list, ACCENTS, Kind, OUTFITS, Row, STATS, Section};
 use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
 use crate::{games, hotkeys, journal, motion, panel, pill, settings, storage};
 
 /// Главному окну: настройки изменились — перечитать и применить.
 pub const WM_SETTINGS: u32 = WM_APP + 40;
+/// Главному окну: ползунок ещё тянут, новое значение — в `live()`.
+pub const WM_LIVE: u32 = WM_APP + 0x49;
+/// Настройки, которые видно прямо под ползунком.
+const LIVE: [&str; 2] = ["Scale", "IslandOpacity"];
+/// номер в `LIVE` × 1000 + проценты; −1 — уже забрали
+static LIVE_NOW: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Последнее значение ползунка: промежуточные, которые не успели показать, пропускаются.
+pub fn live() -> Option<(&'static str, i32)> {
+    let v = LIVE_NOW.swap(-1, std::sync::atomic::Ordering::AcqRel);
+    (v >= 0).then(|| (LIVE[v as usize / 1000], v % 1000))
+}
+
 /// Главному окну: «Закрыть Isle».
 pub const WM_EXIT: u32 = WM_APP + 0x48;
 
@@ -65,6 +78,15 @@ const FIELD_H: f32 = 32.0;
 const SLIDE_W: f32 = 210.0;
 const CHIP_H: f32 = 30.0;
 const CHIP_GAP: f32 = 6.0;
+/// кружок акцента и шаг между ними
+const DOT: f32 = 20.0;
+const DOT_STEP: f32 = 30.0;
+const MENU_PAD: f32 = 6.0;
+const MENU_MAX: f32 = 330.0;
+/// поиск игр крутится хотя бы столько секунд: мгновенный ответ не успеть заметить
+const SCAN_MIN: f32 = 1.3;
+/// «Точно закрыть?» ждёт столько секунд
+const SURE: f32 = 4.0;
 const PREVIEW_H: f32 = 136.0;
 const BUDDY_H: f32 = 150.0;
 const STATS_H: f32 = 172.0;
@@ -120,6 +142,47 @@ enum Part {
     Reset,
     Clear,
     Slider,
+}
+
+/// О чём спрашивает раскрытый список.
+enum Ask {
+    Pick(Pick),
+    Model(Press, Vec<String>),
+    Running(Vec<crate::running::Running>),
+}
+
+/// Свой раскрывающийся список вместо системного меню.
+struct Menu {
+    ask: Ask,
+    /// строка и подпись под ней
+    items: Vec<(String, String)>,
+    now: Option<usize>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    row: f32,
+    hover: Option<usize>,
+    scroll: f32,
+    t: f32,
+}
+
+impl Menu {
+    fn at(&self, x: f32, y: f32) -> Option<usize> {
+        let inside = (self.x..self.x + self.w).contains(&x) && (self.y + MENU_PAD..self.y + self.h - MENU_PAD).contains(&y);
+        let n = ((y - self.y - MENU_PAD + self.scroll) / self.row).max(0.0) as usize;
+        (inside && n < self.items.len()).then_some(n)
+    }
+
+    fn max(&self) -> f32 {
+        (self.items.len() as f32 * self.row + MENU_PAD * 2.0 - self.h).max(0.0)
+    }
+
+    /// Показать пункт целиком, если он за краем.
+    fn reveal(&mut self, n: usize) {
+        let top = n as f32 * self.row;
+        self.scroll = self.scroll.clamp((top + self.row + MENU_PAD * 2.0 - self.h).max(0.0), top).min(self.max());
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -198,6 +261,13 @@ struct Win {
     games: std::sync::Arc<Vec<games::Game>>,
     /// каким был список игр, когда собирали строки
     games_at: u32,
+    menu: Option<Menu>,
+    /// кнопка, под которой раскрыть список: правый край, верх, низ
+    anchor: (f32, f32, f32),
+    /// «Закрыть Isle» нажали один раз — ждём второго
+    sure: Option<Instant>,
+    /// ищем игры: с какого момента и сколько их было
+    scan: Option<(Instant, usize)>,
 }
 
 thread_local! {
@@ -382,6 +452,10 @@ fn create(owner: HWND) -> Result<()> {
             clawd: Character::new(5),
             games: Default::default(),
             games_at: u32::MAX,
+            menu: None,
+            anchor: (CR, TOP, TOP),
+            sure: None,
+            scan: None,
         };
         for _ in 0..30 {
             win.dance(1.0 / 30.0);
@@ -405,11 +479,8 @@ fn create(owner: HWND) -> Result<()> {
 enum After {
     Nothing,
     Close,
-    /// меню выбора у курсора
-    Pick(Pick),
-    Models(Press, Vec<String>),
-    /// выбрать программу: из запущенных или файлом
-    Game(Press),
+    /// выбрать программу файлом
+    Game,
     /// меню правой кнопки у поля
     Edit(&'static str),
 }
@@ -441,9 +512,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         a
     });
     match after {
-        After::Pick(p) => pick(hwnd, p),
-        After::Models(p, list) => pick_model(hwnd, p, list),
-        After::Game(p) => pick_game(hwnd, p),
+        After::Game => pick_game(hwnd),
         After::Edit(key) => edit_menu(hwnd, key),
         After::Nothing => {}
         After::Close => {
@@ -453,6 +522,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = DestroyWindow(hwnd);
             }
             drop(w);
+            gfx::trim();
             journal::debug("settings", "окно настроек закрыто");
         }
     }
@@ -471,70 +541,12 @@ fn with(f: impl FnOnce(&mut Win)) {
     });
 }
 
-fn mark(on: bool) -> MENU_ITEM_FLAGS {
-    if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) }
-}
-
-/// Меню системное и само крутит сообщения, поэтому окно в это время не занято.
-fn pick(hwnd: HWND, p: Pick) {
-    let list = p.options();
-    let mut now = String::new();
-    with(|w| now = p.value(&w.data).to_string());
-    let items: Vec<_> = (1..).zip(&list).map(|(i, o)| (i, o.1.to_string(), mark(o.0 == now))).collect();
-    let n = popup(hwnd, &items) as usize;
-    let Some(o) = n.checked_sub(1).and_then(|i| list.get(i)) else { return };
-    with(|w| {
-        w.change(|m| p.set(m, o.0));
-        w.said.clear();
-        w.fill();
-    });
-}
-
-fn pick_model(hwnd: HWND, p: Press, list: Vec<String>) {
-    let key = if p == Press::Models { "AiModel" } else { "VoiceModel" };
-    let mut now = String::new();
-    with(|w| now = w.data.get(key).and_then(Value::as_str).unwrap_or("").into());
-    let items: Vec<_> = (1..).zip(&list).map(|(i, o)| (i, o.replace('&', "&&"), mark(*o == now))).collect();
-    let n = popup(hwnd, &items) as usize;
-    let Some(o) = n.checked_sub(1).and_then(|i| list.get(i)).cloned() else {
+/// Добавить игру файлом: окно выбора системное и само крутит сообщения.
+fn pick_game(hwnd: HWND) {
+    let Some(f) = crate::homeacts::pick_files(hwnd, "Программы\0*.exe\0", "Добавить игру").into_iter().next() else {
         return;
     };
-    with(|w| {
-        w.change(|m| {
-            m.insert(key.into(), Value::String(o));
-        });
-        w.fill();
-    });
-}
-
-/// Добавить игру: файлом или из запущенных программ.
-fn pick_game(hwnd: HWND, p: Press) {
-    let (name, path, process) = if p == Press::GameFile {
-        let Some(f) = crate::homeacts::pick_files(hwnd, "Программы\0*.exe\0", "Добавить игру").into_iter().next() else {
-            return;
-        };
-        (games::nice_name(&f), f, String::new())
-    } else {
-        let list = crate::running::list();
-        let items: Vec<_> = (1..).zip(&list).map(|(i, r)| (i, r.title.replace('&', "&&"), mark(false))).collect();
-        let n = popup(hwnd, &items) as usize;
-        let Some(r) = n.checked_sub(1).and_then(|i| list.get(i)) else { return };
-        (r.title.clone(), String::new(), r.process.clone())
-    };
-    with(|w| {
-        let mut new = false;
-        w.change(|m| new = games::add(m, &name, &path, &process));
-        w.said.clear();
-        w.tell(
-            p,
-            if new {
-                format!("Добавлено: {name}")
-            } else {
-                "Уже есть в списке — нагрузка включена".into()
-            },
-        );
-        w.games_changed();
-    });
+    with(|w| w.add_game(Press::GameFile, &games::nice_name(&f), &f, ""));
 }
 
 fn edit_menu(hwnd: HWND, key: &'static str) {
@@ -633,7 +645,11 @@ impl Win {
                     let _ = ScreenToClient(self.hwnd, &mut p);
                 }
                 let (x, y) = (p.x as f32 / self.scale(), p.y as f32 / self.scale());
-                let r = if y < DRAG_H && self.hit(x, y).is_none() { HTCAPTION } else { HTCLIENT };
+                let r = if y < DRAG_H && self.menu.is_none() && self.hit(x, y).is_none() {
+                    HTCAPTION
+                } else {
+                    HTCLIENT
+                };
                 (Some(LRESULT(r as isize)), After::Nothing)
             }
             WM_MOUSEMOVE => {
@@ -650,6 +666,13 @@ impl Win {
                     self.tracking = true;
                 }
                 let (x, y) = self.dip(lp);
+                if let Some(m) = &mut self.menu {
+                    let on = m.at(x, y);
+                    if std::mem::replace(&mut m.hover, on) != on {
+                        self.draw();
+                    }
+                    return done;
+                }
                 if self.slide.is_some() {
                     self.slide_to(x);
                     self.draw();
@@ -678,6 +701,14 @@ impl Win {
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = self.dip(lp);
+                if let Some(m) = self.menu.take() {
+                    // мимо списка — просто закрыть
+                    if let Some(n) = m.at(x, y) {
+                        self.chosen(m.ask, n);
+                    }
+                    self.draw();
+                    return done;
+                }
                 let h = self.hit(x, y);
                 let on = self.field_at(h, x, y);
                 self.commit(on.map(|f| f.0));
@@ -722,7 +753,8 @@ impl Win {
                 done
             }
             WM_TIMER => {
-                if self.edits.iter().any(|e| e.1.tick()) | self.games_changed() {
+                let late = self.sure.take_if(|t| t.elapsed().as_secs_f32() > SURE).is_some();
+                if self.edits.iter().any(|e| e.1.tick()) | self.games_changed() | late {
                     self.draw();
                 }
                 done
@@ -736,14 +768,16 @@ impl Win {
                 done
             }
             aisettings::WM_READY => {
-                let mut after = After::Nothing;
                 self.put(crate::spotify::unsaved());
                 for r in aisettings::take() {
                     match r {
                         Ready::Said(p, t) => self.tell(p, t),
                         Ready::Models(p, list) => {
                             self.said.retain(|s| s.0 != p);
-                            after = After::Models(p, list);
+                            let key = if p == Press::Models { "AiModel" } else { "VoiceModel" };
+                            let now = list.iter().position(|o| o == str_of(&self.data, key, ""));
+                            let items = list.iter().map(|o| (o.clone(), String::new())).collect();
+                            self.open_menu(Ask::Model(p, list), items, now);
                         }
                         Ready::City(c) => {
                             self.change(|m| {
@@ -757,10 +791,16 @@ impl Win {
                     }
                 }
                 self.draw();
-                (Some(LRESULT(0)), after)
+                done
             }
             WM_MOUSEWHEEL => {
                 let d = (wp.0 >> 16) as u16 as i16 as f32;
+                if let Some(m) = &mut self.menu {
+                    m.scroll = (m.scroll - d / 120.0 * 72.0).clamp(0.0, m.max());
+                    m.hover = None;
+                    self.draw();
+                    return done;
+                }
                 self.scroll_to = (self.scroll_to - d / 120.0 * 84.0).clamp(0.0, self.max_scroll());
                 done
             }
@@ -769,6 +809,8 @@ impl Win {
             WM_SYSCHAR | WM_SYSKEYUP if self.recording.is_some() => done,
             WM_ACTIVATE => {
                 if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    self.menu = None;
+                    self.sure = None;
                     self.commit(None);
                     if self.recording.is_some() {
                         self.stop_recording();
@@ -793,6 +835,28 @@ impl Win {
 
     fn key(&mut self, vk: u16) -> (Option<LRESULT>, After) {
         let done = (Some(LRESULT(0)), After::Nothing);
+        if let Some(mut m) = self.menu.take() {
+            let n = m.items.len();
+            let k = VIRTUAL_KEY(vk);
+            if k == VK_RETURN {
+                if let Some(i) = m.hover {
+                    self.chosen(m.ask, i);
+                }
+            } else if k != VK_ESCAPE {
+                if k == VK_DOWN || k == VK_UP {
+                    let i = match m.hover.or(m.now) {
+                        Some(i) if k == VK_DOWN => (i + 1).min(n - 1),
+                        Some(i) => i.saturating_sub(1),
+                        None => 0,
+                    };
+                    m.hover = Some(i);
+                    m.reveal(i);
+                }
+                self.menu = Some(m);
+            }
+            self.draw();
+            return done;
+        }
         if self.recording.is_some() {
             self.record_key(vk);
             self.draw();
@@ -870,6 +934,7 @@ impl Win {
             Kind::Buddy => BUDDY_H,
             Kind::Stats => STATS_H,
             Kind::Line(t) => self.widths.get(t).copied().unwrap_or(18.0) + 20.0,
+            Kind::Accent => 84.0,
             Kind::Outfits => 44.0 + chips(&self.widths).last().map_or(0.0, |c| c.1 + CHIP_H) + 14.0,
             _ => ROW_H,
         }
@@ -936,6 +1001,11 @@ impl Win {
             Kind::Game(n) if self.games.get(*n).is_some_and(|g| g.manual) => {
                 vec![(Part::Clear, r - SWITCH_W - 40.0, mid(28.0), 28.0, 28.0)]
             }
+            Kind::Accent => (0..ACCENTS.len())
+                .map(|n| (Part::Opt(n), CX + PAD + 40.0 + n as f32 * DOT_STEP - 5.0, 44.0, DOT_STEP, DOT_STEP))
+                .collect(),
+            // связь уже есть — подключать нечего
+            Kind::Press(Press::Steam) if crate::steamlive::linked() => Vec::new(),
             Kind::Pick(_) => vec![(Part::Button, r - PICK_W, mid(FIELD_H), PICK_W, FIELD_H)],
             Kind::Press(_) => vec![(Part::Button, r - BTN_W, mid(FIELD_H), BTN_W, FIELD_H)],
             Kind::Text(key, _) => {
@@ -1067,6 +1137,27 @@ impl Win {
             moved |= motion::toward(&mut self.nav, to, 24.0, dt);
         }
         moved |= motion::toward(&mut self.scroll, self.scroll_to, 20.0, dt);
+        if let Some(m) = self.menu.as_mut().filter(|m| m.t < 1.0) {
+            m.t = (m.t + dt / 0.16).min(1.0);
+            moved = true;
+        }
+        if let Some((t, was)) = self.scan {
+            moved = true;
+            if t.elapsed().as_secs_f32() > SCAN_MIN && !games::searching() {
+                self.scan = None;
+                self.games_changed();
+                let n = self.games.len();
+                let new = n.saturating_sub(was);
+                self.tell(
+                    Press::GameScan,
+                    match (n, new) {
+                        (0, _) => "Ничего не нашлось — добавь игру сам".into(),
+                        (n, 0) => format!("Готово: игр {n}, новых нет"),
+                        (n, new) => format!("Готово: игр {n}, новых {new}"),
+                    },
+                );
+            }
+        }
         if self.count < 2.0 && self.rows().iter().any(|r| matches!(r.kind, Kind::Stats)) {
             self.count += dt;
             moved = true;
@@ -1262,9 +1353,18 @@ impl Win {
                 && let Some(q) = self.parts(i).first()
             {
                 let t = ((x - q.1 - 8.0) / (q.3 - 16.0)).clamp(0.0, 1.0);
-                // шаг — 5 %
-                let v = ((min as f32 + (max - min) as f32 * t) / 5.0).round() as i32 * 5;
-                self.slide = Some((key, v));
+                let v = (min as f32 + (max - min) as f32 * t).round() as i32;
+                // у круглых значений ползунок слегка прилипает
+                let near = (v as f32 / 10.0).round() as i32 * 10;
+                let v = if (v - near).abs() <= 1 { near } else { v };
+                if self.slide.replace((key, v)) != Some((key, v))
+                    && let Some(n) = LIVE.iter().position(|k| *k == key)
+                {
+                    LIVE_NOW.store(n as i32 * 1000 + v, std::sync::atomic::Ordering::Release);
+                    unsafe {
+                        let _ = PostMessageW(Some(self.owner), WM_LIVE, WPARAM(0), LPARAM(0));
+                    }
+                }
             }
         }
     }
@@ -1274,10 +1374,18 @@ impl Win {
         if self.recording.is_some() && !on_hotkey {
             self.stop_recording();
         }
+        let sure = self.sure.take();
+        if let Some(Hit::Row(i, Part::Button)) = h {
+            self.anchor = self.button_at(i);
+        }
         match h {
             Some(Hit::Close) => {
                 self.commit(None);
                 return After::Close;
+            }
+            // первое нажатие спрашивает, второе закрывает; двойной щелчок по привычке — не ответ
+            Some(Hit::Exit) if sure.is_none_or(|t| t.elapsed().as_millis() < 450) => {
+                self.sure = Some(sure.unwrap_or_else(Instant::now));
             }
             Some(Hit::Exit) => {
                 self.commit(None);
@@ -1352,9 +1460,27 @@ impl Win {
                     }
                 }
             }
-            (&Kind::Pick(p), _) => return After::Pick(p),
-            (&Kind::Press(p @ (Press::GameFile | Press::GameRunning)), Part::Button) => return After::Game(p),
+            (&Kind::Pick(p), _) => {
+                self.anchor = self.button_at(i);
+                let list = p.options();
+                let now = list.iter().position(|o| o.0 == p.value(&self.data));
+                self.open_menu(Ask::Pick(p), list.iter().map(|o| (o.1.to_string(), String::new())).collect(), now);
+            }
+            (&Kind::Press(Press::GameFile), Part::Button) => return After::Game,
+            (&Kind::Press(Press::GameRunning), Part::Button) => {
+                let list = crate::running::list();
+                let items = list.iter().map(|r| (r.title.clone(), format!("{}.exe", r.process))).collect();
+                self.open_menu(Ask::Running(list), items, None);
+            }
+            (Kind::Accent, Part::Opt(n)) => {
+                self.change(|m| {
+                    m.insert("AccentHex".into(), json!(ACCENTS[n].0));
+                });
+                journal::debug("settings", &format!("акцент: {}", ACCENTS[n].0));
+            }
+            (&Kind::Press(Press::GameScan), Part::Button) if self.scan.is_some() => {}
             (&Kind::Press(Press::GameScan), Part::Button) => {
+                self.scan = Some((Instant::now(), self.games.len()));
                 self.said.clear();
                 games::scan(std::time::Duration::ZERO);
             }
@@ -1383,6 +1509,88 @@ impl Win {
             _ => {}
         }
         After::Nothing
+    }
+
+    /// Правый край, верх и низ кнопки строки на экране.
+    fn button_at(&self, i: usize) -> (f32, f32, f32) {
+        let y = self.places().get(i).map_or(0.0, |p| TOP + p.y - self.scroll);
+        self.parts(i)
+            .into_iter()
+            .find(|q| q.0 == Part::Button)
+            .map_or((CR - PAD, y, y), |q| (q.1 + q.3, y + q.2, y + q.2 + q.4))
+    }
+
+    /// Раскрыть список у кнопки: вниз, а если там тесно — вверх.
+    fn open_menu(&mut self, ask: Ask, items: Vec<(String, String)>, now: Option<usize>) {
+        if items.is_empty() {
+            if let Ask::Running(_) = ask {
+                self.tell(Press::GameRunning, "Открытых программ не видно".into());
+            }
+            return;
+        }
+        let wide = matches!(ask, Ask::Running(_));
+        let (row, w) = if wide { (46.0, 320.0) } else { (34.0, PICK_W.max(260.0)) };
+        let (right, top, bottom) = self.anchor;
+        let h = (items.len() as f32 * row + MENU_PAD * 2.0).min(MENU_MAX);
+        let below = bottom + 6.0 + h <= H - 10.0;
+        let mut m = Menu {
+            ask,
+            items,
+            now,
+            x: right - w,
+            y: if below { bottom + 6.0 } else { (top - 6.0 - h).max(10.0) },
+            w,
+            h,
+            row,
+            hover: None,
+            scroll: 0.0,
+            t: 0.0,
+        };
+        if let Some(n) = now {
+            m.reveal(n);
+        }
+        self.menu = Some(m);
+    }
+
+    /// В списке выбрали пункт.
+    fn chosen(&mut self, ask: Ask, n: usize) {
+        match ask {
+            Ask::Pick(p) => {
+                let list = p.options();
+                let Some(o) = list.get(n) else { return };
+                self.change(|m| p.set(m, o.0));
+                self.said.clear();
+                self.fill();
+            }
+            Ask::Model(p, list) => {
+                let key = if p == Press::Models { "AiModel" } else { "VoiceModel" };
+                let Some(o) = list.get(n).cloned() else { return };
+                self.change(|m| {
+                    m.insert(key.into(), Value::String(o));
+                });
+                self.fill();
+            }
+            Ask::Running(list) => {
+                if let Some(r) = list.get(n) {
+                    self.add_game(Press::GameRunning, &r.title, "", &r.process);
+                }
+            }
+        }
+    }
+
+    fn add_game(&mut self, p: Press, name: &str, path: &str, process: &str) {
+        let mut new = false;
+        self.change(|m| new = games::add(m, name, path, process));
+        self.said.clear();
+        self.tell(
+            p,
+            if new {
+                format!("Добавлено: {name}")
+            } else {
+                "Уже есть в списке — нагрузка включена".into()
+            },
+        );
+        self.games_changed();
     }
 
     fn swap_tabs(&mut self, a: usize, b: usize) {
@@ -1634,8 +1842,11 @@ impl Win {
         self.fade(g, H, H - 28.0, ((max - self.scroll) / 12.0).clamp(0.0, 1.0));
         unsafe {
             g.ctx.PopAxisAlignedClip();
-            g.ctx.EndDraw(None, None)
         }
+        if let Some(m) = &self.menu {
+            self.draw_menu(g, m);
+        }
+        unsafe { g.ctx.EndDraw(None, None) }
     }
 
     fn draw_side(&self, g: &Gfx) {
@@ -1649,8 +1860,8 @@ impl Win {
         k.stroke_round(g, 18.0, 20.0, 46.0, 28.0, 14.0, theme::hex(0xFFFFFF, 0.14), 1.0);
         self.clawd_at(g, 41.0, 43.0, 1.6, 1.0);
         k.text(g, "Isle", &f.title, gfx::rect(74.0, 16.0, SIDE_W - 8.0, 35.0), theme::FG, 1.0);
-        let version = concat!("Версия ", env!("CARGO_PKG_VERSION"));
-        k.text(g, version, &f.hint, gfx::rect(74.0, 34.0, SIDE_W - 8.0, 52.0), theme::MUTED, 1.0);
+        let version = format!("Версия {}", crate::update::version());
+        k.text(g, &version, &f.hint, gfx::rect(74.0, 34.0, SIDE_W - 8.0, 52.0), theme::MUTED, 1.0);
         if let Some(e) = self.edits.iter().find(|e| e.0 == FIND) {
             e.1.draw(g, k, NAV_X, FIND_T, 1.0);
         }
@@ -1679,7 +1890,7 @@ impl Win {
             if hov && !sel {
                 k.fill_round(g, NAV_X, y, NAV_W, NAV_H - 2.0, 8.0, theme::hex(0xFFFFFF, 0.04), 1.0);
             }
-            k.fill_round(g, NAV_X + 5.0, y + 4.0, 22.0, 22.0, 6.0, if sel { theme::ACCENT } else { TILE }, 1.0);
+            k.fill_round(g, NAV_X + 5.0, y + 4.0, 22.0, 22.0, 6.0, if sel { theme::accent() } else { TILE }, 1.0);
             self.icon(g, s.icon, NAV_X + 9.0, y + 8.0, 14.0, if sel { BLACK } else { theme::CHIP_FG }, 1.0);
             let c = if sel || hov { theme::FG } else { theme::CHIP_FG };
             k.text(g, s.title, &f.side, gfx::rect(NAV_X + 37.0, y, SIDE_W - 14.0, y + NAV_H - 2.0), c, 1.0);
@@ -1689,11 +1900,16 @@ impl Win {
         if hov {
             k.fill_round(g, NAV_X, EXIT_T, NAV_W, 32.0, 8.0, theme::hex(0xFFFFFF, 0.04), 1.0);
         }
-        let c = if hov { theme::status::ERROR } else { theme::MUTED };
+        let sure = self.sure.is_some();
+        if sure {
+            let red = theme::status::ERROR;
+            k.fill_round(g, NAV_X, EXIT_T, NAV_W, 32.0, 8.0, (red.0, red.1, red.2, if hov { 0.24 } else { 0.16 }), 1.0);
+        }
+        let c = if hov || sure { theme::status::ERROR } else { theme::MUTED };
         self.icon(g, list::EXIT, NAV_X + 9.0, EXIT_T + 9.0, 14.0, c, 1.0);
         k.text(
             g,
-            "Закрыть Isle",
+            if sure { "Точно закрыть?" } else { "Закрыть Isle" },
             &f.side,
             gfx::rect(NAV_X + 37.0, EXIT_T, SIDE_W - 14.0, EXIT_T + 32.0),
             c,
@@ -1744,7 +1960,12 @@ impl Win {
         let said = |p: Press| self.said.iter().find(|s| s.0 == p).map(|s| s.1.as_str());
         match r.kind {
             Kind::Pick(p) => (p.title(), p.hint(&self.data)),
-            Kind::Press(p @ Press::GameScan) if games::searching() => (p.title(), "Ищу игры…"),
+            Kind::Press(p @ Press::GameScan) if self.scan.is_some() || games::searching() => (p.title(), "Смотрю Steam, Epic, GOG и другие…"),
+            Kind::Press(Press::Steam) if crate::steamlive::linked() => ("Steam", "Цифры идут из самого Steam"),
+            Kind::Accent => (
+                r.title,
+                ACCENTS.iter().find(|a| a.0.eq_ignore_ascii_case(self.accent())).map_or("Свой цвет", |a| a.1),
+            ),
             Kind::Game(n) => self.games.get(n).map_or(("", ""), |g| (g.name.as_str(), g.source)),
             Kind::Press(p @ Press::Spotify) if said(p).is_none() && crate::spotify::linked() => {
                 let name = str_of(&self.data, "SpotifyUserName", "");
@@ -1777,7 +1998,7 @@ impl Win {
             Kind::Buddy => return self.draw_buddy(g, y, a),
             Kind::Stats => return self.draw_stats(g, y, a),
             Kind::Line(t) => {
-                k.circle(g, CX + PAD + 2.5, y + 19.0, 2.5, theme::ACCENT, a);
+                k.circle(g, CX + PAD + 2.5, y + 19.0, 2.5, theme::accent(), a);
                 let x = CX + PAD + 18.0;
                 k.text(g, t, &f.line, gfx::rect(x, y + 10.0, x + LINE_W, y + h), theme::FG, a);
                 return;
@@ -1796,7 +2017,8 @@ impl Win {
             Kind::Tab(n) => panel::TABS[panel::tab_order(&self.data)[n]].icon,
             _ => r.icon,
         };
-        let head = if matches!(r.kind, Kind::Outfits) { 44.0 } else { h };
+        let tall = matches!(r.kind, Kind::Outfits | Kind::Accent);
+        let head = if tall { 44.0 } else { h };
         if !icon.is_empty() {
             let ty = y + (head - 28.0) / 2.0;
             k.fill_round(g, CX + PAD, ty, 28.0, 28.0, 7.0, TILE, a);
@@ -1804,7 +2026,7 @@ impl Win {
         }
         let parts = self.parts(i);
         let mut right = parts.first().map_or(CR - PAD - SWITCH_W, |p| p.1) - 14.0;
-        if matches!(r.kind, Kind::Outfits) {
+        if tall {
             right = CR - PAD;
         }
         if let Kind::Hotkey(key, _, def) = r.kind {
@@ -1840,9 +2062,9 @@ impl Win {
                 let (cy, l, w) = (y + h / 2.0, q.1 + 8.0, q.3 - 16.0);
                 let x = l + w * (v - min) as f32 / (max - min) as f32;
                 k.fill_round(g, l, cy - 2.0, w, 4.0, 2.0, theme::TRACK, a);
-                k.fill_round(g, l, cy - 2.0, (x - l).max(4.0), 4.0, 2.0, theme::ACCENT, a);
+                k.fill_round(g, l, cy - 2.0, (x - l).max(4.0), 4.0, 2.0, theme::accent(), a);
                 let big = hover == Some(Part::Slider) || self.slide.is_some_and(|s| s.0 == *key);
-                k.circle(g, x, cy, if big { 8.5 } else { 7.5 }, theme::ACCENT, a);
+                k.circle(g, x, cy, if big { 8.5 } else { 7.5 }, theme::accent(), a);
                 let t = format!("{v}\u{a0}%");
                 k.text(g, &t, &f.num, gfx::rect(CR - PAD - 46.0, y, CR - PAD, y + h), theme::FG, a);
             }
@@ -1868,6 +2090,18 @@ impl Win {
                     k.text(g, p.label(&self.data), &f.side, gfx::rect(x + 12.0, py, x + w - 30.0, py + ph), theme::FG, a);
                     self.icon(g, CHEV, x + w - 26.0, py + 8.0, 16.0, theme::MUTED, a);
                 }
+                (Part::Button, Kind::Press(Press::GameScan)) if self.scan.is_some() => {
+                    // лупа кружит по кнопке, снизу бежит полоска
+                    let t = self.scan.map_or(0.0, |s| s.0.elapsed().as_secs_f32());
+                    self.plate(g, x, py, w, ph, false, a);
+                    let (sin, cos) = (t * 5.5).sin_cos();
+                    self.icon(g, list::FIND, x + w / 2.0 - 8.0 + cos * 14.0, py + 7.0 + sin * 4.0, 16.0, theme::accent(), a);
+                    let p = motion::both((t * 0.9).fract());
+                    let bw = 34.0;
+                    let from = x + 10.0 + (w - 20.0 - bw) * if (t * 0.9) as i32 % 2 == 0 { p } else { 1.0 - p };
+                    k.fill_round(g, from, py + ph - 4.0, bw, 2.0, 1.0, theme::accent(), a);
+                }
+                (Part::Opt(n), Kind::Accent) => self.dot(g, n, (x + DOT_STEP / 2.0, py + DOT_STEP / 2.0), hov, a),
                 (Part::Button, kind) => {
                     let p = match kind {
                         Kind::Press(p) => Some(*p),
@@ -1885,7 +2119,7 @@ impl Win {
                 (Part::Opt(n), Kind::Outfits) => {
                     let on = str_of(&self.data, "BuddyOutfit", "auto") == OUTFITS[n].0;
                     let (bg, c) = match (on, hov) {
-                        (true, _) => (theme::ACCENT, BLACK),
+                        (true, _) => (theme::accent(), BLACK),
                         (_, true) => (SEG_SEL, theme::FG),
                         _ => (SEG, DIM),
                     };
@@ -1903,6 +2137,83 @@ impl Win {
                 _ => {}
             }
         }
+    }
+
+    fn accent(&self) -> &str {
+        str_of(&self.data, "AccentHex", ACCENTS[0].0)
+    }
+
+    /// Кружок акцента: градиент — наискосок, выбранный — в кольце.
+    fn dot(&self, g: &Gfx, n: usize, (cx, cy): (f32, f32), hover: bool, a: f32) {
+        let on = ACCENTS[n].0.eq_ignore_ascii_case(self.accent());
+        let r = DOT / 2.0 + if hover && !on { 1.0 } else { 0.0 };
+        let (c0, c1) = theme::accent_ends(ACCENTS[n].0);
+        let (c0, c1) = (theme::hex(c0, 1.0), theme::hex(c1, 1.0));
+        let k = r * 0.7;
+        if let Ok(b) = crate::weather_view::linear(g, &[(0.0, c0, a), (1.0, c1, a)], (cx - k, cy - k), (cx + k, cy + k)) {
+            let e = D2D1_ELLIPSE {
+                point: gfx::pt(cx, cy),
+                radiusX: r,
+                radiusY: r,
+            };
+            unsafe { g.ctx.FillEllipse(&e, &b) };
+        }
+        if on {
+            let s = DOT + 8.0;
+            self.kit.stroke_round(g, cx - s / 2.0, cy - s / 2.0, s, s, s / 2.0, theme::FG, a);
+        }
+    }
+
+    /// Раскрытый список поверх окна.
+    fn draw_menu(&self, g: &Gfx, m: &Menu) {
+        let (k, f) = (&self.kit, &self.fonts);
+        let t = motion::out(m.t);
+        // список вырастает из кнопки, под которой открылся
+        let from = if m.y > self.anchor.1 { m.y } else { m.y + m.h };
+        let s = 0.94 + 0.06 * t;
+        motion::placed(g, s, 0.0, (m.x + m.w, from), (0.0, 0.0), || {
+            for i in 1..=6 {
+                let d = i as f32 * 2.5;
+                k.fill_round(g, m.x - d, m.y - d + 6.0, m.w + d * 2.0, m.h + d * 2.0, 12.0 + d, BLACK, t * 0.07);
+            }
+            k.fill_round(g, m.x, m.y, m.w, m.h, 12.0, theme::hex(0x1B1B20, 1.0), t);
+            k.stroke_round(g, m.x, m.y, m.w, m.h, 12.0, theme::hex(0xFFFFFF, 0.11), t);
+            let (top, low) = (m.y + MENU_PAD, m.y + m.h - MENU_PAD);
+            unsafe {
+                g.ctx.PushAxisAlignedClip(&gfx::rect(m.x, top, m.x + m.w, low), D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+            for (n, (title, sub)) in m.items.iter().enumerate() {
+                let y = top + n as f32 * m.row - m.scroll;
+                if y > low || y + m.row < top {
+                    continue;
+                }
+                if m.hover == Some(n) {
+                    k.fill_round(g, m.x + 6.0, y + 1.0, m.w - 12.0, m.row - 2.0, 8.0, theme::hex(0xFFFFFF, 0.08), t);
+                }
+                let (mut l, r) = (m.x + 16.0, m.x + m.w - 36.0);
+                if sub.is_empty() {
+                    k.text(g, title, &f.side, gfx::rect(l, y, r, y + m.row), theme::FG, t);
+                } else {
+                    // плитка с первой буквой — чтобы глазу было за что зацепиться
+                    k.fill_round(g, l - 4.0, y + 8.0, 30.0, 30.0, 8.0, theme::hex(0x2C2C34, 1.0), t);
+                    let first: String = title.chars().next().into_iter().flat_map(char::to_uppercase).collect();
+                    k.text(g, &first, &f.key, gfx::rect(l - 4.0, y + 8.0, l + 26.0, y + 38.0), theme::accent(), t);
+                    l += 38.0;
+                    k.text(g, title, &f.side, gfx::rect(l, y + 5.0, r, y + 24.0), theme::FG, t);
+                    k.text(g, sub, &f.hint, gfx::rect(l, y + 23.0, r, y + 40.0), theme::MUTED, t);
+                }
+                if m.now == Some(n) {
+                    k.circle(g, m.x + m.w - 20.0, y + m.row / 2.0, 3.5, theme::accent(), t);
+                }
+            }
+            unsafe { g.ctx.PopAxisAlignedClip() };
+            if m.max() > 0.0 {
+                let view = m.h - MENU_PAD * 2.0;
+                let len = (view * view / (view + m.max())).max(26.0);
+                let y = top + (view - len) * (m.scroll / m.max());
+                k.fill_round(g, m.x + m.w - 7.0, y, 3.0, len, 1.5, crate::edit::THUMB, t);
+            }
+        });
     }
 
     /// Растворить содержимое в фоне: у `from` его не видно, у `to` — видно полностью.
@@ -1959,7 +2270,7 @@ impl Win {
         let mut x = CR - PAD;
         if self.recording.is_some_and(|r| r.0 == key) {
             k.fill_round(g, x - 190.0, cy - 15.0, 190.0, 30.0, 8.0, SEG, a);
-            k.stroke_round(g, x - 190.0, cy - 15.0, 190.0, 30.0, 8.0, theme::ACCENT, 0.7 * a);
+            k.stroke_round(g, x - 190.0, cy - 15.0, 190.0, 30.0, 8.0, theme::accent(), 0.7 * a);
             k.text(g, "Нажми сочетание…", &f.key, gfx::rect(x - 190.0, cy - 15.0, x, cy + 15.0), theme::FG, a);
             return;
         }
@@ -1988,7 +2299,7 @@ impl Win {
         let mix = |x: f32, y: f32| x + (y - x) * p;
         let tint = |x: Rgba, y: Rgba| (mix(x.0, y.0), mix(x.1, y.1), mix(x.2, y.2), 1.0);
         let (x, r) = (CR - PAD - SWITCH_W, SWITCH_H / 2.0);
-        k.fill_round(g, x, cy - r, SWITCH_W, SWITCH_H, r, tint(theme::TRACK, theme::ACCENT), a);
+        k.fill_round(g, x, cy - r, SWITCH_W, SWITCH_H, r, tint(theme::TRACK, theme::accent()), a);
         k.circle(g, mix(x + r, x + SWITCH_W - r), cy, mix(6.5, 7.5), tint(theme::MUTED, BLACK), a);
     }
 
@@ -2024,7 +2335,7 @@ impl Win {
             };
             k.text(g, &time, &f.clock, gfx::rect(l + 62.0, y, l + 116.0, y + h), theme::FG, a);
             for (n, bar) in [7.0, 13.0, 10.0, 15.0, 8.0].iter().enumerate() {
-                k.fill_round(g, l + 122.0 + n as f32 * 5.5, y + 18.0 - bar / 2.0, 3.0, *bar, 1.5, theme::ACCENT, a);
+                k.fill_round(g, l + 122.0 + n as f32 * 5.5, y + 18.0 - bar / 2.0, 3.0, *bar, 1.5, theme::accent(), a);
             }
         });
         let tabs: Vec<usize> = panel::tab_order(&self.data).into_iter().filter(|&t| self.tab_on(t)).collect();
@@ -2051,7 +2362,7 @@ impl Win {
     fn eyes(&self, g: &Gfx, cx: f32, cy: f32, s: f32, a: f32) {
         for dx in [-6.0, 6.0] {
             let (w, h) = (6.0 * s, 12.0 * s);
-            self.kit.fill_round(g, cx + dx * s - w / 2.0, cy - h / 2.0, w, h, w / 2.0, theme::ACCENT, a);
+            self.kit.fill_round(g, cx + dx * s - w / 2.0, cy - h / 2.0, w, h, w / 2.0, theme::accent(), a);
         }
     }
 
@@ -2064,7 +2375,7 @@ impl Win {
             let n = from as f32 + (to as f32 - from as f32) * p;
             let (x, t) = (CX + 10.0 + (i % 3) as f32 * w, y + 10.0 + (i / 3) as f32 * h);
             k.fill_round(g, x + 4.0, t + 4.0, w - 8.0, h - 8.0, 10.0, TILE, a);
-            let c = if from > 0 { theme::status::SUCCESS } else { theme::ACCENT };
+            let c = if from > 0 { theme::status::SUCCESS } else { theme::accent() };
             k.text(g, &grouped(n.round() as u32), &f.big, gfx::rect(x, t + 10.0, x + w, t + 44.0), c, a);
             let what = if from > 0 { format!("{what}, было {from}") } else { what.into() };
             k.text(g, &what, &f.under, gfx::rect(x + 8.0, t + 44.0, x + w - 8.0, t + 64.0), DIM, a);
@@ -2161,7 +2472,31 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
             e.set_text("обложк");
         }
         w.go(2);
-        shot(w, "find")
+        shot(w, "find")?;
+        if let Some(e) = w.edit(FIND) {
+            e.wipe();
+        }
+        // свой список, поиск игр и «Точно закрыть?»
+        w.go(list::GAMES);
+        w.anchor = w.button_at(2);
+        let run = |t: &str, p: &str| crate::running::Running {
+            title: t.into(),
+            process: p.into(),
+        };
+        let apps = vec![run("Counter-Strike 2", "cs2"), run("Google Chrome", "chrome"), run("Telegram", "Telegram")];
+        let items = apps.iter().map(|r| (r.title.clone(), format!("{}.exe", r.process))).collect();
+        w.open_menu(Ask::Running(apps), items, None);
+        if let Some(m) = &mut w.menu {
+            (m.t, m.hover) = (1.0, Some(1));
+        }
+        w.sure = Some(Instant::now());
+        shot(w, "menu")?;
+        w.menu = None;
+        w.sure = None;
+        w.scan = Some((Instant::now(), 0));
+        shot(w, "scan")?;
+        w.scan = None;
+        Ok(())
     })
 }
 

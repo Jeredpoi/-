@@ -66,6 +66,11 @@ pub struct Source {
 }
 
 impl Info {
+    /// Место для слов песни: плеер сообщает время с опозданием, да и глаз читает раньше, чем слышит ухо.
+    pub fn sung_pos(&self) -> f64 {
+        self.live_pos() + if self.playing { 0.22 } else { 0.0 }
+    }
+
     /// Позиция сейчас: пока играет, время идёт само, без опроса Windows.
     pub fn live_pos(&self) -> f64 {
         let p = match (self.playing, self.stamp) {

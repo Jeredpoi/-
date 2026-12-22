@@ -70,6 +70,30 @@ fn whole(src: &Path, dst: &Path) -> bool {
     })
 }
 
+/// Журналы прежней версии: её больше нет, а рядом с журналом Isle они только путают. Данные не трогаем.
+const OLD_LOGS: [&str; 8] = [
+    "errors.log",
+    "startup.log",
+    "isle.log",
+    "isle.prev.log",
+    "isle.old.log",
+    "steam-download.log",
+    "steam-download.old.log",
+    "mixer-error.txt",
+];
+
+/// Убрать журналы прежней версии. Пока она запущена — не трогаем.
+pub fn tidy() {
+    if old_running() {
+        return;
+    }
+    let dir = storage::dir();
+    let n = OLD_LOGS.iter().filter(|f| fs::remove_file(dir.join(f)).is_ok()).count();
+    if n > 0 {
+        journal::info("migrate", &format!("журналы прежней версии убраны: {n}"));
+    }
+}
+
 /// Прежняя (C#) версия запущена прямо сейчас.
 pub fn old_running() -> bool {
     running(windows::core::w!("Isle.SingleInstance.7f1c"))

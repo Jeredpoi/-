@@ -1,6 +1,7 @@
 //! Сам остров: свёрнутая чёлка и раскрытая панель, пружины размера, отрисовка.
 //! Размеры — из C#-версии: окно 1010×660 DIP, чёлка 210×34 (углы 18), панель 900×470 (углы 40).
 
+use crate::edge::{self, Rim};
 use crate::gfx::{self, Gfx};
 use crate::look::{Frame, Look};
 use crate::motion;
@@ -14,6 +15,7 @@ use crate::winter::{Edge, Winter};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::core::{Interface, Result};
+use windows_numerics::Matrix3x2;
 
 /// Точек на дюйм у острова вместе с размером из настроек (`Scale`): нужен полёту снимка в чёлку.
 pub static DPI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(96);
@@ -58,6 +60,8 @@ pub struct Island {
     pub look: Look,
     /// снег из-под края и гирлянда
     pub winter: Winter,
+    /// живой нижний край: музыка, волна, шипы будильника
+    pub rim: Rim,
     /// впереди полноэкранное окно: чёлка спрятана, пока к ней не подвели курсор
     pub hidden: bool,
     pub peek: bool,
@@ -66,6 +70,8 @@ pub struct Island {
     /// над чёлкой держат файлы
     pub drop_hint: bool,
     kit: Kit,
+    /// фон «Заката» под яркость белого
+    back: std::cell::RefCell<Option<(f32, ID2D1BitmapBrush1)>>,
 }
 
 impl Island {
@@ -91,11 +97,13 @@ impl Island {
             pill,
             look,
             winter: Winter::new(),
+            rim: Rim::new(),
             hidden: false,
             peek: false,
             opacity: 1.0,
             drop_hint: false,
             kit: Kit::new(g)?,
+            back: Default::default(),
         })
     }
 
@@ -182,7 +190,14 @@ impl Island {
         } else if self.state == State::Expanded && self.panel.current == 0 {
             self.panel.home.live(dt, &self.pill.ear());
         }
-        self.winter.step(dt, self.edge(), &self.pill.ear());
+        let ear = self.pill.ear();
+        let low = self.state == State::Collapsed && !self.away();
+        self.rim
+            .step(dt, low.then_some(&ear.bands), self.state == State::Toast && self.toasts.ringing());
+        // снег падает по экрану, а не вместе с окном: уезжающая чёлка его за собой не тащит
+        let mut e = self.edge();
+        e.h = if self.hidden && !self.peek { -1.0 } else { e.h + self.shift() };
+        self.winter.step(dt, e, &ear);
     }
 
     fn edge(&self) -> Edge {
@@ -193,11 +208,13 @@ impl Island {
     /// Через сколько секунд после прошлого кадра чёлке нужен следующий.
     pub fn pill_wait(&self) -> Option<f64> {
         if self.away() {
-            return None;
+            // чёлка уже за краем, а снежинки ещё долетают
+            return (self.winter.falling() && !self.hidden).then(|| 1.0 / self.pill.max_fps.clamp(1.0, 60.0));
         }
         let own = self.own_wait();
         let snow = self.winter.wait(self.pill.max_fps);
-        own.into_iter().chain(snow).reduce(f64::min)
+        let rim = self.rim.moving().then(|| 1.0 / self.pill.max_fps);
+        own.into_iter().chain(snow).chain(rim).reduce(f64::min)
     }
 
     fn own_wait(&self) -> Option<f64> {
@@ -291,6 +308,7 @@ impl Island {
         self.frames += 1;
         self.w.step(dt);
         self.h.step(dt);
+        self.rim.height(self.h.x, dt);
         self.slide.step(dt);
         if self.slide.settled() {
             self.slide.snap();
@@ -349,7 +367,11 @@ impl Island {
                 sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
                 arcSize: D2D1_ARC_SIZE_SMALL,
             });
-            sink.AddLine(gfx::pt(x + r, y + h));
+            if self.rim.moving() {
+                sink.AddBeziers(&edge::curve(self.rim.dip(), x + w - r, x + r, y + h));
+            } else {
+                sink.AddLine(gfx::pt(x + r, y + h));
+            }
             sink.AddArc(&D2D1_ARC_SEGMENT {
                 point: gfx::pt(x, y + h - r),
                 size: D2D_SIZE_F { width: r, height: r },
@@ -374,9 +396,19 @@ impl Island {
         unsafe {
             g.ctx.BeginDraw();
             g.ctx.Clear(Some(&gfx::clear()));
+            // уезжает за край весь остров, кроме снега: тот остаётся на месте
+            let px = DPI.load(std::sync::atomic::Ordering::Relaxed).max(96) as f64 / 96.0;
+            let up = ((self.shift() * px).round() / px) as f32;
             if self.away() {
+                if !self.hidden {
+                    self.winter.draw_snow(g, FULL_H);
+                }
                 return g.ctx.EndDraw(None, None);
             }
+            g.ctx.SetTransform(&Matrix3x2 {
+                m32: up,
+                ..Matrix3x2::identity()
+            });
             // звенит будильник — фон переливается от тёмно-красного к серому
             let bg = if self.state == State::Toast && self.toasts.ringing() {
                 let p = self.toasts.pulse();
@@ -387,7 +419,7 @@ impl Island {
             };
             self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, 1.0));
             self.look.shadow(g, &shape)?;
-            self.winter.draw_snow(g, FULL_H);
+            motion::placed(g, 1.0, 0.0, (0.0, 0.0), (0.0, -up), || self.winter.draw_snow(g, FULL_H));
             // ждут ещё уведомления — под плашкой видна «стопка»
             for i in (0..2).rev() {
                 let p = (self.toasts.stack() - i as f32).clamp(0.0, 1.0);
@@ -411,8 +443,11 @@ impl Island {
                 h: h as f32,
                 r,
                 s: (r * 0.5).min(8.0),
+                dip: self.rim.dip(),
             };
             self.look.under(g, &shape, f)?;
+            let (tips, red) = self.rim.tips();
+            self.look.tips(g, &shape, f.h, self.rim.deepest() as f32, tips as f32, red)?;
 
             let toast = self.state == State::Toast;
             // свёрнутое содержимое гаснет, как только остров начал расти; содержимое панели всплывает следом за краем
@@ -428,13 +463,14 @@ impl Island {
                 self.toasts.draw(g, xf + wf / 2.0, yf, wf, 1.0);
                 g.ctx.PopAxisAlignedClip();
             }
+            self.sunset(g, &shape, panel_a);
             if panel_a > 0.01 {
                 // содержимое не вылезает за остров, пока он ещё не дорос до панели
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
                 let (ox, oy) = self.panel_origin();
                 let s = 0.95 + 0.05 * motion::out(self.show);
                 motion::placed(g, s, 0.0, (xf + wf / 2.0, yf), (0.0, 0.0), || {
-                    self.panel.draw(g, ox, oy, panel_a);
+                    theme::on_glass(|| self.panel.draw(g, ox, oy, panel_a));
                     self.panel.draw_vpn_card(g, ox, oy, panel_a);
                 });
                 g.ctx.PopAxisAlignedClip();
@@ -445,16 +481,62 @@ impl Island {
                 self.panel.draw_drop_hint(g, xf, yf, wf, hf);
             }
             self.look.over(g, f)?;
-            self.winter.draw_lights(g, &self.brush, self.edge());
+            self.winter.draw_lights(g, &self.brush, self.edge(), &self.rim);
             self.pill.draw_tip(g, &self.kit, xf + wf / 2.0, yf + hf, pill_a);
             // подсказка может выходить за нижний край острова
             if panel_a > 0.01 {
                 let (ox, oy) = self.panel_origin();
                 self.panel.draw_tip(g, ox, oy, panel_a);
             }
+            g.ctx.SetTransform(&Matrix3x2::identity());
             g.ctx.EndDraw(None, None)?;
         }
         Ok(())
+    }
+
+    /// Тема «Закат»: размытые пальмы на панели. Картинка запечена заранее: 300×157, синий-зелёный-красный.
+    fn sunset(&self, g: &Gfx, shape: &ID2D1PathGeometry, alpha: f32) {
+        const PALMS: &[u8] = include_bytes!("../assets/sunset.bgr");
+        const SIZE: (u32, u32) = (300, 157);
+        let mut slot = self.back.borrow_mut();
+        if !theme::sunset() {
+            *slot = None;
+            return;
+        }
+        if alpha <= 0.01 {
+            return;
+        }
+        if slot.as_ref().is_none_or(|s| s.0 != g.white) {
+            let c = crate::media::Cover {
+                w: SIZE.0,
+                h: SIZE.1,
+                bgra: PALMS.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+            };
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            };
+            let b = crate::home::cover_bitmap(g, &c).and_then(|b| unsafe { g.ctx.CreateBitmapBrush(&b, Some(&props), None) });
+            *slot = b.ok().map(|b| (g.white, b));
+        }
+        let Some((_, b)) = slot.as_ref() else { return };
+        unsafe {
+            let size = b.GetBitmap().map(|b| b.GetSize()).unwrap_or_default();
+            if size.width < 1.0 {
+                return;
+            }
+            let (ox, oy) = self.panel_origin();
+            b.SetTransform(&Matrix3x2 {
+                m11: PANEL.0 as f32 / size.width,
+                m22: PANEL.1 as f32 / size.height,
+                m31: ox,
+                m32: oy,
+                ..Default::default()
+            });
+            b.SetOpacity(alpha);
+            g.ctx.FillGeometry(shape, b, None);
+        }
     }
 
     /// Курсор над островом? Координаты — DIP внутри окна, `m` — запас вокруг края в точках.

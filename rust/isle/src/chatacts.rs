@@ -32,7 +32,7 @@ impl App {
                 title: "Разговор удалён".into(),
                 sub: "Нажми, чтобы вернуть".into(),
                 icon: crate::INFO,
-                accent: theme::ACCENT,
+                accent: theme::accent(),
                 action: Action::Chat(s),
                 ms: 5000,
                 important: true,

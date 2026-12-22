@@ -3,6 +3,7 @@
 //! `GarlandMode`, даты `SnowFrom*` и `SnowTo*`.
 
 use crate::character::Rng;
+use crate::edge::Rim;
 use crate::gfx::{self, Gfx};
 use crate::media::Cover;
 use crate::settings::Settings;
@@ -13,6 +14,7 @@ use std::f64::consts::{PI, TAU};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::core::Result;
+use windows_numerics::Vector2;
 
 /// Сколько точек снежинка пролетает в среднем, пока не растает.
 const FALL: f64 = 190.0;
@@ -238,6 +240,11 @@ impl Winter {
         }
     }
 
+    /// Есть ещё летящие снежинки.
+    pub fn falling(&self) -> bool {
+        !self.flakes.is_empty()
+    }
+
     /// Через сколько секунд нужен следующий кадр.
     pub fn wait(&self, max_fps: f64) -> Option<f64> {
         if self.snowing || !self.flakes.is_empty() {
@@ -291,7 +298,9 @@ impl Winter {
         }
         let wind = self.wind(dt);
         let max = 200.0 * self.amount;
-        if self.snowing {
+        // край спрятан за верхом экрана — сыпаться неоткуда
+        let seen = e.h > 20.0;
+        if self.snowing && seen {
             self.ramp = (self.ramp + dt / 2.0).min(1.0);
             // под потолком количества поток плавно редеет
             let free = ((max - self.flakes.len() as f64) / (0.2 * max)).clamp(0.0, 1.0);
@@ -307,7 +316,7 @@ impl Winter {
             self.burst = if left > dt {
                 Some((left - dt, n))
             } else {
-                (0..n).for_each(|_| self.spawn(e, wind, true));
+                (0..if seen { n } else { 0 }).for_each(|_| self.spawn(e, wind, true));
                 self.since_burst = 0.0;
                 None
             };
@@ -385,7 +394,8 @@ impl Winter {
         self.quiet = if to > 0.02 { 0.0 } else { self.quiet + dt };
         self.level += (to - self.level) * (1.0 - (-dt / if to > self.level { 0.025 } else { 0.16 }).exp());
         let since = heard.since_beat();
-        if since < self.beat_was {
+        // время удара приходит с дрожанием в сотые доли секунды: новый удар — только заметный скачок назад
+        if since + 0.12 < self.beat_was {
             self.beats = self.beats.wrapping_add(1);
         }
         self.beat_was = since;
@@ -447,7 +457,7 @@ impl Winter {
     }
 
     /// Гирлянда поверх острова.
-    pub fn draw_lights(&self, g: &Gfx, brush: &ID2D1SolidColorBrush, e: Edge) {
+    pub fn draw_lights(&self, g: &Gfx, brush: &ID2D1SolidColorBrush, e: Edge, rim: &Rim) {
         if !self.lit || e.w < 40.0 || e.h < 10.0 || !self.ready(g) {
             return;
         }
@@ -457,10 +467,19 @@ impl Winter {
         }
         let art = self.art.borrow();
         let (Some(w), Some(art)) = (wire.as_ref(), art.as_ref()) else { return };
-        let at = |p: (f64, f64)| gfx::pt((e.x + p.0) as f32, p.1 as f32);
+        // край вытянулся под музыку — провод и лампочки едут вместе с ним
+        let low = |p: (f64, f64)| {
+            let d = if p.1 > e.h / 2.0 {
+                rim.at((p.0 - e.r) / (e.w - 2.0 * e.r).max(1.0))
+            } else {
+                0.0
+            };
+            (p.0, p.1 + d)
+        };
+        let at = |p: (f64, f64)| gfx::pt((e.x + p.0) as f32, low(p).1 as f32);
         unsafe {
             brush.SetColor(&g.srgb(0.43, 0.61, 0.49, 0.41));
-            let _ = line(g, w, e.x).map(|path| g.ctx.DrawGeometry(&path, brush, 1.2, None));
+            let _ = line(g, w, at).map(|path| g.ctx.DrawGeometry(&path, brush, 1.2, None));
             brush.SetColor(&g.srgb(0.49, 0.66, 0.54, 0.59));
             for &h in &w.hooks {
                 let r = if h.1 < TOP + 0.5 { 2.0 } else { 1.3 };
@@ -479,7 +498,7 @@ impl Winter {
             let calm = self.lights != Lights::Music || self.quiet > 6.0;
             let spark = if calm { ((s - 0.965) / 0.035).max(0.0) } else { 0.0 };
             v = (v + spark * 0.5).min(1.0);
-            let r = square(e.x + b.x, b.y, GLOW / 2.0);
+            let r = square(e.x + b.x, low((b.x, b.y)).1, GLOW / 2.0);
             let (dim, lit) = &art.bulbs[b.color];
             put(g, dim, r, 1.0);
             // кадр смешивается в линейном свете: без квадрата тусклые лампочки горели бы почти как яркие
@@ -515,11 +534,11 @@ fn put(g: &Gfx, b: &ID2D1Bitmap1, r: D2D_RECT_F, a: f32) {
     }
 }
 
-fn line(g: &Gfx, w: &Wire, x: f64) -> Result<ID2D1PathGeometry1> {
+fn line(g: &Gfx, w: &Wire, at: impl Fn((f64, f64)) -> Vector2) -> Result<ID2D1PathGeometry1> {
     unsafe {
         let path = g.factory.CreatePathGeometry()?;
         let sink = path.Open()?;
-        let pts: Vec<_> = w.line.iter().map(|p| gfx::pt((x + p.0) as f32, p.1 as f32)).collect();
+        let pts: Vec<_> = w.line.iter().map(|&p| at(p)).collect();
         if let Some(&first) = pts.first() {
             sink.BeginFigure(first, D2D1_FIGURE_BEGIN_HOLLOW);
             sink.AddLines(&pts[1..]);
@@ -774,6 +793,35 @@ mod tests {
         assert!(w.flakes.iter().any(|f| f.hung < f.hang), "на кромке никого");
         w.step(1.0 / 60.0, PILL, &Heard::SILENCE);
         assert!(w.flakes.iter().all(|f| f.y >= was.iter().copied().fold(f64::MAX, f64::min)));
+    }
+
+    #[test]
+    fn спрятанная_чёлка_снега_не_тащит_и_не_сыплет() {
+        let mut w = Winter::new();
+        w.check(12, 31, None, false);
+        (0..600).for_each(|_| w.step(1.0 / 60.0, PILL, &Heard::SILENCE));
+        let n = w.flakes.len();
+        let gone = Edge { h: PILL.h - 90.0, ..PILL };
+        let low = w.flakes.iter().fold(0.0f64, |m, f| m.max(f.y));
+        w.step(1.0 / 60.0, gone, &Heard::SILENCE);
+        assert!(w.flakes.len() <= n && w.flakes.iter().all(|f| f.y > 0.0) && low > PILL.h);
+        (0..1500).for_each(|_| w.step(1.0 / 60.0, gone, &Heard::SILENCE));
+        assert!(!w.falling());
+    }
+
+    #[test]
+    fn дрожание_времени_удара_не_считается_ударом() {
+        let mut w = Winter::new();
+        let mut h = Heard::SILENCE;
+        let beat = std::time::Instant::now() - std::time::Duration::from_millis(400);
+        for i in 0..100u64 {
+            h.beat_at = Some(beat + std::time::Duration::from_millis(i % 3 * 20));
+            w.hear(1.0 / 240.0, &h);
+        }
+        assert!(w.beats <= 1, "{}", w.beats);
+        h.beat_at = Some(std::time::Instant::now());
+        w.hear(1.0 / 240.0, &h);
+        assert!(w.beats >= 1);
     }
 
     #[test]
