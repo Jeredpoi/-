@@ -487,6 +487,10 @@ impl Shelf {
         }
     }
 
+    pub fn hint_w(&self) -> f32 {
+        self.hint_w + 28.0 + 40.0
+    }
+
     /// Подсказка поверх чёлки, пока над ней держат файлы.
     pub fn draw_hint(&self, g: &Gfx, k: &Kit, x: f32, y: f32, w: f32, h: f32) {
         let l = x + (w - self.hint_w - 28.0) / 2.0;

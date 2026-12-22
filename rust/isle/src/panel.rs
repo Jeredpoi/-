@@ -15,6 +15,7 @@ use crate::shelf::{self, Shelf};
 use crate::spring::Spring;
 use crate::textview::{self, TextView};
 use crate::theme;
+use crate::tiny::{self, Live};
 use crate::ui::{self, Kit};
 use crate::weather_view::{self, WeatherView};
 use std::time::Instant;
@@ -195,6 +196,8 @@ pub struct Panel {
     pub controls: Controls,
     /// когда курсор пришёл на `hover` и показана ли уже подсказка
     hover_at: Instant,
+    /// значок, который сейчас шевелится: коснулись курсором
+    stir: Option<(Target, Instant)>,
     tip_on: bool,
     /// насколько проявились подсказка и карточка VPN
     tip_t: f32,
@@ -268,6 +271,7 @@ impl Panel {
             notes: NotesView::new(g)?,
             controls: Controls::new(g)?,
             hover_at: Instant::now(),
+            stir: None,
             tip_on: false,
             tip_t: 0.0,
             vpn_t: 0.0,
@@ -421,6 +425,7 @@ impl Panel {
             || self.vpn_t != (self.hover == Some(Target::Vpn)) as u8 as f32
             || self.tip_t != self.tip_on as u8 as f32
             || self.hover_at.elapsed().as_millis() < 150
+            || self.stir.is_some_and(|(_, at)| at.elapsed().as_secs_f32() < tiny::TIME + 0.05)
             || self.current == NOTES && self.notes.animating()
             || self.calendar.animating()
             || self.clip.animating()
@@ -532,6 +537,9 @@ impl Panel {
         self.hover = t;
         self.hover_at = Instant::now();
         self.tip_on = false;
+        if let Some(t @ (Target::Tab(_) | Target::Chip(_))) = t {
+            self.stir = Some((t, self.hover_at));
+        }
     }
 
     /// Текст подсказки для элемента под курсором.
@@ -541,6 +549,9 @@ impl Panel {
             Target::Chip(Chip::Pin) => "Закрепить: остров не сворачивается".into(),
             Target::Chip(Chip::Settings) if crate::update::found() => "Настройки · вышло обновление".into(),
             Target::Chip(Chip::Settings) => "Настройки".into(),
+            // у открытой вкладки название и так видно
+            Target::Tab(i) if i != self.current => TABS[i].title.into(),
+            Target::Clip(h) => self.clip.tip(h).into(),
             Target::Home(h) => self.home.tip(h),
             Target::Weather(h) => self.weather.tip(h),
             Target::Calendar(h) => self.calendar.tip(h),
@@ -553,6 +564,11 @@ impl Panel {
             _ => return None,
         };
         (!s.is_empty()).then_some(s)
+    }
+
+    /// Сколько секунд значок под курсором уже шевелится; не он — стоит.
+    fn stirred(&self, t: Target) -> f32 {
+        self.stir.filter(|s| s.0 == t).map_or(tiny::TIME, |s| s.1.elapsed().as_secs_f32())
     }
 
     /// Подсказка у курсора — как `ToolTip` в `Styles.xaml`, но внутри панели.
@@ -576,6 +592,11 @@ impl Panel {
         self.kit.stroke_round(g, ox + x, oy + y, w, 30.0, 10.0, theme::CARD_BORDER, alpha);
         let r = gfx::rect(ox + x + 11.0, oy + y, ox + x + w - 9.0, oy + y + 30.0);
         self.kit.text(g, &s, &self.tip_fmt, r, theme::FG, alpha);
+    }
+
+    /// Ширина чёлки, в которую подсказка влезает целиком.
+    pub fn drop_hint_w(&self) -> f64 {
+        self.shelf.hint_w() as f64
     }
 
     pub fn draw_drop_hint(&self, g: &Gfx, x: f32, y: f32, w: f32, h: f32) {
@@ -679,8 +700,14 @@ impl Panel {
                 (mid(m.0, f.0), mid(m.1, f.1), mid(m.2, f.2), mid(m.3, f.3))
             };
             let ix = x0 + tx + TAB_PAD;
-            self.kit
-                .icon(g, &self.tab_icons[i], ix, y0 + (ROW_H - TAB_ICON) / 2.0, TAB_ICON, 1.75, fg, alpha);
+            let live = match i {
+                0 | CALENDAR | CHAT => Live::Hop,
+                SHELF => Live::Drop,
+                PHONE => Live::Buzz,
+                _ => Live::Rock,
+            };
+            let (iy, t0) = (y0 + (ROW_H - TAB_ICON) / 2.0, self.stirred(Target::Tab(i)));
+            tiny::icon(&self.kit, g, &self.tab_icons[i], live, t0, ix, iy, TAB_ICON, 1.75, fg, alpha);
             if self.wide[i] > 0.02 {
                 let lx = ix + TAB_ICON + TAB_GAP;
                 let r = gfx::rect(lx, y0, lx + (self.label_w[i] + 4.0) * self.wide[i], y0 + ROW_H);
@@ -707,7 +734,9 @@ impl Panel {
             self.kit.fill_round(g, cx, cy, CHIP, CHIP, 13.0, bg, alpha);
             let fg = if on { theme::accent() } else { theme::CHIP_FG };
             let o = (CHIP - CHIP_ICON) / 2.0;
-            self.kit.icon(g, &self.chip_icons[k], cx + o, cy + o, CHIP_ICON, 1.75, fg, alpha);
+            let live = if *chip == Chip::Settings { Live::Spin } else { Live::Rock };
+            let t0 = self.stirred(Target::Chip(*chip));
+            tiny::icon(&self.kit, g, &self.chip_icons[k], live, t0, cx + o, cy + o, CHIP_ICON, 1.75, fg, alpha);
             // вышло обновление — точка на шестерёнке
             if *chip == Chip::Settings && crate::update::found() {
                 self.kit.circle(g, cx + CHIP - 7.0, cy + 7.0, 5.5, theme::hex(0x000000, 1.0), alpha);

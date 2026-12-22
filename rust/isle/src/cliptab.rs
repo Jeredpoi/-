@@ -1264,6 +1264,25 @@ impl ClipTab {
     }
 
     /// Быстрое действие: ссылка — открыть, файлы — показать в Проводнике, картинка — сохранить как.
+    /// Подсказка у курсора: что делает кнопка без подписи.
+    pub fn tip(&self, h: Hit) -> &'static str {
+        let it = |i: u16| self.history.items.get(i as usize);
+        match h {
+            Hit::Del(_) => "Удалить",
+            Hit::Pin(i) if it(i).is_some_and(|x| x.pinned()) => "Открепить",
+            Hit::Pin(_) => "Закрепить",
+            Hit::ToFolder(_) => "Положить в папку",
+            Hit::Act(i) => match it(i).map(|x| x.kind()) {
+                Some(Kind::Link) => "Открыть ссылку",
+                Some(Kind::Image) => "Сохранить картинку",
+                Some(Kind::Files) => "Показать в Проводнике",
+                _ => "",
+            },
+            Hit::NewFolder => "Новая папка",
+            _ => "",
+        }
+    }
+
     fn action(&mut self, i: usize, hwnd: HWND) -> Act {
         let Some(it) = self.history.items.get(i).cloned() else { return Act::None };
         match it.kind() {

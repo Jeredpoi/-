@@ -21,7 +21,7 @@ use windows::core::HSTRING;
 pub const WM_KEYS: u32 = WM_APP + 0x45;
 
 const CAPS: &str = "M12 4.5L19 12h-3.5v4h-7v-4H5zM8.5 19.5h7";
-const BOLT: &str = "M13 3L5.5 13.5H11L10 21l8-10.5h-5.5z";
+pub const BOLT: &str = "M13 3L5.5 13.5H11L10 21l8-10.5h-5.5z";
 const BATTERY: &str = "M4.5 7.5h13A1.5 1.5 0 0 1 19 9v6a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 3 15V9a1.5 1.5 0 0 1 1.5-1.5zM21 10.5v3M6.5 10.5v3";
 
 pub enum News {

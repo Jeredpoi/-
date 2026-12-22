@@ -13,6 +13,7 @@ use crate::motion::{self, placed, span};
 use crate::noteopen::Launch;
 use crate::notify::{self, Note};
 use crate::theme::{self, Rgba};
+use crate::tiny::{self, Live};
 use crate::ui::{self, Kit};
 use crate::voice::SharedWave;
 use windows::Win32::Graphics::Direct2D::*;
@@ -52,7 +53,7 @@ const QUEUE: usize = 6;
 /// прежняя плашка гаснет за столько секунд
 const LEAVE: f32 = 0.16;
 /// всё появление целиком
-const ENTER: f32 = 0.75;
+const ENTER: f32 = crate::tiny::TIME;
 const TILE_BG: Rgba = (0x0E as f32 / 255.0, 0x0E as f32 / 255.0, 0x10 as f32 / 255.0, 1.0);
 const SUB: Rgba = (0x8B as f32 / 255.0, 0x8B as f32 / 255.0, 0x95 as f32 / 255.0, 1.0);
 /// текст на красном фоне звонка
@@ -60,6 +61,10 @@ const SUB_ALARM: Rgba = theme::hex(0xE9C6C8, 1.0);
 /// новая плашка появляется, когда прежняя уже почти погасла, — тексты не накладываются
 const AFTER_OLD: f32 = 0.05;
 const BELL: &str = "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4";
+/// звенящий колокольчик по частям: купол, язычок и волны звука слева и справа
+const DOME: &str = "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z";
+const CLAPPER: &str = "M10 20.5h4";
+const WAVES: [&str; 2] = ["M2.6 5.5a9 9 0 0 0 0 8", "M21.4 5.5a9 9 0 0 1 0 8"];
 
 pub const DONE: &str = CHECK;
 const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
@@ -112,8 +117,14 @@ pub struct Shown {
     pub action: Action,
     /// звонок: выключается кликом; со временем — ещё и кнопки «Ещё раз» и ✓
     pub alarm: Option<Option<Duration>>,
+    /// напоминание: его текст (для «+10 мин») и во сколько прозвенело
+    pub later: Option<(String, String)>,
+    /// звонок замолчал сам: плашка остаётся, пока её не закроют
+    pub missed: bool,
     /// значок вместо колокольчика (плашки самого Isle) и его цвет
     glyph: Option<(ID2D1PathGeometry, Rgba)>,
+    /// как значок оживает при появлении
+    live: Live,
     /// плитка целиком этого цвета (пипетка)
     swatch: Option<Rgba>,
     /// волна голоса под текстом, пока идёт запись
@@ -153,6 +164,24 @@ impl Shown {
             self.edit.as_ref().map(|_| (Btn::Edit, "Пометки", EDIT_W))
         }
     }
+
+    /// Кнопка рядом с ✓: у таймера — завести заново, у напоминания — отложить.
+    fn repeat_btn(&self) -> Option<(Btn, &'static str)> {
+        match self.alarm {
+            Some(Some(total)) => Some((Btn::Again(total), "Ещё раз")),
+            _ => self.later.as_ref().map(|_| (Btn::Later, "+10 мин")),
+        }
+    }
+
+    /// Прозвеневшее напоминание, на которое никто не ответил.
+    fn miss(&mut self) {
+        let Some((_, at)) = self.later.as_ref().filter(|_| self.alarm.is_some()) else {
+            return;
+        };
+        self.source = format!("было в {at}");
+        (self.alarm, self.missed) = (None, true);
+        self.dur = Duration::from_secs(4);
+    }
 }
 
 /// Кнопка на плашке.
@@ -162,6 +191,8 @@ pub enum Btn {
     Code,
     Edit,
     Again(Duration),
+    /// напомнить ещё раз через десять минут
+    Later,
 }
 
 const VOICE: &str = "voice";
@@ -191,6 +222,8 @@ pub struct Toasts {
     /// картинка вместо значка у следующей плашки `status`
     pub face: Option<Arc<Cover>>,
     queue: VecDeque<Shown>,
+    /// поверх полноэкранного окна: пропущенные напоминания ждут
+    pub quiet: bool,
     /// повторы от того же отправителя подряд — «3 новых», а не очередь одинаковых
     repeats: HashMap<String, (u32, Instant, Vec<String>)>,
     /// когда погасить текущую; None — не гасим (курсор над плашкой)
@@ -205,6 +238,7 @@ pub struct Toasts {
     check: ID2D1PathGeometry,
     since: Instant,
     bell: ID2D1PathGeometry,
+    ring: [ID2D1PathGeometry; 4],
     cross: ID2D1PathGeometry,
     badge_fmt: IDWriteTextFormat,
     /// прежняя плашка, пока гаснет, и сколько секунд уже гаснет
@@ -266,6 +300,7 @@ impl Toasts {
             check: ui::geo(g, CHECK)?,
             since: Instant::now(),
             bell: ui::geo(g, BELL)?,
+            ring: [ui::geo(g, DOME)?, ui::geo(g, CLAPPER)?, ui::geo(g, WAVES[0])?, ui::geo(g, WAVES[1])?],
             cross: ui::geo(g, CROSS)?,
             badge_fmt: ui::one_line(g, 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
             old: None,
@@ -273,6 +308,7 @@ impl Toasts {
             t: ENTER,
             calm: false,
             over: false,
+            quiet: false,
             cross_a: 0.0,
             bar: 0.0,
             stack: 0.0,
@@ -388,7 +424,7 @@ impl Toasts {
     }
 
     fn cross_to(&self) -> f32 {
-        (self.over && self.cur.is_some() && !self.ringing()) as u8 as f32
+        (self.over && self.cur.is_some() && !self.ringing() && !self.missed()) as u8 as f32
     }
 
     fn stack_to(&self) -> f32 {
@@ -424,6 +460,7 @@ impl Toasts {
             sub: s.sub,
             action: s.action,
             glyph: ui::geo(g, s.icon).ok().map(|i| (i, s.accent)),
+            live: lively(s.icon),
             swatch,
             logo: self.face.take(),
             dur: Duration::from_millis(s.ms),
@@ -491,7 +528,8 @@ impl Toasts {
                 return true;
             }
             Some(VOICE) => return true,
-            Some(_) => self.queue.extend(self.cur.clone()),
+            // пропущенное напоминание вернёт в очередь `next`
+            Some(_) => self.queue.extend(self.cur.clone().filter(|c| !c.missed)),
             None => {}
         }
         self.queue.push_front(n);
@@ -525,20 +563,20 @@ impl Toasts {
         self.cur.as_ref().is_some_and(|c| c.wave.is_some())
     }
 
-    /// Звонок таймера или напоминания: впереди всей очереди. `repeat` — длительность таймера для кнопки «Ещё раз».
-    pub fn alarm(&mut self, g: &Gfx, title: &str, sub: &str, repeat: Option<Duration>) {
-        let sub = match repeat {
-            Some(_) => sub.to_string(),
-            None if sub.is_empty() => "нажми, чтобы выключить".into(),
-            None => format!("{} · нажми, чтобы выключить", truncate(sub, 160)),
-        };
+    /// Звонок таймера или напоминания: впереди всей очереди. `repeat` — длительность таймера для кнопки «Ещё раз»,
+    /// `at` — который час, для пропущенного напоминания.
+    pub fn alarm(&mut self, g: &Gfx, title: &str, sub: &str, repeat: Option<Duration>, at: &str) {
+        // прежнее напоминание ещё звенит — новое его не затирает
+        self.miss(g);
         self.queue.retain(|q| q.alarm.is_none());
         let mut n = Shown {
             key: "alarm".into(),
             title: title.into(),
-            sub,
+            sub: truncate(sub, 160),
+            later: repeat.is_none().then(|| (sub.to_string(), at.to_string())),
             alarm: Some(repeat),
             glyph: ui::geo(g, BELL).ok().map(|i| (i, ALARM)),
+            live: Live::Bell,
             dur: crate::alarm::MAX,
             ..blank()
         };
@@ -547,8 +585,49 @@ impl Toasts {
         self.since = Instant::now();
     }
 
+    /// Для снимков: звонок и появление начались `s` секунд назад.
+    #[cfg(test)]
+    pub fn rewind(&mut self, s: f32) {
+        self.since = Instant::now() - Duration::from_secs_f32(s);
+        self.t = s.min(ENTER);
+    }
+
     pub fn ringing(&self) -> bool {
         self.cur.as_ref().is_some_and(|c| c.alarm.is_some())
+    }
+
+    /// Звонок замолчал сам: напоминания остаются тихими плашками. Новый размер той, что на экране.
+    pub fn miss(&mut self, g: &Gfx) -> Option<(f64, f64)> {
+        for i in 0..self.queue.len() {
+            let mut q = self.queue[i].clone();
+            q.miss();
+            self.measure(g, &mut q, false);
+            self.queue[i] = q;
+        }
+        let mut c = self.cur.take_if(|c| c.alarm.is_some() && c.later.is_some())?;
+        c.miss();
+        self.measure(g, &mut c, false);
+        let size = (c.w, c.h);
+        self.cur = Some(c);
+        self.restart();
+        Some(size)
+    }
+
+    /// На экране пропущенное напоминание.
+    pub fn missed(&self) -> bool {
+        self.cur.as_ref().is_some_and(|c| c.missed)
+    }
+
+    /// Пропущенное увидели: больше не возвращать.
+    pub fn seen(&mut self) {
+        if let Some(c) = &mut self.cur {
+            c.missed = false;
+        }
+    }
+
+    /// Чёлка свободна, а пропущенное ждёт показа.
+    pub fn owes(&self) -> bool {
+        !self.quiet && self.cur.is_none() && self.queue.iter().any(|q| q.missed)
     }
 
     /// Звонок выключили раньше, чем до него дошла очередь.
@@ -576,9 +655,9 @@ impl Toasts {
         let (w, h) = (c.w as f32, c.h as f32);
         let x = x + w / 2.0;
         let mid = (y - h / 2.0).abs() <= BTN / 2.0;
-        if let Some(Some(total)) = c.alarm {
+        if let Some((btn, _)) = c.repeat_btn() {
             let l = w - PAD - BTN - BTN_GAP - AGAIN_W;
-            return ((l..l + AGAIN_W).contains(&x) && mid).then_some(Btn::Again(total));
+            return ((l..l + AGAIN_W).contains(&x) && mid).then_some(btn);
         }
         if c.alarm.is_none() && x >= w - CLOSE - 12.0 && y <= CLOSE + 10.0 {
             return Some(Btn::Close);
@@ -596,7 +675,12 @@ impl Toasts {
     /// Следующая из очереди. None — очередь пуста, чёлка возвращается.
     pub fn next(&mut self, g: &Gfx) -> Option<(f64, f64)> {
         self.queue.retain(|q| q.id.is_none() || q.at.elapsed() < STALE);
-        let n = self.queue.pop_front();
+        // пропущенное напоминание уступает новым плашкам и возвращается после них
+        if self.missed() {
+            self.queue.extend(self.cur.clone());
+        }
+        let i = self.queue.iter().position(|q| !q.missed).or((!self.quiet).then_some(0));
+        let n = i.and_then(|i| self.queue.remove(i));
         self.change(n, false);
         self.load_icon(g);
         self.cur.as_ref().map(|c| (c.w, c.h))
@@ -604,6 +688,10 @@ impl Toasts {
 
     /// Плашка уходит (кончились или открыли панель). Что ждёт в очереди — остаётся и покажется, когда панель свернётся.
     pub fn hide(&mut self) {
+        // напоминание, которое ещё не закрыли, покажется снова
+        if let Some(c) = self.cur.clone().filter(|c| c.missed || c.alarm.is_some() && c.later.is_some()) {
+            self.queue.push_front(c);
+        }
         if self.cur.is_some() {
             self.change(None, false);
         }
@@ -612,7 +700,7 @@ impl Toasts {
     }
 
     pub fn waiting(&self) -> usize {
-        self.queue.len()
+        self.queue.iter().filter(|q| !(self.quiet && q.missed)).count()
     }
 
     fn restart(&mut self) {
@@ -654,8 +742,8 @@ impl Toasts {
 
     /// Размер плашки по настоящей ширине текста; `open` — со всеми строками.
     fn measure(&self, g: &Gfx, c: &mut Shown, open: bool) {
-        let side = match (&c.alarm, c.side_btn()) {
-            (Some(Some(_)), _) => BTN + BTN_GAP + AGAIN_W + 12.0,
+        let side = match (c.repeat_btn(), c.side_btn()) {
+            (Some(_), _) => BTN + BTN_GAP + AGAIN_W + 12.0,
             (_, Some((_, _, bw))) => bw + 12.0,
             _ => 0.0,
         };
@@ -704,6 +792,9 @@ impl Toasts {
 
     /// Время текущей вышло?
     pub fn expired(&self) -> bool {
+        if self.missed() && !self.quiet && self.queue.iter().all(|q| q.missed) {
+            return false;
+        }
         matches!(self.until, Some(t) if Instant::now() >= t)
     }
 
@@ -781,14 +872,14 @@ impl Toasts {
 
         let left = tl + TILE + GAP;
         let mut right = x + w - PAD;
-        if let Some(Some(_)) = c.alarm {
+        if let Some((_, label)) = c.repeat_btn() {
             let (a, _) = part(0.2);
             let (dl, bt) = (right - BTN, y + (h - BTN) / 2.0);
             k.fill_round(g, dl, bt, BTN, BTN, BTN / 2.0, theme::FG, a);
             k.icon(g, &self.check, dl + 8.0, bt + 8.0, 16.0, 2.4, theme::hex(0x08080A, 1.0), a);
             let al = dl - BTN_GAP - AGAIN_W;
             k.fill_round(g, al, bt, AGAIN_W, BTN, BTN / 2.0, theme::hex(0x2C2C33, 1.0), a);
-            k.text(g, "Ещё раз", &self.btn_fmt, gfx::rect(al, bt, al + AGAIN_W, bt + BTN), theme::FG, a);
+            k.text(g, label, &self.btn_fmt, gfx::rect(al, bt, al + AGAIN_W, bt + BTN), theme::FG, a);
             right = al - 10.0;
         }
         let sub_right = c.side_btn().map_or(right, |b| right - b.2 - 12.0);
@@ -808,7 +899,7 @@ impl Toasts {
         } else {
             measure(g, &c.source, &self.src_fmt).min(SRC_MAX) + 14.0
         };
-        let cross = if live { self.cross_a } else { 0.0 };
+        let cross = if live && !c.missed { self.cross_a } else { 0.0 };
         let badge_w = self.badge_w(g, c);
         // крестику под курсором уступает место источник, а если его нет — конец заголовка
         let spare = src_w.max(if c.alarm.is_none() { (CLOSE - 6.0) * cross } else { 0.0 });
@@ -957,17 +1048,37 @@ impl Toasts {
                 let (geo, col) = c.glyph.as_ref().map_or((&self.bell, theme::accent()), |i| (&i.0, i.1));
                 let (ix, iy) = (tl + (TILE - 18.0) / 2.0, tt + (TILE - 18.0) / 2.0);
                 if c.alarm.is_some() {
-                    // колокольчик качается вокруг своего верха и мигает
-                    let ang = (0.5 - wave(self.since, 0.9)) * 2.0 * 22f32.to_radians();
-                    let a = alpha * (0.3 + 0.7 * wave(self.since, 0.52));
-                    placed(g, 1.0, ang, (ix + 9.0, iy + 2.5), (0.0, 0.0), || k.icon(g, geo, ix, iy, 18.0, 1.7, col, a));
+                    // звенит в такт звуку: купол качается, язычок отстаёт, по бокам расходятся волны
+                    let (ang, tongue, wave) = tiny::ringing(self.since.elapsed().as_secs_f32());
+                    let [dome, clapper, waves @ ..] = &self.ring;
+                    placed(g, 1.0, ang, (ix + 9.0, iy + 2.5), (0.0, 0.0), || {
+                        k.icon(g, clapper, ix - 2.2 * tongue, iy, 18.0, 1.7, col, alpha);
+                        k.icon(g, dome, ix, iy, 18.0, 1.7, col, alpha);
+                    });
+                    for (geo, side) in waves.iter().zip([-1.0, 1.0]) {
+                        let dx = side * (0.5 + 3.0 * (1.0 - wave));
+                        k.icon(g, geo, ix + dx, iy, 18.0, 1.5, col, alpha * wave * 0.9);
+                    }
                 } else {
-                    // значок разок качнётся: «смотри сюда»
-                    let ang = if c.glyph.is_none() { 0.28 * (t * 17.0).sin() * (-t * 4.5).exp() } else { 0.0 };
-                    placed(g, 1.0, ang, (ix + 9.0, iy + 2.5), (0.0, 0.0), || k.icon(g, geo, ix, iy, 18.0, 1.7, col, alpha));
+                    // значок разок оживает: «смотри сюда»
+                    let live = if c.glyph.is_none() { Live::Bell } else { c.live };
+                    tiny::icon(k, g, geo, live, t, ix, iy, 18.0, 1.7, col, alpha);
                 }
             }
         }
+    }
+}
+
+/// Чем оживает значок плашки.
+fn lively(icon: &str) -> Live {
+    match icon {
+        CHECK => Live::Draw,
+        BELL => Live::Bell,
+        crate::DOWNLOAD | crate::shelf::TRAY => Live::Drop,
+        crate::CLOCK => Live::Buzz,
+        crate::keys::BOLT => Live::Flash,
+        crate::calendar::CAL | crate::textview::COPY => Live::Hop,
+        _ => Live::Rock,
     }
 }
 
@@ -996,7 +1107,10 @@ fn blank() -> Shown {
         edit: None,
         action: Action::None,
         alarm: None,
+        later: None,
+        missed: false,
         glyph: None,
+        live: Live::Still,
         swatch: None,
         wave: None,
         level: None,

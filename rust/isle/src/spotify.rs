@@ -230,6 +230,7 @@ fn link_with(client: &str) -> Result<String, String> {
         ("SpotifyScopes", scopes),
         ("SpotifyUserName", name.clone()),
     ]);
+    deny(false);
     journal::info("spotify", "привязано");
     Ok(format!("Привязан: {name}"))
 }
@@ -386,9 +387,21 @@ fn call(method: &str, path: &str) -> (u32, Value) {
 
 // ── текущий трек, режимы, очередь ──
 
+/// Когда Spotify отказал (нет Premium или прав): спрашиваем снова не раньше чем через полчаса.
+static DENIED: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn deny(on: bool) {
+    *DENIED.lock().unwrap_or_else(|e| e.into_inner()) = on.then(Instant::now);
+}
+
+fn denied() -> bool {
+    let at = *DENIED.lock().unwrap_or_else(|e| e.into_inner());
+    at.is_some_and(|t| t.elapsed() < Duration::from_secs(1800))
+}
+
 /// Номер трека, который сейчас играет, — только если его название совпало с тем, что видит Windows.
 pub fn track_id(title: &str) -> Option<String> {
-    if !PLAYING.load(Relaxed) || !linked() {
+    if !PLAYING.load(Relaxed) || !linked() || denied() {
         return None;
     }
     // Spotify сообщает о смене трека чуть позже Windows
@@ -397,6 +410,9 @@ pub fn track_id(title: &str) -> Option<String> {
         let (status, v) = call("GET", "/player/currently-playing");
         if !matches!(status, 200 | 204) {
             journal::info("spotify", &format!("сейчас играет: {status}"));
+            if status == 403 {
+                deny(true);
+            }
             return None;
         }
         let t = &v["item"];
@@ -423,10 +439,7 @@ pub fn queue() -> Vec<Track> {
 
 /// Перечитать режимы и очередь в фоне. `now` — сменился трек; иначе раз в полминуты.
 pub fn sync(now: bool, done: impl FnOnce() + Send + 'static) {
-    // Spotify отказал (нет Premium или прав) — спрашиваем снова не раньше чем через полчаса
-    static DENIED: Mutex<Option<Instant>> = Mutex::new(None);
-    let denied = || DENIED.lock().unwrap_or_else(|e| e.into_inner());
-    if denied().is_some_and(|t| t.elapsed() < Duration::from_secs(1800)) {
+    if denied() {
         return;
     }
     if !linked() || (!now && state().asked.is_some_and(|t| t.elapsed() < Duration::from_secs(30))) || SYNCING.swap(true, Relaxed) {
@@ -455,7 +468,7 @@ pub fn sync(now: bool, done: impl FnOnce() + Send + 'static) {
         if code == 200 {
             state().queue = tracks(&q);
         }
-        *DENIED.lock().unwrap_or_else(|e| e.into_inner()) = (status == 403 && code == 403).then(Instant::now);
+        deny(status == 403 && code == 403);
         journal::debug("spotify", &format!("состояние: {status}, очередь: {code}"));
         SYNCING.store(false, Relaxed);
         done();

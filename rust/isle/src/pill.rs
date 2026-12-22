@@ -44,6 +44,11 @@ const CELL: f32 = 2.4;
 const FLOOR: f32 = 13.5;
 /// таймер: место под время
 const TIME_W: f32 = 66.0;
+/// секундомер в ряду таймера, его центр в сетке 24×24
+const WATCH: &str = "M12 7.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M10 3.5h4M12 3.5v4M18.5 7l1-1";
+const WATCH_SIZE: f32 = 18.0;
+/// за столько секунд стрелка перескакивает на следующее деление
+const TOCK: f32 = 0.24;
 const BARS_W: f32 = 28.0;
 
 const SOFT: Rgba = theme::hex(0xB9B9C3, 1.0);
@@ -229,6 +234,7 @@ struct Fonts {
 
 struct Icons {
     cross: ID2D1PathGeometry,
+    watch: ID2D1PathGeometry,
     prev: ID2D1PathGeometry,
     next: ID2D1PathGeometry,
     play: ID2D1PathGeometry,
@@ -306,6 +312,8 @@ pub struct Pill {
     row: Row,
     old: Row,
     row_t: f32,
+    /// сколько прошло с последнего тика таймера, с
+    tock: f32,
     /// 0 — Клоди стоит в середине с часами, 1 — у левого края
     side: f32,
     idle_w: f32,
@@ -430,6 +438,7 @@ impl Pill {
             },
             ic: Icons {
                 cross: ui::geo(g, crate::notesview::CLOSE)?,
+                watch: ui::geo(g, WATCH)?,
                 prev: ui::geo(g, PREV)?,
                 next: ui::geo(g, NEXT)?,
                 play: ui::geo(g, PLAY)?,
@@ -489,6 +498,7 @@ impl Pill {
             row: Row::Idle,
             old: Row::Idle,
             row_t: 1.0,
+            tock: TOCK,
             side: 0.0,
             idle_w: 0.0,
             slot: Slot::default(),
@@ -742,6 +752,9 @@ impl Pill {
                 ..now
             },
         );
+        if now.running && was.running && was.secs != now.secs {
+            self.tock = 0.0;
+        }
         Clockwork { left: 0.0, ..was } != now || now.warn()
     }
 
@@ -882,6 +895,7 @@ impl Pill {
             (self.old, self.row, self.row_t) = (self.row, row, 0.0);
         }
         self.row_t = (self.row_t + d / 0.32).min(1.0);
+        self.tock = (self.tock + d).min(TOCK);
         let side = (row != Row::Idle) as u8 as f32;
         toward(&mut self.side, side, 11.0, d);
         let w = self.idle_content();
@@ -1040,6 +1054,10 @@ impl Pill {
                 fps = fps.max(20.0);
             }
         }
+        // между тиками стрелка стоит — кадры не нужны
+        if self.row == Row::Timer && self.tock < TOCK {
+            fps = max;
+        }
         if self.row == Row::Music {
             let alive = self.bars.iter().any(|&b| b > 3.05) || self.heard.bands.iter().any(|&b| b > 0.01);
             fps = fps.max(if alive || self.slot.line.is_some() { max } else { 4.0 });
@@ -1129,7 +1147,7 @@ impl Pill {
             return Some(PillHit::Folder);
         }
         if self.row == Row::Timer && self.timer.active {
-            let l = x + w - PAD - TIME_W - 6.0 - 24.0;
+            let l = x + w - PAD - self.time_w() - 6.0 - 24.0;
             if (l..l + 24.0).contains(&px) {
                 return Some(PillHit::Cancel);
             }
@@ -1193,11 +1211,13 @@ impl Pill {
             g.ctx.PushAxisAlignedClip(&gfx::rect(x, y, x + w, y + h), D2D1_ANTIALIAS_MODE_ALIASED);
         }
         let t = both(self.row_t);
+        let new = if self.row_t < 1.0 { both(((self.row_t - 0.4) / 0.6).max(0.0)) } else { 1.0 };
         if self.row_t < 1.0 {
-            let a = 1.0 - both((self.row_t * 1.8).min(1.0));
+            // прежний ряд гаснет целиком, и только потом проступает новый: тексты не накладываются
+            let a = 1.0 - both((self.row_t / 0.45).min(1.0));
             self.draw_row(g, k, wv, self.old, x, y - 5.0 * t, w, h, alpha * a);
         }
-        self.draw_row(g, k, wv, self.row, x, y + 6.0 * (1.0 - t), w, h, alpha * t);
+        self.draw_row(g, k, wv, self.row, x, y + 6.0 * (1.0 - t), w, h, alpha * new);
         if self.buddy == Buddy::Pixel {
             self.draw_clawd(g, k, self.buddy_x(x, w), y + h / 2.0 + FLOOR, alpha);
         }
@@ -1432,6 +1452,9 @@ impl Pill {
     fn draw_timer(&self, g: &Gfx, k: &Kit, x: f32, y: f32, w: f32, h: f32, a: f32) {
         let t = &self.timer;
         let l = if self.buddy == Buddy::Pixel { self.cover_x(x) + 2.0 } else { x + PAD };
+        let c = if t.warn() { WARN } else { theme::MUTED };
+        self.draw_watch(g, k, l - 1.0, y + (h - WATCH_SIZE) / 2.0 - 1.0, c, a);
+        let l = l + WATCH_SIZE + 5.0;
         k.text(g, "Таймер", &self.f.label, gfx::rect(l, y, x + w * 0.62, y + h), theme::MUTED, a);
         let right = x + w - PAD;
         let (text, color) = if t.done {
@@ -1450,12 +1473,38 @@ impl Pill {
             a * self.timer_blink(),
         );
         if t.active {
-            let l = right - TIME_W - 6.0 - 24.0;
+            let l = right - self.time_w() - 6.0 - 24.0;
             if self.hover == Some(PillHit::Cancel) {
                 k.fill_round(g, l, y + h / 2.0 - 12.0, 24.0, 24.0, 8.0, HOVER, a);
             }
             k.icon(g, &self.ic.cross, l + 6.5, y + (h - 11.0) / 2.0, 11.0, 1.75, theme::MUTED, a);
         }
+    }
+
+    /// Место под цифры: крестик стоит рядом с ними, а не поодаль.
+    fn time_w(&self) -> f32 {
+        if self.timer.secs < 3600 && !self.timer.paused { 46.0 } else { TIME_W }
+    }
+
+    /// Секундомер: стрелка перескакивает раз в секунду с отскоком, в последние десять он ещё и вздрагивает.
+    fn draw_watch(&self, g: &Gfx, k: &Kit, x: f32, y: f32, c: Rgba, a: f32) {
+        let t = &self.timer;
+        let p = (self.tock / TOCK).min(1.0);
+        let turn = std::f32::consts::TAU / 12.0;
+        // время убывает — стрелка идёт вперёд
+        let hand = -turn * (t.secs % 12) as f32 - turn * (1.0 - crate::motion::back(p));
+        let shake = if t.warn() || t.done {
+            0.24 * (p * std::f32::consts::TAU * 2.0).sin() * (1.0 - p)
+        } else {
+            0.0
+        };
+        let s = WATCH_SIZE / 24.0;
+        let (cx, cy) = (x + 12.0 * s, y + 14.0 * s);
+        crate::motion::placed(g, 1.0, shake, (cx, cy), (0.0, 0.0), || {
+            k.icon(g, &self.ic.watch, x, y, WATCH_SIZE, 1.5, c, a);
+            let to = (cx + 3.0 * hand.sin(), cy - 3.0 * hand.cos());
+            k.line(g, (cx, cy), to, 1.5, c, a);
+        });
     }
 
     /// В последние секунды время мягко мигает.
