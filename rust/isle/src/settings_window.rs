@@ -67,8 +67,8 @@ const CHIP_H: f32 = 30.0;
 const CHIP_GAP: f32 = 6.0;
 const PREVIEW_H: f32 = 136.0;
 const BUDDY_H: f32 = 150.0;
-/// место под «вернуть» и «убрать» справа от сочетания
-const KEY_TOOLS: f32 = 60.0;
+/// место под «вернуть» и «убрать» слева от сочетания
+const KEY_TOOLS: f32 = 62.0;
 /// мигание курсора в поле
 const TIMER_CARET: usize = 1;
 /// кадры Клоди на странице «Персонаж»
@@ -837,11 +837,14 @@ impl Win {
             Kind::Hotkey(key, _, def) => {
                 let now = str_of(&self.data, key, def);
                 let mut v = Vec::new();
-                if now != *def {
-                    v.push((Part::Reset, r - KEY_TOOLS + 6.0, mid(26.0), 26.0, 26.0));
-                }
+                // слева от «фишек»: сами они стоят у края и при наведении не сдвигаются
+                let mut x = self.keys_left(&self.gfx, key, def) - 8.0;
                 if !now.trim().is_empty() {
-                    v.push((Part::Clear, r - 26.0, mid(26.0), 26.0, 26.0));
+                    x -= 26.0;
+                    v.push((Part::Clear, x, mid(26.0), 26.0, 26.0));
+                }
+                if now != *def {
+                    v.push((Part::Reset, x - 28.0, mid(26.0), 26.0, 26.0));
                 }
                 v
             }
@@ -1427,8 +1430,9 @@ impl Win {
             let y = TOP + 4.0 + (view - len) * (self.scroll / max).clamp(0.0, 1.0);
             k.fill_round(g, W - 11.0, y, 4.0, len, 2.0, crate::edit::THUMB, p);
         }
-        // содержимое уходит под заголовок — отделяем тонкой чертой
-        k.line(g, (CX, TOP + 0.5), (CR, TOP + 0.5), 1.0, LINE, (self.scroll / 12.0).clamp(0.0, 1.0));
+        // содержимое мягко уходит под заголовок и за нижний край
+        self.fade(g, TOP, TOP + 20.0, (self.scroll / 12.0).clamp(0.0, 1.0));
+        self.fade(g, H, H - 28.0, ((max - self.scroll) / 12.0).clamp(0.0, 1.0));
         unsafe {
             g.ctx.PopAxisAlignedClip();
             g.ctx.EndDraw(None, None)
@@ -1590,7 +1594,8 @@ impl Win {
             right = CR - PAD;
         }
         if let Kind::Hotkey(key, _, def) = r.kind {
-            right = self.draw_keys(g, key, def, y + h / 2.0, a) - 14.0;
+            self.draw_keys(g, key, def, y + h / 2.0, a);
+            right = self.keys_left(g, key, def) - KEY_TOOLS - 10.0;
         }
         let (title, hint) = self.words(r);
         let tx = self.text_x(i);
@@ -1686,6 +1691,17 @@ impl Win {
         }
     }
 
+    /// Растворить содержимое в фоне: у `from` его не видно, у `to` — видно полностью.
+    fn fade(&self, g: &Gfx, from: f32, to: f32, a: f32) {
+        if a <= 0.0 {
+            return;
+        }
+        let clear = theme::hex(0x0C0C0E, 0.0);
+        if let Ok(b) = crate::weather_view::linear(g, &[(0.0, BG, a), (1.0, clear, a)], (0.0, from), (0.0, to)) {
+            unsafe { g.ctx.FillRectangle(&gfx::rect(CX - 1.0, from.min(to), CR + 1.0, from.max(to)), &b) };
+        }
+    }
+
     fn plate(&self, g: &Gfx, x: f32, y: f32, w: f32, h: f32, hover: bool, a: f32) {
         self.kit.fill_round(g, x, y, w, h, 10.0, if hover { theme::SEL_BG } else { TILE }, a);
         self.kit.stroke_round(g, x, y, w, h, 10.0, theme::CARD_BORDER, a);
@@ -1708,34 +1724,48 @@ impl Win {
         }
     }
 
-    /// Сочетание «фишками» справа. Возвращает левый край.
-    fn draw_keys(&self, g: &Gfx, key: &str, def: &str, cy: f32, a: f32) -> f32 {
+    /// Левый край сочетания справа в строке.
+    fn keys_left(&self, g: &Gfx, key: &str, def: &str) -> f32 {
+        let r = CR - PAD;
+        if self.recording.is_some_and(|k| k.0 == key) {
+            return r - 190.0;
+        }
+        let gesture = str_of(&self.data, key, def);
+        if gesture.trim().is_empty() {
+            return r - measure(g, "не назначено", &self.fonts.num);
+        }
+        let caps = caps(gesture);
+        let w: f32 = caps.iter().map(|c| cap_w(g, c, &self.fonts.key)).sum();
+        r - w - 14.0 * (caps.len() - 1) as f32
+    }
+
+    /// Сочетание «фишками» справа.
+    fn draw_keys(&self, g: &Gfx, key: &str, def: &str, cy: f32, a: f32) {
         let (k, f) = (&self.kit, &self.fonts);
-        let mut x = CR - PAD - KEY_TOOLS;
+        let mut x = CR - PAD;
         if self.recording.is_some_and(|r| r.0 == key) {
             k.fill_round(g, x - 190.0, cy - 15.0, 190.0, 30.0, 8.0, SEG, a);
             k.stroke_round(g, x - 190.0, cy - 15.0, 190.0, 30.0, 8.0, theme::ACCENT, 0.7 * a);
             k.text(g, "Нажми сочетание…", &f.key, gfx::rect(x - 190.0, cy - 15.0, x, cy + 15.0), theme::FG, a);
-            return x - 190.0;
+            return;
         }
         let gesture = str_of(&self.data, key, def);
         if gesture.trim().is_empty() {
             k.text(g, "не назначено", &f.num, gfx::rect(x - 190.0, cy - 15.0, x, cy + 15.0), theme::MUTED, a);
-            return x - 100.0;
+            return;
         }
         for (n, cap) in caps(gesture).iter().rev().enumerate() {
             if n > 0 {
                 k.text(g, "+", &f.key, gfx::rect(x - 14.0, cy - 13.0, x, cy + 13.0), LABEL, a);
                 x -= 14.0;
             }
-            let w = (measure(g, cap, &f.key) + 16.0).max(28.0);
+            let w = cap_w(g, cap, &f.key);
             x -= w;
             // нижняя грань темнее — похоже на клавишу
             k.fill_round(g, x, cy - 13.0, w, 27.0, 7.0, theme::hex(0x0A0A0C, 1.0), a);
             k.fill_round(g, x, cy - 13.0, w, 25.0, 7.0, theme::hex(0x26262C, 1.0), a);
             k.text(g, cap, &f.key, gfx::rect(x, cy - 13.0, x + w, cy + 12.0), theme::FG, a);
         }
-        x
     }
 
     /// Переключатель-«таблетка» справа в строке; `p` — насколько включён.
@@ -1888,6 +1918,11 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
         w.go(1);
         shot(w, "find")
     })
+}
+
+/// Ширина «фишки» клавиши.
+fn cap_w(g: &Gfx, cap: &str, f: &IDWriteTextFormat) -> f32 {
+    (measure(g, cap, f) + 16.0).max(28.0)
 }
 
 /// Имя клавиши в формате WPF `Key` (как пишет C#-версия), которое понимает `hotkeys::parse`.

@@ -39,6 +39,21 @@ const FACE: &str = "M12 3a9 9 0 1 0 0.01 0 M8.5 14.5c1.8 2 5.2 2 7 0 M9 9.5v1 M1
 const NOTCH: &str = "M3 6h4c0 2.2 1.8 4 4 4h2c2.2 0 4-1.8 4-4h4 M3 6v12h18V6";
 const CURSOR: &str = "M6 4l12 7.5-5.2 1.3L10 18z";
 const EYE: &str = "M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6";
+const RESIZE: &str = "M4.5 9V4.5H9M19.5 15v4.5H15M4.5 4.5l6 6M19.5 19.5l-6-6";
+const DROP: &str = "M12 3.5C12 3.5 6 9.8 6 14.2a6 6 0 0 0 12 0C18 9.8 12 3.5 12 3.5z";
+const DISC: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5";
+const GAUGE: &str = "M4.6 17a8.5 8.5 0 1 1 14.8 0M12 14l4-4.5";
+const SHIRT: &str = "M8.5 4L4 7l2 4 2-1v10h8V10l2 1 2-4-4.5-3a3.5 3.5 0 0 1-7 0z";
+const CLOCK: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 7.5V12l3 2";
+const KEY: &str = "M8 10.5a4 4 0 1 0 0 8a4 4 0 1 0 0-8M11 11.5L19.5 4M16 7l2.5 2.5";
+const CUBE: &str = "M12 3.5l7.5 4.2v8.6L12 20.5l-7.5-4.2V7.7zM4.5 7.7L12 12l7.5-4.3M12 12v8.5";
+const GLOBE: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M3.5 12h17M12 3.5C7 8.5 7 15.5 12 20.5C17 15.5 17 8.5 12 3.5";
+const CHECK: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M8.5 12.2l2.5 2.5 4.5-5";
+const PLUG: &str = "M9 3.5V8M15 3.5V8M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v3.5";
+const SOUND: &str = "M4.5 9.5v5H8l4.5 4v-13L8 9.5zM16 9a4.5 4.5 0 0 1 0 6";
+const LINES: &str = "M5 7h14M5 12h14M5 17h8";
+const SPARK: &str = "M12 4l1.8 5.2L19 11l-5.2 1.8L12 18l-1.8-5.2L5 11l5.2-1.8z";
+const PROMPT: &str = "M5 7l5 5-5 5M12.5 17H19";
 pub const FIND: &str = SEARCH;
 pub const EXIT: &str = POWER;
 
@@ -115,32 +130,50 @@ fn flag(icon: &'static str, key: &'static str, def: bool, title: &'static str, h
     row(Kind::Flag(key, def), icon, title, hint)
 }
 
-fn text(key: &'static str, title: &'static str, hint: &'static str, place: &'static str) -> Row {
-    row(Kind::Text(key, place), "", title, hint)
+fn text(icon: &'static str, key: &'static str, title: &'static str, hint: &'static str, place: &'static str) -> Row {
+    row(Kind::Text(key, place), icon, title, hint)
 }
 
 fn press(p: Press) -> Row {
-    row(Kind::Press(p), "", "", "")
+    let icon = match p {
+        Press::NotifyAccess => LOCK,
+        Press::Releases => GLOBE,
+        Press::DataDir => FOLDER,
+        _ => CHECK,
+    };
+    row(Kind::Press(p), icon, "", "")
 }
 
 fn pick(p: Pick) -> Row {
-    row(Kind::Pick(p), "", "", "")
+    let icon = match p {
+        Pick::Lang => GLOBE,
+        _ => SPARK,
+    };
+    row(Kind::Pick(p), icon, "", "")
 }
 
-fn hotkey(key: &'static str, id: i32, def: &'static str, title: &'static str, hint: &'static str) -> Row {
-    row(Kind::Hotkey(key, id, def), "", title, hint)
+fn hotkey(icon: &'static str, key: &'static str, id: i32, def: &'static str, title: &'static str, hint: &'static str) -> Row {
+    row(Kind::Hotkey(key, id, def), icon, title, hint)
 }
 
-fn seg(key: &'static str, def: &'static str, opts: &'static [(&'static str, &'static str)], title: &'static str, hint: &'static str) -> Row {
-    row(Kind::Seg { key, def, opts, num: false }, "", title, hint)
+fn seg(
+    icon: &'static str,
+    key: &'static str,
+    def: &'static str,
+    opts: &'static [(&'static str, &'static str)],
+    title: &'static str,
+    hint: &'static str,
+) -> Row {
+    row(Kind::Seg { key, def, opts, num: false }, icon, title, hint)
 }
 
 fn voice_key() -> Row {
-    hotkey("HotkeyVoice", hotkeys::HK_VOICE, "Ctrl+Alt+D", "Диктовка", "Скажи — и текст в буфере")
+    hotkey(MIC, "HotkeyVoice", hotkeys::HK_VOICE, "Ctrl+Alt+D", "Диктовка", "Скажи — и текст в буфере")
 }
 
 fn record_key() -> Row {
     hotkey(
+        RECORD,
         "HotkeyRecord",
         hotkeys::HK_RECORD,
         "Ctrl+Alt+R",
@@ -150,7 +183,7 @@ fn record_key() -> Row {
 }
 
 fn shot_key() -> Row {
-    hotkey("HotkeyScreenshot", hotkeys::HK_SHOT, "Ctrl+Alt+S", "Снимок экрана", "Выделить область")
+    hotkey(SCAN, "HotkeyScreenshot", hotkeys::HK_SHOT, "Ctrl+Alt+S", "Снимок экрана", "Выделить область")
 }
 
 pub fn sections() -> Vec<Section> {
@@ -159,9 +192,9 @@ pub fn sections() -> Vec<Section> {
     tabs.extend((0..panel::TABS.len()).map(|i| row(Kind::Tab(i), "", "", "")));
     tabs.extend([
         group("СВЁРНУТАЯ ЧЁЛКА"),
-        flag("", "ShowClock", true, "Часы", "Когда больше ничего не происходит"),
-        flag("", "ClockSeconds", false, "Секунды", "21:05:33 вместо 21:05").under("ShowClock"),
-        flag("", "Use24h", true, "24-часовой формат", "21:05 вместо 9:05 PM"),
+        flag(CLOCK, "ShowClock", true, "Часы", "Когда больше ничего не происходит"),
+        flag(GAUGE, "ClockSeconds", false, "Секунды", "21:05:33 вместо 21:05").under("ShowClock"),
+        flag(LINES, "Use24h", true, "24-часовой формат", "21:05 вместо 9:05 PM"),
     ]);
     vec![
         section(
@@ -198,9 +231,9 @@ pub fn sections() -> Vec<Section> {
             vec![
                 row(Kind::Preview, "", "", ""),
                 group("РАЗМЕР И ПРОЗРАЧНОСТЬ"),
-                row(Kind::Slide("Scale", 70, 200), "", "Размер", "На 4K — крупнее"),
-                row(Kind::Slide("IslandOpacity", 50, 100), "", "Непрозрачность", "Меньше — виден стол"),
-                flag("", "CoverTint", true, "Цвет обложки на острове", "Под музыку низ чёлки чуть подкрашивается"),
+                row(Kind::Slide("Scale", 70, 200), RESIZE, "Размер", "На 4K — крупнее"),
+                row(Kind::Slide("IslandOpacity", 50, 100), DROP, "Непрозрачность", "Меньше — виден стол"),
+                flag(DISC, "CoverTint", true, "Цвет обложки на острове", "Под музыку низ чёлки чуть подкрашивается"),
                 group("ПЛАВНОСТЬ"),
                 Row {
                     kind: Kind::Seg {
@@ -209,7 +242,7 @@ pub fn sections() -> Vec<Section> {
                         opts: &[("30", "30"), ("60", "60"), ("120", "120"), ("0", "Как монитор")],
                         num: true,
                     },
-                    ..row(Kind::Note, "", "Кадров в секунду", "Движение чёлки и Клоди")
+                    ..row(Kind::Note, GAUGE, "Кадров в секунду", "Движение чёлки и Клоди")
                 },
             ],
         ),
@@ -221,13 +254,14 @@ pub fn sections() -> Vec<Section> {
                 row(Kind::Buddy, "", "", ""),
                 group("ПЕРСОНАЖ"),
                 seg(
+                    FACE,
                     "Character",
                     "pixel",
                     &[("pixel", "Клоди"), ("eyes", "Глаза"), ("none", "Никого")],
                     "Кто в чёлке",
                     "Танцует под музыку, спит ночью",
                 ),
-                row(Kind::Outfits, "", "Наряд Клоди", ""),
+                row(Kind::Outfits, SHIRT, "Наряд Клоди", ""),
             ],
         ),
         section("Чёлка", "Вкладки и свёрнутый вид", NOTCH, tabs),
@@ -238,16 +272,14 @@ pub fn sections() -> Vec<Section> {
             vec![
                 group("ПЛЕЕР"),
                 flag(WAVE, "MediaEnabled", true, "Музыка в свёрнутой", "Обложка и полоски, пока играет"),
-                Row {
-                    icon: NOTCH,
-                    ..seg(
-                        "MusicPill",
-                        "title",
-                        &[("bars", "Обычная"), ("title", "С названием"), ("mini", "Мини"), ("lyrics", "С текстом")],
-                        "Вид чёлки",
-                        "Когда играет музыка",
-                    )
-                }
+                seg(
+                    NOTCH,
+                    "MusicPill",
+                    "title",
+                    &[("bars", "Обычная"), ("title", "С названием"), ("mini", "Мини"), ("lyrics", "С текстом")],
+                    "Вид чёлки",
+                    "Когда играет музыка",
+                )
                 .under("MediaEnabled"),
                 group("ТЕКСТ ПЕСНИ"),
                 flag(TEXT, "LyricsEnabled", true, "Текст песни", "Строки в такт музыке"),
@@ -272,7 +304,7 @@ pub fn sections() -> Vec<Section> {
                     "Напоминать о событиях",
                     "Заранее и в момент начала",
                 ),
-                flag("", "CalendarSound", true, "Звук в начале события", "Короткий сигнал «Календаря»").under("CalendarReminders"),
+                flag(SOUND, "CalendarSound", true, "Звук в начале события", "Короткий сигнал «Календаря»").under("CalendarReminders"),
                 group("УВЕДОМЛЕНИЯ ПРИЛОЖЕНИЙ"),
                 flag(
                     BELL,
@@ -283,10 +315,7 @@ pub fn sections() -> Vec<Section> {
                 ),
                 flag(NOTCH, "NotificationsOnlyInIsland", false, "Только в острове", "Без баннеров Windows").under("NotificationToasts"),
                 flag(MOON, "DoNotDisturb", false, "Не беспокоить", "Не показывать уведомления, пока включено"),
-                Row {
-                    icon: LOCK,
-                    ..press(Press::NotifyAccess)
-                },
+                press(Press::NotifyAccess),
             ],
         ),
         section(
@@ -311,10 +340,10 @@ pub fn sections() -> Vec<Section> {
                 flag(HEADPHONES, "RecordSystemAudio", true, "Звук компьютера", "Музыка, игры, видео"),
                 flag(MIC, "RecordMic", false, "Микрофон", "Можно включить и во время записи"),
                 group("OBS"),
-                flag("", "ObsStatus", true, "REC в чёлке", "Пока OBS пишет или вещает"),
-                text("ObsPort", "Порт", "В OBS: Инструменты → WebSocket", "4455"),
-                text("ObsPasswordProtected", "Пароль", "Если он включён в OBS", "Вставь пароль"),
-                text("ObsRecordFolder", "Папка записей", "Пусто — как настроено в OBS", "D:\\Видео"),
+                flag(RECORD, "ObsStatus", true, "REC в чёлке", "Пока OBS пишет или вещает"),
+                text(PLUG, "ObsPort", "Порт", "В OBS: Инструменты → WebSocket", "4455"),
+                text(LOCK, "ObsPasswordProtected", "Пароль", "Если он включён в OBS", "Вставь пароль"),
+                text(FOLDER, "ObsRecordFolder", "Папка записей", "Пусто — как настроено в OBS", "D:\\Видео"),
                 press(Press::ObsTest),
             ],
         ),
@@ -325,10 +354,10 @@ pub fn sections() -> Vec<Section> {
             vec![
                 group("СЕРВИС"),
                 pick(Pick::Service),
-                text("AiKeyProtected", "Ключ", "Вставь и нажми Enter", "Вставь ключ"),
+                text(KEY, "AiKeyProtected", "Ключ", "Вставь и нажми Enter", "Вставь ключ"),
                 group("ПОДКЛЮЧЕНИЕ"),
-                text("AiModel", "Модель", "Имя, как у сервиса", "модель"),
-                text("AiBaseUrl", "Адрес", "Меняй только для своего", "https://…/v1"),
+                text(CUBE, "AiModel", "Модель", "Имя, как у сервиса", "модель"),
+                text(GLOBE, "AiBaseUrl", "Адрес", "Меняй только для своего", "https://…/v1"),
                 press(Press::Test),
             ],
         ),
@@ -339,13 +368,13 @@ pub fn sections() -> Vec<Section> {
             vec![
                 group("РЕЗУЛЬТАТ"),
                 pick(Pick::Lang),
-                flag("", "VoicePunctuate", true, "Знаки препинания", "Расставит ИИ, слова не меняются"),
-                flag("", "VoiceAutoPaste", true, "Вставлять сразу", "Туда, где курсор; в буфере тоже"),
+                flag(LINES, "VoicePunctuate", true, "Знаки препинания", "Расставит ИИ, слова не меняются"),
+                flag(CLIPBOARD, "VoiceAutoPaste", true, "Вставлять сразу", "Туда, где курсор; в буфере тоже"),
                 group("СЕРВИС"),
                 pick(Pick::Voice),
-                text("VoiceKeyProtected", "Свой ключ", "Пусто — берётся из «ИИ»", "Вставь ключ"),
-                text("VoiceModel", "Модель", "Имя, как у сервиса", "модель"),
-                text("VoiceBaseUrl", "Адрес", "Меняй только для своего", "https://…/v1"),
+                text(KEY, "VoiceKeyProtected", "Свой ключ", "Пусто — берётся из «ИИ»", "Вставь ключ"),
+                text(CUBE, "VoiceModel", "Модель", "Имя, как у сервиса", "модель"),
+                text(GLOBE, "VoiceBaseUrl", "Адрес", "Меняй только для своего", "https://…/v1"),
                 press(Press::VoiceTest),
             ],
         ),
@@ -355,12 +384,20 @@ pub fn sections() -> Vec<Section> {
             KEYBOARD,
             vec![
                 group("СОЧЕТАНИЯ"),
-                hotkey("Hotkey", hotkeys::HK_TOGGLE, "Ctrl+Alt+Space", "Остров", "Открыть или свернуть"),
-                hotkey("HotkeyClipboard", hotkeys::HK_CLIPBOARD, "Ctrl+Alt+V", "Буфер обмена", "Открыть историю"),
+                hotkey(NOTCH, "Hotkey", hotkeys::HK_TOGGLE, "Ctrl+Alt+Space", "Остров", "Открыть или свернуть"),
+                hotkey(
+                    CLIPBOARD,
+                    "HotkeyClipboard",
+                    hotkeys::HK_CLIPBOARD,
+                    "Ctrl+Alt+V",
+                    "Буфер обмена",
+                    "Открыть историю",
+                ),
                 shot_key(),
                 record_key(),
                 voice_key(),
                 hotkey(
+                    CHAT,
                     "HotkeyVoiceCommand",
                     hotkeys::HK_COMMAND,
                     "Ctrl+Alt+A",
@@ -368,8 +405,15 @@ pub fn sections() -> Vec<Section> {
                     "Зажми и скажи: «открой телеграм»",
                 ),
                 group("КОМАНДНАЯ СТРОКА"),
-                flag("", "CommandBarHotkey", true, "Alt+Пробел", "Приложения, файлы, калькулятор и поиск"),
-                hotkey("HotkeyCommand", hotkeys::HK_BAR, "Ctrl+Alt+K", "Ещё одно сочетание", "Открывает ту же строку"),
+                flag(PROMPT, "CommandBarHotkey", true, "Alt+Пробел", "Приложения, файлы, калькулятор и поиск"),
+                hotkey(
+                    KEYBOARD,
+                    "HotkeyCommand",
+                    hotkeys::HK_BAR,
+                    "Ctrl+Alt+K",
+                    "Ещё одно сочетание",
+                    "Открывает ту же строку",
+                ),
             ],
         ),
         section(
@@ -380,14 +424,14 @@ pub fn sections() -> Vec<Section> {
                 group("ВЕРСИЯ"),
                 row(
                     Kind::Note,
-                    "",
+                    INFO,
                     concat!("Isle на Rust ", env!("CARGO_PKG_VERSION")),
                     "В разработке, обновляется вручную",
                 ),
                 press(Press::Releases),
                 group("ДАННЫЕ И ЖУРНАЛ"),
                 press(Press::DataDir),
-                flag("", "DebugLog", true, "Журнал для отладки", "Без буфера, клавиш и паролей"),
+                flag(LINES, "DebugLog", true, "Журнал для отладки", "Без буфера, клавиш и паролей"),
             ],
         ),
     ]
