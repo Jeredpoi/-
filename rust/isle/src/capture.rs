@@ -108,6 +108,13 @@ enum After {
     Close,
 }
 
+/// Вместо снимка попросили записать область на видео.
+static VIDEO: std::sync::Mutex<Option<crate::recorder::Area>> = std::sync::Mutex::new(None);
+
+pub fn video() -> Option<crate::recorder::Area> {
+    VIDEO.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 /// Что выбрали. Слой ещё на экране: снять его — `close`.
 pub struct Picked {
     pub shot: Shot,
@@ -721,6 +728,16 @@ impl Overlay {
             Do::Grab => Some((0, After::Capture)),
             Do::Cancel => self.cancel(),
             Do::Save => self.save(),
+            Do::Video => {
+                let r = self.markup.as_ref().map(|m| m.area);
+                *VIDEO.lock().unwrap_or_else(|e| e.into_inner()) = r.map(|r| crate::recorder::Area {
+                    x: r.l + self.origin.0,
+                    y: r.t + self.origin.1,
+                    w: r.w(),
+                    h: r.h(),
+                });
+                self.cancel()
+            }
         }
     }
 

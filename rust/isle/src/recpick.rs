@@ -63,11 +63,14 @@ thread_local! {
     static PICK: RefCell<Option<Picker>> = const { RefCell::new(None) };
 }
 
-/// Выбрать область на мониторе с курсором. Крутит свой цикл сообщений — звать из отдельного потока.
-pub fn run(sys: bool, mic: bool) -> Option<(Area, bool, bool)> {
+/// Выбрать область на мониторе с курсором; `preset` — она уже выбрана на снимке, осталось подтвердить. Крутит свой цикл сообщений — звать из отдельного потока.
+pub fn run(preset: Option<Area>, sys: bool, mic: bool) -> Option<(Area, bool, bool)> {
     unsafe {
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
+        if let Some(a) = preset {
+            (p.x, p.y) = (a.x + a.w / 2, a.y + a.h / 2);
+        }
         let mon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -105,7 +108,12 @@ pub fn run(sys: bool, mic: bool) -> Option<(Area, bool, bool)> {
         .ok()?;
         let prev = GetForegroundWindow();
         match Picker::new(hwnd, (m.left, m.top), px, dx.max(96) as f32, crate::hdr::sdr_white(mon), sys, mic) {
-            Ok(p) => {
+            Ok(mut p) => {
+                p.sel = preset.map(|a| {
+                    let (l, t) = ((a.x - m.left).max(0) as f32, (a.y - m.top).max(0) as f32);
+                    let (r, b) = ((a.x + a.w - m.left).min(px.0) as f32, (a.y + a.h - m.top).min(px.1) as f32);
+                    (l / p.s, t / p.s, r / p.s, b / p.s)
+                });
                 p.show();
                 PICK.with(|c| *c.borrow_mut() = Some(p));
             }

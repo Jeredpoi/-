@@ -164,6 +164,9 @@ pub fn start_tool(tool: Tool, delay: u64) {
         if hide && !HOLD.load(Ordering::Relaxed) {
             exclude(main, false);
         }
+        if let Some(a) = crate::capture::video() {
+            crate::recorder::push(main, crate::recorder::News::Want(a));
+        }
         if let Some(shot) = full {
             push(Done::Shot(store(&shot)));
         }

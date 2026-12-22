@@ -419,6 +419,8 @@ enum Btn {
     Tool(usize),
     Color(usize),
     Undo,
+    /// записать область на видео
+    Video,
     Cancel,
     Save,
 }
@@ -431,6 +433,8 @@ pub enum Do {
     Grab,
     Cancel,
     Save,
+    /// вместо снимка — запись этой области
+    Video,
 }
 
 /// Что сейчас тянут мышью.
@@ -470,7 +474,7 @@ impl Markup {
         let icons = TOOLS
             .iter()
             .map(|t| t.2)
-            .chain([UNDO, CROSS])
+            .chain([UNDO, CROSS, crate::homeacts::RECORD])
             .map(|d| svgpath::geometry(&c.factory, &svgpath::parse(d), 1.0, 0.0, 0.0, false))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
@@ -512,7 +516,7 @@ impl Markup {
             put(Btn::Color(i), 24.0 * s, 24.0, 2.0);
             shift.push(gap);
         }
-        for b in [Btn::Undo, Btn::Cancel] {
+        for b in [Btn::Undo, Btn::Video, Btn::Cancel] {
             put(b, 36.0 * s, 34.0, 1.0);
             shift.push(gap * 2.0);
         }
@@ -682,6 +686,7 @@ impl Markup {
             }
             Btn::Color(i) => self.color = i,
             Btn::Undo => self.undo(),
+            Btn::Video => return Do::Video,
             Btn::Cancel => return Do::Cancel,
             Btn::Save => return Do::Save,
         }
@@ -821,17 +826,19 @@ impl Markup {
                 let hov = self.hover == Some(*b);
                 let on = *b == Btn::Tool(self.tool);
                 match b {
-                    Btn::Tool(_) | Btn::Undo | Btn::Cancel => {
+                    Btn::Tool(_) | Btn::Undo | Btn::Video | Btn::Cancel => {
                         if on || hov {
                             c.round(*r, 11.0 * s, rgb(if on { 0x2A2A31 } else { 0x1C1C21 }, a));
                         }
                         let (i, size) = match b {
                             Btn::Tool(i) => (*i, 18.0),
                             Btn::Undo => (TOOLS.len(), 17.0),
+                            Btn::Video => (TOOLS.len() + 2, 18.0),
                             _ => (TOOLS.len() + 1, 16.0),
                         };
                         let dead = *b == Btn::Undo && self.items.is_empty() && self.text.is_none();
-                        c.icon(&self.icons[i], (mx, my), size * s, rgb(FG, if dead { 0.35 * a } else { a }));
+                        let tint = if *b == Btn::Video { 0xF87171 } else { FG };
+                        c.icon(&self.icons[i], (mx, my), size * s, rgb(tint, if dead { 0.35 * a } else { a }));
                     }
                     Btn::Color(i) => {
                         c.circle(mx, my, if hov { 8.0 } else { 7.0 } * s, rgb(COLORS[*i], a), None);
@@ -866,6 +873,7 @@ impl Markup {
             Btn::Tool(i) => TOOLS[i].1,
             Btn::Color(_) => return,
             Btn::Undo => "Отменить (Ctrl+Z)",
+            Btn::Video => "Записать эту область на видео",
             Btn::Cancel => "Отмена (Esc)",
             Btn::Save => "Сохранить и скопировать (Enter)",
         };

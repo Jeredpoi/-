@@ -67,18 +67,20 @@ impl App {
         if obs::running() {
             return obs::press(self.hwnd, &self.settings);
         }
-        self.rec_pick();
+        self.rec_pick(None);
     }
 
-    fn rec_pick(&mut self) {
+    fn rec_pick(&mut self, preset: Option<recorder::Area>) {
         self.rec_picking = true;
         let hwnd = self.hwnd.0 as isize;
         let sys = ai::flag(&self.settings, "RecordSystemAudio", true);
         let mic = ai::flag(&self.settings, "RecordMic", false);
         std::thread::spawn(move || {
-            // чёлка успевает свернуться и не мешает выделению
-            std::thread::sleep(std::time::Duration::from_millis(crate::homeacts::COLLAPSE_MS));
-            let got = recpick::run(sys, mic);
+            if preset.is_none() {
+                // чёлка успевает свернуться и не мешает выделению
+                std::thread::sleep(std::time::Duration::from_millis(crate::homeacts::COLLAPSE_MS));
+            }
+            let got = recpick::run(preset, sys, mic);
             recorder::push(windows::Win32::Foundation::HWND(hwnd as *mut _), News::Picked(got));
         });
     }
@@ -86,6 +88,11 @@ impl App {
     pub fn on_rec(&mut self) {
         for n in recorder::take() {
             match n {
+                News::Want(a) => {
+                    if self.rec.is_none() && !self.rec_picking {
+                        self.rec_pick(Some(a));
+                    }
+                }
                 News::Picked(got) => {
                     self.rec_picking = false;
                     let Some((area, sys, mic)) = got else { continue };
@@ -129,7 +136,7 @@ impl App {
                 }
                 News::ObsSilent(why) => {
                     self.show_status(status("OBS не отвечает — пишу сам", &why, theme::status::WARNING, 4000, Action::None));
-                    self.rec_pick();
+                    self.rec_pick(None);
                 }
                 News::ObsState => {}
             }

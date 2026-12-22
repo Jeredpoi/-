@@ -97,6 +97,8 @@ impl Rec {
 }
 
 pub enum News {
+    /// записать эту область: её выделили на снимке
+    Want(Area),
     /// область выбрана: место, звук компьютера, микрофон; None — отмена
     Picked(Option<(Area, bool, bool)>),
     Started,
