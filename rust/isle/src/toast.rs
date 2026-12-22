@@ -97,6 +97,8 @@ pub struct Shown {
     /// сколько раз подряд писал этот отправитель
     count: u32,
     pub code: Option<String>,
+    /// снимок и его файл: кнопка «Пометки»
+    pub edit: Option<(Arc<crate::shots::Shot>, Option<std::path::PathBuf>)>,
     pub action: Action,
     /// звонок: выключается кликом; со временем — ещё и кнопки «Ещё раз» и ✓
     pub alarm: Option<Option<Duration>>,
@@ -117,11 +119,23 @@ pub struct Shown {
     at: Instant,
 }
 
+impl Shown {
+    /// Кнопка справа: код — скопировать, снимок — нарисовать пометки.
+    fn side_btn(&self) -> Option<(Btn, &'static str)> {
+        if self.code.is_some() {
+            Some((Btn::Code, "Копировать"))
+        } else {
+            self.edit.as_ref().map(|_| (Btn::Edit, "Пометки"))
+        }
+    }
+}
+
 /// Кнопка на плашке.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Btn {
     Close,
     Code,
+    Edit,
     Again(Duration),
 }
 
@@ -235,6 +249,21 @@ impl Toasts {
 
     /// Новое уведомление. Возвращает true, если плашку надо показать сейчас (до этого ничего не показывали).
     pub fn push(&mut self, g: &Gfx, n: Note) -> bool {
+        self.push_with(g, n, |_| {})
+    }
+
+    /// Плашка снимка: кнопка «Пометки», клик — показать файл.
+    pub fn push_shot(&mut self, g: &Gfx, o: crate::shots::Outcome) -> bool {
+        let n = crate::shots::note(&o);
+        self.push_with(g, n, |s| {
+            if let Some(p) = &o.saved {
+                s.action = Action::Reveal(p.to_string_lossy().into_owned());
+            }
+            s.edit = Some((o.shot, o.saved));
+        })
+    }
+
+    fn push_with(&mut self, g: &Gfx, n: Note, more: impl FnOnce(&mut Shown)) -> bool {
         let key = format!("{}|{}", if n.app_id.is_empty() { &n.app } else { &n.app_id }, n.title);
         let now = Instant::now();
         let count = {
@@ -247,6 +276,7 @@ impl Toasts {
         };
         self.repeats.retain(|_, (_, t)| now.duration_since(*t) < Duration::from_secs(120));
         let mut s = build(n, key, count);
+        more(&mut s);
         self.measure(g, &mut s, false);
         if let Some(cur) = &self.cur
             && cur.key == s.key
@@ -442,7 +472,8 @@ impl Toasts {
             return Some(Btn::Close);
         }
         let l = w - PAD - CODE_W;
-        (c.code.is_some() && (l..l + CODE_W).contains(&x) && (y - code_y(c) - 15.0).abs() <= 16.0).then_some(Btn::Code)
+        let btn = c.side_btn()?.0;
+        ((l..l + CODE_W).contains(&x) && (y - code_y(c) - 15.0).abs() <= 16.0).then_some(btn)
     }
 
     /// Доля красного в фоне звенящей чёлки: 1 → 0 → 1 за секунду.
@@ -511,7 +542,7 @@ impl Toasts {
 
     /// Размер плашки по настоящей ширине текста; `open` — со всеми строками.
     fn measure(&self, g: &Gfx, c: &mut Shown, open: bool) {
-        let side = match (&c.alarm, &c.code) {
+        let side = match (&c.alarm, c.side_btn()) {
             (Some(Some(_)), _) => BTN + BTN_GAP + AGAIN_W + 12.0,
             (_, Some(_)) => CODE_W + 12.0,
             _ => 0.0,
@@ -646,7 +677,7 @@ impl Toasts {
             k.text(g, "Ещё раз", &self.btn_fmt, gfx::rect(al, bt, al + AGAIN_W, bt + BTN), theme::FG, a);
             right = al - 10.0;
         }
-        let sub_right = if c.code.is_some() { right - CODE_W - 12.0 } else { right };
+        let sub_right = if c.side_btn().is_some() { right - CODE_W - 12.0 } else { right };
         let block = if c.sub.is_empty() { HEAD_H } else { h - PAD_Y * 2.0 };
         let top = y + (h - block) / 2.0;
 
@@ -745,11 +776,11 @@ impl Toasts {
                 k.fill_round(g, left + bx, mid - bh / 2.0, bw, bh, bw / 2.0, theme::FG, sa * o);
             }
         }
-        if c.code.is_some() {
+        if let Some((btn, text)) = c.side_btn() {
             let (l, t) = (right - CODE_W, y + code_y(c));
-            let bg = if live && self.hover == Some(Btn::Code) { 0x3A3A43 } else { 0x2C2C33 };
+            let bg = if live && self.hover == Some(btn) { 0x3A3A43 } else { 0x2C2C33 };
             k.fill_round(g, l, t + sd, CODE_W, 30.0, 15.0, theme::hex(bg, 1.0), sa);
-            k.text(g, "Копировать", &self.btn_fmt, gfx::rect(l, t + sd, l + CODE_W, t + sd + 30.0), theme::FG, sa);
+            k.text(g, text, &self.btn_fmt, gfx::rect(l, t + sd, l + CODE_W, t + sd + 30.0), theme::FG, sa);
         }
     }
 
@@ -831,6 +862,7 @@ fn blank() -> Shown {
         source: String::new(),
         count: 1,
         code: None,
+        edit: None,
         action: Action::None,
         alarm: None,
         glyph: None,

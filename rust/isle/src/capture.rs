@@ -6,6 +6,7 @@
 //! Мышь: тянуть — область, клик — окно под курсором. Enter — весь экран под курсором, Esc / правая кнопка — отмена.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::markup::{Canvas, Do, Markup, color};
@@ -24,6 +25,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, Result, w};
+use windows_numerics::Matrix3x2;
 
 const TIMER_ESC: usize = 1;
 /// Сколько лупа видна после нажатия стрелки.
@@ -117,7 +119,7 @@ pub fn video() -> Option<crate::recorder::Area> {
 
 /// Что выбрали. Слой ещё на экране: снять его — `close`.
 pub struct Picked {
-    pub shot: Shot,
+    pub shot: Arc<Shot>,
     /// место на экране (пиксели экрана)
     pub at: RECT,
     hwnd: HWND,
@@ -144,6 +146,92 @@ fn close(hwnd: HWND, prev: HWND) {
     }
 }
 
+/// Правим готовую картинку: она лежит на затемнённом экране, а сохраняется в своём размере.
+struct Edit {
+    src: Arc<Shot>,
+    /// где она на слое
+    at: R,
+}
+
+impl Edit {
+    /// Место картинки на мониторе: по центру, целиком, над панелью пометок. Мелкую не растягиваем.
+    fn place(src: &Shot, mon: &R, scale: f32) -> R {
+        let (side, head, foot) = (40.0 * scale, 60.0 * scale, 90.0 * scale);
+        let room = ((mon.w() as f32 - 2.0 * side).max(80.0), (mon.h() as f32 - head - foot).max(80.0));
+        let k = (room.0 / src.w as f32).min(room.1 / src.h as f32).min(1.0);
+        let size = |v: u32| ((v as f32 * k).round() as i32).max(1);
+        let (w, h) = (size(src.w), size(src.h));
+        let l = mon.l + (mon.w() - w) / 2;
+        let t = mon.t + head as i32 + ((room.1 as i32 - h) / 2).max(0);
+        R { l, t, r: l + w, b: t + h }
+    }
+
+    /// Экран темнее, поверх — картинка (уменьшенная — с усреднением, иначе текст рябит).
+    fn paint(&self, back: &mut Shot) {
+        for p in back.bgra.as_chunks_mut::<4>().0 {
+            for v in &mut p[..3] {
+                *v = (*v as u32 * 90 / 255) as u8;
+            }
+        }
+        let (w, h) = (self.at.w() as u32, self.at.h() as u32);
+        let span = |i: u32, n: u32, of: u32| {
+            let a = (i as u64 * of as u64 / n as u64) as u32;
+            let b = ((i as u64 + 1) * of as u64).div_ceil(n as u64) as u32;
+            a..b.clamp(a + 1, of)
+        };
+        for y in 0..h {
+            let ys = span(y, h, self.src.h);
+            for x in 0..w {
+                let (mut sum, mut n) = ([0u32; 3], 0);
+                for sy in ys.clone() {
+                    for sx in span(x, w, self.src.w) {
+                        let i = ((sy * self.src.w + sx) * 4) as usize;
+                        for (s, v) in sum.iter_mut().zip(&self.src.bgra[i..i + 3]) {
+                            *s += *v as u32;
+                        }
+                        n += 1;
+                    }
+                }
+                let (dx, dy) = (self.at.l + x as i32, self.at.t + y as i32);
+                if dx < 0 || dy < 0 || dx >= back.w as i32 || dy >= back.h as i32 {
+                    continue;
+                }
+                let i = ((dy as u32 * back.w + dx as u32) * 4) as usize;
+                for (c, s) in sum.iter().enumerate() {
+                    back.bgra[i + c] = (s / n) as u8;
+                }
+            }
+        }
+    }
+
+    /// Выбранная часть в точках самой картинки.
+    fn part(&self, a: &R) -> R {
+        let to = |v: i32, from: i32, n: i32, of: u32| ((v - from) as f64 * of as f64 / n as f64).round() as i32;
+        let x = |v| to(v, self.at.l, self.at.w(), self.src.w);
+        let y = |v| to(v, self.at.t, self.at.h(), self.src.h);
+        let (l, t) = (x(a.l).clamp(0, self.src.w as i32 - 1), y(a.t).clamp(0, self.src.h as i32 - 1));
+        R {
+            l,
+            t,
+            r: x(a.r).clamp(l + 1, self.src.w as i32),
+            b: y(a.b).clamp(t + 1, self.src.h as i32),
+        }
+    }
+
+    /// Точка слоя → точка вырезанной части.
+    fn matrix(&self, part: &R) -> Matrix3x2 {
+        let (kx, ky) = (self.src.w as f32 / self.at.w() as f32, self.src.h as f32 / self.at.h() as f32);
+        Matrix3x2 {
+            m11: kx,
+            m12: 0.0,
+            m21: 0.0,
+            m22: ky,
+            m31: -self.at.l as f32 * kx - part.l as f32,
+            m32: -self.at.t as f32 * ky - part.t as f32,
+        }
+    }
+}
+
 struct Overlay {
     hwnd: HWND,
     mode: Mode,
@@ -164,6 +252,7 @@ struct Overlay {
     hover: Option<R>,
     /// пометки на выделенной области
     markup: Option<Markup>,
+    edit: Option<Edit>,
     result: Option<(Shot, R)>,
     /// последний кадр перед полётом: без панели, рамки и точек
     saving: bool,
@@ -180,6 +269,15 @@ thread_local! {
 
 /// Открыть слой и дождаться выбора. Вернёт вырезанную область или None (отмена, ошибка).
 pub fn run(mode: Mode) -> Option<Picked> {
+    open(mode, None)
+}
+
+/// Открыть слой с готовой картинкой: пометки и обрезка. Вернёт её в полном размере.
+pub fn edit(src: Arc<Shot>) -> Option<Picked> {
+    open(Mode::Region, Some(src))
+}
+
+fn open(mode: Mode, src: Option<Arc<Shot>>) -> Option<Picked> {
     let t = std::time::Instant::now();
     unsafe {
         let prev = GetForegroundWindow();
@@ -193,7 +291,7 @@ pub fn run(mode: Mode) -> Option<Picked> {
         if vw <= 0 || vh <= 0 {
             return None;
         }
-        let shot = match grab(vx, vy, vw, vh) {
+        let mut shot = match grab(vx, vy, vw, vh) {
             Ok(s) => s,
             Err(e) => {
                 crate::journal::error("capture", &format!("экран не снят ({})", e.code()));
@@ -209,6 +307,14 @@ pub fn run(mode: Mode) -> Option<Picked> {
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let scale = dx.max(96) as f32 / 96.0;
+
+        let edit = src.map(|src| Edit {
+            at: Edit::place(&src, &mon, scale),
+            src,
+        });
+        if let Some(e) = &edit {
+            e.paint(&mut shot);
+        }
 
         let Ok(hinst) = GetModuleHandleW(None) else { return None };
         let class = w!("IsleCaptureOverlay");
@@ -241,7 +347,8 @@ pub fn run(mode: Mode) -> Option<Picked> {
                 return None;
             }
         };
-        let ov = match Overlay::on_window(hwnd, mode, shot, (full, mon, (vx, vy)), wins, scale) {
+        let made = Overlay::on_window(hwnd, mode, shot, (full, mon, (vx, vy)), wins, scale);
+        let ov = match made.and_then(|o| o.editing(edit)) {
             Ok(o) => o,
             Err(e) => {
                 crate::journal::error("capture", &format!("отрисовка слоя не создана ({})", e.code()));
@@ -275,7 +382,12 @@ pub fn run(mode: Mode) -> Option<Picked> {
             right: r.r + vx,
             bottom: r.b + vy,
         };
-        Some(Picked { shot, at, hwnd, prev })
+        Some(Picked {
+            shot: Arc::new(shot),
+            at,
+            hwnd,
+            prev,
+        })
     }
 }
 
@@ -509,6 +621,7 @@ impl Overlay {
             sel: None,
             hover: None,
             markup: None,
+            edit: None,
             result: None,
             saving: false,
             ctrl: false,
@@ -518,6 +631,17 @@ impl Overlay {
         };
         ov.hover = ov.window_at(cursor.0, cursor.1);
         Ok(ov)
+    }
+
+    /// Сразу к пометкам на готовой картинке.
+    fn editing(mut self, edit: Option<Edit>) -> Result<Self> {
+        if let Some(e) = &edit {
+            let mut m = Markup::new(&self.cv, e.at, e.at, self.mon)?;
+            m.still = true;
+            (self.markup, self.hover) = (Some(m), None);
+        }
+        self.edit = edit;
+        Ok(self)
     }
 
     /// Видеокарта сбросилась — собрать отрисовку заново, иначе слой остался бы пустым.
@@ -795,8 +919,15 @@ impl Overlay {
         let Some(m) = &mut self.markup else { return self.cancel() };
         m.finish(&self.cv);
         let r = m.area;
-        let crop = self.shot.crop(r.l as u32, r.t as u32, r.w() as u32, r.h() as u32);
-        match compose(&self.cv, m, crop) {
+        let cut = |s: &Shot, r: &R| s.crop(r.l as u32, r.t as u32, r.w() as u32, r.h() as u32);
+        let made = match &self.edit {
+            Some(e) => {
+                let part = e.part(&r);
+                compose(&self.cv, m, cut(&e.src, &part), e.matrix(&part))
+            }
+            None => compose(&self.cv, m, cut(&self.shot, &r), Matrix3x2::translation(-r.l as f32, -r.t as f32)),
+        };
+        match made {
             Ok(s) => {
                 self.result = Some((s, r));
                 self.saving = true;
@@ -889,7 +1020,8 @@ impl Overlay {
 
         // размер области — под её левым нижним углом (у края экрана — внутри); с пометками — над левым верхним
         if let Some(a) = area {
-            let text = format!("{} × {}", a.w(), a.h());
+            let real = self.edit.as_ref().map_or(a, |e| e.part(&a));
+            let text = format!("{} × {}", real.w(), real.h());
             let ph = cv.measure(&text, &cv.small).map_or(20.0, |m| m.2 + 10.0 * s);
             let mut y = a.b as f32 + 6.0 * s;
             if self.markup.is_some() {
@@ -1053,13 +1185,13 @@ fn paper(factory: &ID2D1Factory1, s: &Shot) -> Result<(IWICBitmap, ID2D1RenderTa
 }
 
 /// Снимок с пометками: сам снимок — пиксель в пиксель, пометки поверх.
-fn compose(cv: &Canvas, m: &Markup, crop: Shot) -> Result<Shot> {
+fn compose(cv: &Canvas, m: &Markup, crop: Shot, place: Matrix3x2) -> Result<Shot> {
     let (bmp, rt) = paper(&cv.factory, &crop)?;
     let c = Canvas::new(&cv.factory, rt, cv.scale)?;
     let mut out = crop;
     unsafe {
         c.rt.BeginDraw();
-        c.rt.SetTransform(&windows_numerics::Matrix3x2::translation(-m.area.l as f32, -m.area.t as f32));
+        c.rt.SetTransform(&place);
         m.draw_items(&c);
         c.rt.EndDraw(None, None)?;
         bmp.CopyPixels(std::ptr::null(), out.w * 4, &mut out.bgra)?;
@@ -1131,6 +1263,49 @@ pub fn film(shot: Shot, mut frame: impl FnMut(&str, Shot)) -> Result<()> {
     let (s, _) = ov.result.take().expect("снимок склеен");
     assert_eq!((s.w, s.h), (851, 451));
     frame("shot-5-result", s);
+
+    // готовая картинка больше экрана: уменьшена, обрезана, а сохранилась в своём размере
+    let src = Arc::new(Shot {
+        w: 2400,
+        h: 1500,
+        bgra: crate::snap::sample(2400, 1500),
+    });
+    let mut back = Shot {
+        w,
+        h,
+        bgra: crate::snap::sample(w, h),
+    };
+    let e = Edit {
+        at: Edit::place(&src, &full, 1.25),
+        src,
+    };
+    e.paint(&mut back);
+    let (bmp, rt) = paper(&factory, &back)?;
+    let ov = Overlay::new(
+        &factory,
+        rt,
+        HWND::default(),
+        Mode::Region,
+        back,
+        (full, full, (0, 0)),
+        Vec::new(),
+        1.25,
+        (300, 300),
+    )?;
+    let mut ov = ov.editing(Some(e))?;
+    std::thread::sleep(Duration::from_millis(400));
+    if let Some(m) = &mut ov.markup {
+        m.choose(2, 1);
+    }
+    pull(&mut ov, &[(400, 500), (700, 300)]);
+    ov.draw()?;
+    let mut bgra = vec![0; (w * h * 4) as usize];
+    unsafe { bmp.CopyPixels(std::ptr::null(), w * 4, &mut bgra)? };
+    frame("shot-6-edit", Shot { w, h, bgra });
+    ov.save();
+    let (s, _) = ov.result.take().expect("картинка с пометками");
+    assert_eq!((s.w, s.h), (2400, 1500));
+    frame("shot-7-edited", s);
     Ok(())
 }
 
@@ -1150,6 +1325,40 @@ mod tests {
         let full = R { l: 0, t: 0, r: 100, b: 50 };
         assert_eq!(R { l: -10, t: 40, r: 20, b: 80 }.clip(&full), Some(R { l: 0, t: 40, r: 20, b: 50 }));
         assert_eq!(R { l: 100, t: 0, r: 120, b: 10 }.clip(&full), None);
+    }
+
+    #[test]
+    fn картинка_на_экране() {
+        let pic = |w, h| Shot {
+            w,
+            h,
+            bgra: vec![200; (w * h * 4) as usize],
+        };
+        let mon = R { l: 0, t: 0, r: 1000, b: 800 };
+        // мелкая — как есть, крупная — целиком на мониторе
+        let r = Edit::place(&pic(300, 200), &mon, 1.0);
+        assert_eq!((r.w(), r.h()), (300, 200));
+        let e = Edit {
+            at: Edit::place(&pic(2000, 1000), &mon, 1.0),
+            src: Arc::new(pic(2000, 1000)),
+        };
+        assert_eq!((e.at.w(), e.at.h()), (920, 460));
+        // вся область — вся картинка, половина — половина
+        assert_eq!(e.part(&e.at), R { l: 0, t: 0, r: 2000, b: 1000 });
+        let half = R { l: e.at.l + 460, ..e.at };
+        assert_eq!(
+            e.part(&half),
+            R {
+                l: 1000,
+                t: 0,
+                r: 2000,
+                b: 1000
+            }
+        );
+        let mut back = pic(1000, 800);
+        e.paint(&mut back);
+        assert_eq!(back.bgra[0], (200 * 90 / 255) as u8);
+        assert_eq!(back.bgra[((e.at.t * 1000 + e.at.l) * 4) as usize], 200);
     }
 
     #[test]

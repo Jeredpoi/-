@@ -465,6 +465,25 @@ fn snapshots() -> Result<()> {
         save(&g, &mut isle, &dir, "drop")?;
         isle.drop_hint = false;
 
+        // плашка снимка с кнопкой «Пометки»
+        let shot = std::sync::Arc::new(desk(640, 400));
+        let done = shots::Outcome {
+            w: 640,
+            h: 400,
+            copied: true,
+            saved: Some("Снимок.png".into()),
+            save_failed: false,
+            thumb: None,
+            edited: false,
+            shot,
+        };
+        isle.toasts.push_shot(&g, done);
+        if let Some((w, h)) = isle.toasts.next(&g) {
+            isle.show_toast(w, h);
+        }
+        save(&g, &mut isle, &dir, "toast-shot")?;
+        assert!(isle.toasts.cur.as_ref().is_some_and(|c| c.edit.is_some()));
+
         let status = crate::toast::Status {
             title: "Скопировано".into(),
             sub: String::new(),

@@ -56,6 +56,10 @@ pub struct Outcome {
     /// сохранять просили, но папка или файл не записались
     pub save_failed: bool,
     pub thumb: Option<Arc<Cover>>,
+    /// это прежний снимок, на который добавили пометки
+    pub edited: bool,
+    /// сама картинка — для «Пометок» с плашки
+    pub shot: Arc<Shot>,
 }
 
 /// Итог инструмента: снимок или ответ словами (текст распознан, цвет скопирован…).
@@ -168,7 +172,7 @@ pub fn start_tool(tool: Tool, delay: u64) {
             crate::recorder::push(main, crate::recorder::News::Want(a));
         }
         if let Some(shot) = full {
-            push(Done::Shot(store(&shot)));
+            push(Done::Shot(store(&Arc::new(shot), None)));
         }
         if let Some((mode, p)) = area {
             if mode == Mode::Region {
@@ -179,7 +183,7 @@ pub fn start_tool(tool: Tool, delay: u64) {
                         unsafe {
                             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                         }
-                        store(shot)
+                        store(shot, None)
                     });
                     crate::flight::fly(main, shot, p.at, || p.close());
                     work.join()
@@ -196,6 +200,27 @@ pub fn start_tool(tool: Tool, delay: u64) {
                     _ => crate::screentools::color(main, &p.shot),
                 });
             }
+        }
+        BUSY.store(false, Ordering::Release);
+    });
+    if spawned.is_err() {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+/// Пометки на готовом снимке: слой с картинкой, итог — в буфер и поверх того же файла (если он был).
+pub fn edit(shot: Arc<Shot>, path: Option<PathBuf>) {
+    if BUSY.swap(true, Ordering::AcqRel) {
+        crate::journal::debug("capture", "слой выделения уже открыт");
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("isle-capture".into()).spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        if let Some(p) = crate::capture::edit(shot) {
+            p.close();
+            push(Done::Shot(store(&p.shot, Some(path))));
         }
         BUSY.store(false, Ordering::Release);
     });
@@ -254,12 +279,15 @@ pub fn just_taken() -> bool {
 }
 
 pub fn note(o: &Outcome) -> Note {
-    let title = if o.copied {
+    let title = if o.copied && o.edited {
+        "Снимок с пометками скопирован"
+    } else if o.copied {
         "Снимок скопирован"
     } else {
         "Буфер обмена занят"
     };
     let body = match (o.copied, o.saved.is_some(), o.save_failed) {
+        (true, true, _) if o.edited => "Сохранён поверх прежнего".to_string(),
         (true, true, _) => "Сохранён в Изображения\\Isle".to_string(),
         (true, false, true) => "В буфере обмена · в файл сохранить не вышло".to_string(),
         (true, false, false) => "В буфере обмена".to_string(),
@@ -278,8 +306,21 @@ pub fn note(o: &Outcome) -> Note {
     }
 }
 
+/// Записать поверх: через соседний файл, чтобы сбой не оставил от снимка половину.
+fn replace(path: PathBuf, png: &[u8]) -> std::io::Result<PathBuf> {
+    let tmp = path.with_extension("png.tmp");
+    let res = std::fs::write(&tmp, png).and_then(|_| std::fs::rename(&tmp, &path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res.map(|_| path)
+}
+
 /// Как `Tools.Done`: буфер обмена (DIB + PNG), файл в «Изображения\Isle»; вернёт итог для плашки.
-fn store(shot: &Shot) -> Outcome {
+/// `over` — снимок с пометками: пишется поверх своего файла, а не было файла — только в буфер.
+fn store(shot: &Arc<Shot>, over: Option<Option<PathBuf>>) -> Outcome {
+    let edited = over.is_some();
+    let save = over.as_ref().map_or(SAVE.load(Ordering::Relaxed), Option::is_some);
     let t = Instant::now();
     let png = match encode_png(shot) {
         Ok(p) => Some(p),
@@ -292,17 +333,19 @@ fn store(shot: &Shot) -> Outcome {
     let copied = copy_image(main, shot, png.as_deref());
     let copy_ms = t.elapsed().as_millis();
     let (mut saved, mut save_failed) = (None, false);
-    if SAVE.load(Ordering::Relaxed)
-        && let Some(png) = &png
-    {
-        match new_shot_path().and_then(|p| std::fs::write(&p, png).map(|_| p)) {
+    if save && let Some(png) = &png {
+        let res = match over.flatten() {
+            Some(p) => replace(p, png),
+            None => new_shot_path().and_then(|p| std::fs::write(&p, png).map(|_| p)),
+        };
+        match res {
             Ok(p) => saved = Some(p),
             Err(e) => {
                 save_failed = true;
                 crate::journal::error("capture", &format!("PNG не сохранился: {:?}", e.kind()));
             }
         }
-    } else if SAVE.load(Ordering::Relaxed) {
+    } else if save {
         save_failed = true;
     }
     crate::journal::info(
@@ -322,6 +365,8 @@ fn store(shot: &Shot) -> Outcome {
         saved,
         save_failed,
         thumb: Some(Arc::new(thumb(shot, 96))),
+        edited,
+        shot: shot.clone(),
     }
 }
 

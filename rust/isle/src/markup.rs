@@ -450,6 +450,8 @@ enum Drag {
 
 pub struct Markup {
     pub area: R,
+    /// готовая картинка, а не экран: записывать видео нечего
+    pub still: bool,
     full: R,
     /// монитор, на котором область: панель не уходит на соседний
     mon: R,
@@ -479,6 +481,7 @@ impl Markup {
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             area,
+            still: false,
             full,
             mon,
             tool: 0,
@@ -517,6 +520,9 @@ impl Markup {
             shift.push(gap);
         }
         for b in [Btn::Undo, Btn::Video, Btn::Cancel] {
+            if b == Btn::Video && self.still {
+                continue;
+            }
             put(b, 36.0 * s, 34.0, 1.0);
             shift.push(gap * 2.0);
         }

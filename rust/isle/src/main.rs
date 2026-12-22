@@ -734,7 +734,7 @@ impl App {
                         continue;
                     }
                     self.wake();
-                    if self.island.toasts.push(&self.gfx, shots::note(&o)) && self.island.state != State::Toast {
+                    if self.island.toasts.push_shot(&self.gfx, o) && self.island.state != State::Toast {
                         self.next_toast();
                     }
                     self.dirty = true;
@@ -962,6 +962,13 @@ impl App {
             if self.island.toasts.listening() {
                 return self.voice_cancel();
             }
+            self.next_toast();
+            return;
+        }
+        if self.toast_btn() == Some(toast::Btn::Edit)
+            && let Some((shot, path)) = self.island.toasts.cur.as_ref().and_then(|c| c.edit.clone())
+        {
+            shots::edit(shot, path);
             self.next_toast();
             return;
         }
