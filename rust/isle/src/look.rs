@@ -283,10 +283,10 @@ impl Look {
         } else {
             theme::accent()
         };
-        let b = gradient(g, &[(0.0, (c.0, c.1, c.2, 0.0)), (1.0, (c.0, c.1, c.2, 0.9))])?;
+        let b = gradient(g, &[(0.0, (c.0, c.1, c.2, 0.0)), (0.5, (c.0, c.1, c.2, 0.05)), (1.0, (c.0, c.1, c.2, 0.4))])?;
         unsafe {
-            b.SetStartPoint(gfx::pt(0.0, bottom + 1.0));
-            b.SetEndPoint(gfx::pt(0.0, bottom + deep.max(4.0)));
+            b.SetStartPoint(gfx::pt(0.0, bottom - 2.0));
+            b.SetEndPoint(gfx::pt(0.0, bottom + deep.max(8.0)));
             b.SetOpacity(a);
             g.ctx.FillGeometry(shape, &b, None);
         }

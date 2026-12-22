@@ -139,17 +139,24 @@ impl Rim {
         if self.bristle < 0.002 {
             self.bristle = 0.0;
         }
+        // громкость по точкам, сглаженная: край — волна, а не зубцы
+        let mut music: [f64; N] = std::array::from_fn(|i| {
+            let at = i as f64 / (N - 1) as f64 * (BANDS - 1) as f64;
+            let b = at as usize;
+            let k = (1.0 - ((at - b as f64) * PI).cos()) / 2.0;
+            let band = self.spec[b] * (1.0 - k) + self.spec[(b + 1).min(BANDS - 1)] * k;
+            band.max(0.0).powf(1.35) * 17.0
+        });
+        for _ in 0..5 {
+            let m = music;
+            music = std::array::from_fn(|i| (m[i.saturating_sub(1)] + 2.0 * m[i] + m[(i + 1).min(N - 1)]) / 4.0);
+        }
         self.moving = false;
-        for i in 0..N {
+        for (i, music) in music.into_iter().enumerate() {
             let t = i as f64 / (N - 1) as f64;
             // к углам — ноль, так же плавно, как само скругление
             let s0 = (PI * t).sin();
             let taper = s0 * s0 * (3.0 - 2.0 * s0);
-            let at = t * (BANDS - 1) as f64;
-            let b = at as usize;
-            let k = (1.0 - ((at - b as f64) * PI).cos()) / 2.0;
-            let band = self.spec[b] * (1.0 - k) + self.spec[(b + 1).min(BANDS - 1)] * k;
-            let music = band.max(0.0).powf(1.35) * 15.0;
             let spike = if self.bristle > 0.0 {
                 // острия растут от середины к краям и дрожат
                 let reach = (self.bristle * 1.6 - (t - 0.5).abs() * 1.2).clamp(0.0, 1.0);
