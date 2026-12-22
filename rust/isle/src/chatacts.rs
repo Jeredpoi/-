@@ -1,7 +1,6 @@
 //! Чат глазами острова: выполнить команды из ответа ИИ, выбрать файл, диктовка в поле ввода.
 
 use crate::chatview::{Act, Hit, News};
-use crate::island::State;
 use crate::toast::{Action, Status};
 use crate::voice::Say;
 use crate::{App, aiacts, cliptab, homeacts, journal, panel, theme};
@@ -85,7 +84,7 @@ impl App {
             Say::NoMic => chat.rec_end(None, "Микрофон недоступен: занят, отключён или запрещён в Параметрах"),
             Say::Fail(a, b) if b.is_empty() => chat.rec_end(None, a),
             Say::Fail(a, b) => chat.rec_end(None, &format!("{a}: {b}")),
-            Say::Limit(..) => {}
+            _ => {}
         }
         self.dirty = true;
     }
@@ -113,9 +112,6 @@ impl App {
                     let done: Vec<String> = now.iter().map(|a| self.ai_run(a)).collect();
                     let gap = if text.is_empty() || done.is_empty() { "" } else { "\n\n" };
                     self.island.panel.chat.answered(format!("{text}{gap}{}", done.join("\n")), ask);
-                    if self.island.state == State::Collapsed {
-                        self.island.pill.cheer();
-                    }
                 }
                 News::Title(id, t) => self.island.panel.chat.titled(&id, t),
                 News::Limit(a, b) => self.show_status(Status {

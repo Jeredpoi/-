@@ -408,7 +408,7 @@ impl Edit {
         unsafe {
             g.ctx
                 .PushAxisAlignedClip(&gfx::rect(tx - 1.0, y + 2.0, tx + w + 1.0, y + self.h - 2.0), D2D1_ANTIALIAS_MODE_ALIASED);
-            if self.buf.is_empty() && !self.focused {
+            if self.buf.is_empty() {
                 k.text(g, self.hint, &self.fmt, gfx::rect(tx, ty + top, tx + w, ty + h), theme::MUTED, alpha * 0.8);
             } else if let Some(l) = self.layout() {
                 let (a, b) = self.buf.sel();

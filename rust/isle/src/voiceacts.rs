@@ -20,6 +20,15 @@ impl App {
             }
             return self.voice_say("Распознаю…", "", MIC, theme::ACCENT, 90_000, false);
         }
+        let key = crate::voice_key(&self.settings);
+        self.voice_begin(&if key.is_empty() {
+            "Говори. Клик по плашке — вставить текст".into()
+        } else {
+            format!("Говори. {key} ещё раз — вставить текст")
+        });
+    }
+
+    pub fn voice_begin(&mut self, sub: &str) {
         // с открытой панели — фокус обратно в прежнее окно: текст вставится туда
         if self.island.state == State::Expanded {
             self.island.collapse();
@@ -32,13 +41,7 @@ impl App {
         }
         *self.wave.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
         self.voice.start(&self.settings);
-        let key = crate::voice_key(&self.settings);
-        let sub = if key.is_empty() {
-            "Говори. Клик по плашке — вставить текст".into()
-        } else {
-            format!("Говори. {key} ещё раз — вставить текст")
-        };
-        self.voice_say("Слушаю…", &sub, MIC, theme::status::ERROR, 330_000, true);
+        self.voice_say("Слушаю…", sub, MIC, theme::status::ERROR, 330_000, true);
     }
 
     pub fn voice_cancel(&mut self) {
@@ -47,7 +50,7 @@ impl App {
     }
 
     /// Плашка диктовки сменяется на месте.
-    fn voice_say(&mut self, title: &str, sub: &str, icon: &'static str, accent: theme::Rgba, ms: u64, wave: bool) {
+    pub fn voice_say(&mut self, title: &str, sub: &str, icon: &'static str, accent: theme::Rgba, ms: u64, wave: bool) {
         let s = Status {
             title: title.into(),
             sub: sub.into(),
@@ -73,7 +76,7 @@ impl App {
         for s in self.voice.take() {
             // пока распознавали прошлую запись, начали новую — её плашку не трогаем
             let busy = self.voice.recording();
-            if self.island.panel.chat.owns_voice() && !matches!(s, Say::Limit(..)) {
+            if self.island.panel.chat.owns_voice() && matches!(s, Say::Text(_) | Say::NoMic | Say::Working | Say::Fail(..)) {
                 self.chat_voice(s);
                 continue;
             }
@@ -88,7 +91,11 @@ impl App {
                     important: true,
                 }),
                 Say::Text(t) => self.voice_done(t, busy),
+                Say::Command(t) => self.command_said(t),
+                Say::Answer(t, r) => self.command_answer(t, r),
+                Say::Edited(r) => self.command_edited(r),
                 _ if busy => {}
+                Say::Rewriting(q, n) => self.voice_say(&q, &format!("Переписываю {n} симв.…"), crate::voicecmd::TALK, theme::ACCENT, 45_000, false),
                 Say::NoMic => self.voice_say(
                     "Микрофон недоступен",
                     "Занят другой программой, отключён или запрещён в Параметрах",

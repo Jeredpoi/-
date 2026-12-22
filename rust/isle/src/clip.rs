@@ -507,7 +507,7 @@ impl History {
     /// Буфер изменился (WM_CLIPBOARDUPDATE): забрать файлы, текст или картинку (как `HandleChangeAsync` в C#).
     /// Картинку отдаёт наружу — её кодирует фоновый поток.
     pub fn capture(&mut self, hwnd: HWND, settings: &crate::settings::Settings) -> Option<PendingImage> {
-        if !history_on(settings) {
+        if !history_on(settings) || unsafe { GetTickCount64() } < IGNORE_UNTIL.load(Ordering::Relaxed) {
             return None;
         }
         let limit = settings.rest.get("ClipboardLimit").and_then(Value::as_u64).unwrap_or(50) as usize;
@@ -945,7 +945,7 @@ pub fn paste_into(target: isize) -> bool {
         }
         std::thread::sleep(step);
     }
-    send_ctrl_v();
+    press_ctrl(VK_V);
     true
 }
 
@@ -957,8 +957,32 @@ pub fn paste_here() {
     }
 }
 
-/// Нажать Ctrl+V в активном окне.
-fn send_ctrl_v() {
+static IGNORE_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// Не записывать в историю то, что Isle сам делает с буфером ближайшие `ms`.
+pub fn ignore(ms: u64) {
+    IGNORE_UNTIL.store(unsafe { GetTickCount64() } + ms, Ordering::Relaxed);
+}
+
+/// Нажать Ctrl+C в активном окне и дождаться текста. `None` — ничего не скопировалось.
+pub fn grab(hwnd: HWND) -> Option<String> {
+    ignore(4000);
+    let before = unsafe { GetClipboardSequenceNumber() };
+    press_ctrl(windows::Win32::UI::Input::KeyboardAndMouse::VK_C);
+    // программы отдают буфер не мгновенно
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        if unsafe { GetClipboardSequenceNumber() } != before
+            && let Some(t) = paste_text(hwnd).filter(|t| !t.trim().is_empty())
+        {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// Нажать Ctrl и клавишу в активном окне.
+pub fn press_ctrl(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
@@ -972,7 +996,7 @@ fn send_ctrl_v() {
             },
         },
     };
-    let seq = [key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)];
+    let seq = [key(VK_CONTROL, false), key(vk, false), key(vk, true), key(VK_CONTROL, true)];
     unsafe { SendInput(&seq, size_of::<INPUT>() as i32) };
 }
 

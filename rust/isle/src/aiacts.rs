@@ -27,7 +27,8 @@ pub const PROMPT: &str = "\n\nТы можешь управлять компью�
 Не утверждай, что действие выполнено, пока Isle не вернул успешный результат. \
 Не пиши команды, если пользователь просто спрашивает.";
 
-const KNOWN: [&str; 11] = [
+const KNOWN: [&str; 12] = [
+    "edit",
     "open",
     "search",
     "timer",
@@ -116,6 +117,7 @@ impl Action {
         let a = &self.arg;
         match self.name.as_str() {
             "open" => format!("Открыть {a}"),
+            "edit" => format!("Правка текста: {a}"),
             "search" => format!("Найти в интернете: {a}"),
             "timer" => format!("Таймер на {a}"),
             "remind" => format!("Напоминание: {a}"),
@@ -249,6 +251,8 @@ impl App {
         match a.name.as_str() {
             "open" if open(arg) => format!("✓ Открыл {arg}"),
             "open" => format!("✗ Не нашёл «{arg}» — проверь, что программа установлена"),
+            // правка текста в поле — только голосом, см. `voicecmd`
+            "edit" => "✗ Поставь курсор в поле с текстом и скажи это голосом".into(),
             "search" => {
                 shell(&format!("https://www.google.com/search?q={}", escape(arg)), None);
                 format!("✓ Ищу: {arg}")

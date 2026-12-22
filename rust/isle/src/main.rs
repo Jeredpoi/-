@@ -76,6 +76,7 @@ mod tray;
 mod ui;
 mod voice;
 mod voiceacts;
+mod voicecmd;
 mod vpn;
 mod wardrobe;
 mod weather;
@@ -264,6 +265,8 @@ struct App {
     vpn: Option<vpn::Vpn>,
     voice: voice::Voice,
     wave: voice::SharedWave,
+    /// последние голосовые команды и ответы
+    said_before: Vec<(Instant, chatdata::Msg)>,
     last_tick_draw: Instant,
     /// ИИ только что поставил таймер: «и напомни» без времени — на то же время
     ai_timer: Option<(Instant, std::time::Duration)>,
@@ -434,6 +437,7 @@ impl App {
                 }
             }
             Ev::Hotkey(hotkeys::HK_VOICE) => self.voice_toggle(),
+            Ev::Hotkey(hotkeys::HK_COMMAND) => self.command_key(),
             Ev::Voice => self.on_voice(),
             Ev::Chat => self.on_chat(),
             Ev::Hotkey(_) => {}
@@ -702,6 +706,10 @@ impl App {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), hotkeys::HK_VOICE);
         }
         hotkeys::register(self.hwnd, hotkeys::HK_VOICE, "голос в текст", &voice_key(&s));
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(Some(self.hwnd), hotkeys::HK_COMMAND);
+        }
+        hotkeys::register(self.hwnd, hotkeys::HK_COMMAND, "голосовая команда", &voicecmd::key(&s));
         shots::apply(&s);
         self.island.panel.notes.h24 = h24(&s);
         self.island.panel.home.set_shortcuts(homeacts::shortcuts_of(&s));
@@ -1521,6 +1529,10 @@ impl App {
         }
         // диктуют — Клоди слушает и кивает
         self.island.pill.listening = self.voice.recording();
+        let busy = ai::busy();
+        if std::mem::replace(&mut self.island.pill.ai_busy, busy) && !busy {
+            self.island.pill.cheer();
+        }
         let live = now.duration_since(self.pill_last).as_secs_f64();
         // громкость спрашиваем один раз за кадр: вопрос сбрасывает пик
         self.island.pill.voice = self.voice.level();
@@ -1635,6 +1647,7 @@ fn run() -> Result<()> {
         island.panel.home.set_shortcuts(homeacts::shortcuts_of(&settings));
         hotkeys::register(hwnd, hotkeys::HK_TOGGLE, "остров", &settings.hotkey);
         hotkeys::register(hwnd, hotkeys::HK_VOICE, "голос в текст", &voice_key(&settings));
+        hotkeys::register(hwnd, hotkeys::HK_COMMAND, "голосовая команда", &voicecmd::key(&settings));
         tray::add(hwnd, &settings.hotkey);
         shots::start(hwnd, &settings);
         launcher::start(&settings);
@@ -1662,6 +1675,7 @@ fn run() -> Result<()> {
             vpn: Some(vpn::Vpn::start(hwnd, WM_VPN)),
             voice: voice::Voice::new(hwnd, WM_VOICE),
             wave: Default::default(),
+            said_before: Vec::new(),
             last_tick_draw: Instant::now(),
             ai_timer: None,
             prev_fg: HWND::default(),

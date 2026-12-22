@@ -27,6 +27,14 @@ pub enum Say {
     /// не вышло: заголовок и подпись
     Fail(&'static str, String),
     Text(String),
+    /// распознана голосовая команда ИИ
+    Command(String),
+    /// ИИ ответил на команду: что просили и ответ
+    Answer(String, std::result::Result<String, String>),
+    /// ИИ переписывает текст из поля: просьба и сколько символов
+    Rewriting(String, usize),
+    /// текст в поле переписан; `false` — остался в буфере
+    Edited(std::result::Result<bool, (&'static str, String)>),
     /// заканчивается лимит сервиса
     Limit(String, String),
 }
@@ -34,6 +42,8 @@ pub enum Say {
 const RUN: u8 = 0;
 const STOP: u8 = 1;
 const CANCEL: u8 = 2;
+/// закончить: это была команда для ИИ
+const COMMAND: u8 = 3;
 
 struct Take {
     state: AtomicU8,
@@ -71,17 +81,37 @@ impl Voice {
             peak: AtomicU32::new(0),
         });
         self.now = Some(t.clone());
-        let (tx, hwnd, msg, s) = (self.tx.clone(), self.hwnd, self.msg, s.clone());
         journal::info("voice", "запись голоса: старт");
+        self.job(s, move |s, say| work(&t, s, say));
+    }
+
+    /// Работа в фоне, о которой узнаёт остров.
+    pub fn job(&self, s: &Settings, f: impl FnOnce(&Settings, &dyn Fn(Say)) + Send + 'static) {
+        let (tx, hwnd, msg, s) = (self.tx.clone(), self.hwnd, self.msg, s.clone());
         thread::spawn(move || {
-            let say = |m: Say| {
+            f(&s, &|m: Say| {
                 let _ = tx.send(m);
                 unsafe {
                     let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0));
                 }
-            };
-            work(&t, &s, &say);
+            });
         });
+    }
+
+    /// Закончить: сказанное — команда для ИИ.
+    pub fn finish_command(&mut self) {
+        if let Some(t) = self.now.take() {
+            journal::info("voice", "запись голоса: стоп, команда");
+            t.state.store(COMMAND, Ordering::Relaxed);
+        }
+    }
+
+    /// То же из другого потока: клавишу отпустили. Уже остановленную запись не трогает.
+    pub fn command_end(&self) -> Option<impl FnOnce() + Send + 'static> {
+        let t = self.now.clone()?;
+        Some(move || {
+            let _ = t.state.compare_exchange(RUN, COMMAND, Ordering::Relaxed, Ordering::Relaxed);
+        })
     }
 
     /// Закончить: `true` — распознать, `false` — выбросить.
@@ -117,7 +147,7 @@ impl Voice {
     }
 }
 
-fn work(t: &Take, s: &Settings, say: &impl Fn(Say)) {
+fn work(t: &Take, s: &Settings, say: &dyn Fn(Say)) {
     let pcm = match record(t) {
         Ok(p) => p,
         Err(e) => {
@@ -138,9 +168,12 @@ fn work(t: &Take, s: &Settings, say: &impl Fn(Say)) {
         return say(Say::Fail("Слишком коротко", String::new()));
     }
     say(Say::Working);
-    match transcribe(s, pcm, say) {
+    let command = t.state.load(Ordering::Relaxed) == COMMAND;
+    let to = if command { ai::voice_command(s) } else { ai::voice(s) };
+    match transcribe(s, to, pcm, say) {
         Err(e) => say(Say::Fail("Не удалось распознать", e)),
         Ok(x) if x.is_empty() => say(Say::Fail("Тишина — ничего не услышал", String::new())),
+        Ok(x) if command => say(Say::Command(x)),
         Ok(x) => {
             let x = if ai::flag(s, "VoicePunctuate", true) { ai::punctuate(s, &x) } else { x };
             journal::debug("voice", &format!("распознано, симв.: {}", x.chars().count()));
@@ -253,11 +286,11 @@ fn wav(pcm: &[i16]) -> Vec<u8> {
 
 /// Принимает ли сервис запись: отправляем секунду тишины.
 pub fn test(s: &Settings) -> std::result::Result<String, String> {
-    transcribe(s, &[0; 16_000], &|_| {}).map(|_| format!("Работает: {} приняла запись", crate::ai::voice(s).2))
+    transcribe(s, ai::voice(s), &[0; 16_000], &|_| {}).map(|_| format!("Работает: {} приняла запись", crate::ai::voice(s).2))
 }
 
-fn transcribe(s: &Settings, pcm: &[i16], say: &impl Fn(Say)) -> std::result::Result<String, String> {
-    let (base, key, model) = ai::voice(s);
+fn transcribe(s: &Settings, to: (String, String, String), pcm: &[i16], say: &dyn Fn(Say)) -> std::result::Result<String, String> {
+    let (base, key, model) = to;
     if key.is_empty() {
         return Err("Нужен ключ: Настройки → Голос в текст".into());
     }

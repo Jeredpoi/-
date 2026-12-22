@@ -213,6 +213,13 @@ fn sections() -> Vec<Section> {
                     title: "Горячая клавиша",
                     hint: "Скажи — и текст в буфере",
                 },
+                Item::Hotkey {
+                    key: "HotkeyVoiceCommand",
+                    id: hotkeys::HK_COMMAND,
+                    def: "Ctrl+Alt+A",
+                    title: "Голосовая команда",
+                    hint: "Зажми и скажи: «открой телеграм»",
+                },
                 flag("VoiceAutoPaste", true, "Сразу вставлять текст", "Туда, где стоит курсор", None),
                 flag("VoicePunctuate", true, "Знаки препинания", "Расставляет ИИ, слова не меняет", None),
                 Item::Pick(Pick::Lang),
@@ -765,7 +772,7 @@ impl Win {
         let items = &self.sections[self.current].items;
         let i = items.iter().position(|it| matches!(it, Item::Text { key: k, .. } if *k == key))?;
         let y = self.rows_top() + i as f32 * (ROW_H + ROW_GAP) - self.scroll;
-        Some((CONTENT_R - 14.0 - FIELD_W, y + (ROW_H - FIELD_H) / 2.0))
+        Some((CONTENT_R - 16.0 - FIELD_W, y + (ROW_H - FIELD_H) / 2.0))
     }
 
     /// Поле под курсором и точка внутри него.
@@ -784,7 +791,8 @@ impl Win {
             if e.secret {
                 e.wipe();
             } else {
-                e.set_text(self.data.get(*key).and_then(Value::as_str).unwrap_or(""));
+                let v = self.data.get(*key).and_then(Value::as_str).unwrap_or("");
+                e.set_text(if v.is_empty() { aisettings::default_of(key) } else { v });
             }
         }
     }
@@ -1138,13 +1146,13 @@ impl Win {
             Item::Tab(t) => self.switch(!tab_hidden(&self.data, panel::TABS[t].id), cy, alpha),
             Item::Autostart => self.switch(self.autostart, cy, alpha),
             Item::Pick(p) => {
-                let x = CONTENT_R - 14.0 - PICK_W;
+                let x = CONTENT_R - 16.0 - PICK_W;
                 self.button(p.label(&self.data), x, cy, PICK_W, hover);
             }
-            Item::Press(p) => self.button(p.label(), CONTENT_R - 14.0 - BTN_W, cy, BTN_W, hover),
+            Item::Press(p) => self.button(p.label(), CONTENT_R - 16.0 - BTN_W, cy, BTN_W, hover),
             Item::Text { key, .. } => {
                 if let Some(e) = self.edits.iter().find(|e| e.0 == key) {
-                    e.1.draw(g, k, CONTENT_R - 14.0 - FIELD_W, cy - FIELD_H / 2.0, 1.0);
+                    e.1.draw(g, k, CONTENT_R - 16.0 - FIELD_W, cy - FIELD_H / 2.0, 1.0);
                 }
             }
             Item::Hotkey { key, def, .. } => {

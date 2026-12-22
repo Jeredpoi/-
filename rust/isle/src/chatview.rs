@@ -593,11 +593,7 @@ impl ChatView {
         let text = if text.trim().is_empty() { "(пустой ответ)".into() } else { text };
         let r = self.row(false, text.clone(), vec![]);
         self.push(r);
-        for a in ask {
-            let mut r = self.row(false, format!("Нужно подтверждение: {}", a.label()), vec![]);
-            r.ask = Some(a);
-            self.push(r);
-        }
+        self.push_asks(ask);
         self.save();
         if failed {
             return;
@@ -611,6 +607,26 @@ impl ChatView {
                     say(News::Title(id, t));
                 }
             });
+        }
+    }
+
+    /// Голосовая команда, часть которой ждёт подтверждения.
+    pub fn add_exchange(&mut self, said: &str, answer: &str, ask: Vec<Action>) {
+        let r = self.row(true, format!("🎙 {said}"), vec![]);
+        self.push(r);
+        if !answer.is_empty() {
+            let r = self.row(false, answer.into(), vec![]);
+            self.push(r);
+        }
+        self.push_asks(ask);
+        self.save();
+    }
+
+    fn push_asks(&mut self, ask: Vec<Action>) {
+        for a in ask {
+            let mut r = self.row(false, format!("Нужно подтверждение: {}", a.label()), vec![]);
+            r.ask = Some(a);
+            self.push(r);
         }
     }
 
@@ -1570,9 +1586,9 @@ impl ChatView {
         k.text(g, "Спроси что угодно", &self.f.title, line(t + 70.0, 20.0), theme::FG, a);
         k.text(g, &self.line, &self.f.muted, line(t + 94.0, 18.0), theme::MUTED, a);
         if !self.ready {
-            if hover == Some(Hit::Connect) {
-                k.fill_round(g, mid - 70.0, t + 118.0, 140.0, 30.0, 12.0, CARD_HOVER, a);
-            }
+            let bg = if hover == Some(Hit::Connect) { CARD_HOVER } else { theme::PLATE };
+            k.fill_round(g, mid - 70.0, t + 118.0, 140.0, 30.0, 12.0, bg, a);
+            k.stroke_round(g, mid - 70.0, t + 118.0, 140.0, 30.0, 12.0, theme::CARD_BORDER, a);
             k.text(g, "Подключить ИИ", &self.f.btn, line(t + 118.0, 30.0), theme::ACCENT, a);
         }
         if self.recent() == 0 {

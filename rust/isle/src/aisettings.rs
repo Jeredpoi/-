@@ -39,7 +39,7 @@ pub const SERVICES: [Service; 7] = [
         "https://api.groq.com/openai/v1",
         "llama-3.3-70b-versatile",
         "https://console.groq.com/keys",
-        "Без карты, очень быстро. Ключ подходит и для диктовки",
+        "Быстро, без карты. Ключ годится и диктовке",
     ),
     service(
         "gemini",
@@ -174,6 +174,16 @@ impl Pick {
         };
         m.insert(keys[0].into(), json!(base));
         m.insert(keys[1].into(), json!(model));
+    }
+}
+
+/// Что действует, пока поле в настройках пустое.
+pub fn default_of(key: &str) -> &'static str {
+    match key {
+        "AiModel" => SERVICES[0].model,
+        "VoiceModel" => VOICES[0].3,
+        "AiBaseUrl" | "VoiceBaseUrl" => SERVICES[0].base,
+        _ => "",
     }
 }
 

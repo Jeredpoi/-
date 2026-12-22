@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::chatdata::{self, Msg};
@@ -102,6 +103,15 @@ pub fn voice(s: &Settings) -> (String, String, String) {
         model
     };
     (base.trim_end_matches('/').into(), key, model)
+}
+
+/// То же для голосовой команды: если есть ключ Groq — через него бесплатно, платный сервис остаётся диктовке.
+pub fn voice_command(s: &Settings) -> (String, String, String) {
+    let own = |base: &str, key: &str| (host(&text(s, base, GROQ)) == host(GROQ)).then(|| secret(s, key)).filter(|k| !k.is_empty());
+    match own("AiBaseUrl", "AiKeyProtected").or_else(|| own("VoiceBaseUrl", "VoiceKeyProtected")) {
+        Some(k) => (GROQ.into(), k, "whisper-large-v3".into()),
+        None => voice(s),
+    }
 }
 
 pub fn session(timeout_ms: i32) -> std::result::Result<Session, String> {
@@ -278,6 +288,7 @@ fn answer(s: &Settings, history: &[Msg], warn: &impl Fn(String, String)) -> std:
     if !ready(s) {
         return Err("Нужен API-ключ: открой Настройки → ИИ, выбери сервис (например, бесплатный Groq) и вставь ключ.".into());
     }
+    let _busy = Busy::new();
     let began = Instant::now();
     let system = format!("{BASE}{}", crate::aiacts::PROMPT);
     let http = session(120_000)?;
@@ -338,19 +349,70 @@ pub fn title(s: &Settings, question: &str, answer: &str) -> Option<String> {
     (2..=60).contains(&t.chars().count()).then_some(t)
 }
 
-/// Один короткий запрос «система + пользователь» без истории.
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+
+/// ИИ сейчас отвечает (Клоди думает).
+pub fn busy() -> bool {
+    BUSY.load(Ordering::Relaxed) > 0
+}
+
+struct Busy;
+
+impl Busy {
+    fn new() -> Self {
+        BUSY.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Переписать текст по просьбе: «официальнее», «короче», «на английский».
+pub fn rewrite(s: &Settings, request: &str, t: &str, warn: &impl Fn(String, String)) -> std::result::Result<String, String> {
+    const SYS: &str = "Ты редактор текста. Пользователь даёт текст и просьбу, что с ним сделать (сделать официальнее, исправить ошибки, \
+        сократить, перевести и т. п.). Выполни просьбу и верни ТОЛЬКО итоговый текст — без кавычек, пояснений и вступлений. \
+        Сохраняй язык текста, если не просят перевести.";
+    if !ready(s) {
+        return Err("Нужен API-ключ: Настройки → ИИ".into());
+    }
+    let _busy = Busy::new();
+    let r = single(s, SYS, &format!("Просьба: {request}\n\nТекст:\n{t}"), 2000, 40_000, warn)?;
+    let r = r.trim().trim_matches(['"', '«', '»']).trim();
+    if r.is_empty() {
+        Err("ИИ вернул пустой текст".into())
+    } else {
+        Ok(r.into())
+    }
+}
+
+/// То же без подробностей: не вышло — `None`.
 fn quick(s: &Settings, sys: &str, user: &str, max: u32, ms: i32) -> Option<String> {
     if !ready(s) {
         return None;
     }
-    let http = session(ms).ok()?;
+    single(s, sys, user, max, ms, &|_, _| {}).ok()
+}
+
+/// Один короткий запрос «система + пользователь» без истории.
+fn single(s: &Settings, sys: &str, user: &str, max: u32, ms: i32, warn: &impl Fn(String, String)) -> std::result::Result<String, String> {
+    let http = session(ms)?;
+    let check = |r: Reply| {
+        if let Some((a, b)) = limits(&r) {
+            warn(a, b);
+        }
+        parse(&r)
+    };
     if is_claude(s) {
         let body = json!({"model": model(s), "max_tokens": max, "system": sys, "messages": [{"role": "user", "content": user}]});
-        return Some(claude_text(&parse(&claude(s, &http, &body).ok()?).ok()?));
+        return Ok(claude_text(&check(claude(s, &http, &body)?)?));
     }
     let body = json!({"model": model(s), "max_tokens": max, "temperature": 0.2,
         "messages": [{"role": "system", "content": sys}, {"role": "user", "content": user}]});
-    Some(openai_text(&parse(&openai(s, &http, &body).ok()?).ok()?))
+    Ok(openai_text(&check(openai(s, &http, &body)?)?))
 }
 
 /// Отвечает ли выбранная модель.
