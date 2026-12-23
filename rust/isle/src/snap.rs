@@ -331,6 +331,11 @@ fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     isle.toasts.hold(g, false);
     next(g, isle);
     save(g, isle, dir, "note-code")?;
+    // цветные эмодзи, кнопка ссылки и буква вместо значка
+    isle.toasts
+        .push(g, note("Почта", "Команда 🎉", "Смотри, что вышло 😀 https://example.com/new", false));
+    next(g, isle);
+    save(g, isle, dir, "note-link")?;
     isle.end_toast();
     film(g, isle, dir, "note-out", 10, 3)?;
     save(g, isle, dir, "pill")
@@ -592,12 +597,38 @@ fn snapshots() -> Result<()> {
             important: true,
         };
         let mic = "M12 3.5a3 3 0 0 0-3 3V12a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3M18 11.5a6 6 0 0 1-12 0M12 17.5v3";
+        isle.toasts.world = Some(isle.pill.world());
+        let loud = wave.clone();
         isle.toasts
             .voice(&g, say("Слушаю…", "Говори. Ctrl+Alt+D ещё раз — вставить текст", mic), Some(wave));
         if let Some((w, h)) = isle.toasts.next(&g) {
             isle.show_toast(w, h);
         }
         save(&g, &mut isle, &dir, "voice")?;
+        // Клоди слушает: шёпот, обычный голос, крик
+        if let Ok(mut w) = loud.lock() {
+            *w = Default::default();
+            (0..60).for_each(|_| w.step(0.002, 0.016)); // тихая комната
+        }
+        for (name, level) in [("quiet", 0.002), ("talk", 0.15), ("loud", 0.95)] {
+            for _ in 0..80 {
+                if let Ok(mut w) = loud.lock() {
+                    w.step(level, 0.016);
+                }
+                isle.toasts.step(0.016);
+            }
+            save(&g, &mut isle, &dir, &format!("voice-{name}"))?;
+        }
+        isle.toasts.voice(
+            &g,
+            crate::toast::Status {
+                ms: 90_000,
+                ..say("«Открой телеграм»", "Думаю…", crate::voicecmd::TALK)
+            },
+            None,
+        );
+        (0..80).for_each(|_| isle.toasts.step(0.016));
+        save(&g, &mut isle, &dir, "voice-think")?;
         isle.toasts
             .voice(&g, say("Текст в буфере · 21 симв.", "Купи хлеб и позвони.", crate::toast::DONE), None);
         if let Some((w, h)) = isle.toasts.cur.as_ref().map(|c| (c.w, c.h)) {
@@ -730,6 +761,20 @@ fn snapshots() -> Result<()> {
         isle.panel.select(panel::NOTES);
         isle.panel.set_hover(None);
         save(&g, &mut isle, &dir, "notes-empty")?;
+        isle.offer_undo(
+            &g,
+            crate::toast::Status {
+                title: "Напоминание удалено".into(),
+                sub: String::new(),
+                icon: textview::COPY,
+                accent: theme::accent(),
+                action: crate::toast::Action::Reminders(vec![]),
+                ms: 6000,
+                important: true,
+            },
+        );
+        save(&g, &mut isle, &dir, "undo")?;
+        assert!(isle.undo_hit((505.0, 495.0)).is_some() && isle.undo_hit((505.0, 495.0)).is_none());
         let n = &mut isle.panel.notes;
         n.focus(Some(notesview::Hit::Editor));
         let hwnd0 = HWND::default();

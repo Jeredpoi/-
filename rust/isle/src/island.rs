@@ -1,6 +1,8 @@
 //! Сам остров: свёрнутая чёлка и раскрытая панель, пружины размера, отрисовка.
 //! Размеры — из C#-версии: окно 1010×660 DIP, чёлка 210×34 (углы 18), панель 900×470 (углы 40).
 
+use std::time::Instant;
+
 use crate::edge::{self, Rim};
 use crate::gfx::{self, Gfx};
 use crate::look::{Frame, Look};
@@ -9,11 +11,12 @@ use crate::panel::Panel;
 use crate::pill::{self, Pill, PillHit};
 use crate::spring::Spring;
 use crate::theme::{self, Rgba};
-use crate::toast::Toasts;
-use crate::ui::Kit;
+use crate::toast::{Status, Toasts};
+use crate::ui::{self, Kit};
 use crate::winter::{Edge, Winter};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::{Interface, Result};
 use windows_numerics::Matrix3x2;
 
@@ -27,6 +30,9 @@ const RED: Rgba = theme::hex(0x5A1418, 1.0);
 const GREY: Rgba = theme::hex(0x2A2A30, 1.0);
 const PILL_R: f64 = 18.0;
 const PANEL_R: f64 = 40.0;
+/// полоска «Вернуть»: высота и ширина самого слова
+const UNDO_H: f32 = 38.0;
+const UNDO_W: f32 = 58.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
@@ -70,6 +76,9 @@ pub struct Island {
     /// над чёлкой держат файлы
     pub drop_hint: bool,
     kit: Kit,
+    /// удалили в открытой панели: полоска «Вернуть» под ней, её ширина и когда появилась
+    undo: Option<(Status, f32, Instant)>,
+    undo_fmt: IDWriteTextFormat,
     /// фон «Заката» под яркость белого
     back: std::cell::RefCell<Option<(f32, ID2D1BitmapBrush1)>>,
 }
@@ -103,6 +112,8 @@ impl Island {
             opacity: 1.0,
             drop_hint: false,
             kit: Kit::new(g)?,
+            undo: None,
+            undo_fmt: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             back: Default::default(),
         })
     }
@@ -484,6 +495,7 @@ impl Island {
                 self.panel.draw_drop_hint(g, xf, yf, wf, hf);
                 g.ctx.PopAxisAlignedClip();
             }
+            self.draw_undo(g, panel_a);
             self.look.over(g, f)?;
             self.winter.draw_lights(g, &self.brush, self.edge(), &self.rim);
             self.pill.draw_tip(g, &self.kit, xf + wf / 2.0, yf + hf, pill_a);
@@ -496,6 +508,58 @@ impl Island {
             g.ctx.EndDraw(None, None)?;
         }
         Ok(())
+    }
+
+    /// Предложить вернуть удалённое, не сворачивая панель.
+    pub fn offer_undo(&mut self, g: &Gfx, s: Status) {
+        let w = crate::cliptab::measure(g, &s.title, &self.undo_fmt).ceil() + 18.0 * 2.0 + 14.0 + UNDO_W;
+        self.undo = Some((s, w, Instant::now()));
+    }
+
+    /// Полоска «Вернуть»: x, y, ширина — в точках окна.
+    fn undo_box(&self) -> Option<(f32, f32, f32)> {
+        let (_, w, _) = self.undo.as_ref().filter(|_| self.state == State::Expanded)?;
+        Some((((FULL_W as f32 - w) / 2.0).round(), PANEL.1 as f32 + 10.0, *w))
+    }
+
+    /// Нажали на «Вернуть» — отдаёт, что вернуть.
+    pub fn undo_hit(&mut self, (x, y): (f64, f64)) -> Option<Status> {
+        let (l, t, w) = self.undo_box()?;
+        let on = (l..l + w).contains(&(x as f32)) && (t..t + UNDO_H).contains(&(y as f32));
+        if on { self.undo.take().map(|u| u.0) } else { None }
+    }
+
+    /// Время вышло — убрать; панель свернули раньше — отдать, чтобы показать плашкой.
+    pub fn undo_tick(&mut self) -> Option<Status> {
+        let (s, _, at) = self.undo.as_ref()?;
+        let old = at.elapsed().as_millis() as u64 >= s.ms;
+        if old && self.state == State::Expanded {
+            // последний кадр — уже без неё
+            self.undo = None;
+            self.frames = 0;
+            self.show = self.show.min(0.999);
+            return None;
+        }
+        if old || self.state != State::Expanded {
+            self.undo.take().map(|u| u.0)
+        } else {
+            None
+        }
+    }
+
+    fn draw_undo(&self, g: &Gfx, a: f32) {
+        let (Some((l, t, w)), Some((s, ..))) = (self.undo_box(), &self.undo) else {
+            return;
+        };
+        if a <= 0.01 {
+            return;
+        }
+        let k = &self.kit;
+        k.fill_round(g, l, t, w, UNDO_H, UNDO_H / 2.0, theme::hex(0x2C2C33, 1.0), a);
+        k.stroke_round(g, l, t, w, UNDO_H, UNDO_H / 2.0, theme::hex(0x4A4A55, 1.0), a);
+        let r = l + w - 18.0;
+        k.text(g, &s.title, &self.undo_fmt, gfx::rect(l + 18.0, t, r - UNDO_W, t + UNDO_H), theme::FG, a);
+        k.text(g, "Вернуть", &self.undo_fmt, gfx::rect(r - UNDO_W, t, r + 4.0, t + UNDO_H), theme::accent(), a);
     }
 
     /// Тема «Закат»: размытые пальмы на панели. Картинка запечена заранее: 300×157, синий-зелёный-красный.
@@ -552,6 +616,13 @@ impl Island {
     pub fn hit(&self, px: f64, py: f64, m: f64) -> bool {
         if self.away() || self.slide.target != 0.0 {
             return false;
+        }
+        // полоска «Вернуть» висит под панелью — курсор на ней ещё «над островом»
+        if let Some((l, t, w)) = self.undo_box()
+            && (l..l + w).contains(&(px as f32))
+            && (t - 10.0..t + UNDO_H).contains(&(py as f32))
+        {
+            return true;
         }
         let (x, y, w, h) = self.bounds();
         if px < x - m || px > x + w + m || py < y - m || py > y + h + m {

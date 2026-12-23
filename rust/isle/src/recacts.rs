@@ -1,5 +1,5 @@
 //! Запись экрана глазами острова: кнопка, Ctrl+Alt+R и плашка в чёлке. Как `Tools.Record` C#-версии:
-//! OBS запущен — пишем в нём, иначе сами. Первое нажатие во время записи — пауза, второе — стоп.
+//! OBS запущен — пишем в нём, иначе сами. Нажатие во время записи — стоп; пауза — отдельной кнопкой в чёлке.
 
 use std::path::Path;
 
@@ -55,11 +55,7 @@ impl App {
         }
         if let Some(r) = &self.rec {
             if r.state() == RUNNING {
-                if r.paused() {
-                    r.stop()
-                } else {
-                    r.set_pause(true)
-                }
+                r.stop();
                 self.rec_changed();
             }
             return;
@@ -110,9 +106,9 @@ impl App {
                 News::Started => {
                     let key = key(&self.settings);
                     let sub = if key.is_empty() {
-                        "Пауза и стоп — кнопка в чёлке".into()
+                        "Пауза и стоп — кнопки в чёлке".into()
                     } else {
-                        format!("Пауза и стоп — кнопка в чёлке или {key}")
+                        format!("Пауза и стоп — кнопки в чёлке, {key} — стоп")
                     };
                     self.show_status(status("Запись идёт", &sub, theme::status::ERROR, 2500, Action::None));
                 }
@@ -217,6 +213,7 @@ impl App {
         match h {
             PillHit::RecSys => r.flip_sys(),
             PillHit::RecMic => r.flip_mic(),
+            PillHit::RecPause => r.set_pause(true),
             PillHit::RecResume => r.set_pause(false),
             _ => return self.record(),
         }

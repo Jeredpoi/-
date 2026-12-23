@@ -96,6 +96,20 @@ impl App {
         self.island.panel.chat.ask(text, vec![]);
     }
 
+    /// Плашка о новом в чате: клик открывает чат.
+    fn chat_note(&mut self, title: &str, sub: &str) {
+        let sub: String = sub.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.show_status(Status {
+            title: title.into(),
+            sub: crate::voicecmd::short(&sub, 160),
+            icon: crate::voicecmd::TALK,
+            accent: theme::accent(),
+            action: Action::Tab(panel::CHAT),
+            ms: 7000,
+            important: true,
+        });
+    }
+
     pub fn on_chat(&mut self) {
         for n in self.island.panel.chat.take() {
             match n {
@@ -112,7 +126,7 @@ impl App {
                             text
                         };
                         if self.island.panel.chat.late(turn, text) && self.island.state != crate::island::State::Expanded {
-                            self.status("ИИ ответил", "Ответ — в прошлом разговоре", crate::INFO, 5000);
+                            self.chat_note("ИИ ответил", "Ответ — в прошлом разговоре");
                         }
                         continue;
                     }
@@ -121,10 +135,18 @@ impl App {
                         Ok(t) => aiacts::extract(&t),
                         Err(e) => (e, vec![]),
                     };
-                    let (ask, now): (Vec<_>, Vec<_>) = acts.into_iter().partition(|a| a.needs_confirm());
+                    let (ask, now) = self.ai_split(acts);
                     let done: Vec<String> = now.iter().map(|a| self.ai_run(a)).collect();
                     let gap = if text.is_empty() || done.is_empty() { "" } else { "\n\n" };
-                    self.island.panel.chat.answered(format!("{text}{gap}{}", done.join("\n")), ask);
+                    let text = format!("{text}{gap}{}", done.join("\n"));
+                    // остров уже свернули — ответ сам о себе скажет
+                    if self.island.state != crate::island::State::Expanded {
+                        match ask.first() {
+                            Some(a) => self.chat_note("ИИ ждёт подтверждения", &a.label()),
+                            None => self.chat_note("ИИ ответил", &text),
+                        }
+                    }
+                    self.island.panel.chat.answered(text, ask);
                 }
                 News::Title(id, t) => self.island.panel.chat.titled(&id, t),
                 News::Limit(a, b) => self.show_status(Status {

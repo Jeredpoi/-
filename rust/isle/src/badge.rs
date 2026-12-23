@@ -225,7 +225,7 @@ impl Badges {
             }
             let at = gfx::pt(20.0 - m.width / 2.0, cy - m.height / 2.0);
             unsafe {
-                g.ctx.DrawTextLayout(at, &l, k.color(g, ink, a), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                g.ctx.DrawTextLayout(at, &l, k.color(g, ink, a), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             }
             return;
         }

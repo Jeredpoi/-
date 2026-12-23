@@ -1537,6 +1537,16 @@ impl Character {
                 p.dy = n * n * (0.25 + 1.1 * self.voice);
                 p.tilt = n * (2.0 + 7.0 * self.voice);
                 p.arm[1] = (0.4, -2.0); // ладошка у «уха»
+                // тихо — тянется вперёд, чтобы расслышать
+                let hush = 1.0 - smooth(self.voice / 0.25);
+                p.dx = 0.45 * hush;
+                p.tilt += 5.0 * hush;
+                // громко — подпрыгивает и зажимает уши обеими ручками
+                let loud = smooth((self.voice - 0.78) / 0.15);
+                p.dy -= 1.1 * loud * hop(t * 2.6);
+                p.dx += 0.25 * loud * (t * 38.0).sin();
+                p.arm[0] = (-1.6 * loud, -2.6 * loud);
+                p.arm[1] = lerp2(p.arm[1], (-1.6, -2.6), loud);
             }
             Mood::Attention => {
                 p.dx = (t * 34.0).sin() * 0.45;
@@ -2018,7 +2028,7 @@ impl Character {
                     for i in 0..2 {
                         let k = i as f32;
                         let a = 0.25 + self.voice * 1.2 - k * 0.25 + 0.2 * (t * 6.0 - k).sin();
-                        ink.dim(a, |ink| ink.rect(LIGHT, 15.0 + k * 1.3, 1.6 - k * 0.7, 0.6, 2.0 + k * 1.4));
+                        ink.dim(a, |ink| ink.rect(LIGHT, 14.4 + k * 1.3, 1.6 - k * 0.7, 0.6, 2.0 + k * 1.4));
                     }
                 }
                 Mood::Sleep if self.poke <= 0.0 => {

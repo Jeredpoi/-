@@ -838,7 +838,13 @@ impl Overlay {
                     None if self.mode == Mode::Pipette => self.pixel_pick(),
                     None => {
                         self.start = None;
-                        let r = self.sel.take().unwrap_or(self.mon);
+                        // весь экран — тот, где курсор сейчас, а не где был при открытии
+                        let mut c = POINT::default();
+                        let here = unsafe { GetCursorPos(&mut c) }
+                            .is_ok()
+                            .then(|| unsafe { MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST) });
+                        let mon = here.map_or(self.mon, |m| monitor(m, self.origin, &self.full));
+                        let r = self.sel.take().unwrap_or(mon);
                         self.picked(Some(r))
                     }
                 };
@@ -1137,17 +1143,24 @@ impl Overlay {
         }
         let c0 = x + half as f32 * cell;
         let r0 = y + half as f32 * cell;
-        cv.frame(
-            D2D_RECT_F {
-                left: c0,
-                top: r0,
-                right: c0 + cell,
-                bottom: r0 + cell,
-            },
-            color(1.0, 1.0, 1.0, 1.0),
-            (1.5 * s).max(1.0),
-        );
-        cv.frame(bx, color(1.0, 1.0, 1.0, 0.9), (1.5 * s).max(1.0));
+        // белый прицел с тёмной каймой: виден и на белом, и на чёрном
+        let line = (1.5 * s).max(1.0);
+        let grown = |r: &D2D_RECT_F, by: f32| D2D_RECT_F {
+            left: r.left - by,
+            top: r.top - by,
+            right: r.right + by,
+            bottom: r.bottom + by,
+        };
+        let aim = D2D_RECT_F {
+            left: c0,
+            top: r0,
+            right: c0 + cell,
+            bottom: r0 + cell,
+        };
+        for r in [&aim, &bx] {
+            cv.frame(grown(r, line), color(0.0, 0.0, 0.0, 0.75), line);
+            cv.frame(*r, color(1.0, 1.0, 1.0, 1.0), line);
+        }
         let (b, g, r) = self.pixel(cx, cy);
         let text = format!("      {}   {}, {}", hex(b, g, r), cx, cy);
         let sw = 12.0 * s;

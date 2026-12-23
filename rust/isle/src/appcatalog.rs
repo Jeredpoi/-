@@ -342,7 +342,57 @@ pub fn names_for(name: &str, path: &str, id: Option<&str>) -> Vec<String> {
             return v;
         }
     }
-    vec![n]
+    let mut v = vec![n];
+    // удаление программы под её же именем не предлагаем
+    if !["uninstall", "удалить", "деинстал"].iter().any(|w| v[0].contains(w)) {
+        for (word, said) in SPOKEN {
+            if whole(&v[0], word) >= 80 {
+                v.extend(said.iter().map(|s| s.to_string()));
+            }
+        }
+    }
+    v
+}
+
+/// Как названия программ пишут по-русски: «телеграм», а в чужой раскладке — «ntktuhfv».
+const SPOKEN: &[(&str, &[&str])] = &[
+    ("telegram", &["телеграм", "телега"]),
+    ("discord", &["дискорд"]),
+    ("steam", &["стим"]),
+    ("chrome", &["хром", "гугл хром"]),
+    ("yandex", &["яндекс", "яндекс браузер"]),
+    ("firefox", &["фаерфокс", "файрфокс"]),
+    ("edge", &["эдж"]),
+    ("opera", &["опера"]),
+    ("obs studio", &["обс"]),
+    ("spotify", &["спотифай"]),
+    ("whatsapp", &["ватсап", "вотсап", "вацап"]),
+    ("viber", &["вайбер"]),
+    ("skype", &["скайп"]),
+    ("zoom", &["зум"]),
+    ("word", &["ворд"]),
+    ("excel", &["эксель"]),
+    ("powerpoint", &["поверпоинт", "презентация"]),
+    ("outlook", &["аутлук", "почта"]),
+    ("photoshop", &["фотошоп"]),
+    ("figma", &["фигма"]),
+    ("github", &["гитхаб"]),
+    ("visual studio code", &["вс код", "вскод"]),
+    ("epic games", &["эпик геймс"]),
+    ("roblox", &["роблокс"]),
+    ("minecraft", &["майнкрафт"]),
+    ("blender", &["блендер"]),
+];
+
+/// Набрано не в той раскладке: сама строка похожа на кашу без гласных («ghbdtn»), а в другой — на слово.
+pub fn slipped(q: &str) -> Option<String> {
+    let share = |s: &str| {
+        let letters = s.chars().filter(|c| c.is_alphabetic()).count().max(1);
+        let vowels = s.to_lowercase().chars().filter(|c| "aeiouаеёиоуыэюя".contains(*c)).count();
+        vowels as f32 / letters as f32
+    };
+    let o = switch_layout(q);
+    (q.chars().count() >= 4 && share(q) < 0.2 && share(&o) >= 0.3).then_some(o)
 }
 
 pub fn norm(s: &str) -> String {
@@ -366,7 +416,7 @@ pub fn switch_layout(s: &str) -> String {
 /// Запрос в другой раскладке («rfkmr» → «кальк»); None — переключать нечего.
 pub fn other_layout(q: &str) -> Option<String> {
     let q = q.trim().to_lowercase();
-    if q.chars().count() < 3 || !q.chars().any(char::is_alphabetic) {
+    if q.chars().count() < 2 || !q.chars().any(char::is_alphabetic) {
         return None;
     }
     let r = norm(&switch_layout(&q));
@@ -383,6 +433,10 @@ pub fn score(names: &[String], q: &str, other: Option<&str>) -> i32 {
     if let Some(o) = other {
         for (i, n) in names.iter().enumerate() {
             best = best.max(strong(n, o) - if i == 0 { 10 } else { 15 });
+        }
+        // опечатка или первые буквы слов в чужой раскладке; коротким запросам не верим
+        if best == 0 && o.chars().count() >= 4 {
+            best = (one(&names[0], o) - 5).max(0);
         }
     }
     best
@@ -515,8 +569,13 @@ mod tests {
     fn раскладка() {
         assert_eq!(switch_layout("ghbdtn"), "привет");
         assert_eq!(switch_layout("руддщ"), "hello");
+        assert_eq!(slipped("ghbdtn vbh").as_deref(), Some("привет мир"));
+        assert_eq!(slipped("пщщпду").as_deref(), Some("google"));
+        for ok in ["привет", "google", "html", "погода завтра", "github", "встреча"] {
+            assert_eq!(slipped(ok), None, "{ok}");
+        }
         assert_eq!(other_layout("rfkmr").as_deref(), Some("кальк"));
-        assert_eq!(other_layout("ab"), None);
+        assert_eq!(other_layout("a"), None);
     }
 
     #[test]
@@ -528,6 +587,10 @@ mod tests {
         assert_eq!(s("Visual Studio Code", "code vis"), 70);
         assert_eq!(s("Калькулятор", "клькулятор"), 25);
         assert!(s("Калькулятор", "rfkmr") >= 80); // забытая раскладка
+        assert!(s("Telegram", "ntktuhfv") >= 80 && s("Telegram Desktop", "телега") >= 80);
+        assert!(s("Google Chrome", "[hjv") >= 80 && s("Discord", "вшысщкв") >= 80);
+        assert!(s("Калькулятор", "rkmrekznjh") > 0); // и раскладка, и опечатка
+        assert_eq!(s("Uninstall Telegram", "телеграм"), 0);
         assert!(s("Калькулятор", "calc") > 0); // псевдоним
         assert_eq!(s("PyCharm 2025.3.3", "2+2*3"), 0);
         assert_eq!(s("Ёлка", "елка"), 120);

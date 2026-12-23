@@ -95,7 +95,7 @@ fn texts(n: &UserNotification) -> Vec<String> {
 /// Сторона значка приложения, пикселей: плитка 36 DIP, на 4K при 200 % — 72, с запасом.
 const LOGO_PX: u32 = 96;
 
-fn logo(n: &UserNotification) -> Option<Arc<Cover>> {
+fn logo(n: &UserNotification) -> Option<Cover> {
     let r = n
         .AppInfo()
         .ok()?
@@ -106,7 +106,47 @@ fn logo(n: &UserNotification) -> Option<Arc<Cover>> {
             Height: LOGO_PX as f32,
         })
         .ok()?;
-    load_image(&r.cast().ok()?, LOGO_PX).ok().map(Arc::new)
+    load_image(&r.cast().ok()?, LOGO_PX)
+        .ok()
+        .filter(|c| c.bgra.iter().skip(3).step_by(4).any(|&a| a > INK))
+}
+
+/// Windows не дала значок вместе с уведомлением — берём тот, что у программы в меню «Пуск».
+fn shell_logo(app_id: &str) -> Option<Cover> {
+    if app_id.is_empty() {
+        return None;
+    }
+    let path = format!("{}{app_id}", crate::appcatalog::APPS_PREFIX);
+    crate::shelf::shell_icon(&path).ok()
+}
+
+/// прозрачнее этого — уже не рисунок
+const INK: u8 = 16;
+
+/// Срезать пустые поля вокруг рисунка: у значков из Магазина они бывают больше половины, и в плитке он выходит крошечным.
+fn trim(c: Cover) -> Cover {
+    let (w, h) = (c.w as usize, c.h as usize);
+    let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
+    for (i, _) in c.bgra.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > INK) {
+        let (x, y) = (i % w, i / w);
+        (l, t, r, b) = (l.min(x), t.min(y), r.max(x + 1), b.max(y + 1));
+    }
+    if l >= r || w != h {
+        return c;
+    }
+    // квадрат вокруг середины рисунка, с полем в двенадцатую часть
+    let side = ((r - l).max(b - t) * 7 / 6).min(w);
+    if side * 10 > w * 9 {
+        return c;
+    }
+    let place = |a: usize, z: usize| ((a + z).saturating_sub(side) / 2).min(w - side);
+    let (x, y) = (place(l, r), place(t, b));
+    let rows = (y..y + side).flat_map(|y| c.bgra[(y * w + x) * 4..(y * w + x + side) * 4].iter().copied());
+    Cover {
+        w: side as u32,
+        h: side as u32,
+        bgra: rows.collect(),
+    }
 }
 
 fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u32) -> Result<()> {
@@ -125,7 +165,7 @@ fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u
     // значки приложений грузим один раз на приложение
     // убрать у Windows можно только после поиска аргумента: вместе с уведомлением пропадёт и запись в базе
     let mut leaving: Vec<(u32, Launch)> = Vec::new();
-    let mut logos: HashMap<String, Option<Arc<Cover>>> = HashMap::new();
+    let mut logos: HashMap<String, Arc<Cover>> = HashMap::new();
     loop {
         let wait = Duration::from_millis(if ONLY_IN_ISLAND.load(Ordering::Relaxed) { 400 } else { 1500 });
         match rx.recv_timeout(wait) {
@@ -184,7 +224,12 @@ fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u
                 app = name_from_aumid(&app_id);
             }
             let created = n.CreationTime().map(|t| t.universal_time).unwrap_or(0);
-            let logo = logos.entry(app_id.clone()).or_insert_with(|| logo(&n)).clone();
+            // не нашёлся — в следующий раз попробуем снова
+            let logo = logos.get(&app_id).cloned().or_else(|| {
+                let l = logo(&n).or_else(|| shell_logo(&app_id)).map(|c| Arc::new(trim(c)))?;
+                logos.insert(app_id.clone(), l.clone());
+                Some(l)
+            });
             let title = t.first().cloned().unwrap_or_else(|| app.clone());
             // «Ножницы» сообщают о снимке, который остров уже показал сам
             if crate::shots::just_taken() && is_snip(&app) {
@@ -240,20 +285,12 @@ pub fn name_from_aumid(aumid: &str) -> String {
 
 /// Код подтверждения (4–8 цифр) — только если рядом слова про код, чтобы не хватать суммы и номера заказов.
 pub fn find_code(text: &str) -> Option<String> {
-    const WORDS: [&str; 10] = [
-        "код",
-        "code",
-        "пароль",
-        "password",
-        "otp",
-        "подтвержд",
-        "verification",
-        "verify",
-        "pin",
-        "одноразов",
-    ];
+    // короткие — только целым словом: «pin» прячется в «shipping», а «код» — в «кодекс»
+    const WHOLE: [&str; 9] = ["код", "кода", "кодом", "коду", "code", "otp", "pin", "пин", "2fa"];
+    const STARTS: [&str; 6] = ["парол", "password", "passcode", "подтвержд", "verif", "одноразов"];
     let low = text.to_lowercase();
-    if !WORDS.iter().any(|w| low.contains(w)) {
+    let mut words = low.split(|c: char| !c.is_alphanumeric());
+    if !words.any(|w| WHOLE.contains(&w) || STARTS.iter().any(|s| w.starts_with(s))) {
         return None;
     }
     let ch: Vec<char> = text.chars().collect();
@@ -311,8 +348,8 @@ pub fn placeholder(body: &str) -> Option<&'static str> {
     }
     let w: String = b.chars().filter(|c| c.is_alphabetic() || *c == ' ').flat_map(char::to_lowercase).collect();
     let w = w.trim();
-    let is = |k: &str| w == k || w.strip_prefix(k).is_some_and(|r| r.starts_with(' ')) || w.strip_suffix(k).is_some_and(|r| r.ends_with(' '));
-    KINDS.iter().find(|(_, keys)| keys.iter().any(|k| is(k))).map(|(name, _)| *name)
+    // только само слово: «Скинь фото» — это уже текст
+    KINDS.iter().find(|(_, keys)| keys.contains(&w)).map(|(name, _)| *name)
 }
 
 /// «Загрузка завершена» — по клику откроются «Загрузки».
@@ -333,6 +370,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn поля_значка() {
+        // рисунок 4×4 посреди 24×24
+        let mut bgra = vec![0u8; 24 * 24 * 4];
+        for (y, x) in (10..14).flat_map(|y| (10..14).map(move |x| (y, x))) {
+            bgra[(y * 24 + x) * 4 + 3] = 255;
+        }
+        let c = trim(Cover { w: 24, h: 24, bgra });
+        assert_eq!((c.w, c.h, c.bgra.len()), (4, 4, 64));
+        assert!(c.bgra.iter().skip(3).step_by(4).all(|&a| a == 255));
+        // полей почти нет — не трогаем
+        let full = trim(Cover {
+            w: 10,
+            h: 10,
+            bgra: vec![255; 400],
+        });
+        assert_eq!(full.w, 10);
+    }
+
+    #[test]
     fn имя_из_aumid() {
         assert_eq!(name_from_aumid("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), "WindowsTerminal");
         assert_eq!(name_from_aumid("C:\\Apps\\Telegram.exe"), "Telegram");
@@ -344,6 +400,8 @@ mod tests {
         assert_eq!(find_code("Ваш код: 482913").as_deref(), Some("482913"));
         assert_eq!(find_code("Заказ 482913 доставлен"), None);
         assert_eq!(find_code("code 12-3456"), None);
+        assert_eq!(find_code("Shipping 482913 today"), None);
+        assert_eq!(find_code("Ваш пин-код 4829").as_deref(), Some("4829"));
         assert_eq!(find_code("Verification code 1234."), Some("1234".into()));
         assert_eq!(find_code("Проверка Isle Ваш код подтверждения: 482913.").as_deref(), Some("482913"));
     }
@@ -354,6 +412,8 @@ mod tests {
         assert_eq!(placeholder("🖼 Photo"), Some("Фото"));
         assert_eq!(placeholder("[Стикер]"), Some("Стикер"));
         assert_eq!(placeholder("😀"), None);
+        assert_eq!(placeholder("Где файл?"), None);
+        assert_eq!(placeholder("Скинь фото"), None);
         assert_eq!(placeholder("Фотоаппарат купил"), None);
         assert_eq!(placeholder("посмотри, какое длинное сообщение про фото"), None);
         assert!(is_download("Загрузка завершена: файл.zip") && is_snip("Ножницы"));

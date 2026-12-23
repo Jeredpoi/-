@@ -4,7 +4,7 @@
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::aiacts::{self, Action};
+use crate::aiacts;
 use crate::chatdata::Msg;
 use crate::voice::Say;
 use crate::{App, ai, clip, hotkeys, journal, panel, theme, toast};
@@ -76,7 +76,7 @@ fn is_edit(t: &str) -> bool {
     verb && WHAT.iter().any(|w| t.contains(w))
 }
 
-fn short(t: &str, n: usize) -> String {
+pub fn short(t: &str, n: usize) -> String {
     let mut s: String = t.chars().take(n).collect();
     if s.len() < t.len() {
         s.push('…');
@@ -162,7 +162,7 @@ impl App {
         if let Some(e) = acts.iter().find(|a| a.name == "edit") {
             return self.command_edit(if e.arg.is_empty() { t } else { e.arg.clone() });
         }
-        let (ask, now): (Vec<Action>, Vec<Action>) = acts.into_iter().partition(Action::needs_confirm);
+        let (ask, now) = self.ai_split(acts);
         let done: Vec<String> = now.iter().map(|a| self.ai_run(a)).collect();
         let failed = failed || done.iter().any(|d| d.starts_with('✗'));
         let title = if !done.is_empty() && (1..=80).contains(&clean.chars().count()) {
@@ -170,7 +170,11 @@ impl App {
         } else {
             quoted(&t)
         };
-        let sub = short(&if done.is_empty() { clean.clone() } else { done.join(" · ") }, 160);
+        let full = if done.is_empty() { clean.clone() } else { done.join("\n") };
+        // в плашку не влезает (список дел, прогноз на неделю) — целиком кладём в чат, клик его откроет
+        let long = !failed && (full.chars().count() > 160 || full.lines().count() > 2);
+        let flat = full.split('\n').filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" · ");
+        let sub = short(&flat, 160);
         let ms = (2000 + sub.chars().count() as u64 * 40).clamp(3000, 9000);
         let (icon, tint) = if failed {
             (crate::INFO, theme::status::ERROR)
@@ -180,15 +184,35 @@ impl App {
         if !ask.is_empty() {
             // опасное (консоль, сон, блокировка) — только по кнопке в чате
             self.wake();
-            self.island.panel.chat.add_exchange(&t, &clean, ask);
-            self.island.panel.select(panel::CHAT);
-            if self.island.state != crate::island::State::Expanded {
-                self.handle(crate::Ev::Click);
-            }
-            self.dirty = true;
-            return;
+            let gap = if clean.is_empty() || done.is_empty() { "" } else { "\n\n" };
+            self.island.panel.chat.add_exchange(&t, &format!("{clean}{gap}{}", done.join("\n")), ask);
+            // плашка «Думаю…» своё отслужила; панель — с фокусом, иначе она закроется, едва курсор окажется в стороне
+            self.island.toasts.drop_voice();
+            return self.show_tab(panel::CHAT);
         }
-        self.voice_say(&title, &sub, icon, tint, ms, false);
+        if long {
+            let gap = if clean.is_empty() || done.is_empty() { "" } else { "\n\n" };
+            let all = if done.is_empty() { full } else { format!("{clean}{gap}{full}") };
+            self.island.panel.chat.add_exchange(&t, &all, vec![]);
+        }
+        let action = if long { toast::Action::Tab(panel::CHAT) } else { toast::Action::None };
+        let title = if long {
+            "Ответ готов — нажми, чтобы прочитать".to_string()
+        } else {
+            title
+        };
+        self.voice_show(
+            toast::Status {
+                title,
+                sub,
+                icon,
+                accent: tint,
+                action,
+                ms: if long { 9000 } else { ms },
+                important: true,
+            },
+            false,
+        );
     }
 
     pub fn command_edited(&mut self, r: std::result::Result<bool, (&'static str, String)>) {

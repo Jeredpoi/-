@@ -540,10 +540,15 @@ pub fn search(q: &str, other: Option<&str>, max: usize) -> Option<Vec<Hit>> {
     }
     let s = s?;
     let mut hits = find(&s, q, max, || ASK.load(Relaxed) != ask)?;
-    if hits.is_empty()
+    if (hits.is_empty() || hits.len() < max && q.chars().count() > 2)
         && let Some(o) = other
     {
-        hits = find(&s, o, max, || ASK.load(Relaxed) != ask)?;
+        // набранное как есть — первым, следом то же в другой раскладке
+        for h in find(&s, o, max, || ASK.load(Relaxed) != ask)? {
+            if hits.len() < max && !hits.iter().any(|x| x.path == h.path) {
+                hits.push(h);
+            }
+        }
     }
     Some(hits)
 }

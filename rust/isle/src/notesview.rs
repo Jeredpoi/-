@@ -124,6 +124,8 @@ pub enum Act {
     Copied(usize),
     /// удалена непустая заметка: место и сама заметка — чтобы вернуть
     Deleted(usize, Note),
+    /// удалено напоминание
+    Forgot(crate::remind::Reminder),
 }
 
 /// Вкладка заметки на полоске: номер заметки, название, x, ширина.
@@ -697,8 +699,10 @@ impl NotesView {
             }
             Hit::Preset(i) => self.timer.start_new(Duration::from_secs(PRESETS[i as usize] * 60)),
             Hit::RemDelete(i) => {
+                let gone = self.reminders.items.get(i).cloned();
                 self.reminders.remove(i);
                 self.rem_scroll = self.rem_scroll.min(self.rem_max());
+                return gone.map_or(Act::None, Act::Forgot);
             }
             Hit::Rem(_) => {}
         }

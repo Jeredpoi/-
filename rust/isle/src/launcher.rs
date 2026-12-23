@@ -127,8 +127,10 @@ impl Item {
     }
 
     fn foot(&self) -> String {
-        if let Run::Web(_) = self.run {
-            return "Enter — искать в интернете  ·  Esc".into();
+        match self.run {
+            Run::Web(_) => return "Enter — искать в интернете  ·  Esc".into(),
+            Run::Calc(..) => return "Enter — скопировать  ·  Esc".into(),
+            _ => {}
         }
         let mut s = String::from("Enter — открыть");
         for (on, t) in [
@@ -156,8 +158,8 @@ fn acts() -> &'static [Act] {
     static ACTS: OnceLock<Vec<Act>> = OnceLock::new();
     ACTS.get_or_init(|| {
         let tools = [
-            ("Скриншот области", "Выделить область экрана", "скриншот снимок область screenshot region"),
-            ("Скриншот всего экрана", "Снимок экрана целиком", "скриншот снимок весь экран full screen"),
+            ("Снимок области", "Выделить область экрана", "скриншот снимок область screenshot region"),
+            ("Снимок всего экрана", "Снимок экрана целиком", "скриншот снимок весь экран full screen"),
             ("Текст с экрана", "Распознать текст в области", "текст экран распознать ocr"),
             ("QR-код", "Считать QR-код с экрана", "qr код куар"),
             ("Пипетка", "Выбрать цвет с экрана", "пипетка цвет color picker"),
@@ -952,7 +954,12 @@ impl Res {
             for &(from, length) in &it.hl {
                 t.SetDrawingEffect(&hot, DWRITE_TEXT_RANGE { startPosition: from, length })?;
             }
-            g.ctx.DrawTextLayout(gfx::pt(l, y + 4.5), &t, k.color(g, rest, a), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            g.ctx.DrawTextLayout(
+                gfx::pt(l, y + 4.5),
+                &t,
+                k.color(g, rest, a),
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
         }
         k.text(g, &it.sub, &self.small, gfx::rect(l, y + 22.0, right, y + 38.0), theme::MUTED, a);
         Ok(())
@@ -1091,6 +1098,9 @@ fn compose(q: &str, ql: &str, other: Option<&str>, apps: &[Entry], stats: &HashM
         });
     }
     if any {
+        // «ghbdtn» ищем в интернете уже как «привет»
+        let fixed = appcatalog::slipped(q);
+        let q = fixed.as_deref().unwrap_or(q);
         let short: String = q.chars().take(40).collect();
         let dots = if short.len() < q.len() { "…" } else { "" };
         let sub = if out.is_empty() {

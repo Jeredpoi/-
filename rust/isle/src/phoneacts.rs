@@ -167,7 +167,10 @@ impl App {
         } else {
             "Текст с телефона"
         };
-        self.show_status(said(title, &cut, PHONE, theme::status::SUCCESS, 3000));
+        self.show_status(Status {
+            action: Action::Tab(crate::panel::PHONE),
+            ..said(title, &cut, PHONE, theme::status::SUCCESS, 3000)
+        });
     }
 
     fn phone_file(&mut self, path: &Path, bytes: u64) {

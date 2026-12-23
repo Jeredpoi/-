@@ -283,27 +283,71 @@ fn found<'a>(name: &str, at: Option<i64>, list: impl Iterator<Item = (usize, &'a
     if exact.is_empty() { pick(&|t| t.contains(name)) } else { exact }
 }
 
-/// Удалить свои события. Подошло несколько без `all` — не гадаем.
-pub fn drop_event(arg: &str, h24: bool) -> String {
+/// Свои события под команду удаления; несколько без `all` — тоже все: решает тот, кто спросил.
+fn event_hits(store: &Store, arg: &str) -> (Vec<usize>, bool) {
     let (name, at, all) = target(arg);
-    let store = Store::load();
     let own = store.events.iter().enumerate().filter(|(_, e)| e.local());
-    let hits = found(&name, at, own.map(|(i, e)| (i, e.title.as_str(), e.start)));
-    match hits.len() {
-        0 => "✗ Не нашёл такого события в «Моём календаре»".into(),
-        1 => match calsync::delete_event(&store.events[hits[0]].id) {
-            Ok(()) => format!("✓ Удалил из календаря: {}", store.events[hits[0]].title),
-            Err(why) => format!("✗ Календарь: {why}"),
-        },
-        n if all => match hits.iter().try_for_each(|&i| calsync::delete_event(&store.events[i].id)) {
-            Ok(()) => format!("✓ Удалил из календаря событий: {n}"),
-            Err(why) => format!("✗ Календарь: {why}"),
-        },
-        _ => {
-            let list = hits.iter().take(10).map(|&i| format!("\n• {}", event_text(&store.events[i], h24)));
-            format!("✗ Подходит несколько — уточни время или скажи «все»:{}", list.collect::<String>())
+    (found(&name, at, own.map(|(i, e)| (i, e.title.as_str(), e.start))), all)
+}
+
+fn bullets(list: impl ExactSizeIterator<Item = String>) -> String {
+    const MAX: usize = 10;
+    let more = list.len().saturating_sub(MAX);
+    let mut s: String = list.take(MAX).map(|l| format!("\n• {l}")).collect();
+    if more > 0 {
+        s.push_str(&format!("\n… и ещё {more}"));
+    }
+    s
+}
+
+/// Что именно удалится — для кнопки «Выполнить». `None` — удалять нечего или неясно что.
+pub fn what_event(arg: &str, h24: bool) -> Option<String> {
+    let store = Store::load();
+    let (hits, all) = event_hits(&store, arg);
+    let text = |i: &usize| {
+        let e = &store.events[*i];
+        event_text(e, h24) + if e.rule.is_some() { " (вся серия)" } else { "" }
+    };
+    match hits.as_slice() {
+        [] => None,
+        [i] => Some(format!("Удалить из календаря: {}", text(i))),
+        _ if all => Some(format!("Удалить из календаря, событий — {}:{}", hits.len(), bullets(hits.iter().map(text)))),
+        _ => None,
+    }
+}
+
+pub fn what_reminders(items: &[Reminder], arg: &str, today: Dt, h24: bool) -> Option<String> {
+    let hits = drop_reminders(items, arg, today, h24).ok()?;
+    let text = |i: &usize| format!("{} — {}", remind::when_text(&items[*i], today, h24), items[*i].text);
+    Some(match hits.as_slice() {
+        [i] => format!("Удалить напоминание: {}", text(i)),
+        _ => format!("Удалить напоминания:{}", bullets(hits.iter().map(text))),
+    })
+}
+
+/// Удалить свои события: отчёт и сами события, чтобы их можно было вернуть. Подошло несколько без `all` — не гадаем.
+pub fn drop_event(arg: &str, h24: bool) -> (String, Vec<Event>) {
+    let store = Store::load();
+    let (hits, all) = event_hits(&store, arg);
+    if hits.is_empty() {
+        return ("✗ Не нашёл такого события в «Моём календаре»".into(), Vec::new());
+    }
+    if hits.len() > 1 && !all {
+        let list = bullets(hits.iter().map(|&i| event_text(&store.events[i], h24)));
+        return (format!("✗ Подходит несколько — уточни время или скажи «все»:{list}"), Vec::new());
+    }
+    let mut gone = Vec::new();
+    for e in hits.iter().map(|&i| &store.events[i]) {
+        match calsync::delete_event(&e.id) {
+            Ok(()) => gone.push(e.clone()),
+            Err(why) => return (format!("✗ Календарь: {why}"), gone),
         }
     }
+    let said = match gone.as_slice() {
+        [e] => format!("✓ Удалил из календаря: {}", e.title),
+        _ => format!("✓ Удалил из календаря событий: {}", gone.len()),
+    };
+    (said, gone)
 }
 
 /// Какие напоминания удалить: номера по списку или готовый ответ.
@@ -442,10 +486,18 @@ mod tests {
         assert_eq!(show("2030-01-09").matches("Отчёт ИИ").count(), 4);
         assert!(show("2030-01-09").starts_with("Среда, 9 января:\n• 10:00–10:30 — Отчёт ИИ\n• 13:00"));
         assert!(!show("tomorrow").contains("Отчёт ИИ"));
-        assert!(drop_event("отчёт ии", true).starts_with("✗ Подходит несколько"));
-        assert!(drop_event("отчёт ии | 13:00", true).starts_with("✓ Удалил"));
+        assert!(drop_event("отчёт ии", true).0.starts_with("✗ Подходит несколько"));
+        assert_eq!(what_event("отчёт ии", true), None);
+        let what = "Удалить из календаря: Отчёт ИИ — каждый день в 13:00, напомню за 10 мин (вся серия)";
+        assert_eq!(what_event("отчёт ии | 13:00", true).as_deref(), Some(what));
+        let (said, gone) = drop_event("отчёт ии | 13:00", true);
+        assert!(said.starts_with("✓ Удалил") && gone.len() == 1);
+        // вернули — и удалили ещё раз
+        gone.into_iter().for_each(|e| calsync::save_event(e).unwrap());
+        assert_eq!(show("2030-01-09").matches("Отчёт ИИ").count(), 4);
+        assert_eq!(drop_event("отчёт ии | 13:00", true).1.len(), 1);
         assert_eq!(show("2030-01-09").matches("Отчёт ИИ").count(), 3);
-        assert_eq!(drop_event("отчёт ии | all", true), "✓ Удалил из календаря событий: 3");
+        assert_eq!(drop_event("отчёт ии | all", true).0, "✓ Удалил из календаря событий: 3");
         assert!(!show("2030-01-09").contains("Отчёт ИИ"));
     }
 

@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::character::{Character, Input, Mood};
 use crate::gfx::{self, Gfx};
 use crate::home::cover_bitmap;
 use crate::media::Cover;
@@ -75,10 +76,18 @@ const BTN: f32 = 32.0;
 const BTN_GAP: f32 = 6.0;
 
 /// Что сделать по клику на плашку.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Action {
-    /// открыть ссылку из текста
+    /// открыть ссылку
     Url(String),
+    /// раскрыть остров на этой вкладке
+    Tab(usize),
+    /// вернуть отменённый таймер: всего, осталось, время конца (как `Timer::park`)
+    Timer(u64, u64, u64),
+    /// вернуть удалённые напоминания
+    Reminders(Vec<crate::remind::Reminder>),
+    /// вернуть удалённые события своего календаря
+    Events(Vec<crate::caldata::Event>),
     /// открыть уведомление приложения (AUMID): нужный чат, а не нашлось — само приложение
     App(String),
     /// открыть папку
@@ -94,6 +103,14 @@ pub enum Action {
     /// скачать и поставить новую версию
     Update,
     None,
+}
+
+impl Action {
+    /// Вернуть только что удалённое.
+    pub fn undoes(&self) -> bool {
+        use Action::*;
+        matches!(self, Shelf(_) | Note(..) | Chat(_) | Timer(..) | Reminders(_) | Events(_))
+    }
 }
 
 #[derive(Clone)]
@@ -112,6 +129,10 @@ pub struct Shown {
     /// сколько раз подряд писал этот отправитель
     count: u32,
     pub code: Option<String>,
+    /// ссылка из текста: у неё своя кнопка, клик по плашке открывает программу
+    pub url: Option<String>,
+    /// буква и цвет плитки, если значка у программы нет
+    mono: Option<(String, Rgba)>,
     /// снимок и его файл: кнопка «Пометки»
     pub edit: Option<(Arc<crate::shots::Shot>, Option<std::path::PathBuf>)>,
     pub action: Action,
@@ -127,6 +148,8 @@ pub struct Shown {
     live: Live,
     /// плитка целиком этого цвета (пипетка)
     swatch: Option<Rgba>,
+    /// вместо значка — Клоди: слушает, думает, радуется
+    buddy: Option<Mood>,
     /// волна голоса под текстом, пока идёт запись
     wave: Option<SharedWave>,
     /// полоска громкости 0…1 под заголовком
@@ -160,8 +183,10 @@ impl Shown {
     fn side_btn(&self) -> Option<(Btn, &'static str, f32)> {
         if self.code.is_some() {
             Some((Btn::Code, "Копировать", CODE_W))
+        } else if self.edit.is_some() {
+            Some((Btn::Edit, "Пометки", EDIT_W))
         } else {
-            self.edit.as_ref().map(|_| (Btn::Edit, "Пометки", EDIT_W))
+            self.url.as_ref().map(|_| (Btn::Link, "Открыть ссылку", LINK_W))
         }
     }
 
@@ -190,12 +215,20 @@ pub enum Btn {
     Close,
     Code,
     Edit,
+    Link,
     Again(Duration),
     /// напомнить ещё раз через десять минут
     Later,
 }
 
+/// ширина кнопки ссылки
+const LINK_W: f32 = 116.0;
+
 const VOICE: &str = "voice";
+/// плашка голоса, которая висит так долго, — ожидание, мс
+const WAITS: u64 = 45_000;
+/// клетка Клоди на плашке голоса
+const CELL: f32 = 2.7;
 /// раскладка и Caps Lock
 const BRIEF: &str = "brief";
 const WAVE_H: f32 = 34.0;
@@ -235,6 +268,7 @@ pub struct Toasts {
     sub_italic: IDWriteTextFormat,
     btn_fmt: IDWriteTextFormat,
     side_fmt: IDWriteTextFormat,
+    mono_fmt: IDWriteTextFormat,
     check: ID2D1PathGeometry,
     since: Instant,
     bell: ID2D1PathGeometry,
@@ -255,6 +289,9 @@ pub struct Toasts {
     /// сколько ещё ждёт: «стопка» под плашкой (плавно)
     stack: f32,
     pub hover: Option<Btn>,
+    /// Клоди на плашке голоса и его погода с нарядом; None — Клоди в настройках выключен
+    buddy: Character,
+    pub world: Option<Input>,
 }
 
 impl Toasts {
@@ -297,6 +334,7 @@ impl Toasts {
             sub_italic: sub(DWRITE_FONT_STYLE_ITALIC)?,
             btn_fmt: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
             side_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+            mono_fmt: ui::one_line(g, 18.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
             check: ui::geo(g, CHECK)?,
             since: Instant::now(),
             bell: ui::geo(g, BELL)?,
@@ -313,6 +351,8 @@ impl Toasts {
             bar: 0.0,
             stack: 0.0,
             hover: None,
+            buddy: Character::new(9),
+            world: None,
         })
     }
 
@@ -328,6 +368,8 @@ impl Toasts {
             if let Some(p) = &o.saved {
                 s.action = Action::Reveal(p.to_string_lossy().into_owned());
             }
+            // «Снимок скопирован» и так про последний: счётчик ни к чему
+            s.count = 1;
             s.edit = Some((o.shot, o.saved));
         })
     }
@@ -374,8 +416,15 @@ impl Toasts {
             && cur.key == s.key
         {
             // тот же отправитель — меняем текст на месте, значок не мигает
-            s.icon = cur.icon.clone();
-            self.change(Some(s), true);
+            let same = match (&s.logo, &cur.logo) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if same {
+                s.icon = cur.icon.clone();
+            }
+            self.change(Some(s), same);
             self.load_icon(g);
             return false;
         }
@@ -413,6 +462,11 @@ impl Toasts {
                 self.old = None;
             }
         }
+        if let (Some(mood), Some(world)) = (self.cur.as_ref().and_then(|c| c.buddy), self.world) {
+            let wave = self.cur.as_ref().and_then(|c| c.wave.as_ref());
+            let voice = wave.and_then(|w| w.lock().ok()).map_or(0.0, |w| w.now());
+            self.buddy.step(dt as f64, &Input { mood, voice, ..world });
+        }
         let (cross, stack, bar) = (self.cross_to(), self.stack_to(), self.bar_to());
         motion::toward(&mut self.cross_a, cross, 16.0, dt);
         motion::toward(&mut self.stack, stack, 11.0, dt);
@@ -434,7 +488,7 @@ impl Toasts {
     pub fn animating(&self) -> bool {
         self.old.is_some()
             || self.ringing()
-            || self.listening()
+            || self.cur.as_ref().is_some_and(|c| c.wave.is_some() || c.buddy.is_some())
             || (self.cur.is_some() && self.t < ENTER)
             || self.cross_a != self.cross_to()
             || self.stack != self.stack_to()
@@ -539,10 +593,19 @@ impl Toasts {
     /// Плашка диктовки: одна на всё, сменяется на месте («Слушаю…» → «Распознаю…» → текст).
     /// `true` — показывается уже она, острову пора под новый размер.
     pub fn voice(&mut self, g: &Gfx, s: Status, wave: Option<SharedWave>) -> bool {
+        let buddy = match () {
+            _ if wave.is_some() => Some(Mood::Listening),
+            // столько ждут только ответа: «Распознаю…», «Думаю…»
+            _ if s.ms >= WAITS => Some(Mood::Thinking),
+            _ if s.icon == DONE => Some(Mood::Done),
+            _ => None,
+        };
         let mut n = Shown {
             key: VOICE.into(),
+            buddy: buddy.filter(|_| self.world.is_some()),
             title: s.title,
             sub: s.sub,
+            action: s.action,
             glyph: ui::geo(g, s.icon).ok().map(|i| (i, s.accent)),
             dur: Duration::from_millis(s.ms),
             wave,
@@ -556,6 +619,14 @@ impl Toasts {
         }
         self.queue.push_front(n);
         false
+    }
+
+    /// Плашка диктовки больше не нужна: дальше разговор идёт на панели.
+    pub fn drop_voice(&mut self) {
+        self.queue.retain(|q| q.key != VOICE);
+        if self.cur.as_ref().is_some_and(|c| c.key == VOICE) {
+            self.change(None, false);
+        }
     }
 
     /// На экране плашка диктовки с идущей записью.
@@ -967,7 +1038,7 @@ impl Toasts {
             // под курсором текст белеет: плашка живая, по клику откроется (как `SetToastHover` в C#)
             let sub = if c.alarm.is_some() {
                 SUB_ALARM
-            } else if c.action != Action::None {
+            } else if !matches!(c.action, Action::None) {
                 let m = |v: f32| v + (1.0 - v) * cross;
                 (m(SUB.0), m(SUB.1), m(SUB.2), 1.0)
             } else {
@@ -975,8 +1046,14 @@ impl Toasts {
             };
             let r = gfx::rect(left, top + HEAD_H + sd, sub_right, top + block + sd + 1.0);
             unsafe {
-                g.ctx
-                    .DrawText(&wide, fmt, &r, k.color(g, sub, sa), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                g.ctx.DrawText(
+                    &wide,
+                    fmt,
+                    &r,
+                    k.color(g, sub, sa),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
         }
         if let Some(w) = &c.wave
@@ -1007,6 +1084,19 @@ impl Toasts {
     /// Плитка со значком приложения, рисунком или цветом.
     fn tile(&self, g: &Gfx, c: &Shown, tl: f32, tt: f32, alpha: f32, t: f32) {
         let k = &self.kit;
+        if c.buddy.is_some() {
+            // справа от Клоди — дужки звука: отодвигаем его от текста
+            let side = if c.wave.is_some() { 4.0 } else { 0.0 };
+            let (x, y) = (tl - side + (TILE - 13.0 * CELL) / 2.0, tt + TILE / 2.0 - 4.5 * CELL + 1.0);
+            let mut ink = crate::ink::Ink::new([CELL, 0.0, 0.0, CELL, x, y]);
+            self.buddy.draw(&mut ink);
+            return crate::pill::paint(g, k, &ink.shapes, alpha);
+        }
+        if let Some((letter, color)) = c.mono.as_ref().filter(|_| c.icon.is_none()) {
+            k.fill_round(g, tl, tt, TILE, TILE, TILE_R, *color, alpha);
+            let r = gfx::rect(tl, tt, tl + TILE, tt + TILE);
+            return k.text(g, letter, &self.mono_fmt, r, theme::hex(0xFFFFFF, 1.0), alpha);
+        }
         k.fill_round(g, tl, tt, TILE, TILE, TILE_R, c.swatch.unwrap_or(TILE_BG), alpha);
         if c.swatch.is_some() {
             return k.stroke_round(g, tl, tt, TILE, TILE, TILE_R, theme::CARD_BORDER, alpha);
@@ -1104,6 +1194,8 @@ fn blank() -> Shown {
         source: String::new(),
         count: 1,
         code: None,
+        url: None,
+        mono: None,
         edit: None,
         action: Action::None,
         alarm: None,
@@ -1112,6 +1204,7 @@ fn blank() -> Shown {
         glyph: None,
         live: Live::Still,
         swatch: None,
+        buddy: None,
         wave: None,
         level: None,
         logo: None,
@@ -1172,6 +1265,14 @@ fn truncate(s: &str, max: usize) -> String {
     out
 }
 
+/// Первая буква названия и цвет, свой у каждой программы.
+fn monogram(app: &str) -> Option<(String, Rgba)> {
+    const COLORS: [u32; 6] = [0x3B6FD4, 0x8B5CF6, 0xC2497A, 0xB7612A, 0x2F8F5B, 0x2B8A99];
+    let c = app.chars().find(|c| c.is_alphanumeric())?;
+    let n = app.chars().fold(0u32, |n, c| n.wrapping_mul(31).wrapping_add(c as u32));
+    Some((c.to_uppercase().collect(), theme::hex(COLORS[n as usize % COLORS.len()], 1.0)))
+}
+
 /// Плашка из уведомления — как `BuildToast` в C#.
 fn build(n: Note, key: String, count: u32) -> Shown {
     let app = n.app.trim().to_string();
@@ -1187,16 +1288,14 @@ fn build(n: Note, key: String, count: u32) -> Shown {
         (notify::find_code(&all), notify::find_url(&format!("{body} {title}")))
     };
     let source = if app.eq_ignore_ascii_case(&title) { String::new() } else { app.clone() };
-    // у мессенджеров ссылка в тексте — часть переписки, клик открывает сам чат
-    let messenger = ["telegram", "whatsapp", "discord", "viber", "signal", "slack", "teams", "вконтакте", "vk"]
-        .iter()
-        .any(|m| app.to_lowercase().contains(m));
-    let action = match url {
-        Some(u) if !messenger => Action::Url(u),
+    // клик по плашке всегда ведёт в саму программу, ссылка и код — отдельной кнопкой
+    let action = match &url {
         None if code.is_none() && notify::is_download(&all) => Action::Folder(std::env::var("USERPROFILE").map(|p| p + "\\Downloads").unwrap_or_default()),
         _ if !n.app_id.is_empty() => Action::App(n.app_id.clone()),
-        _ => Action::None,
+        Some(u) => Action::Url(u.clone()),
+        None => Action::None,
     };
+    let mono = (n.logo.is_none() && !n.app_id.is_empty()).then(|| monogram(&app)).flatten();
     let sub = truncate(&body, 400);
     let secs = if count > 1 { 6 } else { 5 } + (body.chars().count() / 60).min(4) as u64;
     Shown {
@@ -1209,6 +1308,8 @@ fn build(n: Note, key: String, count: u32) -> Shown {
         source,
         count,
         code,
+        url,
+        mono,
         action,
         logo: n.logo,
         dur: Duration::from_secs(secs),
@@ -1219,6 +1320,29 @@ fn build(n: Note, key: String, count: u32) -> Shown {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn куда_ведёт_клик() {
+        let note = |app_id: &str, body: &str| Note {
+            id: 1,
+            app: "Почта".into(),
+            app_id: app_id.into(),
+            title: "Анна".into(),
+            body: body.into(),
+            updated: false,
+            logo: None,
+            launch: Default::default(),
+        };
+        let b = |id: &str, t: &str| build(note(id, t), String::new(), 1);
+        let s = b("mail", "Смотри https://ya.ru/x");
+        assert!(matches!(&s.action, Action::App(a) if a == "mail"), "со ссылкой — всё равно программа");
+        assert_eq!(s.side_btn().map(|b| b.0), Some(Btn::Link));
+        let s = b("mail", "Ваш код 482913");
+        assert!(matches!(s.action, Action::App(_)));
+        assert_eq!(s.side_btn().map(|b| b.0), Some(Btn::Code));
+        assert!(matches!(b("", "https://ya.ru").action, Action::Url(_)));
+        assert_eq!(b("mail", "Привет").mono.map(|m| m.0).as_deref(), Some("П"));
+    }
 
     #[test]
     fn обрезка() {

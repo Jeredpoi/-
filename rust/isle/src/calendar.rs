@@ -287,7 +287,7 @@ pub fn minutes(m: i64) -> String {
 }
 
 /// Ссылка встречи из поля «место» (если там http/https).
-fn meet_link(loc: Option<&str>) -> Option<&str> {
+pub fn meet_link(loc: Option<&str>) -> Option<&str> {
     let l = loc?.trim();
     let low = l.get(..8).unwrap_or(l).to_ascii_lowercase();
     (low.starts_with("http://") || low.starts_with("https://")).then_some(l)

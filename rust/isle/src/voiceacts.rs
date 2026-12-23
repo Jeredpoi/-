@@ -60,6 +60,12 @@ impl App {
             ms,
             important: true,
         };
+        self.voice_show(s, wave);
+    }
+
+    /// То же, но с действием по клику.
+    pub fn voice_show(&mut self, s: Status, wave: bool) {
+        self.island.toasts.world = self.island.pill.has_clawd().then(|| self.island.pill.world());
         let wave = wave.then(|| self.wave.clone());
         if self.island.toasts.voice(&self.gfx, s, wave) {
             if let Some((w, h)) = self.island.toasts.cur.as_ref().map(|c| (c.w, c.h)) {
