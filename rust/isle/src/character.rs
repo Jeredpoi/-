@@ -1537,6 +1537,16 @@ impl Character {
                 p.dy = n * n * (0.25 + 1.1 * self.voice);
                 p.tilt = n * (2.0 + 7.0 * self.voice);
                 p.arm[1] = (0.4, -2.0); // ладошка у «уха»
+                // тихо — тянется вперёд, чтобы расслышать
+                let hush = 1.0 - smooth(self.voice / 0.25);
+                p.dx = 0.45 * hush;
+                p.tilt += 5.0 * hush;
+                // громко — подпрыгивает и зажимает уши обеими ручками
+                let loud = smooth((self.voice - 0.5) / 0.35);
+                p.dy -= 1.1 * loud * hop(t * 2.6);
+                p.dx += 0.25 * loud * (t * 38.0).sin();
+                p.arm[0] = (-0.4 * loud, -2.2 * loud);
+                p.arm[1].1 -= 0.4 * loud;
             }
             Mood::Attention => {
                 p.dx = (t * 34.0).sin() * 0.45;

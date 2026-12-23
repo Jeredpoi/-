@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::character::{Character, Input, Mood};
 use crate::gfx::{self, Gfx};
 use crate::home::cover_bitmap;
 use crate::media::Cover;
@@ -147,6 +148,8 @@ pub struct Shown {
     live: Live,
     /// плитка целиком этого цвета (пипетка)
     swatch: Option<Rgba>,
+    /// вместо значка — Клоди: слушает, думает, радуется
+    buddy: Option<Mood>,
     /// волна голоса под текстом, пока идёт запись
     wave: Option<SharedWave>,
     /// полоска громкости 0…1 под заголовком
@@ -222,6 +225,10 @@ pub enum Btn {
 const LINK_W: f32 = 116.0;
 
 const VOICE: &str = "voice";
+/// плашка голоса, которая висит так долго, — ожидание, мс
+const WAITS: u64 = 45_000;
+/// клетка Клоди на плашке голоса
+const CELL: f32 = 2.7;
 /// раскладка и Caps Lock
 const BRIEF: &str = "brief";
 const WAVE_H: f32 = 34.0;
@@ -282,6 +289,9 @@ pub struct Toasts {
     /// сколько ещё ждёт: «стопка» под плашкой (плавно)
     stack: f32,
     pub hover: Option<Btn>,
+    /// Клоди на плашке голоса и его погода с нарядом; None — Клоди в настройках выключен
+    buddy: Character,
+    pub world: Option<Input>,
 }
 
 impl Toasts {
@@ -341,6 +351,8 @@ impl Toasts {
             bar: 0.0,
             stack: 0.0,
             hover: None,
+            buddy: Character::new(9),
+            world: None,
         })
     }
 
@@ -450,6 +462,11 @@ impl Toasts {
                 self.old = None;
             }
         }
+        if let (Some(mood), Some(world)) = (self.cur.as_ref().and_then(|c| c.buddy), self.world) {
+            let wave = self.cur.as_ref().and_then(|c| c.wave.as_ref());
+            let voice = wave.and_then(|w| w.lock().ok()).map_or(0.0, |w| w.now());
+            self.buddy.step(dt as f64, &Input { mood, voice, ..world });
+        }
         let (cross, stack, bar) = (self.cross_to(), self.stack_to(), self.bar_to());
         motion::toward(&mut self.cross_a, cross, 16.0, dt);
         motion::toward(&mut self.stack, stack, 11.0, dt);
@@ -471,7 +488,7 @@ impl Toasts {
     pub fn animating(&self) -> bool {
         self.old.is_some()
             || self.ringing()
-            || self.listening()
+            || self.cur.as_ref().is_some_and(|c| c.wave.is_some() || c.buddy.is_some())
             || (self.cur.is_some() && self.t < ENTER)
             || self.cross_a != self.cross_to()
             || self.stack != self.stack_to()
@@ -576,8 +593,16 @@ impl Toasts {
     /// Плашка диктовки: одна на всё, сменяется на месте («Слушаю…» → «Распознаю…» → текст).
     /// `true` — показывается уже она, острову пора под новый размер.
     pub fn voice(&mut self, g: &Gfx, s: Status, wave: Option<SharedWave>) -> bool {
+        let buddy = match () {
+            _ if wave.is_some() => Some(Mood::Listening),
+            // столько ждут только ответа: «Распознаю…», «Думаю…»
+            _ if s.ms >= WAITS => Some(Mood::Thinking),
+            _ if s.icon == DONE => Some(Mood::Done),
+            _ => None,
+        };
         let mut n = Shown {
             key: VOICE.into(),
+            buddy: buddy.filter(|_| self.world.is_some()),
             title: s.title,
             sub: s.sub,
             action: s.action,
@@ -1059,6 +1084,12 @@ impl Toasts {
     /// Плитка со значком приложения, рисунком или цветом.
     fn tile(&self, g: &Gfx, c: &Shown, tl: f32, tt: f32, alpha: f32, t: f32) {
         let k = &self.kit;
+        if c.buddy.is_some() {
+            let (x, y) = (tl + (TILE - 13.0 * CELL) / 2.0, tt + TILE / 2.0 - 4.5 * CELL + 1.0);
+            let mut ink = crate::ink::Ink::new([CELL, 0.0, 0.0, CELL, x, y]);
+            self.buddy.draw(&mut ink);
+            return crate::pill::paint(g, k, &ink.shapes, alpha);
+        }
         if let Some((letter, color)) = c.mono.as_ref().filter(|_| c.icon.is_none()) {
             k.fill_round(g, tl, tt, TILE, TILE, TILE_R, *color, alpha);
             let r = gfx::rect(tl, tt, tl + TILE, tt + TILE);
@@ -1171,6 +1202,7 @@ fn blank() -> Shown {
         glyph: None,
         live: Live::Still,
         swatch: None,
+        buddy: None,
         wave: None,
         level: None,
         logo: None,

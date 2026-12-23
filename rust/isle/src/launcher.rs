@@ -1098,6 +1098,9 @@ fn compose(q: &str, ql: &str, other: Option<&str>, apps: &[Entry], stats: &HashM
         });
     }
     if any {
+        // «ghbdtn» ищем в интернете уже как «привет»
+        let fixed = appcatalog::slipped(q);
+        let q = fixed.as_deref().unwrap_or(q);
         let short: String = q.chars().take(40).collect();
         let dots = if short.len() < q.len() { "…" } else { "" };
         let sub = if out.is_empty() {

@@ -439,6 +439,11 @@ impl Wave {
         self.grow += (self.lv[BARS - 1] - self.grow) * (1.0 - (-13.0 * dt).exp());
     }
 
+    /// Насколько громко говорят сейчас, 0…1: от фона комнаты до пика речи.
+    pub fn now(&self) -> f32 {
+        self.grow
+    }
+
     /// Столбики в рамке `w`×`h`: (x, ширина, высота, непрозрачность).
     pub fn bars(&self, w: f32, h: f32) -> impl Iterator<Item = (f32, f32, f32, f32)> + '_ {
         let slot = w / (BARS - 1) as f32;

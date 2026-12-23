@@ -479,13 +479,16 @@ impl ClipTab {
         self.query.text().trim().to_string()
     }
 
-    fn matches(it: &Item, q: &str) -> bool {
-        q.is_empty() || it.text().to_lowercase().contains(q) || it.source().to_lowercase().contains(q)
+    /// `q` — как набрано и, если похоже на забытую раскладку, как хотели.
+    fn matches(it: &Item, q: &[String]) -> bool {
+        let (text, from) = (it.text().to_lowercase(), it.source().to_lowercase());
+        q.iter().any(|q| q.is_empty() || text.contains(q.as_str()) || from.contains(q.as_str()))
     }
 
     fn visible(&self) -> Vec<usize> {
         let h = &self.history.items;
         let q = self.sought().to_lowercase();
+        let q: Vec<String> = [Some(q.clone()), crate::appcatalog::slipped(&q)].into_iter().flatten().collect();
         (0..h.len())
             .filter(|&i| self.in_folder(&h[i]) && self.cat.is_none_or(|c| h[i].cat() == c) && Self::matches(&h[i], &q))
             .collect()

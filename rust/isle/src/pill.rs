@@ -865,6 +865,11 @@ impl Pill {
         }
     }
 
+    /// Клоди в настройках включён.
+    pub fn has_clawd(&self) -> bool {
+        self.buddy == Buddy::Pixel
+    }
+
     fn night(&self) -> bool {
         !(6..23).contains(&self.hour)
     }
