@@ -21,6 +21,7 @@ use crate::toast::{self, Status};
 use crate::ui::Kit;
 use crate::weather::{City, Snap, sample as sky};
 use crate::{panel, pill, shots, theme, weather};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -33,6 +34,11 @@ const STEP: f64 = 1.0 / 60.0;
 /// Съёмочная площадка: своё окно, масштаб и вырез по ширине посередине острова.
 struct Set {
     g: Gfx,
+    film: Film,
+}
+
+/// Плёнка: снимает кадр с любой поверхности и пишет на диск в фоне.
+struct Film {
     dpi: f32,
     /// вырез, точек экрана: слева и ширина
     x: usize,
@@ -52,11 +58,25 @@ impl Set {
             let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
             CreateWindowExW(ex, w!("STATIC"), w!("isle-promo"), WS_POPUP, 0, 0, 100, 100, None, None, None, None)?
         };
-        let w = (wide * s) as usize;
         Ok(Self {
             g: Gfx::new(hwnd, full, (high * s) as u32, dpi)?,
+            film: Film::new(dir, dpi, full as f32 / s, wide),
+        })
+    }
+
+    fn shot(&mut self, name: &str, n: usize, draw: impl FnOnce(&Gfx) -> Result<()>) -> Result<()> {
+        self.film.shot(&self.g, name, n, draw)
+    }
+}
+
+impl Film {
+    /// `full` — ширина поверхности, `wide` — ширина выреза посередине
+    fn new(dir: &Path, dpi: f32, full: f32, wide: f32) -> Self {
+        let s = dpi / 96.0;
+        let w = (wide * s) as usize;
+        Self {
             dpi,
-            x: (full as usize - w) / 2,
+            x: ((full * s) as usize).saturating_sub(w) / 2,
             w,
             dir: dir.into(),
             lut: Arc::new(
@@ -65,11 +85,10 @@ impl Set {
                     .collect(),
             ),
             jobs: Vec::new(),
-        })
+        }
     }
 
-    fn shot(&mut self, name: &str, n: usize, draw: impl FnOnce(&Gfx) -> Result<()>) -> Result<()> {
-        let g = &self.g;
+    fn shot(&mut self, g: &Gfx, name: &str, n: usize, draw: impl FnOnce(&Gfx) -> Result<()>) -> Result<()> {
         let make = |options| D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -128,7 +147,7 @@ impl Set {
     }
 }
 
-impl Drop for Set {
+impl Drop for Film {
     fn drop(&mut self) {
         for j in self.jobs.drain(..) {
             let _ = j.join();
@@ -388,6 +407,65 @@ fn clawd(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Телефон по QR-коду и разговор с ИИ.
+fn more(dir: &Path) -> Result<()> {
+    let mut set = Set::new(dir, 216.0, 960.0, 510.0)?;
+    let mut isle = ready(&set.g)?;
+    let photo = dir.join("photo.png");
+    let shot = shots::Shot {
+        w: 640,
+        h: 400,
+        bgra: sample(640, 400),
+    };
+    std::fs::write(&photo, shots::encode_png(&shot)?).expect("фото не записалось");
+    isle.expand();
+    isle.panel.select(panel::PHONE);
+    isle.panel.phone.attach(HWND::default(), 0);
+    isle.panel.phone.fake("wait", &photo);
+    (0..90).for_each(|_| isle.step(STEP));
+    let mut a = Actor {
+        set: &mut set,
+        name: "phone",
+        n: 0,
+        info: Info::default(),
+    };
+    a.play(&mut isle, 1.3, |_, _| {})?;
+    isle.panel.phone.fake("snake", &photo);
+    a.play(&mut isle, 1.6, |_, _| {})?;
+    isle.panel.phone.fake("list", &photo);
+    a.play(&mut isle, 0.05, |_, _| {})?;
+    std::thread::sleep(Duration::from_millis(1500)); // миниатюра читается в фоне
+    isle.panel.phone.on_worker(&a.set.g);
+    a.play(&mut isle, 2.5, |_, _| {})?;
+    isle.panel.phone.hidden();
+
+    (a.name, a.n) = ("chat", 0);
+    isle.panel.select(panel::CHAT);
+    isle.panel.chat.fake("recent");
+    (0..90).for_each(|_| isle.step(STEP));
+    a.play(&mut isle, 0.3, |_, _| {})?;
+    for c in "Напомни завтра в 9 позвонить маме".chars() {
+        isle.panel.chat.edit.insert(&c.to_string(), false);
+        a.play(&mut isle, 0.034, |_, _| {})?;
+    }
+    a.play(&mut isle, 0.15, |_, _| {})?;
+    isle.panel.chat.fake("asked");
+    a.play(&mut isle, 1.0, |_, _| {})?;
+    let answer = "Готово! Завтра в девять напомню — плашка появится прямо в чёлке.\n\n✓ Напомню завтра в 09:00";
+    isle.panel.chat.answered(answer.into(), vec![]);
+    a.play(&mut isle, 3.0, |_, _| {})
+}
+
+/// Строка поиска по Alt+Пробел.
+fn bar(dir: &Path) -> Result<()> {
+    let mut film = Film::new(dir, 288.0, 596.0, 596.0);
+    let mut n = 0;
+    crate::launcher::promo(288.0, |g, draw| {
+        n += 1;
+        film.shot(g, "bar", n - 1, |_| draw())
+    })
+}
+
 #[test]
 #[ignore = "нужен рабочий стол Windows; запускается отдельно"]
 fn promo() -> Result<()> {
@@ -396,6 +474,8 @@ fn promo() -> Result<()> {
     unsafe {
         let _ = windows::Win32::System::Ole::OleInitialize(None);
     }
+    bar(&dir)?;
+    more(&dir)?;
     close(&dir)?;
     open(&dir)?;
     talk(&dir)?;

@@ -1314,6 +1314,61 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// Для видео: строка открывается, в ней печатают. `shot` получает поверхность и рисование кадра.
+#[cfg(test)]
+pub fn promo(dpi: f32, mut shot: impl FnMut(&Gfx, &dyn Fn() -> Result<()>) -> Result<()>) -> Result<()> {
+    let ex = WS_EX_NOREDIRECTIONBITMAP;
+    let hwnd = unsafe { CreateWindowExW(ex, w!("STATIC"), None, WS_POPUP, 0, 0, 100, 100, None, None, None, None)? };
+    let mut l = Launcher::new(hwnd, hwnd, HashMap::new());
+    let win = std::env::var("SystemRoot").unwrap_or_default();
+    let app = |name: &str, exe: &str| Entry {
+        name: name.into(),
+        path: format!(r"{win}\{exe}"),
+        names: vec![appcatalog::norm(name)],
+    };
+    let apps = [app("Блокнот", r"System32\notepad.exe"), app("Проводник", "explorer.exe")];
+    let files = [
+        Hit::sample("Блог о путешествиях.docx", r"D:\Документы\Блог о путешествиях.docx", false),
+        Hit::sample("Блюда на праздник", r"D:\Рецепты\Блюда на праздник", true),
+    ];
+    let s = dpi / 96.0;
+    let mut r = Res::new(hwnd, ((W + M * 2.0) * s) as u32, (430.0 * s) as u32, dpi, HMONITOR::default())?;
+    r.edit.focus(true);
+    for p in apps.iter().map(|a| &a.path) {
+        let b = crate::shelf::shell_icon(p).ok().and_then(|c| home::cover_bitmap(&r.gfx, &c).ok());
+        r.pics.insert(p.clone(), b);
+    }
+    l.res = Some(r);
+    let mut n = 0;
+    let mut play = |l: &mut Launcher, q: &str, frames: usize| -> Result<()> {
+        let files = if q.starts_with("бл") { &files[..] } else { &[] };
+        l.items = compose(q, q, None, &apps, &HashMap::new(), files, None);
+        l.peak = l.items.len();
+        if let Some(r) = &mut l.res {
+            r.edit.set_text("");
+            r.edit.insert(q, false); // курсор — в конце
+        }
+        for _ in 0..frames {
+            n += 1;
+            let a = (n as f32 / 12.0).min(1.0);
+            if let Some(r) = &l.res {
+                shot(&r.gfx, &|| l.draw(1.0 - (1.0 - a).powi(3)))?;
+            }
+        }
+        Ok(())
+    };
+    play(&mut l, "", 32)?;
+    for q in ["б", "бл"] {
+        play(&mut l, q, 9)?;
+    }
+    play(&mut l, "бло", 80)?;
+    play(&mut l, "", 12)?;
+    for q in ["1", "15", "15%", "15%*", "15%*2", "15%*20", "15%*200"] {
+        play(&mut l, q, 6)?;
+    }
+    play(&mut l, "15%*2000", 100)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

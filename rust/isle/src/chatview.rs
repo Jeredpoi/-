@@ -1840,6 +1840,17 @@ impl ChatView {
                 }
                 self.sel = Some((3, 9, 60));
             }
+            // для видео: вопрос ушёл, ИИ думает — без сети
+            "asked" => {
+                self.session.ai_title = true;
+                self.edit.set_text("");
+                let r = self.row(true, "Напомни завтра в 9 позвонить маме".into(), vec![]);
+                self.push(r);
+                self.busy = true;
+                let mut wait = self.row(false, String::new(), vec![]);
+                wait.wait = true;
+                self.push(wait);
+            }
             "retry" => {
                 for (u, t) in [(true, "Сколько будет лететь посылка из Алматы?"), (false, "Ошибка сети: Нет связи")]
                 {
