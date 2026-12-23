@@ -1072,8 +1072,8 @@ pub fn reel(dir: &Path) -> Result<()> {
     let mut w = WIN.take().expect("приветствие не открылось");
     let mut n = 0;
     while w.cur < 7 || w.at < 3.0 {
-        (0..4).for_each(|_| _ = w.advance(1.0 / 60.0));
-        crate::snap::picture(&w.gfx, dir, &format!("welcome-{n:03}"), |g| w.frame(g))?;
+        (0..2).for_each(|_| _ = w.advance(1.0 / 60.0));
+        crate::snap::picture(&w.gfx, dir, &format!("welcome-{n:04}"), |g| w.frame(g))?;
         n += 1;
     }
     unsafe { DestroyWindow(w.hwnd) }

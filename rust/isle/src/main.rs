@@ -88,6 +88,8 @@ mod snap;
 #[cfg(test)]
 mod snap_pill;
 #[cfg(test)]
+mod snap_promo;
+#[cfg(test)]
 mod snap_reel;
 mod spectrum;
 mod spicy;

@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
 /// кадров в секунду и шагов движения на кадр
-const FPS: usize = 20;
+const FPS: usize = 60;
 const STEPS: usize = 60 / FPS;
 
 struct Reel<'a> {
@@ -54,14 +54,14 @@ impl Reel<'_> {
             // звука на проверочной машине нет, а вкладка время от времени перечитывает устройство
             let a = &mut isle.panel.home.audio;
             (a.name, a.level, a.muted) = ("Наушники".into(), 0.45, false);
-            picture(self.g, self.dir, &format!("hero-{:03}", self.n), |g| isle.draw(g))?;
+            picture(self.g, self.dir, &format!("hero-{:04}", self.n), |g| isle.draw(g))?;
             self.n += 1;
         }
         Ok(())
     }
 }
 
-fn song() -> Vec<Line> {
+pub fn song() -> Vec<Line> {
     let line = |at: f64, text: &str| {
         let n = text.split(' ').count() as f64;
         let word = |(i, t): (usize, &str)| Word {
@@ -86,7 +86,7 @@ fn song() -> Vec<Line> {
 }
 
 /// Записи буфера и события на сегодня.
-fn fill(isle: &mut Island) {
+pub fn fill(isle: &mut Island) {
     let now = caldata::now();
     let (y, m, d) = now.date().ymd_parts();
     let h = &mut isle.panel.clip.history;
@@ -205,7 +205,7 @@ fn clawd(g: &Gfx, dir: &Path) -> Result<()> {
         for (_, c) in &mut all {
             (0..STEPS).for_each(|_| c.step(1.0 / 60.0, &Input::default()));
         }
-        snap_pill::sheet(g, dir, &format!("clawd-{n:03}"), 6, 2, &all)?;
+        snap_pill::sheet(g, dir, &format!("clawd-{n:04}"), 6, 2, &all)?;
     }
     Ok(())
 }
