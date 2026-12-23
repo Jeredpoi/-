@@ -2015,6 +2015,9 @@ impl App {
     /// Мышь: сквозные клики вне острова, «вытягивание» чёлки под курсором, раскрытие толчком в верхний край.
     fn update_hit(&mut self) {
         PANEL_OPEN.set(self.island.state == State::Expanded);
+        if let Some(v) = &self.vpn {
+            v.watched(PANEL_OPEN.get());
+        }
         let fg = unsafe { GetForegroundWindow() };
         if fg != self.hwnd && fg != self.seen_fg {
             self.seen_fg = fg;

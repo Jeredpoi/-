@@ -16,6 +16,7 @@ use crate::journal;
 use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
 use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::{GEO_FRIENDLYNAME, GetGeoInfoEx};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::NetworkManagement::IpHelper::*;
@@ -101,6 +102,9 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 /// Отключаем сами — пропажу адаптера не подтверждаем шестью секундами ожидания.
 static FAST: AtomicBool = AtomicBool::new(false);
 
+/// Панель открыта: чип на виду, страну держим свежей. Закрыта — в сеть не ходим.
+static OPEN: AtomicBool = AtomicBool::new(false);
+
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
@@ -180,6 +184,15 @@ impl Vpn {
     pub fn take(&self) -> (Info, Vec<(String, String)>) {
         let mut s = self.ctx.lock();
         (s.info.clone(), std::mem::take(&mut s.toasts))
+    }
+
+    /// Панель открылась или закрылась. Открылась — сразу смотрим, не сменился ли сервер.
+    pub fn watched(&self, on: bool) {
+        if OPEN.swap(on, Ordering::Relaxed) != on && on {
+            unsafe {
+                let _ = SetEvent(HANDLE(self.ctx.wake as *mut _));
+            }
+        }
     }
 
     /// Правый клик: проверить заново.
@@ -273,6 +286,7 @@ fn watch(c: &Ctx) {
     });
     let mut armed = false;
     let mut last: Option<bool> = None;
+    let mut geo = Geo::default();
     loop {
         if !armed {
             let mut h = HANDLE::default();
@@ -281,12 +295,13 @@ fn watch(c: &Ctx) {
         if std::mem::take(&mut c.lock().force) {
             last = None;
         }
-        check(c, &mut last);
+        check(c, &mut last, &mut geo);
         c.lock().checks += 1;
         // ждём смену адресов, просьбу проверить заново или страховочные 30 с
         let r = unsafe { WaitForMultipleObjects(&[change, wake], false, 30_000) };
         if r == WAIT_OBJECT_0 {
             // адреса меняются пачкой — даём улечься и съедаем повторные сигналы
+            geo.at = None;
             let mut h = HANDLE::default();
             armed = unsafe { NotifyAddrChange(&mut h, &*ov) } == ERROR_IO_PENDING.0;
             thread::sleep(Duration::from_millis(800));
@@ -297,7 +312,7 @@ fn watch(c: &Ctx) {
     }
 }
 
-fn check(c: &Ctx, last: &mut Option<bool>) {
+fn check(c: &Ctx, last: &mut Option<bool>, geo: &mut Geo) {
     if !ENABLED.load(Ordering::Relaxed) {
         // включат снова — проверим с чистого листа
         *last = None;
@@ -312,6 +327,9 @@ fn check(c: &Ctx, last: &mut Option<bool>) {
     let mut nic = find();
     let mut active = nic.is_some();
     if Some(active) == *last {
+        if active {
+            refresh(c, geo);
+        }
         return;
     }
     // VPN-клиент при переподключении (смена сервера, обновление) на 2–5 с убирает адаптер —
@@ -327,6 +345,8 @@ fn check(c: &Ctx, last: &mut Option<bool>) {
         active = nic.is_some();
         if active {
             journal::debug("vpn", "адаптер пропадал на пару секунд — это переподключение, не отключение");
+            geo.at = None;
+            refresh(c, geo);
             return;
         }
     }
@@ -353,18 +373,19 @@ fn check(c: &Ctx, last: &mut Option<bool>) {
     // При отключении — сразу: сеть перестраивается, и запрос страны может висеть до таймаута.
     let (tx, rx) = mpsc::channel();
     let _ = thread::Builder::new().name("vpn-geo".into()).spawn(move || {
-        let _ = tx.send(lookup_country());
+        if active {
+            thread::sleep(Duration::from_millis(1200)); // даём туннелю подняться
+            let _ = tx.send(locate(trace()));
+        }
     });
     let mut got = if active && !first {
         rx.recv_timeout(Duration::from_millis(3500)).ok()
     } else {
         None
     };
-    let set = |r: (String, String, String)| {
-        let mut s = c.lock();
-        if s.info.active == active {
-            (s.info.country, s.info.country_name, s.info.ip) = r;
-        }
+    let mut set = |r: Place| {
+        (geo.key, geo.at) = (r.key.clone(), Some(Instant::now()));
+        r.put(&mut c.lock().info);
     };
     if let Some(r) = got.take() {
         set(r);
@@ -465,16 +486,109 @@ fn has_address(a: &IP_ADAPTER_ADDRESSES_LH) -> bool {
     false
 }
 
-/// Страна выхода по IP: (код, название, адрес). Пустые строки — не узнали.
-fn lookup_country() -> (String, String, String) {
-    thread::sleep(Duration::from_millis(1500)); // даём туннелю подняться
-    let Some(body) = http_get("ipwho.is", "/?lang=ru&fields=country_code,country,ip") else {
+/// Что узнали об адресе выхода: страна, её название, адрес и адрес, по которому замечаем смену сервера.
+#[derive(Clone, Default)]
+struct Place {
+    country: String,
+    country_name: String,
+    ip: String,
+    key: String,
+}
+
+impl Place {
+    fn put(self, i: &mut Info) {
+        (i.country, i.country_name, i.ip) = (self.country, self.country_name, self.ip);
+    }
+}
+
+/// Последний узнанный адрес и когда его проверяли.
+#[derive(Default)]
+struct Geo {
+    key: String,
+    at: Option<Instant>,
+}
+
+/// Панель на виду, VPN тот же: не сменился ли сервер. Адаптер при этом часто остаётся на месте.
+fn refresh(c: &Ctx, geo: &mut Geo) {
+    if !OPEN.load(Ordering::Relaxed) || geo.at.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+        return;
+    }
+    geo.at = Some(Instant::now());
+    let seen = trace();
+    // не ответили — судить не о чем; адрес прежний и страна известна — тоже
+    let Some((ip, _)) = &seen else { return };
+    if *ip == geo.key && !c.lock().info.country.is_empty() {
+        return;
+    }
+    let place = locate(seen);
+    journal::debug("vpn", "адрес выхода сменился — страна определена заново");
+    geo.key = place.key.clone();
+    {
+        let mut s = c.lock();
+        if !s.info.active {
+            return;
+        }
+        place.put(&mut s.info);
+    }
+    c.post();
+}
+
+/// Адрес выхода и страна по версии Cloudflare — лёгкий запрос.
+fn trace() -> Option<(String, String)> {
+    let body = http_get("www.cloudflare.com", "/cdn-cgi/trace")?;
+    parse_trace(&String::from_utf8_lossy(&body))
+}
+
+fn parse_trace(s: &str) -> Option<(String, String)> {
+    let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string());
+    Some((get("ip=")?, get("loc=").unwrap_or_default()))
+}
+
+/// Страна выхода. Базы адресов про серверы VPN часто врут, поэтому спрашиваем три и верим большинству.
+fn locate(seen: Option<(String, String)>) -> Place {
+    let json = |host: &str, path: &str| -> serde_json::Value { http_get(host, path).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() };
+    let (info, who) = thread::scope(|t| {
+        let info = t.spawn(|| json("ipinfo.io", "/json"));
+        let who = json("ipwho.is", "/?lang=ru&fields=country_code,country,ip");
+        (info.join().unwrap_or_default(), who)
+    });
+    let get = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let (key, cloud) = seen.unwrap_or_default();
+    let votes = [get(&info, "country"), cloud, get(&who, "country_code")];
+    let country = vote(&votes);
+    if votes.iter().any(|v| !v.is_empty() && *v != country) {
+        journal::debug("vpn", "базы адресов расходятся в стране — взято большинство");
+    }
+    if country.is_empty() {
         journal::debug("vpn", "страна по IP: запрос не удался");
-        return Default::default();
-    };
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-    (get("country_code"), get("country"), get("ip"))
+    }
+    let country_name = if country == votes[2] { get(&who, "country") } else { country_name(&country) };
+    let ip = [get(&who, "ip"), get(&info, "ip"), key.clone()];
+    Place {
+        country,
+        country_name,
+        ip: ip.into_iter().find(|s| !s.is_empty()).unwrap_or_default(),
+        key,
+    }
+}
+
+/// Большинство; все разошлись — первая из ответивших (самая точная для серверов).
+fn vote(v: &[String]) -> String {
+    let real = |s: &&String| s.len() == 2 && *s != "XX" && *s != "T1";
+    let known: Vec<&String> = v.iter().filter(real).collect();
+    let many = known.iter().find(|a| known.iter().filter(|b| b == a).count() > 1);
+    many.or(known.first()).map_or(String::new(), |s| s.to_string())
+}
+
+/// «LT» → «Литва» на языке Windows; не знает — сам код.
+fn country_name(code: &str) -> String {
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetGeoInfoEx(&HSTRING::from(code), GEO_FRIENDLYNAME, Some(&mut buf)) };
+    if n > 1 {
+        String::from_utf16_lossy(&buf[..n as usize - 1])
+    } else {
+        code.to_string()
+    }
 }
 
 /// Простой HTTPS GET через WinHTTP (с системным прокси).
@@ -494,7 +608,7 @@ fn http_get(host: &str, path: &str) -> Option<Vec<u8>> {
         if s.0.is_null() {
             return None;
         }
-        let _ = WinHttpSetTimeouts(s.0, 8000, 8000, 8000, 8000);
+        let _ = WinHttpSetTimeouts(s.0, 5000, 5000, 5000, 5000);
         let c = H(WinHttpConnect(s.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0));
         if c.0.is_null() {
             return None;
@@ -776,5 +890,24 @@ impl View {
             self.kit.text(g, press, &self.value_fmt, gfx::rect(px, y, vx, y + 18.0), theme::CHIP_FG, alpha);
             self.kit.text(g, what, &self.row_fmt, gfx::rect(vx, y, r, y + 18.0), theme::MUTED, alpha);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn страна_по_большинству() {
+        let v = |a: [&str; 3]| vote(&a.map(String::from));
+        assert_eq!(v(["LT", "LT", "DE"]), "LT");
+        assert_eq!(v(["DE", "LT", "LT"]), "LT");
+        assert_eq!(v(["LT", "DE", "NL"]), "LT"); // спорят все — верим первой
+        assert_eq!(v(["", "", "DE"]), "DE");
+        assert_eq!(v(["", "XX", ""]), "");
+        let t = parse_trace("fl=1\nip=192.0.2.7\nts=1\nloc=LT\n");
+        assert_eq!(t, Some(("192.0.2.7".into(), "LT".into())));
+        assert_eq!(parse_trace("<html>"), None);
+        assert!(!country_name("LT").is_empty());
     }
 }
