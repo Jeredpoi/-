@@ -625,9 +625,13 @@ impl ChatView {
         let first = self.rows.iter().filter(|r| r.user).count() == 1;
         let question = self.rows.iter().find(|r| r.user).map(|r| r.text.clone()).unwrap_or_default();
         let failed = chatdata::service_error(&text);
+        // ИИ прислал одни команды: кнопка «Выполнить» скажет всё сама
+        let bare = text.trim().is_empty() && !ask.is_empty();
         let text = if text.trim().is_empty() { "(пустой ответ)".into() } else { text };
-        let r = self.row(false, text.clone(), vec![]);
-        self.push(r);
+        if !bare {
+            let r = self.row(false, text.clone(), vec![]);
+            self.push(r);
+        }
         self.push_asks(ask);
         self.save();
         if failed {
@@ -709,13 +713,20 @@ impl ChatView {
     }
 
     fn msgs(&self) -> Vec<Msg> {
-        let real = self.rows.iter().filter(|r| !r.wait && r.ask.is_none());
-        real.map(|r| Msg {
-            user: r.user,
-            text: r.text.clone(),
-            files: r.files.clone(),
-        })
-        .collect()
+        // кнопки переживут только открытый разговор, а запись о том, что ждало подтверждения, останется
+        let text = |r: &Row| match &r.ask {
+            Some(a) => format!("Не подтверждено и не выполнено: {}", a.label()),
+            None => r.text.clone(),
+        };
+        self.rows
+            .iter()
+            .filter(|r| !r.wait)
+            .map(|r| Msg {
+                user: r.user,
+                text: text(r),
+                files: r.files.clone(),
+            })
+            .collect()
     }
 
     fn save(&mut self) {
@@ -1840,6 +1851,7 @@ impl ChatView {
                 let a = Action {
                     name: "cmd".into(),
                     arg: "ipconfig /all".into(),
+                    ..Default::default()
                 };
                 self.busy = true;
                 self.answered("Покажу настройки сети.".into(), vec![a]);

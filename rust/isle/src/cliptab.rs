@@ -4,8 +4,9 @@
 //! Запись можно утащить мышью: на папку слева или в другую программу (файлом или текстом).
 
 use crate::caldata::{self, Dt};
-use crate::clip::{Cat, FolderUndo, History, Item, Kind};
+use crate::clip::{self, Cat, FolderUndo, History, Item, Kind};
 use crate::clipimg::{Out, Worker};
+use crate::edit::{Edit, Field};
 use crate::gfx::{self, Gfx};
 use crate::home::cover_bitmap;
 use crate::media::Cover;
@@ -96,6 +97,9 @@ const FOLDER_H: f32 = 31.0;
 const FOLDER_STEP: f32 = FOLDER_H + 2.0;
 const NEW_H: f32 = 30.0;
 const SEARCH_H: f32 = 34.0;
+/// текст поиска: левый край и ширина
+const SEARCH_X: f32 = RX + 32.0;
+const SEARCH_W: f32 = RR - SEARCH_H - 6.0 - RX - 40.0;
 const CHIP_H: f32 = 28.0;
 const BAR_H: f32 = 30.0;
 const HEAD_H: f32 = 36.0;
@@ -171,7 +175,8 @@ pub struct ClipTab {
     pub history: History,
     sel: Sel,
     cat: Option<Cat>,
-    query: String,
+    /// поиск: обычное поле ввода, всегда с курсором
+    query: Edit,
     /// Some(None) — новая папка, Some(Some(имя)) — переименование
     naming: Option<Option<String>>,
     name_buf: String,
@@ -204,7 +209,6 @@ pub struct ClipTab {
     f_small_r: IDWriteTextFormat,
     f_12: IDWriteTextFormat,
     f_12b: IDWriteTextFormat,
-    f_13: IDWriteTextFormat,
     f_13m: IDWriteTextFormat,
     f_chip: IDWriteTextFormat,
     f_head: IDWriteTextFormat,
@@ -410,7 +414,11 @@ impl ClipTab {
             history: History::load(),
             sel: Sel::All,
             cat: None,
-            query: String::new(),
+            query: {
+                let mut e = Edit::new(g, false, 13.0, SEARCH_W, SEARCH_H, (0.0, 0.0), "Поиск по истории")?;
+                e.focus(true);
+                e
+            },
             naming: None,
             name_buf: String::new(),
             cursor: None,
@@ -436,7 +444,6 @@ impl ClipTab {
             f_small_r: f(11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
             f_12: f(12.0, DWRITE_FONT_WEIGHT_NORMAL, l)?,
             f_12b: f(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, l)?,
-            f_13: f(13.0, DWRITE_FONT_WEIGHT_NORMAL, l)?,
             f_13m: f(13.0, DWRITE_FONT_WEIGHT_MEDIUM, l)?,
             f_chip: f(11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, l)?,
             f_head: f(11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
@@ -468,15 +475,19 @@ impl ClipTab {
         }
     }
 
-    fn matches(&self, it: &Item) -> bool {
-        let q = self.query.trim().to_lowercase();
-        q.is_empty() || it.text().to_lowercase().contains(&q) || it.source().to_lowercase().contains(&q)
+    fn sought(&self) -> String {
+        self.query.text().trim().to_string()
+    }
+
+    fn matches(it: &Item, q: &str) -> bool {
+        q.is_empty() || it.text().to_lowercase().contains(q) || it.source().to_lowercase().contains(q)
     }
 
     fn visible(&self) -> Vec<usize> {
         let h = &self.history.items;
+        let q = self.sought().to_lowercase();
         (0..h.len())
-            .filter(|&i| self.in_folder(&h[i]) && self.cat.is_none_or(|c| h[i].cat() == c) && self.matches(&h[i]))
+            .filter(|&i| self.in_folder(&h[i]) && self.cat.is_none_or(|c| h[i].cat() == c) && Self::matches(&h[i], &q))
             .collect()
     }
 
@@ -600,6 +611,11 @@ impl ClipTab {
         false
     }
 
+    /// Пора мигнуть курсором в поиске.
+    pub fn blink(&self) -> bool {
+        self.query.tick()
+    }
+
     fn finish_undo(&mut self, limit: usize) {
         if let Some((u, _, _)) = self.undo.take() {
             match u {
@@ -635,7 +651,7 @@ impl ClipTab {
         if self.naming.is_some() {
             self.name_buf.push(c);
         } else {
-            self.query.push(c);
+            self.query.char(c);
             self.after_query();
         }
         true
@@ -651,12 +667,51 @@ impl ClipTab {
         if self.viewer.take().is_some() || self.naming.take().is_some() {
             return true;
         }
-        if !self.query.is_empty() {
-            self.query.clear();
+        if !self.query.buf.is_empty() {
+            self.query.wipe();
             self.after_query();
             return true;
         }
         false
+    }
+
+    /// Панель открыли заново: прошлый поиск уже не нужен.
+    pub fn opened(&mut self) {
+        if !self.query.buf.is_empty() {
+            self.query.wipe();
+            self.after_query();
+        }
+    }
+
+    /// Клавиши поля поиска: правка, курсор, Ctrl+A, C, V, X, Z. Остальное (стрелки по списку, Enter) — в `key`.
+    pub fn type_key(&mut self, vk: u16, ctrl: bool, shift: bool, hwnd: HWND) -> bool {
+        const DEL: u16 = 0x2E;
+        if self.viewer.is_some() {
+            return false;
+        }
+        if self.naming.is_some() {
+            // имя папки — простая строка: хватит вставки и стирания целиком
+            match (vk, ctrl) {
+                (0x56, true) => {
+                    let t = clip::paste_text(hwnd).unwrap_or_default();
+                    self.name_buf
+                        .extend(t.lines().next().unwrap_or("").chars().filter(|c| !c.is_control()).take(60));
+                }
+                (0x08, true) => self.name_buf.clear(),
+                _ => return false,
+            }
+            return true;
+        }
+        // пустой поиск: Delete удаляет выбранную запись, а стрелкам и стиранию делать нечего
+        if self.query.buf.is_empty() && !(ctrl || shift) || vk == DEL && self.cursor.is_some() && !ctrl {
+            return false;
+        }
+        let was = self.query.buf.rev;
+        let done = self.query.key(vk, ctrl, shift, hwnd);
+        if self.query.buf.rev != was {
+            self.after_query();
+        }
+        done
     }
 
     /// Клавиши без Ctrl. (обработано, что сделать снаружи)
@@ -678,12 +733,6 @@ impl ClipTab {
         }
         let vis = self.visible();
         match vk {
-            BACK => {
-                if self.query.pop().is_none() {
-                    return (false, Act::None);
-                }
-                self.after_query();
-            }
             DOWN | UP if !vis.is_empty() => {
                 let c = self.cursor.and_then(|i| vis.iter().position(|&x| x == i));
                 let k = match (c, vk) {
@@ -698,7 +747,7 @@ impl ClipTab {
                 let i = self.cursor.filter(|i| vis.contains(i)).unwrap_or(vis[0]);
                 return (true, Act::Use(i, shift));
             }
-            DEL if self.query.is_empty() => {
+            DEL => {
                 let Some(i) = self.cursor else { return (false, Act::None) };
                 let k = vis.iter().position(|&x| x == i);
                 self.delete_with_undo(vec![i], "Удалено", limit_of(settings));
@@ -935,7 +984,7 @@ impl ClipTab {
     }
 
     fn empty_text(&self, history_on: bool) -> String {
-        let q = self.query.trim();
+        let q = self.sought();
         if !history_on {
             "История буфера выключена".into()
         } else if !q.is_empty() {
@@ -958,7 +1007,7 @@ impl ClipTab {
 
     fn empty_btn(&self) -> Option<&'static str> {
         match &self.sel {
-            Sel::User(f) if self.query.is_empty() && self.cat.is_none() && self.history.active_folder().as_deref() != Some(f) => {
+            Sel::User(f) if self.query.buf.is_empty() && self.cat.is_none() && self.history.active_folder().as_deref() != Some(f) => {
                 Some("Сохранять сюда новые копии")
             }
             _ => None,
@@ -1045,7 +1094,11 @@ impl ClipTab {
                 self.naming = Some(None);
                 self.name_buf.clear();
             }
-            Hit::NameBox | Hit::Search => {}
+            Hit::NameBox => {}
+            Hit::Search => {
+                self.query.down(x - SEARCH_X, y - PAD, shift);
+                self.query.up();
+            }
             Hit::More => self.more_menu(hwnd, settings, limit),
             Hit::Chip(k) => {
                 let c = if k == 0 { None } else { Some(TYPES[k as usize - 1].0) };
@@ -1232,7 +1285,7 @@ impl ClipTab {
             .collect();
         let what = match &self.sel {
             Sel::User(f) => format!("папку «{f}»"),
-            _ if self.cat.is_some() || !self.query.trim().is_empty() => "найденное".into(),
+            _ if self.cat.is_some() || !self.sought().is_empty() => "найденное".into(),
             _ => "историю".into(),
         };
         let images: Vec<usize> = (0..self.history.items.len())
@@ -1576,16 +1629,7 @@ impl ClipTab {
             a,
         );
         k.icon(g, self.icon(Ic::Search), ox + RX + 12.0, oy + PAD + 10.0, 14.0, 1.75, theme::MUTED, a);
-        let tr = r(RX + 34.0, PAD, RX + sw - 10.0, PAD + SEARCH_H);
-        if self.query.is_empty() {
-            k.text(g, "Поиск по истории", &self.f_13, tr, theme::MUTED, a * 0.8);
-        } else {
-            k.text(g, &self.query, &self.f_13, tr, theme::FG, a);
-        }
-        if focus {
-            let cx = (RX + 34.0 + measure(g, &self.query, &self.f_13)).min(RX + sw - 10.0);
-            k.fill_round(g, ox + cx + 1.0, oy + PAD + 9.0, 1.0, 16.0, 0.0, theme::FG, a);
-        }
+        self.query.draw_bare(g, k, ox + SEARCH_X, oy + PAD, a);
         if hover == Some(Hit::More) {
             k.fill_round(g, ox + RR - SEARCH_H, oy + PAD, SEARCH_H, SEARCH_H, 12.0, CARD_HOVER, a);
         }

@@ -331,6 +331,11 @@ fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     isle.toasts.hold(g, false);
     next(g, isle);
     save(g, isle, dir, "note-code")?;
+    // цветные эмодзи, кнопка ссылки и буква вместо значка
+    isle.toasts
+        .push(g, note("Почта", "Команда 🎉", "Смотри, что вышло 😀 https://example.com/new", false));
+    next(g, isle);
+    save(g, isle, dir, "note-link")?;
     isle.end_toast();
     film(g, isle, dir, "note-out", 10, 3)?;
     save(g, isle, dir, "pill")
@@ -730,6 +735,20 @@ fn snapshots() -> Result<()> {
         isle.panel.select(panel::NOTES);
         isle.panel.set_hover(None);
         save(&g, &mut isle, &dir, "notes-empty")?;
+        isle.offer_undo(
+            &g,
+            crate::toast::Status {
+                title: "Напоминание удалено".into(),
+                sub: String::new(),
+                icon: textview::COPY,
+                accent: theme::accent(),
+                action: crate::toast::Action::Reminders(vec![]),
+                ms: 6000,
+                important: true,
+            },
+        );
+        save(&g, &mut isle, &dir, "undo")?;
+        assert!(isle.undo_hit((505.0, 495.0)).is_some() && isle.undo_hit((505.0, 495.0)).is_none());
         let n = &mut isle.panel.notes;
         n.focus(Some(notesview::Hit::Editor));
         let hwnd0 = HWND::default();

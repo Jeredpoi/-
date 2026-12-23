@@ -23,6 +23,8 @@ pub struct Note {
     pub kind: Kind,
     pub title: String,
     pub sub: String,
+    /// ссылка на встречу из поля «место»
+    pub link: Option<String>,
 }
 
 pub struct Agenda {
@@ -64,13 +66,15 @@ impl Agenda {
                     continue;
                 }
                 let mut sub = format!("{when} · {}", time_text(e, &o, h24));
-                if let Some(l) = e.location.as_deref().filter(|l| !l.trim().is_empty()) {
+                let link = calendar::meet_link(e.location.as_deref()).map(String::from);
+                if let Some(l) = e.location.as_deref().filter(|l| !l.trim().is_empty() && link.is_none()) {
                     sub.push_str(&format!(" · {l}"));
                 }
                 out.push(Note {
                     kind,
                     title: e.title.clone(),
                     sub,
+                    link,
                 });
             }
         }

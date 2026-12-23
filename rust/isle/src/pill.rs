@@ -82,9 +82,10 @@ pub enum PillHit {
     Prev,
     Play,
     Next,
-    /// своя запись экрана: звук компьютера, микрофон, продолжить, пауза или стоп
+    /// своя запись экрана: звук компьютера, микрофон, пауза, продолжить, стоп
     RecSys,
     RecMic,
+    RecPause,
     RecResume,
     RecStop,
     /// папка готовой загрузки
@@ -106,13 +107,17 @@ pub struct RecChip {
 
 /// кнопка своей записи
 const REC_BTN: f32 = 26.0;
+/// лампочка и время
+const REC_TIME: f32 = 58.0;
+/// лампочка записи: вспышка раз в столько секунд
+const LAMP: f32 = 1.2;
 
 impl RecChip {
     fn w(&self) -> f32 {
         match (self.own, self.saving) {
-            (false, _) => 24.0 + self.text.chars().count() as f32 * 7.4,
+            (false, _) => 25.0 + self.text.chars().map(|c| if matches!(c, ' ' | '·' | 'I') { 3.4 } else { 7.6 }).sum::<f32>(),
             (_, true) => 82.0,
-            _ => 4.0 + REC_BTN * (3 + self.paused as i32) as f32 + 46.0,
+            _ => 4.0 + REC_BTN * 4.0 + REC_TIME,
         }
     }
 
@@ -121,13 +126,14 @@ impl RecChip {
         if !self.own || self.saving {
             return Vec::new();
         }
-        let x = 2.0 + REC_BTN * 2.0 + 46.0;
-        let mut v = vec![(PillHit::RecSys, 2.0), (PillHit::RecMic, 2.0 + REC_BTN)];
-        if self.paused {
-            v.push((PillHit::RecResume, x));
-        }
-        v.push((PillHit::RecStop, x + if self.paused { REC_BTN } else { 0.0 }));
-        v
+        let x = 2.0 + REC_BTN * 2.0 + REC_TIME;
+        let hold = if self.paused { PillHit::RecResume } else { PillHit::RecPause };
+        vec![
+            (PillHit::RecSys, 2.0),
+            (PillHit::RecMic, 2.0 + REC_BTN),
+            (hold, x),
+            (PillHit::RecStop, x + REC_BTN),
+        ]
     }
 }
 
@@ -1054,6 +1060,10 @@ impl Pill {
                 fps = fps.max(20.0);
             }
         }
+        // мигает лампочка записи
+        if matches!(self.row, Row::Idle | Row::Game) && self.rec.as_ref().is_some_and(|r| !r.paused) {
+            fps = fps.max(max.min(20.0));
+        }
         // между тиками стрелка стоит — кадры не нужны
         if self.row == Row::Timer && self.tock < TOCK {
             fps = max;
@@ -1184,6 +1194,7 @@ impl Pill {
             PillHit::RecSys => "Писать звук компьютера",
             PillHit::RecMic if r?.mic => "Не писать микрофон",
             PillHit::RecMic => "Писать микрофон",
+            PillHit::RecPause => "Пауза",
             PillHit::RecResume => "Продолжить запись",
             PillHit::RecStop => "Закончить запись и сохранить",
             PillHit::Folder => "Открыть папку",
@@ -1293,6 +1304,15 @@ impl Pill {
         }
     }
 
+    /// Лампочка записи мигает раз в секунду с небольшим; на паузе горит ровно.
+    fn lamp(&self) -> f32 {
+        if self.rec.as_ref().is_some_and(|r| r.paused) {
+            return 1.0;
+        }
+        let p = (1.0 + (self.t as f32 * std::f32::consts::TAU / LAMP).cos()) / 2.0;
+        0.12 + 0.88 * p * p * (3.0 - 2.0 * p)
+    }
+
     fn draw_rec(&self, g: &Gfx, k: &Kit, r: &RecChip, l: f32, y: f32, h: f32, a: f32) {
         let cy = y + h / 2.0;
         let put = |x: f32, w: f32, c| k.text(g, &r.text, &self.f.rec, gfx::rect(x, y, x + w, y + h), c, a);
@@ -1308,12 +1328,14 @@ impl Pill {
                 if r.own { theme::CHIP_BG } else { DANGER_BG },
                 a,
             );
-            k.circle(g, l + 10.0, cy, 3.0, c, a * (0.7 + 0.3 * (self.t as f32 * 4.0).sin()));
+            k.circle(g, l + 10.0, cy, 3.0, c, a * self.lamp());
             put(l + 17.0, r.w() - 15.0, c);
             return;
         }
         k.fill_round(g, l, cy - 15.0, r.w(), 30.0, 15.0, if r.paused { theme::CHIP_BG } else { DANGER_BG }, a);
-        put(l + 2.0 + REC_BTN * 2.0 + 8.0, 40.0, if r.paused { WARN } else { DANGER });
+        let (tx, c) = (l + 2.0 + REC_BTN * 2.0, if r.paused { WARN } else { DANGER });
+        k.circle(g, tx + 8.0, cy, 3.5, c, a * self.lamp());
+        put(tx + 16.0, 42.0, c);
         for (b, x) in r.buttons() {
             let (cx, on) = (l + x + REC_BTN / 2.0, if b == PillHit::RecSys { r.sys } else { r.mic });
             match b {
@@ -1337,12 +1359,12 @@ impl Pill {
                     g.ctx.FillGeometry(&self.ic.play_solid, k.color(g, CHARGE, a), None);
                     g.ctx.SetTransform(&old);
                 },
-                _ if r.paused => k.fill_round(g, cx - 5.0, cy - 5.0, 10.0, 10.0, 2.5, DANGER, a),
-                _ => {
+                PillHit::RecPause => {
                     for dx in [-4.5, 1.5] {
-                        k.fill_round(g, cx + dx, cy - 5.0, 3.0, 10.0, 1.2, DANGER, a);
+                        k.fill_round(g, cx + dx, cy - 5.0, 3.0, 10.0, 1.2, SOFT, a);
                     }
                 }
+                _ => k.fill_round(g, cx - 5.0, cy - 5.0, 10.0, 10.0, 2.5, DANGER, a),
             }
         }
     }
@@ -1432,9 +1454,11 @@ impl Pill {
         let cy = y + h / 2.0;
         let mut l = if self.buddy == Buddy::Pixel { self.cover_x(x) + 4.0 } else { x + PAD + 2.0 };
         if self.rec.is_some() {
-            k.circle(g, l + 4.0, cy, 4.0, DANGER, a);
+            let c = if self.rec.as_ref().is_some_and(|r| r.paused) { WARN } else { DANGER };
+            k.circle(g, l + 4.0, cy, 4.0, c, a * self.lamp());
             l += 18.0;
         }
+        // без пробела: место под цифру узкое
         let pc = |v: u32| (format!("{v}%"), heat(v));
         let mut cells = vec![(&self.ic.load[0], pc(s.cpu))];
         cells.extend(s.gpu.map(|v| (&self.ic.load[1], pc(v))));
@@ -1670,7 +1694,8 @@ impl Pill {
         unsafe {
             g.ctx.PushAxisAlignedClip(&gfx::rect(l, top - 6.0, r, top + 24.0), D2D1_ANTIALIAS_MODE_ALIASED);
             if let Ok(b) = linear(g, &stops, (l, 0.0), (r, 0.0)) {
-                g.ctx.DrawTextLayout(gfx::pt(l - s.scroll, top), lay, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                g.ctx
+                    .DrawTextLayout(gfx::pt(l - s.scroll, top), lay, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             }
             g.ctx.PopAxisAlignedClip();
         }

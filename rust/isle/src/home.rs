@@ -1434,7 +1434,10 @@ impl Home {
 
     /// Поющаяся строка: спетое — белое, дальше — приглушённое, граница мягко едет по буквам.
     unsafe fn karaoke(&self, g: &Gfx, k: &Kit, it: &LyrItem, lay: &IDWriteTextLayout, x: f32, y: f32) -> Result<()> {
-        let plain = |a: f32| unsafe { g.ctx.DrawTextLayout(gfx::pt(x, y), lay, k.color(g, theme::FG, a), D2D1_DRAW_TEXT_OPTIONS_NONE) };
+        let plain = |a: f32| unsafe {
+            g.ctx
+                .DrawTextLayout(gfx::pt(x, y), lay, k.color(g, theme::FG, a), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT)
+        };
         let n = lyrics::sung(&it.times, self.info.sung_pos());
         if it.times.is_empty() || n >= it.times.len() as f32 - 0.01 {
             plain(it.op);
@@ -1458,9 +1461,10 @@ impl Home {
             let halo = crate::weather_view::linear(g, &halo, (x + ex - 52.0, 0.0), (x + ex + 14.0, 0.0))?;
             g.ctx.PushAxisAlignedClip(&clip(y + top, y + top + h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             for (dx, dy) in [(-1.1, 0.0), (1.1, 0.0), (0.0, -1.1), (0.0, 1.1)] {
-                g.ctx.DrawTextLayout(gfx::pt(x + dx, y + dy), lay, &halo, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                g.ctx
+                    .DrawTextLayout(gfx::pt(x + dx, y + dy), lay, &halo, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             }
-            g.ctx.DrawTextLayout(gfx::pt(x, y), lay, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            g.ctx.DrawTextLayout(gfx::pt(x, y), lay, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             g.ctx.PopAxisAlignedClip();
         }
         Ok(())
@@ -1551,8 +1555,12 @@ impl Home {
                         if i as i32 == self.cur {
                             let _ = self.karaoke(g, k, it, lay, vx + 6.0, top + 3.0);
                         } else {
-                            g.ctx
-                                .DrawTextLayout(gfx::pt(vx + 6.0, top + 3.0), lay, k.color(g, theme::FG, op), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                            g.ctx.DrawTextLayout(
+                                gfx::pt(vx + 6.0, top + 3.0),
+                                lay,
+                                k.color(g, theme::FG, op),
+                                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                            );
                         }
                         g.ctx.SetTransform(&old);
                     }

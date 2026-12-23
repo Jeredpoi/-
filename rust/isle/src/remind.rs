@@ -125,6 +125,19 @@ impl Reminders {
         self.save();
     }
 
+    /// Вернуть удалённые; уже прошедшие не воскрешаем.
+    pub fn restore(&mut self, list: Vec<Reminder>) {
+        self.sync();
+        let now = caldata::now();
+        for r in list {
+            if r.when > now && !self.items.iter().any(|o| o.id == r.id && o.text == r.text) {
+                self.items.push(r);
+            }
+        }
+        self.items.sort_by_key(|r| r.when);
+        self.save();
+    }
+
     /// Пора напомнить? Заголовок и текст плашки; ежедневные переносятся на следующий день, остальные убираются.
     pub fn due(&mut self, now: Dt) -> Option<(String, String)> {
         // список отсортирован: ближайшее — первое, и чаще всего ему ещё рано

@@ -504,8 +504,12 @@ impl RichEdit {
                         let _ = b.layout.SetDrawingEffect(&br, r);
                     }
                 }
-                g.ctx
-                    .DrawTextLayout(gfx::pt(ox, oy), &b.layout, k.color(g, theme::FG, alpha), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                g.ctx.DrawTextLayout(
+                    gfx::pt(ox, oy),
+                    &b.layout,
+                    k.color(g, theme::FG, alpha),
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                );
             }
         }
         let height = page.h;

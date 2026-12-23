@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use crate::gfx::{self, Gfx};
 use crate::journal;
-use crate::notify::Note;
 use crate::theme::{self, Rgba};
 use crate::ui::{self, Kit};
 use windows::Win32::Foundation::*;
@@ -620,20 +619,6 @@ fn close_clients() -> usize {
     list.len()
 }
 
-/// Плашка в чёлке от индикатора VPN.
-pub fn note(title: String, body: String) -> Note {
-    Note {
-        id: 0,
-        app: "VPN".into(),
-        app_id: String::new(),
-        title,
-        body,
-        updated: false,
-        logo: None,
-        launch: Default::default(),
-    }
-}
-
 // ---------- отрисовка ----------
 
 /// Высота чипа, DIP.
@@ -651,7 +636,7 @@ const HINTS: [(&str, &str); 3] = [
 const CHIP_BG: Rgba = (0x12 as f32 / 255.0, 0x3A as f32 / 255.0, 0x26 as f32 / 255.0, 1.0);
 const CHIP_BG_HOVER: Rgba = (0x18 as f32 / 255.0, 0x4A as f32 / 255.0, 0x31 as f32 / 255.0, 1.0);
 const SUCCESS: Rgba = (0x4A as f32 / 255.0, 0xDE as f32 / 255.0, 0x80 as f32 / 255.0, 1.0);
-const SHIELD: &str = "M12 3l7 3v5.5c0 4.2-2.9 7.9-7 9.5c-4.1-1.6-7-5.3-7-9.5V6z";
+pub const SHIELD: &str = "M12 3l7 3v5.5c0 4.2-2.9 7.9-7 9.5c-4.1-1.6-7-5.3-7-9.5V6z";
 
 pub struct View {
     pub info: Info,

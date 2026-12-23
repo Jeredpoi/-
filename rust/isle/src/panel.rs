@@ -407,6 +407,7 @@ impl Panel {
 
     /// Остров раскрыли: открытая вкладка перечитывает своё.
     pub fn opened(&mut self) {
+        self.clip.opened();
         if self.current == CHAT {
             self.chat.shown();
         }
@@ -504,6 +505,7 @@ impl Panel {
             TEXT => self.text.edit.key(vk, ctrl, shift, hwnd),
             NOTES => self.notes.key(vk, ctrl, shift, hwnd),
             CONTROLS => self.controls.type_key(vk, ctrl, shift, hwnd),
+            CLIP => self.clip.type_key(vk, ctrl, shift, hwnd),
             _ => false,
         }
     }
@@ -624,6 +626,7 @@ impl Panel {
             CHAT => self.chat.tick(),
             PHONE => self.phone.tick(),
             TEXT => self.text.edit.tick(),
+            CLIP => self.clip.blink(),
             WEATHER => self.weather.edit.tick(),
             0 => self.home.tick(),
             CALENDAR => self.calendar.tick(),

@@ -69,10 +69,14 @@ const KNOWN: [&str; 24] = [
     "cmd",
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Action {
     pub name: String,
     pub arg: String,
+    /// что именно случится, словами — для кнопки «Выполнить»
+    pub say: Option<String>,
+    /// что сделать следом: при переносе новое событие появляется только вместе с удалением старого
+    pub then: Vec<Action>,
 }
 
 fn bare(s: &str) -> &str {
@@ -142,6 +146,9 @@ impl Action {
 
     pub fn label(&self) -> String {
         let a = &self.arg;
+        if let Some(s) = &self.say {
+            return s.clone();
+        }
         match self.name.as_str() {
             "open" => format!("Открыть {a}"),
             "edit" => format!("Правка текста: {a}"),
@@ -174,7 +181,11 @@ pub fn extract(answer: &str) -> (String, Vec<Action>) {
             let body = &tail[2..e];
             let (name, arg) = body.split_once(':').unwrap_or((body, ""));
             let name = name.trim().to_lowercase();
-            KNOWN.contains(&name.as_str()).then(|| Action { name, arg: arg.trim().into() })
+            KNOWN.contains(&name.as_str()).then(|| Action {
+                name,
+                arg: arg.trim().into(),
+                ..Default::default()
+            })
         });
         match (cmd, end) {
             (Some(c), Some(e)) => {
@@ -300,9 +311,78 @@ impl Volume {
     }
 }
 
+/// При переносе (удалить и создать) новое ждёт вместе со старым: иначе до «Выполнить» в календаре было бы оба,
+/// а после отмены — лишнее. Возвращает: что ждёт подтверждения, что можно сразу.
+fn split(acts: Vec<Action>, mut what: impl FnMut(&Action) -> Option<String>) -> (Vec<Action>, Vec<Action>) {
+    let (mut ask, mut now): (Vec<Action>, Vec<Action>) = (Vec::new(), Vec::new());
+    for mut a in acts.iter().filter(|a| a.needs_confirm()).cloned() {
+        if a.name.starts_with("un") {
+            a.say = what(&a);
+            if a.say.is_none() {
+                // удалять нечего или неясно что: ответит сразу, без кнопки
+                now.push(a);
+                continue;
+            }
+        }
+        ask.push(a);
+    }
+    for (new, old) in [("event", "unevent"), ("remind", "unremind")] {
+        let at: Vec<usize> = (0..ask.len()).filter(|&i| ask[i].name == old).collect();
+        for (n, a) in acts.iter().filter(|a| a.name == new).enumerate() {
+            match at.get(n).or(at.last()) {
+                Some(&i) => {
+                    let s = format!("{}\nи добавить: {}", ask[i].label(), a.arg.replace(" | ", ", "));
+                    ask[i].say = Some(s);
+                    ask[i].then.push(a.clone());
+                }
+                None => now.push(a.clone()),
+            }
+        }
+    }
+    now.extend(
+        acts.into_iter()
+            .filter(|a| !a.needs_confirm() && !matches!(a.name.as_str(), "event" | "remind")),
+    );
+    (ask, now)
+}
+
 impl App {
-    /// Выполнить действие и вернуть короткий отчёт для чата.
+    /// Команды из ответа: что ждёт кнопки «Выполнить» и что делается сразу.
+    pub fn ai_split(&mut self, acts: Vec<Action>) -> (Vec<Action>, Vec<Action>) {
+        let h24 = crate::h24(&self.settings);
+        let list = &mut self.island.panel.notes.reminders;
+        list.sync();
+        split(acts, |a| match a.name.as_str() {
+            "unevent" => aicmds::what_event(&a.arg, h24),
+            _ => aicmds::what_reminders(&list.items, &a.arg, caldata::today(), h24),
+        })
+    }
+
+    fn ai_undo(&mut self, title: &str, action: crate::toast::Action) {
+        self.show_status(crate::toast::Status {
+            title: title.into(),
+            sub: "Нажми, чтобы вернуть".into(),
+            icon: crate::INFO,
+            accent: crate::theme::accent(),
+            action,
+            ms: 8000,
+            important: true,
+        });
+    }
+
+    /// Выполнить действие и всё, что за ним, и вернуть короткий отчёт для чата.
     pub fn ai_run(&mut self, a: &Action) -> String {
+        let mut said = self.ai_one(a);
+        if said.starts_with('✓') {
+            for next in &a.then {
+                said.push('\n');
+                said.push_str(&self.ai_one(next));
+            }
+        }
+        said
+    }
+
+    fn ai_one(&mut self, a: &Action) -> String {
         crate::journal::debug("ai", &format!("действие: {}", a.name));
         let arg = a.arg.as_str();
         match a.name.as_str() {
@@ -363,8 +443,12 @@ impl App {
                 said
             }
             "unevent" => {
-                let said = aicmds::drop_event(arg, crate::h24(&self.settings));
+                let (said, gone) = aicmds::drop_event(arg, crate::h24(&self.settings));
                 self.island.panel.calendar.reload();
+                // при переносе возвращать нечего: событие стоит на новом месте
+                if !gone.is_empty() && a.then.is_empty() {
+                    self.ai_undo("Удалено из календаря", crate::toast::Action::Events(gone));
+                }
                 said
             }
             "agenda" => aicmds::agenda(&caldata::Store::load(), arg, caldata::now(), crate::h24(&self.settings)),
@@ -379,8 +463,12 @@ impl App {
                 list.sync();
                 match aicmds::drop_reminders(&list.items, arg, caldata::today(), h24) {
                     Ok(hits) => {
+                        let gone = hits.iter().map(|&i| list.items[i].clone()).collect();
                         // с конца: номера оставшихся не сдвигаются
                         hits.iter().rev().for_each(|&i| list.remove(i));
+                        if a.then.is_empty() {
+                            self.ai_undo("Напоминание удалено", crate::toast::Action::Reminders(gone));
+                        }
                         "✓ Напоминание удалено".into()
                     }
                     Err(why) => why,
@@ -539,6 +627,7 @@ mod tests {
         Action {
             name: "open".into(),
             arg: arg.into(),
+            ..Default::default()
         }
     }
 
@@ -582,6 +671,18 @@ mod tests {
     }
 
     #[test]
+    fn перенос_одной_кнопкой() {
+        let acts = extract("[[event: Отчёт | завтра 10:00]][[unevent: Отчёт]][[note: x]]").1;
+        let (ask, now) = split(acts.clone(), |_| Some("Удалить: Отчёт".into()));
+        assert_eq!((ask.len(), ask[0].then.len(), now.len()), (1, 1, 1));
+        assert_eq!(ask[0].label(), "Удалить: Отчёт\nи добавить: Отчёт, завтра 10:00");
+        assert_eq!(now[0].name, "note");
+        // старого нет — подтверждать нечего, новое ставится сразу
+        let (ask, now) = split(acts, |_| None);
+        assert_eq!((ask.len(), now.len()), (0, 3));
+    }
+
+    #[test]
     fn опасное_ждёт_подтверждения() {
         for ok in ["блокнот", "https://ya.ru", "vk.com", "ya.ru/maps", "obs", "C:\\Документы", "C:\\a\\отчёт.pdf"] {
             assert!(!act(ok).needs_confirm(), "{ok}");
@@ -602,6 +703,7 @@ mod tests {
         let cmd = Action {
             name: "cmd".into(),
             arg: "dir".into(),
+            ..Default::default()
         };
         assert!(cmd.needs_confirm());
     }

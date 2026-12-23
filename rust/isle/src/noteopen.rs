@@ -365,7 +365,7 @@ fn activate_package(aumid: &str, launch: &str) -> bool {
 /// Открыть уведомление приложения. Не ждёт: внешние программы бывают медленными.
 pub fn open(aumid: String, launch: Launch) {
     unsafe {
-        // пока остров — активное окно, разрешаем приложению выйти вперёд
+        // последний щелчок был по острову — он вправе пустить приложение вперёд
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
     std::thread::spawn(move || {

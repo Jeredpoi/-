@@ -421,7 +421,7 @@ impl Edit {
                     highlight(g, k, &l, a, b, ox, oy, alpha);
                 }
                 g.ctx
-                    .DrawTextLayout(gfx::pt(ox, oy), &l, k.color(g, theme::FG, alpha), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    .DrawTextLayout(gfx::pt(ox, oy), &l, k.color(g, theme::FG, alpha), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             }
             let on = self.focused && self.caret_on();
             self.shown.set(on);

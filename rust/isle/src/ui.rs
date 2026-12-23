@@ -209,7 +209,7 @@ impl Kit {
                 fmt,
                 &r,
                 self.color(g, c, alpha),
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 DWRITE_MEASURING_MODE_NATURAL,
             );
         }
