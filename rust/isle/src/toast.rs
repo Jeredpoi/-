@@ -1085,7 +1085,9 @@ impl Toasts {
     fn tile(&self, g: &Gfx, c: &Shown, tl: f32, tt: f32, alpha: f32, t: f32) {
         let k = &self.kit;
         if c.buddy.is_some() {
-            let (x, y) = (tl + (TILE - 13.0 * CELL) / 2.0, tt + TILE / 2.0 - 4.5 * CELL + 1.0);
+            // справа от Клоди — дужки звука: отодвигаем его от текста
+            let side = if c.wave.is_some() { 4.0 } else { 0.0 };
+            let (x, y) = (tl - side + (TILE - 13.0 * CELL) / 2.0, tt + TILE / 2.0 - 4.5 * CELL + 1.0);
             let mut ink = crate::ink::Ink::new([CELL, 0.0, 0.0, CELL, x, y]);
             self.buddy.draw(&mut ink);
             return crate::pill::paint(g, k, &ink.shapes, alpha);

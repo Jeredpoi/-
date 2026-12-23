@@ -606,7 +606,11 @@ fn snapshots() -> Result<()> {
         }
         save(&g, &mut isle, &dir, "voice")?;
         // Клоди слушает: шёпот, обычный голос, крик
-        for (name, level) in [("quiet", 0.0005), ("talk", 0.03), ("loud", 0.9)] {
+        if let Ok(mut w) = loud.lock() {
+            *w = Default::default();
+            (0..60).for_each(|_| w.step(0.002, 0.016)); // тихая комната
+        }
+        for (name, level) in [("quiet", 0.002), ("talk", 0.15), ("loud", 0.95)] {
             for _ in 0..80 {
                 if let Ok(mut w) = loud.lock() {
                     w.step(level, 0.016);

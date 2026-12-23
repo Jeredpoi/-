@@ -398,6 +398,8 @@ pub struct Wave {
     pending: f32,
     acc: f32,
     grow: f32,
+    /// громкость без подстройки под говорящего: шёпот и крик различимы
+    loud: f32,
     top: f32,
     floor: Option<f32>,
 }
@@ -409,6 +411,7 @@ impl Default for Wave {
             pending: 0.0,
             acc: 0.0,
             grow: 0.0,
+            loud: 0.0,
             top: -30.0,
             floor: None,
         }
@@ -429,6 +432,9 @@ impl Wave {
                 _ => db,
             };
             self.floor = Some(floor);
+            // пики над фоном комнаты: шёпот — 10–15 дБ, речь — около 36, крик — за 50; шумодав делает фон нулевым, отсюда предел
+            let over = (db - floor.max(-52.0) - 8.0) / 44.0;
+            self.loud += (over.clamp(0.0, 1.0) - self.loud) * 0.6;
             self.top = if db > self.top { db } else { self.top - 1.2 };
             let (top, bottom) = (self.top.max(floor + 18.0), floor + 5.0);
             let v = ((db - bottom) / (top - bottom).max(6.0)).clamp(0.0, 1.0);
@@ -439,9 +445,9 @@ impl Wave {
         self.grow += (self.lv[BARS - 1] - self.grow) * (1.0 - (-13.0 * dt).exp());
     }
 
-    /// Насколько громко говорят сейчас, 0…1: от фона комнаты до пика речи.
+    /// Насколько громко говорят сейчас: 0 — тишина, около 0,6 — обычная речь, 1 — крик.
     pub fn now(&self) -> f32 {
-        self.grow
+        self.loud
     }
 
     /// Столбики в рамке `w`×`h`: (x, ширина, высота, непрозрачность).
@@ -495,6 +501,17 @@ mod tests {
 
     #[test]
     fn волна_растёт_от_голоса() {
+        // громкость: шёпот, речь и крик различимы, в том числе после шумодава с нулевым фоном
+        for room in [0.0, 0.002] {
+            let mut w = Wave::default();
+            let mut hear = |level: f32| {
+                (0..60).for_each(|_| w.step(level, 0.016));
+                w.now()
+            };
+            let (hush, low, talk, shout) = (hear(room), hear(0.01), hear(0.15), hear(0.95));
+            assert!(hush < 0.05 && low < 0.3 && low < talk, "{hush} {low} {talk}");
+            assert!((0.45..0.75).contains(&talk) && shout > 0.9, "{talk} {shout}");
+        }
         let mut w = Wave::default();
         (0..60).for_each(|_| w.step(0.001, 0.016));
         let quiet = w.grow;
