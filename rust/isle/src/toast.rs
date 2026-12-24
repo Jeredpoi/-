@@ -882,7 +882,8 @@ impl Toasts {
         } else {
             MIN_W
         };
-        let w = (fixed + head.max(body) + side).clamp(min, MAX_W).round();
+        // вверх: на полпикселя уже — и последнее слово ушло бы на вторую строку
+        let w = (fixed + head.max(body) + side).ceil().clamp(min, MAX_W);
         let line = |max: u32| sub_h(g, &c.sub, &self.sub_fmt, w - fixed - side, max);
         let h = |sub: f32| {
             if sub > 0.0 {
