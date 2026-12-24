@@ -1380,8 +1380,9 @@ fn build(n: Note, key: String, count: u32) -> Shown {
     // клик по плашке всегда ведёт в саму программу, ссылка и код — отдельной кнопкой
     let action = match &url {
         None if code.is_none() && notify::is_download(&all) => Action::Folder(std::env::var("USERPROFILE").map(|p| p + "\\Downloads").unwrap_or_default()),
-        _ if foreign => Action::App(n.app_id.clone(), app.clone()),
+        _ if !n.app_id.is_empty() => Action::App(n.app_id.clone(), app.clone()),
         Some(u) => Action::Url(u.clone()),
+        None if foreign => Action::App(String::new(), app.clone()),
         None => Action::None,
     };
     let mono = (n.logo.is_none() && foreign).then(|| monogram(&app)).flatten();
@@ -1431,6 +1432,10 @@ mod tests {
         assert!(matches!(s.action, Action::App(..)));
         assert_eq!(s.side_btn().map(|b| b.0), Some(Btn::Code));
         assert!(matches!(b("", "https://ya.ru").action, Action::Url(_)));
+        assert!(
+            matches!(&b("", "Привет").action, Action::App(a, n) if a.is_empty() && n == "Почта"),
+            "хозяин неизвестен — ищем по имени"
+        );
         assert_eq!(b("mail", "Привет").mono.map(|m| m.0).as_deref(), Some("П"));
     }
 
