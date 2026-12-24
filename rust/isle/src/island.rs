@@ -225,7 +225,7 @@ impl Island {
         }
         let own = self.own_wait();
         let snow = self.winter.wait(self.pill.max_fps);
-        let rim = self.rim.moving().then(|| 1.0 / self.pill.max_fps);
+        let rim = self.rim.moving().then_some(1.0 / self.pill.max_fps);
         own.into_iter().chain(snow).chain(rim).reduce(f64::min)
     }
 

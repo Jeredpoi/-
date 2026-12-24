@@ -1230,7 +1230,8 @@ impl ClipTab {
         };
         let first = list(&self.history);
         let h = &mut self.history;
-        crate::menu::run(hwnd, crate::menu::Place::Cursor, first, |id| {
+        let pics = all.iter().enumerate().map(|(n, (p, _))| (10 + n as u32, crate::icons::app(p, ""))).collect();
+        crate::menu::popup_pics(hwnd, first, pics, |id| {
             let (process, _) = all.get((id as usize).checked_sub(10)?)?;
             let on = is_on(h, process);
             h.set_folder_app(folder, process, !on);

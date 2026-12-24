@@ -10,6 +10,21 @@ use crate::media::Cover;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 
+/// Приставка ключа, когда пути нет, а есть имя программы и её номер (AUMID).
+const APP: &str = "app:";
+
+/// Ключ значка программы по имени и номеру.
+pub fn app(name: &str, id: &str) -> String {
+    format!("{APP}{name}\n{id}")
+}
+
+fn load(key: &str) -> Option<Cover> {
+    match key.strip_prefix(APP).and_then(|k| k.split_once('\n')) {
+        Some((name, id)) => crate::appicon::find(name, id, None),
+        None => crate::shelf::shell_icon(key).ok().filter(crate::appicon::drawn),
+    }
+}
+
 type Loaded = Arc<Mutex<(HashMap<String, Option<Arc<Cover>>>, bool)>>;
 
 #[derive(Default)]
@@ -30,12 +45,25 @@ impl Icons {
         let data = self.data.clone();
         std::thread::spawn(move || unsafe {
             let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-            for p in todo {
-                let c = crate::shelf::shell_icon(&p).ok().map(Arc::new);
-                if let Ok(mut d) = data.lock() {
-                    d.0.insert(p, c);
-                    d.1 = true;
+            let mut todo = todo;
+            // сразу после входа в Windows или с сетевого диска значок приходит не с первого раза
+            for pause in [0, 700, 3000, 10_000] {
+                std::thread::sleep(std::time::Duration::from_millis(pause));
+                todo.retain(|p| {
+                    let c = load(p).map(Arc::new);
+                    let again = c.is_none();
+                    if let Ok(mut d) = data.lock() {
+                        d.0.insert(p.clone(), c);
+                        d.1 = true;
+                    }
+                    again
+                });
+                if todo.is_empty() {
+                    break;
                 }
+            }
+            if !todo.is_empty() {
+                crate::journal::debug("icons", &format!("без значка осталось: {}", todo.len()));
             }
             if com {
                 CoUninitialize();
@@ -46,6 +74,11 @@ impl Icons {
     /// Пришли новые? `true` — перерисовать.
     pub fn news(&self) -> bool {
         self.data.lock().map(|mut d| std::mem::take(&mut d.1)).unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    pub fn has(&self, path: &str) -> bool {
+        self.data.lock().is_ok_and(|d| d.0.get(path).is_some_and(Option::is_some))
     }
 
     pub fn rebuild(&self) {
