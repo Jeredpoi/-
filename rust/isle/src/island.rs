@@ -138,6 +138,11 @@ impl Island {
         if self.state == State::Collapsed {
             return;
         }
+        // сворачивают прямо с плашки (началась запись, голос) — она не должна остаться поверх чёлки
+        if self.state == State::Toast {
+            self.toasts.hide();
+            self.look.glow(None);
+        }
         self.state = State::Collapsed;
         self.winter.shake(false);
         // сворачивание в чёлку — чуть быстрее и почти без перелёта

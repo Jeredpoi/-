@@ -1,6 +1,7 @@
 //! Меню и выпадающие списки в виде самого острова — вместо белых системных. Вызов, как у `TrackPopupMenu`, возвращается, когда
 //! выбрали пункт или закрыли меню. Мышь на это время захвачена: второй щелчок по той же кнопке просто закрывает список.
 
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use crate::cliptab::measure;
@@ -51,26 +52,189 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
 }
 
+/// Пункты с этого номера в `popup_marks` — галочки: меню после них не закрывается.
+const MARKS: u32 = 10;
+
+/// Что просят показать.
+struct Ask {
+    hwnd: HWND,
+    place: Place,
+    items: Vec<Item>,
+    pics: Pics,
+    marks: bool,
+    /// то же меню с новыми галочками
+    keep: bool,
+}
+
+/// Обработчик, который прогоняем заново с уже известными ответами (см. `host`).
+#[derive(Default)]
+struct Replay {
+    /// меню по порядку и что в них выбрали
+    answers: Vec<(Vec<Item>, u32)>,
+    at: usize,
+    ask: Option<Ask>,
+    /// меню при повторе не сошлось с показанным
+    lost: bool,
+}
+
+thread_local! {
+    static REPLAY: RefCell<Option<Replay>> = const { RefCell::new(None) };
+    static LATER: RefCell<Vec<Box<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
+}
+
 pub fn popup(hwnd: HWND, items: &[Item]) -> u32 {
-    run(hwnd, Place::Cursor, items.to_vec(), |_| None)
+    show(hwnd, Place::Cursor, items.to_vec(), Pics::new(), None)
+}
+
+pub fn popup_at(hwnd: HWND, r: RECT, items: Vec<Item>) -> u32 {
+    show(hwnd, Place::Under(r), items, Pics::new(), None)
 }
 
 /// Меню со значками слева; галочки тогда справа.
-pub fn popup_pics(hwnd: HWND, items: Vec<Item>, pics: Pics, again: impl FnMut(u32) -> Option<Vec<Item>>) -> u32 {
-    show(hwnd, Place::Cursor, items, pics, again)
+pub fn popup_pics(hwnd: HWND, items: Vec<Item>, pics: Pics) -> u32 {
+    show(hwnd, Place::Cursor, items, pics, None)
 }
 
-/// `again` получает выбранный пункт: вернула список — меню остаётся открытым уже с ним (галочки можно ставить подряд).
-pub fn run(hwnd: HWND, place: Place, items: Vec<Item>, again: impl FnMut(u32) -> Option<Vec<Item>>) -> u32 {
-    show(hwnd, place, items, Pics::new(), again)
+/// То же, но пункты от `MARKS` — галочки: `mark` меняет одну и отдаёт новый список, меню остаётся открытым.
+pub fn popup_marks(hwnd: HWND, items: Vec<Item>, pics: Pics, mut mark: impl FnMut(u32) -> Vec<Item>) -> u32 {
+    show(hwnd, Place::Cursor, items, pics, Some(&mut mark))
 }
 
-fn show(hwnd: HWND, place: Place, items: Vec<Item>, pics: Pics, again: impl FnMut(u32) -> Option<Vec<Item>>) -> u32 {
-    match Menu::open(hwnd, place, items, pics) {
-        Ok(mut m) => m.pump(again),
-        Err(e) => {
-            journal::warn("menu", &format!("меню не открылось ({})", e.code()));
+/// Меню из чужого окна (поиск, настройки): откроется из главного цикла, чтобы остров не замирал.
+pub fn later(f: impl Fn() + 'static) {
+    LATER.with_borrow_mut(|l| l.push(Box::new(f)));
+}
+
+pub fn take_later() -> Vec<Box<dyn Fn()>> {
+    LATER.take()
+}
+
+/// Обработчик с меню внутри, при котором остров живёт. Меню при первом прогоне только записывается и отвечает «ничего»;
+/// показываем его здесь, на каждом шаге отдавая ход `beat`, и прогоняем обработчик снова — уже с ответом.
+pub fn host<A, R>(ctx: &mut A, f: impl Fn(&mut A) -> R, mut beat: impl FnMut(&mut A)) -> R {
+    if REPLAY.with_borrow(Option::is_some) {
+        return f(ctx);
+    }
+    let mut answers: Vec<(Vec<Item>, u32)> = Vec::new();
+    let mut menu: Option<Menu> = None;
+    loop {
+        let replay = Replay {
+            answers: answers.clone(),
+            ..Default::default()
+        };
+        REPLAY.set(Some(replay));
+        let r = f(ctx);
+        let Some(ask) = REPLAY.take().and_then(|r| r.ask) else { return r };
+        let (items, marks, keep) = (ask.items.clone(), ask.marks, ask.keep);
+        // список под меню сменился (открыли или закрыли программу) — окно нужно новое: другие значки и высота
+        match menu.as_mut().filter(|m| keep && m.items.len() == items.len() && m.pics == ask.pics) {
+            Some(m) => m.set(ask.items),
+            None => {
+                drop(menu.take()); // сначала закрыть старое: оно держит мышь
+                menu = open(ask);
+            }
+        }
+        let Some(m) = &mut menu else { return r };
+        let id = m.pump(marks, || beat(ctx));
+        if id == 0 {
+            return r;
+        }
+        if keep {
+            answers.pop();
+        }
+        answers.push((items, id));
+    }
+}
+
+fn open(ask: Ask) -> Option<Menu> {
+    Menu::open(ask.hwnd, ask.place, ask.items, ask.pics)
+        .map_err(|e| journal::warn("menu", &format!("меню не открылось ({})", e.code())))
+        .ok()
+}
+
+/// Ответ на меню при повторе: пункт тот же, что выбрали. Список мог сдвинуться — тогда ищем его по подписи.
+fn same(was: &[Item], now: &[Item], id: u32) -> Option<u32> {
+    let text = &was.iter().find(|i| i.0 == id)?.1;
+    let mut found = now.iter().filter(|i| i.0 != 0 && i.1 == *text);
+    if now.iter().any(|i| i.0 == id && i.1 == *text) {
+        return Some(id);
+    }
+    found.next().filter(|_| found.next().is_none()).map(|i| i.0)
+}
+
+type Mark<'a> = Option<&'a mut dyn FnMut(u32) -> Vec<Item>>;
+
+fn show(hwnd: HWND, place: Place, items: Vec<Item>, pics: Pics, mark: Mark) -> u32 {
+    let marks = mark.is_some();
+    enum Way {
+        Plain,
+        Asked,
+        Answer(u32, bool),
+    }
+    let way = REPLAY.with_borrow_mut(|r| {
+        let Some(r) = r else { return Way::Plain };
+        if r.lost || r.ask.is_some() {
+            return Way::Asked;
+        }
+        let Some((was, id)) = r.answers.get(r.at) else {
+            r.ask = Some(Ask {
+                hwnd,
+                place,
+                items: items.clone(),
+                pics: pics.clone(),
+                marks,
+                keep: false,
+            });
+            return Way::Asked;
+        };
+        r.at += 1;
+        // у меню перед последним подпись могла смениться («…(2)»), а номер — нет
+        let last = r.at == r.answers.len();
+        match same(was, &items, *id).or((!last).then_some(*id)) {
+            Some(id) => Way::Answer(id, last),
+            None => {
+                r.lost = true;
+                Way::Asked
+            }
+        }
+    });
+    match (way, mark) {
+        (Way::Asked, _) => 0,
+        (Way::Answer(id, true), Some(mark)) if id >= MARKS => {
+            let new = mark(id);
+            REPLAY.with_borrow_mut(|r| {
+                if let Some(r) = r {
+                    r.ask = Some(Ask {
+                        hwnd,
+                        place,
+                        items: new,
+                        pics,
+                        marks: true,
+                        keep: true,
+                    });
+                }
+            });
             0
+        }
+        (Way::Answer(id, _), _) => id,
+        (Way::Plain, mut mark) => {
+            let Some(mut m) = open(Ask {
+                hwnd,
+                place,
+                items,
+                pics,
+                marks: false,
+                keep: false,
+            }) else {
+                return 0;
+            };
+            loop {
+                let id = m.pump(mark.is_some(), || {});
+                match &mut mark {
+                    Some(f) if id >= MARKS => m.set(f(id)),
+                    _ => return id,
+                }
+            }
         }
     }
 }
@@ -318,7 +482,16 @@ impl Menu {
         }
     }
 
-    fn pump(&mut self, mut again: impl FnMut(u32) -> Option<Vec<Item>>) -> u32 {
+    /// Те же пункты с новыми галочками; размер окна прежний.
+    fn set(&mut self, items: Vec<Item>) {
+        self.items = items;
+        self.hover = self.hover.filter(|&h| h < self.items.len());
+        self.scroll_by(0.0);
+        self.draw_now();
+    }
+
+    /// Ждём выбора. С `marks` пункты-галочки отдаём сразу, меню остаётся на экране. `beat` — ход острова.
+    fn pump(&mut self, marks: bool, mut beat: impl FnMut()) -> u32 {
         let me = self.hwnd;
         let front = unsafe { GetForegroundWindow() };
         unsafe { SetCapture(me) };
@@ -373,18 +546,10 @@ impl Menu {
                 }
             }
             if let Some(id) = pick.filter(|_| !closing).and_then(|n| self.items.get(n)).map(|i| i.0) {
-                match again(id) {
-                    Some(items) => {
-                        // размер окна прежний: меняются только галочки и подписи
-                        self.items = items;
-                        self.hover = self.hover.filter(|&h| h < self.items.len());
-                        if self.pics.is_empty() {
-                            self.left = 38.0;
-                        }
-                        self.scroll_by(0.0);
-                    }
-                    None => (out, closing) = (id, true),
+                if marks && id >= MARKS {
+                    return id;
                 }
+                (out, closing) = (id, true);
                 dirty = true;
             }
             // щелчок по чужому окну сюда не приходит — смотрим на сами кнопки мыши
@@ -432,6 +597,7 @@ impl Menu {
                 }
                 return out;
             }
+            beat();
             if !moving {
                 unsafe { MsgWaitForMultipleObjects(None, false, 15, QS_ALLINPUT) };
             }
@@ -564,6 +730,34 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Обработчик с двумя меню подряд прогоняется заново с ответами, а действие случается один раз.
+    #[test]
+    fn повтор_с_ответами() {
+        let item = |id, t: &str| (id, t.to_string(), MENU_ITEM_FLAGS(0));
+        let first = vec![item(4, "Приложения (0)…")];
+        let second = vec![item(10, "а"), item(11, "б")];
+        let run = |answers: Vec<(Vec<Item>, u32)>, now: Vec<Item>| {
+            // после выбора во втором меню счётчик в подписи первого уже другой
+            let label = if answers.len() > 1 {
+                "Приложения (1)…"
+            } else {
+                "Приложения (0)…"
+            };
+            REPLAY.set(Some(Replay { answers, ..Default::default() }));
+            let mut done = 0;
+            if popup(HWND::default(), &[item(4, label)]) == 4 {
+                done = popup(HWND::default(), &now);
+            }
+            (done, REPLAY.take().and_then(|r| r.ask).map(|a| a.items.len()))
+        };
+        assert_eq!(run(vec![], second.clone()), (0, Some(1)));
+        assert_eq!(run(vec![(first.clone(), 4)], second.clone()), (0, Some(2)));
+        assert_eq!(run(vec![(first.clone(), 4), (second.clone(), 11)], second.clone()), (11, None));
+        // список сдвинулся — тот же пункт под другим номером; пропал — ничего не делаем
+        assert_eq!(run(vec![(first.clone(), 4), (second.clone(), 11)], vec![item(10, "б")]), (10, None));
+        assert_eq!(run(vec![(first, 4), (second, 11)], vec![item(11, "в")]), (0, None));
+    }
 
     #[test]
     fn меню_не_вылезает_за_экран() {

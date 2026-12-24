@@ -519,7 +519,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     });
     match after {
         After::Game => pick_game(hwnd),
-        After::Edit(key) => edit_menu(hwnd, key),
+        After::Edit(key) => crate::menu::later({
+            let h = hwnd.0 as isize;
+            move || edit_menu(HWND(h as *mut _), key)
+        }),
         After::Nothing => {}
         After::Close => {
             // сначала забираем состояние (без заимствования во время DestroyWindow), потом рушим окно

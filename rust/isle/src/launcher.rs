@@ -693,8 +693,15 @@ impl Launcher {
                 return self.render();
             }
             WM_RBUTTONUP if field => {
-                r.edit.menu(self.hwnd);
-                return self.edited();
+                crate::menu::later(|| {
+                    with(|l| {
+                        if let Some(r) = &mut l.res {
+                            r.edit.menu(l.hwnd);
+                            l.edited();
+                        }
+                    });
+                });
+                return;
             }
             WM_MOUSEMOVE if r.edit.dragging() => {
                 if r.edit.drag(ex, ey) {
@@ -727,7 +734,16 @@ impl Launcher {
         (self.sel, self.touched) = (i, true);
         self.render();
         if msg == WM_RBUTTONUP {
-            let it = &self.items[i];
+            let key = self.items[i].key.clone();
+            crate::menu::later(move || {
+                with(|l| l.item_menu(i, &key));
+            });
+        }
+    }
+
+    /// Меню строки. Пока оно открыто, список мог смениться — тогда ничего не делаем.
+    fn item_menu(&mut self, i: usize, key: &str) {
+        if let Some(it) = self.items.get(i).filter(|it| it.key == key) {
             let mut menu = vec![(1, "Открыть".to_string(), MENU_ITEM_FLAGS(0))];
             if it.admin() {
                 menu.push((2, "Запустить от администратора".into(), MENU_ITEM_FLAGS(0)));

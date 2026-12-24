@@ -261,6 +261,8 @@ pub struct Rule {
     pub until: Option<Dt>,
     /// Дни недели для еженедельного повтора, как `DayOfWeek`: 0 — воскресенье.
     pub by_day: Vec<u32>,
+    /// «Второй понедельник», «последний четверг» месяца: (номер, день недели); с конца — отрицательный.
+    pub nth: Vec<(i64, u32)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -358,6 +360,37 @@ pub fn expand(e: &Event, from: Dt, to: Dt) -> Vec<(Dt, Dt)> {
         }
         return out;
     }
+    // «второй понедельник», «последний четверг»: каждый месяц ищем свой день
+    if matches!(r.freq, Freq::Monthly | Freq::Yearly) && !r.nth.is_empty() {
+        let first = e.start.date().add_days(1 - e.start.day() as i64);
+        let step = if r.freq == Freq::Yearly { 12 } else { 1 } * interval;
+        for i in 0..5000 {
+            let Some((m, next)) = first.add_months(i * step).and_then(|m| Some((m, m.add_months(1)?))) else {
+                break;
+            };
+            if m > to || r.until.is_some_and(|u| m > u) {
+                break;
+            }
+            let len_m = next.days() - m.days();
+            let mut days: Vec<i64> = r.nth.iter().filter_map(|&(n, dow)| nth_day(m, len_m, n, dow)).collect();
+            days.sort_unstable();
+            days.dedup();
+            for d in days {
+                let s = m.add_days(d).add_secs(e.start.secs_of_day());
+                if s < e.start {
+                    continue;
+                }
+                if r.until.is_some_and(|u| s > u) || r.count.is_some_and(|c| made >= c) {
+                    return out;
+                }
+                made += 1;
+                if !e.ex.contains(&s) && s.add_secs(len) >= from && s < to {
+                    out.push((s, s.add_secs(len)));
+                }
+            }
+        }
+        return out;
+    }
     // без счётчика повторов можно сразу перескочить к окну (ежедневное событие с 2015 года — не 4000 шагов)
     let mut first = 0i64;
     if r.count.is_none() && from > e.start {
@@ -407,6 +440,31 @@ pub fn expand(e: &Event, from: Dt, to: Dt) -> Vec<(Dt, Dt)> {
     out
 }
 
+/// Какой по счёту день месяца (с нуля) — `n`-й такой день недели; `None` — в этом месяце его нет.
+fn nth_day(month: Dt, len: i64, n: i64, dow: u32) -> Option<i64> {
+    let d = if n > 0 {
+        (dow as i64 - month.dow() as i64).rem_euclid(7) + 7 * (n - 1)
+    } else {
+        let last = month.add_days(len - 1).dow() as i64;
+        len - 1 - (last - dow as i64).rem_euclid(7) + 7 * (n + 1)
+    };
+    (n != 0 && (0..len).contains(&d)).then_some(d)
+}
+
+const DAY_CODES: [&str; 7] = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+
+/// «2MO», «-1TH» → номер и день недели.
+pub fn parse_nth(s: &str) -> Option<(i64, u32)> {
+    let (n, d) = s.split_at_checked(s.len().checked_sub(2)?)?;
+    let dow = DAY_CODES.iter().position(|c| c.eq_ignore_ascii_case(d))? as u32;
+    let n: i64 = n.parse().ok()?;
+    (n != 0 && n.abs() <= 5).then_some((n, dow))
+}
+
+pub fn nth_name(&(n, dow): &(i64, u32)) -> String {
+    format!("{n}{}", DAY_CODES[dow as usize % 7])
+}
+
 // ---------- чтение events.json ----------
 
 #[derive(Deserialize, Default)]
@@ -417,6 +475,7 @@ struct JRule {
     count: Option<i64>,
     until: Option<String>,
     by_day: Option<Vec<Value>>,
+    by_day_nth: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -495,6 +554,7 @@ fn from_json(j: JEvent, n: usize) -> Option<Event> {
             count: r.count,
             until: r.until.as_deref().and_then(parse_json_dt),
             by_day: r.by_day.unwrap_or_default().iter().filter_map(dow_value).collect(),
+            nth: r.by_day_nth.unwrap_or_default().iter().filter_map(|s| parse_nth(s)).collect(),
         })
     });
     Some(Event {
@@ -518,10 +578,13 @@ fn from_json(j: JEvent, n: usize) -> Option<Event> {
 fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path, what: &str) -> T {
     let Ok(text) = crate::storage::read(path) else { return T::default() };
     let (v, whole) = crate::storage::parse(&text);
-    if !whole {
-        crate::journal::warn("calendar", &format!("{what} повреждён, показано то, что читается"));
+    if whole && let Some(v) = v {
+        return v;
     }
-    v.unwrap_or_default()
+    crate::journal::warn("calendar", &format!("{what} повреждён, показано то, что читается"));
+    // совсем не разобрать — прошлая удачная запись лежит рядом
+    v.or_else(|| crate::storage::parse(&crate::storage::read(&path.with_extension("json.bak")).ok()?).0)
+        .unwrap_or_default()
 }
 
 // ---------- хранилище ----------
@@ -883,8 +946,10 @@ pub mod ics {
             count: None,
             until: None,
             by_day: Vec::new(),
+            nth: Vec::new(),
         };
         let mut has_freq = false;
+        let (mut month, mut pos) = (false, None);
         for part in v.split(';') {
             let Some((k, val)) = part.split_once('=') else { continue };
             if k.is_empty() {
@@ -907,19 +972,28 @@ pub mod ics {
                     }
                 }
                 "BYDAY" => {
-                    const CODES: [&str; 7] = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
-                    // «2MO» (второй понедельник месяца) — редкий случай: показываем как ежемесячное по дате
+                    r.nth = val.split(',').filter_map(|dd| parse_nth(dd.trim())).collect();
                     let days: Vec<u32> = val
                         .split(',')
                         .filter(|dd| dd.len() == 2)
-                        .filter_map(|dd| CODES.iter().position(|c| c.eq_ignore_ascii_case(dd)).map(|i| i as u32))
+                        .filter_map(|dd| DAY_CODES.iter().position(|c| c.eq_ignore_ascii_case(dd)).map(|i| i as u32))
                         .collect();
                     if !days.is_empty() {
                         r.by_day = days;
                     }
                 }
+                "BYMONTH" => month = true,
+                "BYSETPOS" => pos = val.parse::<i64>().ok().filter(|p| *p != 0 && p.abs() <= 5),
                 _ => {}
             }
+        }
+        // Outlook пишет «второй понедельник» как BYDAY=MO;BYSETPOS=2
+        if let (Some(p), [d]) = (pos, r.by_day.as_slice()) {
+            r.nth = vec![(p, *d)];
+        }
+        // раз в год без месяца номер считается по году — такое показываем по дате
+        if !(r.freq == Freq::Monthly || r.freq == Freq::Yearly && month) {
+            r.nth.clear();
         }
         has_freq.then_some(r)
     }
@@ -1041,6 +1115,7 @@ mod tests {
             count: None,
             until: None,
             by_day: vec![],
+            nth: vec![],
         };
         let e = ev(Dt::new(2026, 11, 29, 16, 0, 0), Some(weekly));
         let occ = expand(&e, Dt::ymd(2026, 12, 1), Dt::ymd(2027, 1, 1));
@@ -1053,6 +1128,7 @@ mod tests {
             count: Some(3),
             until: None,
             by_day: vec![],
+            nth: vec![],
         };
         let e = ev(Dt::new(2026, 1, 31, 10, 0, 0), Some(monthly));
         let occ = expand(&e, Dt::ymd(2026, 1, 1), Dt::ymd(2027, 1, 1));
@@ -1066,11 +1142,29 @@ mod tests {
             count: None,
             until: Some(Dt::ymd(2026, 12, 13)),
             by_day: vec![1, 3], // пн, ср
+            nth: vec![],
         };
         let e = ev(Dt::new(2026, 12, 2, 9, 0, 0), Some(byday)); // среда
         let occ = expand(&e, Dt::ymd(2026, 11, 1), Dt::ymd(2027, 1, 1));
         let days: Vec<u32> = occ.iter().map(|o| o.0.day()).collect();
         assert_eq!(days, vec![2, 7, 9]);
+    }
+
+    /// «Последний четверг» и «второй понедельник» — по дню недели, а не по числу.
+    #[test]
+    fn номер_дня_недели_в_месяце() {
+        let days = |start: &str, rule: &str| -> Vec<(u32, u32)> {
+            let text = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:n\r\nDTSTART:{start}\r\nRRULE:{rule}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+            let e = ics::parse(&text, "f").remove(0);
+            let occ = expand(&e, Dt::ymd(2026, 12, 1), Dt::ymd(2027, 4, 1));
+            occ.iter().map(|o| (o.0.month(), o.0.day())).collect()
+        };
+        assert_eq!(days("20261231T100000", "FREQ=MONTHLY;BYDAY=-1TH"), [(12, 31), (1, 28), (2, 25), (3, 25)]);
+        assert_eq!(days("20261214T100000", "FREQ=MONTHLY;BYDAY=2MO;COUNT=3"), [(12, 14), (1, 11), (2, 8)]);
+        assert_eq!(days("20261214T100000", "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=2;COUNT=2"), [(12, 14), (1, 11)]);
+        // пятый четверг есть не в каждом месяце
+        assert_eq!(days("20261231T100000", "FREQ=MONTHLY;BYDAY=5TH"), [(12, 31)]);
+        assert_eq!(days("20250330T100000", "FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU"), [(3, 28)]);
     }
 
     #[test]
