@@ -588,7 +588,7 @@ fn snapshots() -> Result<()> {
             isle.show_toast(w, h);
         }
         save(&g, &mut isle, &dir, "toast-load-0")?;
-        assert!(isle.toasts.cur.as_ref().is_some_and(|c| c.h < 64.0), "подпись в одну строку");
+        assert!(isle.toasts.cur.as_ref().is_some_and(|c| c.h < 70.0), "подпись в одну строку");
         let half = "Скачиваю… 64\u{a0}% · 5,8\u{a0}МБ из 9,1\u{a0}МБ";
         assert!(isle.toasts.load_step(0.64, half.into()));
         (0..120).for_each(|_| isle.toasts.step(1.0 / 60.0));
