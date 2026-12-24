@@ -19,7 +19,10 @@ impl App {
         match act {
             Act::None => {}
             Act::Settings => crate::settings_window::open_at(self.hwnd, "ИИ"),
-            Act::Attach => self.chat_attach(),
+            Act::Attach => {
+                let n = self.with_menu(Self::attach_menu);
+                self.chat_attach(n);
+            }
             Act::Mic => self.chat_mic(),
             Act::MicCancel => self.chat_mic_cancel(),
             Act::Run(a) => {
@@ -41,16 +44,19 @@ impl App {
         self.dirty = true;
     }
 
-    fn chat_attach(&mut self) {
+    fn attach_menu(&mut self) -> u32 {
         let no = MENU_ITEM_FLAGS(0);
         let items = [(1, "Изображение…".to_string(), no), (2, "Файл…".into(), no)];
-        let filter = match crate::menu::popup(self.hwnd, &items) {
+        crate::menu::popup(self.hwnd, &items)
+    }
+
+    fn chat_attach(&mut self, what: u32) {
+        let filter = match what {
             1 => "Картинки\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp\0\0",
             2 => "Все файлы\0*.*\0Текст и код\0*.txt;*.md;*.csv;*.json;*.xml;*.html;*.py;*.cs;*.js;*.ts;*.log\0\0",
             _ => return,
         };
-        let files = homeacts::pick_files(self.hwnd, filter, "Прикрепить к сообщению\0");
-        self.after_drag();
+        let files = self.dialog(move |hwnd| homeacts::pick_files(hwnd, filter, "Прикрепить к сообщению\0"));
         self.island.panel.chat.attach(files);
     }
 

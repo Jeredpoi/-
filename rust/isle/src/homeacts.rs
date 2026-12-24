@@ -137,9 +137,12 @@ impl App {
                 self.island.panel.select(panel::CLIP);
             }
             Act::Settings => crate::settings_window::open(self.hwnd),
-            Act::Sources => self.sources_menu(),
-            Act::Devices => self.devices_menu(),
-            Act::LauncherAdd => self.shortcuts_menu(),
+            Act::Sources => self.with_menu(Self::sources_menu),
+            Act::Devices => self.with_menu(Self::devices_menu),
+            Act::LauncherAdd => match self.with_menu(Self::shortcuts_menu) {
+                0 => {}
+                n => self.shortcuts_pick(n),
+            },
             Act::Launch(p) => {
                 self.collapse();
                 appcatalog::launch(&p);
@@ -273,7 +276,7 @@ impl App {
             .enumerate()
             .map(|(i, s)| (10 + i as u32, crate::icons::app(&s.name, &s.id)))
             .collect();
-        match crate::menu::popup_pics(self.hwnd, items, pics, |_| None) {
+        match crate::menu::popup_pics(self.hwnd, items, pics) {
             1 => self.media_cmd(media::Cmd::Choose(None)),
             n if n >= 100 => self.media_cmd(media::Cmd::Skip(n - 99)),
             n if n >= 10 => {
@@ -312,7 +315,7 @@ impl App {
         if items.is_empty() {
             items.push((1, "Устройств вывода нет".into(), MF_GRAYED));
         }
-        let n = crate::menu::run(self.hwnd, crate::menu::Place::Under(at), items, |_| None);
+        let n = crate::menu::popup_at(self.hwnd, at, items);
         if let Some((id, _)) = (n as usize).checked_sub(10).and_then(|i| list.get(i))
             && id != audio.device()
             && !audio.set_device(id)
@@ -328,7 +331,8 @@ impl App {
     }
 
     /// «+»: ярлыки с рабочего стола со значками и галочками (можно отметить несколько подряд), выбор файлов и папки.
-    fn shortcuts_menu(&mut self) {
+    /// Возвращает 1 — выбрать файлы, 2 — папку.
+    fn shortcuts_menu(&mut self) -> u32 {
         let desk = desktop();
         let rows = |list: &[String]| {
             let mut items = Vec::new();
@@ -346,28 +350,33 @@ impl App {
         let pics = desk.iter().enumerate().map(|(i, p)| (10 + i as u32, p.clone())).collect();
         let first = rows(&self.island.panel.home.shortcuts);
         let hwnd = self.hwnd;
-        let picked = crate::menu::popup_pics(hwnd, first, pics, |id| {
-            let p = desk.get((id as usize).checked_sub(10)?)?;
-            let mut list = self.island.panel.home.shortcuts.clone();
-            if has(&list, p) {
-                list.retain(|x| x.to_lowercase() != p.to_lowercase());
-            } else {
-                list.push(p.clone());
+        crate::menu::popup_marks(hwnd, first, pics, |id| {
+            if let Some(p) = desk.get(id as usize - 10) {
+                let mut list = self.island.panel.home.shortcuts.clone();
+                if has(&list, p) {
+                    list.retain(|x| x.to_lowercase() != p.to_lowercase());
+                } else {
+                    list.push(p.clone());
+                }
+                self.save_shortcuts(list);
             }
-            self.save_shortcuts(list);
-            Some(rows(&self.island.panel.home.shortcuts))
-        });
-        let files = match picked {
+            rows(&self.island.panel.home.shortcuts)
+        })
+    }
+
+    fn shortcuts_pick(&mut self, what: u32) {
+        let files = self.dialog(move |hwnd| {
+            if what == 2 {
+                return pick_folder(hwnd).into_iter().collect();
+            }
             // ярлык нужен сам, а не файл, на который он указывает
-            1 => pick(
+            pick(
                 hwnd,
                 "Программы и ярлыки\0*.exe;*.lnk;*.url;*.bat;*.cmd\0Все файлы\0*.*\0\0",
                 "Добавить ярлык в остров\0",
                 OFN_NODEREFERENCELINKS,
-            ),
-            2 => pick_folder(hwnd).into_iter().collect(),
-            _ => Vec::new(),
-        };
+            )
+        });
         if !files.is_empty() {
             self.add_shortcuts(files);
         }

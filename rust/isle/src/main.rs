@@ -367,6 +367,8 @@ struct App {
     phone_used: Instant,
     power: keys::Power,
     last_tick_draw: Instant,
+    /// открыто меню или окно выбора файла
+    modal: bool,
     agenda: agenda::Agenda,
     /// о каком явлении уже предупредили: вид и час
     weather_told: Option<(&'static str, i64)>,
@@ -603,7 +605,7 @@ impl App {
                     self.handle(Ev::Click);
                 }
             }
-            Ev::TrayMenu => match tray::menu(self.hwnd) {
+            Ev::TrayMenu => match self.with_menu(|a| tray::menu(a.hwnd)) {
                 tray::CMD_OPEN => self.handle(Ev::TrayClick),
                 tray::CMD_SETTINGS => settings_window::open(self.hwnd),
                 tray::CMD_EXIT => self.handle(Ev::Quit),
@@ -707,47 +709,47 @@ impl App {
             Ev::Vpn => self.on_vpn(),
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Clip(_))) => {
                 if let Some(panel::Target::Clip(h)) = self.panel_target() {
-                    self.island.panel.clip.right(h, self.hwnd, &self.settings);
+                    self.with_menu(|a| a.island.panel.clip.right(h, a.hwnd, &a.settings));
                     self.dirty = true;
                 }
             }
             Ev::Right if self.island.state == State::Expanded && self.panel_target() == Some(panel::Target::Text(textview::Hit::Edit)) => {
-                self.island.panel.text.edit.menu(self.hwnd);
+                self.with_menu(|a| a.island.panel.text.edit.menu(a.hwnd));
                 self.dirty = true;
             }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Calendar(_))) => {
                 if let Some(panel::Target::Calendar(h)) = self.panel_target() {
-                    self.island.panel.calendar.right(h, self.hwnd);
+                    self.with_menu(|a| a.island.panel.calendar.right(h, a.hwnd));
                     self.dirty = true;
                 }
             }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Weather(_))) => {
                 if let Some(panel::Target::Weather(h)) = self.panel_target() {
-                    self.island.panel.weather.right(h, self.hwnd);
+                    self.with_menu(|a| a.island.panel.weather.right(h, a.hwnd));
                     self.dirty = true;
                 }
             }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Shelf(_))) => {
                 if let Some(panel::Target::Shelf(h)) = self.panel_target() {
-                    let act = self.island.panel.shelf.right(h, self.hwnd);
+                    let act = self.with_menu(|a| a.island.panel.shelf.right(h, a.hwnd));
                     self.shelf_act(act);
                 }
             }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Phone(_))) => {
                 if let Some(panel::Target::Phone(h)) = self.panel_target() {
-                    let act = self.island.panel.phone.right(h, self.hwnd);
+                    let act = self.with_menu(|a| a.island.panel.phone.right(h, a.hwnd));
                     self.phone_act(act);
                 }
             }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Chat(_))) => {
                 if let Some(panel::Target::Chat(h)) = self.panel_target() {
-                    self.island.panel.chat.menu(h, self.hwnd);
+                    self.with_menu(|a| a.island.panel.chat.menu(h, a.hwnd));
                     self.dirty = true;
                 }
             }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Notes(_))) => {
                 if let Some(panel::Target::Notes(h)) = self.panel_target() {
-                    self.island.panel.notes.menu(h, self.hwnd);
+                    self.with_menu(|a| a.island.panel.notes.menu(h, a.hwnd));
                     self.dirty = true;
                 }
             }
@@ -1437,10 +1439,9 @@ impl App {
                 Act::Connect(url) => self.calsync.connect(url),
                 Act::Import => {
                     let filter = "Календарь (*.ics)\0*.ics\0Все файлы\0*.*\0\0";
-                    for f in homeacts::pick_files(self.hwnd, filter, "Импорт календаря\0") {
+                    for f in self.dialog(move |hwnd| homeacts::pick_files(hwnd, filter, "Импорт календаря\0")) {
                         self.calsync.import(f);
                     }
-                    self.after_drag(); // пока выбирали, остров терял фокус
                 }
                 Act::Collapse => {
                     self.island.collapse();
@@ -1552,7 +1553,9 @@ impl App {
             Some(Target::Clip(h)) => {
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 let at = self.body_xy();
-                let act = self.island.panel.clip.press(h, at, self.hwnd, shift, &mut self.settings);
+                let press = |a: &mut Self| a.island.panel.clip.press(h, at, a.hwnd, shift, &mut a.settings);
+                // повторять с ответом можно только нажатия, которые открывают меню
+                let act = if h.opens_menu() { self.with_menu(press) } else { press(self) };
                 if self.island.panel.clip.pressed() {
                     unsafe { SetCapture(self.hwnd) };
                 }
@@ -1622,7 +1625,7 @@ impl App {
                 }
                 match act {
                     controls::Act::None => {}
-                    controls::Act::Output => self.devices_menu(),
+                    controls::Act::Output => self.with_menu(Self::devices_menu),
                     controls::Act::Say(t, icon) => self.status(t, "", icon, 1600),
                     controls::Act::Power(i) => {
                         self.collapse();
@@ -1747,6 +1750,84 @@ impl App {
         self.away_since = None;
         self.last = Instant::now();
         self.dirty = true;
+    }
+
+    /// Обработчик, внутри которого открывается меню: пока оно на экране, остров живёт (снег, отсчёт, музыка).
+    fn with_menu<R>(&mut self, f: impl Fn(&mut Self) -> R) -> R {
+        let was = std::mem::replace(&mut self.modal, true);
+        let r = menu::host(self, f, Self::beat);
+        self.modal = was;
+        self.dirty = true;
+        r
+    }
+
+    /// Окно Windows (выбор файла) — в своём потоке, а остров тем временем живёт.
+    fn dialog(&mut self, f: impl FnOnce(HWND) -> Vec<String> + Send + 'static) -> Vec<String> {
+        let owner = self.hwnd.0 as isize;
+        let work = std::thread::spawn(move || {
+            let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+            f(HWND(owner as *mut _))
+        });
+        let was = std::mem::replace(&mut self.modal, true);
+        let mut msg = MSG::default();
+        while !work.is_finished() {
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        return Vec::new();
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                self.beat();
+                MsgWaitForMultipleObjectsEx(None, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+        }
+        self.modal = was;
+        let files = work.join().unwrap_or_default();
+        self.after_drag(); // пока выбирали, остров терял фокус
+        files
+    }
+
+    /// Ход острова, пока открыто меню или окно выбора: только то, что движется само. Остальные события ждут закрытия —
+    /// под открытым меню списки меняться не должны.
+    fn beat(&mut self) {
+        let ticks = EVENTS.with_borrow_mut(|q| {
+            let was = q.len();
+            q.retain(|e| !matches!(e, Ev::Tick | Ev::Mouse));
+            was != q.len()
+        });
+        if ticks {
+            self.winter_tick();
+            if self.island.state == State::Expanded {
+                // подсказка кнопки под меню не нужна
+                self.island.panel.set_hover(None);
+                // список с телефона под меню сдвинулся бы
+                self.dirty |= self.island.panel.current != panel::PHONE && self.island.panel.tick();
+                if self.island.panel.current == 0 && self.island.panel.home.ticking() && self.last_tick_draw.elapsed().as_millis() >= 250 {
+                    self.last_tick_draw = Instant::now();
+                    self.dirty = true;
+                }
+            }
+        }
+        settings_window::step();
+        welcome::step();
+        if let Err(e) = self.next_frame() {
+            journal::warn("frame", &format!("кадр под меню: {}", e.code()));
+        }
+    }
+
+    /// Кадр, если пора. Иначе — сколько секунд до следующего (None — рисовать нечего); `Err` — рисовать не вышло.
+    fn next_frame(&mut self) -> Result<Next> {
+        let left = self.island.pill_wait().map(|s| s - self.pill_last.elapsed().as_secs_f64());
+        if self.island.animating() || self.dirty || left.is_some_and(|s| s < 0.0015) {
+            self.dirty = false;
+            self.frame()?;
+            return Ok(Next::Drawn);
+        }
+        self.last = Instant::now();
+        Ok(Next::Wait(left))
     }
 
     /// Файлы бросили на остров — на полку.
@@ -2043,6 +2124,10 @@ impl App {
 
     /// Мышь: сквозные клики вне острова, «вытягивание» чёлки под курсором, раскрытие толчком в верхний край.
     fn update_hit(&mut self) {
+        // курсор над меню — это не «ушёл с острова»
+        if self.modal {
+            return;
+        }
         PANEL_OPEN.set(self.island.state == State::Expanded);
         if let Some(v) = &self.vpn {
             v.watched(PANEL_OPEN.get());
@@ -2421,6 +2506,7 @@ fn run() -> Result<()> {
             phone_used: Instant::now(),
             power: Default::default(),
             last_tick_draw: Instant::now(),
+            modal: false,
             agenda: agenda::Agenda::new(),
             weather_told: None,
             toast_press: None,
@@ -2472,6 +2558,9 @@ fn run() -> Result<()> {
             while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
                 app.handle(e);
             }
+            for f in menu::take_later() {
+                app.with_menu(|_| f());
+            }
             app.weather_acts();
             app.calendar_acts();
             // панель свернулась — показываем плашки, которые ждали
@@ -2480,22 +2569,26 @@ fn run() -> Result<()> {
             }
             let window = settings_window::step() | welcome::step();
             // чёлке пора показать следующий кадр (Клоди, полоски)?
-            let left = app.island.pill_wait().map(|s| s - app.pill_last.elapsed().as_secs_f64());
-            if app.island.animating() || app.dirty || left.is_some_and(|s| s < 0.0015) {
-                app.dirty = false;
-                app.frame()?;
-            } else if window {
-                app.last = Instant::now(); // движется только другое окно, темп держит его кадр
-            } else {
+            match app.next_frame()? {
+                Next::Drawn => {}
+                Next::Wait(_) if window => {} // движется только другое окно, темп держит его кадр
                 // покой: процессор спит до сообщения (клик, таймер) или до следующего кадра чёлки
-                match left {
-                    Some(s) => pause.sleep(s - 0.001),
-                    None => _ = MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE),
+                Next::Wait(left) => {
+                    match left {
+                        Some(s) => pause.sleep(s - 0.001),
+                        None => _ = MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE),
+                    }
+                    app.last = Instant::now();
                 }
-                app.last = Instant::now();
             }
         }
     }
+}
+
+/// Что вышло у `next_frame`.
+enum Next {
+    Drawn,
+    Wait(Option<f64>),
 }
 
 /// Частота обновления монитора, на котором остров.

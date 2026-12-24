@@ -266,8 +266,7 @@ impl App {
             }
             Act::Connect => self.phone_connect(),
             Act::Pick => {
-                let files = homeacts::pick_files(self.hwnd, "Все файлы\0*.*\0\0", "Отправить на телефон\0");
-                self.after_drag(); // пока выбирали, остров терял фокус
+                let files = self.dialog(|hwnd| homeacts::pick_files(hwnd, "Все файлы\0*.*\0\0", "Отправить на телефон\0"));
                 if !files.is_empty() {
                     self.phone_offer(&files);
                 }

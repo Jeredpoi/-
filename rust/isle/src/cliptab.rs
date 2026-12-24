@@ -140,6 +140,13 @@ pub enum Hit {
     View(u8),
 }
 
+impl Hit {
+    /// Нажатие только открывает меню, больше ничего.
+    pub fn opens_menu(self) -> bool {
+        matches!(self, Self::More | Self::Apps | Self::ToFolder(_))
+    }
+}
+
 /// Что сделать снаружи после нажатия.
 pub enum Act {
     None,
@@ -372,7 +379,16 @@ pub fn shell(file: &str, args: Option<&str>) -> bool {
 }
 
 /// «Сохранить как…» для картинки: системный диалог, копия PNG.
+/// Окно — в своём потоке: остров, пока оно открыто, не замирает.
 fn save_as(hwnd: HWND, src: &std::path::Path) {
+    let (owner, src) = (hwnd.0 as isize, src.to_path_buf());
+    std::thread::spawn(move || {
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        save_dialog(HWND(owner as *mut _), &src);
+    });
+}
+
+fn save_dialog(hwnd: HWND, src: &std::path::Path) {
     use windows::Win32::UI::Controls::Dialogs::*;
     let mut buf = [0u16; 520];
     for (i, c) in "Снимок.png".encode_utf16().enumerate() {
@@ -1231,11 +1247,12 @@ impl ClipTab {
         let first = list(&self.history);
         let h = &mut self.history;
         let pics = all.iter().enumerate().map(|(n, (p, _))| (10 + n as u32, crate::icons::app(p, ""))).collect();
-        crate::menu::popup_pics(hwnd, first, pics, |id| {
-            let (process, _) = all.get((id as usize).checked_sub(10)?)?;
-            let on = is_on(h, process);
-            h.set_folder_app(folder, process, !on);
-            Some(list(h))
+        crate::menu::popup_marks(hwnd, first, pics, |id| {
+            if let Some((process, _)) = all.get(id as usize - 10) {
+                let on = is_on(h, process);
+                h.set_folder_app(folder, process, !on);
+            }
+            list(h)
         });
     }
 
