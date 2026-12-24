@@ -582,6 +582,21 @@ fn snapshots() -> Result<()> {
         }
         save(&g, &mut isle, &dir, "toast")?;
 
+        // обновление скачивается: кольцо, потом установка
+        isle.toasts.load_start(&g, "Обновление до 0.4.9999".into(), crate::DOWNLOAD);
+        if let Some((w, h)) = isle.toasts.next(&g) {
+            isle.show_toast(w, h);
+        }
+        save(&g, &mut isle, &dir, "toast-load-0")?;
+        let half = "Скачиваю… 64\u{a0}% · 5,8\u{a0}МБ из 9,1\u{a0}МБ";
+        assert!(isle.toasts.load_step(0.64, half.into()));
+        (0..120).for_each(|_| isle.toasts.step(1.0 / 60.0));
+        save(&g, &mut isle, &dir, "toast-load-1")?;
+        isle.toasts.load_step(1.0, crate::update::INSTALLING.into());
+        (0..120).for_each(|_| isle.toasts.step(1.0 / 60.0));
+        save(&g, &mut isle, &dir, "toast-load-2")?;
+        assert!(isle.toasts.load_end());
+
         // диктовка: волна голоса и готовый текст на той же плашке
         let wave = crate::voice::SharedWave::default();
         if let Ok(mut w) = wave.lock() {

@@ -205,8 +205,24 @@ fn unescape(s: &str) -> String {
     out + rest
 }
 
+/// Чьё это уведомление (AUMID). Запись в базе опаздывает на доли секунды.
+pub fn owner(id: u32) -> Option<String> {
+    const SQL: &str = "SELECT n.Id, h.PrimaryId FROM Notification n JOIN NotificationHandler h \
+                       ON n.HandlerId = h.RecordId ORDER BY n.ArrivalTime DESC LIMIT 40";
+    [0, 300].into_iter().find_map(|ms| {
+        std::thread::sleep(Duration::from_millis(ms));
+        let rows = with_base(id, |s, file| s.query(file, SQL, None, |r| (r.int(0), r.text(1))))?;
+        rows.into_iter().find(|r| r.0 == id as i64).map(|r| r.1).filter(|s| !s.is_empty())
+    })
+}
+
 /// Аргумент уведомления `id`, пришедшего в `created` (FILETIME): по номеру, иначе ближайшее по времени, не дальше 5 с.
 fn read_launch(id: u32, aumid: &str, created: i64) -> Option<String> {
+    pick(with_base(id, |s, file| s.rows(file, aumid))?, id, created)
+}
+
+/// Прочитать копию базы уведомлений Windows: сама она занята.
+fn with_base<T>(id: u32, read: impl FnOnce(&Sqlite, &str) -> Option<T>) -> Option<T> {
     let src = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db");
     let tmp = std::env::temp_dir().join(format!("isle-wpn-{}-{id}", std::process::id()));
     std::fs::create_dir_all(&tmp).ok()?;
@@ -217,12 +233,12 @@ fn read_launch(id: u32, aumid: &str, created: i64) -> Option<String> {
         let _ = std::fs::copy(with(&src), with(&dst));
     }
     let rows = if copied {
-        Sqlite::load().and_then(|s| s.rows(&dst.to_string_lossy(), aumid))
+        Sqlite::load().and_then(|s| read(&s, &dst.to_string_lossy()))
     } else {
         None
     };
     let _ = std::fs::remove_dir_all(&tmp);
-    pick(rows?, id, created)
+    rows
 }
 
 fn pick(rows: Vec<(i64, i64, String)>, id: u32, created: i64) -> Option<String> {

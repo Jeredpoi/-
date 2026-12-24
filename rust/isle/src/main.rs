@@ -10,6 +10,7 @@ mod aicmds;
 mod aisettings;
 mod alarm;
 mod appcatalog;
+mod appicon;
 mod audio;
 mod aurora;
 mod badge;
@@ -1859,8 +1860,17 @@ impl App {
                     toast::Action::Update,
                     10_000,
                 ),
+                update::News::Load(p, sub) => {
+                    if self.island.toasts.load_step(p, sub) {
+                        self.begin_anim();
+                        self.dirty = true;
+                    }
+                    continue;
+                }
                 update::News::Ready => return self.handle(Ev::Quit),
             };
+            // скачивание кончилось неудачей: его кольцо уступает место плашке об ошибке
+            let failed = self.island.toasts.load_end();
             self.show_status(toast::Status {
                 title,
                 sub,
@@ -1870,6 +1880,9 @@ impl App {
                 ms,
                 important: true,
             });
+            if failed && self.island.state == State::Toast {
+                self.next_toast();
+            }
         }
     }
 
@@ -1878,7 +1891,10 @@ impl App {
         if self.rec.is_some() {
             self.status("Сначала останови запись", "Потом поставлю обновление", INFO, 5000);
         } else if update::install() {
-            self.status("Скачиваю обновление", "Isle перезапустится сам", DOWNLOAD, 60_000);
+            let title = format!("Обновление до {}", update::found_version());
+            if self.island.toasts.load_start(&self.gfx, title, DOWNLOAD) && self.island.state == State::Collapsed {
+                self.next_toast();
+            }
         }
         if self.island.state == State::Toast {
             self.next_toast();

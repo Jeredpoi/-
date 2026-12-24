@@ -769,6 +769,8 @@ impl Pill {
         let buddy = if self.buddy == Buddy::Pixel { 42.0 } else { 0.0 };
         match self.want_row() {
             Row::Timer => (240.0 + buddy, H),
+            // скорость, остаток времени и размер — в одну строку целиком
+            Row::Load if !self.load_seen.done => (430.0 + buddy, 54.0),
             Row::Load => (360.0 + buddy, 54.0),
             Row::Game => {
                 let rec = if self.rec.is_some() { 18.0 } else { 0.0 };

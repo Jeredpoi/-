@@ -106,47 +106,7 @@ fn logo(n: &UserNotification) -> Option<Cover> {
             Height: LOGO_PX as f32,
         })
         .ok()?;
-    load_image(&r.cast().ok()?, LOGO_PX)
-        .ok()
-        .filter(|c| c.bgra.iter().skip(3).step_by(4).any(|&a| a > INK))
-}
-
-/// Windows не дала значок вместе с уведомлением — берём тот, что у программы в меню «Пуск».
-fn shell_logo(app_id: &str) -> Option<Cover> {
-    if app_id.is_empty() {
-        return None;
-    }
-    let path = format!("{}{app_id}", crate::appcatalog::APPS_PREFIX);
-    crate::shelf::shell_icon(&path).ok()
-}
-
-/// прозрачнее этого — уже не рисунок
-const INK: u8 = 16;
-
-/// Срезать пустые поля вокруг рисунка: у значков из Магазина они бывают больше половины, и в плитке он выходит крошечным.
-fn trim(c: Cover) -> Cover {
-    let (w, h) = (c.w as usize, c.h as usize);
-    let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
-    for (i, _) in c.bgra.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > INK) {
-        let (x, y) = (i % w, i / w);
-        (l, t, r, b) = (l.min(x), t.min(y), r.max(x + 1), b.max(y + 1));
-    }
-    if l >= r || w != h {
-        return c;
-    }
-    // квадрат вокруг середины рисунка, с полем в двенадцатую часть
-    let side = ((r - l).max(b - t) * 7 / 6).min(w);
-    if side * 10 > w * 9 {
-        return c;
-    }
-    let place = |a: usize, z: usize| ((a + z).saturating_sub(side) / 2).min(w - side);
-    let (x, y) = (place(l, r), place(t, b));
-    let rows = (y..y + side).flat_map(|y| c.bgra[(y * w + x) * 4..(y * w + x + side) * 4].iter().copied());
-    Cover {
-        w: side as u32,
-        h: side as u32,
-        bgra: rows.collect(),
-    }
+    load_image(&r.cast().ok()?, LOGO_PX).ok()
 }
 
 fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u32) -> Result<()> {
@@ -209,11 +169,16 @@ fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u
             };
             seen.insert(id, fp);
             let info = n.AppInfo().ok();
-            let app_id = info
+            let mut app_id = info
                 .as_ref()
                 .and_then(|a| a.AppUserModelId().ok())
                 .map(|s| s.to_string_lossy())
                 .unwrap_or_default();
+            let created = n.CreationTime().map(|t| t.universal_time).unwrap_or(0);
+            // у части обычных программ Windows не говорит, чьё это уведомление, — спрашиваем её базу
+            if app_id.is_empty() {
+                app_id = crate::noteopen::owner(id).unwrap_or_default();
+            }
             let mut app = info
                 .as_ref()
                 .and_then(|a| a.DisplayInfo().ok())
@@ -223,11 +188,11 @@ fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u
             if app.trim().is_empty() {
                 app = name_from_aumid(&app_id);
             }
-            let created = n.CreationTime().map(|t| t.universal_time).unwrap_or(0);
             // не нашёлся — в следующий раз попробуем снова
-            let logo = logos.get(&app_id).cloned().or_else(|| {
-                let l = logo(&n).or_else(|| shell_logo(&app_id)).map(|c| Arc::new(trim(c)))?;
-                logos.insert(app_id.clone(), l.clone());
+            let who = if app_id.is_empty() { &app } else { &app_id };
+            let logo = logos.get(who).cloned().or_else(|| {
+                let l = Arc::new(crate::appicon::find(&app, &app_id, logo(&n))?);
+                logos.insert(who.clone(), l.clone());
                 Some(l)
             });
             let title = t.first().cloned().unwrap_or_else(|| app.clone());
@@ -368,25 +333,6 @@ fn is_snip(app: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn поля_значка() {
-        // рисунок 4×4 посреди 24×24
-        let mut bgra = vec![0u8; 24 * 24 * 4];
-        for (y, x) in (10..14).flat_map(|y| (10..14).map(move |x| (y, x))) {
-            bgra[(y * 24 + x) * 4 + 3] = 255;
-        }
-        let c = trim(Cover { w: 24, h: 24, bgra });
-        assert_eq!((c.w, c.h, c.bgra.len()), (4, 4, 64));
-        assert!(c.bgra.iter().skip(3).step_by(4).all(|&a| a == 255));
-        // полей почти нет — не трогаем
-        let full = trim(Cover {
-            w: 10,
-            h: 10,
-            bgra: vec![255; 400],
-        });
-        assert_eq!(full.w, 10);
-    }
 
     #[test]
     fn имя_из_aumid() {
