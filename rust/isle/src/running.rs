@@ -42,6 +42,30 @@ pub fn process(names: &[&str]) -> bool {
     }
 }
 
+/// Путь к exe запущенной программы; имена строчными и без «.exe», раньше в списке — важнее.
+pub fn path_of(names: &[String]) -> Option<String> {
+    let mut best: Option<(usize, u32)> = None;
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            let exe = String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase();
+            let at = names.iter().position(|x| exe.strip_suffix(".exe") == Some(x));
+            if let Some(i) = at.filter(|i| best.is_none_or(|b| *i < b.0)) {
+                best = Some((i, e.th32ProcessID));
+            }
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    crate::audio::exe_of(best?.1)
+}
+
 /// Имя процесса (как его запоминает история) и понятное название.
 pub struct Running {
     pub process: String,

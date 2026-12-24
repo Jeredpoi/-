@@ -51,3 +51,14 @@ jobs:
         with:
           name: Isle-reel
           path: reel
+      # крупные кадры с прозрачностью для рекламного видео
+      - name: Реклама
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, 'ролик')
+        env:
+          ISLE_PROMO: ${{ github.workspace }}/promo
+        run: cargo test --profile quick promo -- --ignored
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, 'ролик')
+        with:
+          name: Isle-promo
+          path: promo

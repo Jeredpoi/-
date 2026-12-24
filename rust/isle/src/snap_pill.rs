@@ -128,8 +128,8 @@ pub fn states(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         name: "Очень длинное название архива с фотографиями.zip".into(),
         source: "Chrome",
         progress: Some(0.42),
-        speed: "8,3 МБ/с".into(),
-        eta: "2 мин".into(),
+        speed: "118,3 МБ/с".into(),
+        eta: "1 ч 12 мин".into(),
         got: 5_476_083_302,
         total: 13_314_398_618,
         ..Default::default()

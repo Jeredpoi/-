@@ -28,6 +28,7 @@ pub enum Repeat {
 }
 
 /// Обложка: пиксели BGRA (с умноженной альфой), уже уменьшенные.
+#[derive(Clone)]
 pub struct Cover {
     pub w: u32,
     pub h: u32,

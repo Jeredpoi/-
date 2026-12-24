@@ -154,6 +154,8 @@ pub struct Shown {
     wave: Option<SharedWave>,
     /// полоска громкости 0…1 под заголовком
     level: Option<f32>,
+    /// кольцо скачивания 0…1 вокруг значка
+    ring: Option<f32>,
     logo: Option<Arc<Cover>>,
     icon: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
     pub w: f64,
@@ -225,6 +227,8 @@ pub enum Btn {
 const LINK_W: f32 = 116.0;
 
 const VOICE: &str = "voice";
+/// скачивание обновления
+const LOAD: &str = "update";
 /// плашка голоса, которая висит так долго, — ожидание, мс
 const WAITS: u64 = 45_000;
 /// клетка Клоди на плашке голоса
@@ -286,6 +290,8 @@ pub struct Toasts {
     cross_a: f32,
     /// где полоска громкости сейчас: доезжает плавно
     bar: f32,
+    /// докуда дошло кольцо скачивания (плавно)
+    arc: f32,
     /// сколько ещё ждёт: «стопка» под плашкой (плавно)
     stack: f32,
     pub hover: Option<Btn>,
@@ -349,6 +355,7 @@ impl Toasts {
             quiet: false,
             cross_a: 0.0,
             bar: 0.0,
+            arc: 0.0,
             stack: 0.0,
             hover: None,
             buddy: Character::new(9),
@@ -471,6 +478,9 @@ impl Toasts {
         motion::toward(&mut self.cross_a, cross, 16.0, dt);
         motion::toward(&mut self.stack, stack, 11.0, dt);
         motion::toward(&mut self.bar, bar, 22.0, dt);
+        if let Some(p) = self.cur.as_ref().and_then(|c| c.ring) {
+            motion::toward(&mut self.arc, p, 7.0, dt);
+        }
     }
 
     fn bar_to(&self) -> f32 {
@@ -488,7 +498,7 @@ impl Toasts {
     pub fn animating(&self) -> bool {
         self.old.is_some()
             || self.ringing()
-            || self.cur.as_ref().is_some_and(|c| c.wave.is_some() || c.buddy.is_some())
+            || self.cur.as_ref().is_some_and(|c| c.wave.is_some() || c.buddy.is_some() || c.ring.is_some())
             || (self.cur.is_some() && self.t < ENTER)
             || self.cross_a != self.cross_to()
             || self.stack != self.stack_to()
@@ -525,6 +535,41 @@ impl Toasts {
         self.queue.retain(|q| q.key != n.key);
         self.queue.push_back(n);
         self.cur.is_none()
+    }
+
+    /// Плашка скачивания обновления с кольцом. `true` — сейчас ничего не показывается.
+    pub fn load_start(&mut self, g: &Gfx, title: String, icon: &str) -> bool {
+        self.load_end();
+        self.arc = 0.0;
+        let mut n = Shown {
+            key: LOAD.into(),
+            title,
+            // меряем по самой длинной подписи: ширина потом не прыгает
+            sub: crate::update::INSTALLING.into(),
+            glyph: ui::geo(g, icon).ok().map(|i| (i, theme::FG)),
+            ring: Some(0.0),
+            dur: Duration::from_secs(600),
+            ..blank()
+        };
+        self.measure(g, &mut n, false);
+        n.sub = "Скачиваю…".into();
+        self.queue.push_back(n);
+        self.cur.is_none()
+    }
+
+    /// Скачалось ещё. `true` — плашка на экране, нужен кадр. Закрыли её — заново не показываем.
+    pub fn load_step(&mut self, p: f32, sub: String) -> bool {
+        let on = self.cur.as_ref().is_some_and(|c| c.key == LOAD);
+        if let Some(c) = self.cur.iter_mut().chain(&mut self.queue).find(|c| c.key == LOAD) {
+            (c.ring, c.sub) = (Some(p), sub);
+        }
+        on
+    }
+
+    /// Скачивание кончилось. `true` — его плашка на экране: пора показать следующую.
+    pub fn load_end(&mut self) -> bool {
+        self.queue.retain(|q| q.key != LOAD);
+        self.cur.as_ref().is_some_and(|c| c.key == LOAD)
     }
 
     /// Мгновенная плашка (раскладка, Caps Lock): сменяет такую же на месте (`true`), иначе встаёт первой,
@@ -837,7 +882,8 @@ impl Toasts {
         } else {
             MIN_W
         };
-        let w = (fixed + head.max(body) + side).clamp(min, MAX_W).round();
+        // вверх: на полпикселя уже — и последнее слово ушло бы на вторую строку
+        let w = (fixed + head.max(body) + side).ceil().clamp(min, MAX_W);
         let line = |max: u32| sub_h(g, &c.sub, &self.sub_fmt, w - fixed - side, max);
         let h = |sub: f32| {
             if sub > 0.0 {
@@ -865,6 +911,11 @@ impl Toasts {
     pub fn expired(&self) -> bool {
         if self.missed() && !self.quiet && self.queue.iter().all(|q| q.missed) {
             return false;
+        }
+        // долгое скачивание не держит за собой чужие уведомления
+        let loads = self.cur.as_ref().is_some_and(|c| c.ring.is_some() && c.at.elapsed() > Duration::from_secs(8));
+        if loads && self.until.is_some() && !self.queue.is_empty() {
+            return true;
         }
         matches!(self.until, Some(t) if Instant::now() >= t)
     }
@@ -1097,6 +1148,18 @@ impl Toasts {
             let r = gfx::rect(tl, tt, tl + TILE, tt + TILE);
             return k.text(g, letter, &self.mono_fmt, r, theme::hex(0xFFFFFF, 1.0), alpha);
         }
+        if let (Some(p), Some((geo, col))) = (c.ring, &c.glyph) {
+            let (cx, cy) = (tl + TILE / 2.0, tt + TILE / 2.0);
+            let secs = self.since.elapsed().as_secs_f32() % 3600.0;
+            // байт ещё нет или уже идёт установка — дуга бежит по кругу; качается — кольцо растёт, стрелка «дышит»
+            let runs = p <= 0.0 || p >= 1.0 && self.arc > 0.995;
+            let (turn, part) = if runs { (secs * 300.0 % 360.0, 0.28) } else { (0.0, self.arc.max(0.02)) };
+            placed(g, 1.0, turn, (cx, cy), (0.0, 0.0), || {
+                k.ring(g, cx, cy, TILE / 2.0 - 1.5, 2.5, part, theme::CHIP_BG, theme::status::SUCCESS, alpha);
+            });
+            let dy = 1.2 * (secs * 3.9).sin();
+            return k.icon(g, geo, cx - 7.5, cy - 7.5 + dy, 15.0, 1.8, *col, alpha);
+        }
         k.fill_round(g, tl, tt, TILE, TILE, TILE_R, c.swatch.unwrap_or(TILE_BG), alpha);
         if c.swatch.is_some() {
             return k.stroke_round(g, tl, tt, TILE, TILE, TILE_R, theme::CARD_BORDER, alpha);
@@ -1207,6 +1270,7 @@ fn blank() -> Shown {
         buddy: None,
         wave: None,
         level: None,
+        ring: None,
         logo: None,
         icon: None,
         w: 0.0,

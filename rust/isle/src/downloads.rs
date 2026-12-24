@@ -58,13 +58,14 @@ impl Down {
         if self.speed.is_empty() {
             v.push(if self.phase.is_empty() { self.source } else { self.phase }.to_string());
         }
+        // время важнее размера: не хватит места — обрежется размер
+        if !self.eta.is_empty() {
+            v.push(format!("осталось {}", self.eta));
+        }
         if self.total > 0 {
             v.push(pair(self.got.min(self.total), self.total));
         } else if self.got > 0 {
             v.push(size(self.got));
-        }
-        if !self.eta.is_empty() {
-            v.push(format!("осталось {}", self.eta));
         }
         let s = v.join(" · ");
         if self.speed.is_empty() || s.is_empty() { s } else { format!("· {s}") }
@@ -284,13 +285,20 @@ impl Steam {
                 return None;
             }
             let m = manifest(&root, o.app);
+            // Steam ещё не посчитал сам — делим остаток на скорость
+            let need = o.total.saturating_sub(o.got) as f64;
+            let eta = match o.left {
+                s if s > 0.0 => left(s),
+                _ if o.net >= 1000.0 && need > 0.0 => left(self.calm(o.app, need / o.net)),
+                _ => String::new(),
+            };
             return Some(Down {
                 name: title(m.as_ref(), o.app),
                 source: "Steam",
                 phase: o.phase(),
                 progress: Some(o.progress()),
                 speed: if o.net >= 1.0 { steam_speed(o.net) } else { String::new() },
-                eta: if o.left > 0.0 { left(o.left) } else { String::new() },
+                eta,
                 got: o.got,
                 total: o.total,
                 art: self.cover(&root, o.app),
@@ -1062,7 +1070,7 @@ mod tests {
             eta: left(75.0),
             ..Default::default()
         };
-        assert_eq!(d.sub(), "· 5 из 12 МБ · осталось 2 мин");
+        assert_eq!(d.sub(), "· осталось 2 мин · 5 из 12 МБ");
         assert_eq!(size(13_314_398_618), "12,4 ГБ");
         assert_eq!(clean(Path::new("Неподтверждённый 12.crdownload")), "Новый файл");
         assert_eq!(clean(Path::new("отчёт.pdf.crdownload")), "отчёт.pdf");

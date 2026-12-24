@@ -38,6 +38,8 @@ pub struct Release {
 pub enum News {
     /// вышла новая версия: номер и размер словами
     Found(String, String),
+    /// скачивается: доля 0…1 и подпись
+    Load(f32, String),
     /// установщик запущен — пора выходить
     Ready,
     Failed(String),
@@ -100,10 +102,10 @@ fn newer(v: &Value, now: Ver) -> Option<Release> {
 }
 
 /// Запрос через системный прокси, а не вышло — напрямую: зависший VPN не должен мешать обновлению.
-fn fetch(url: &str, timeout_ms: i32) -> Result<Vec<u8>, String> {
+fn fetch(url: &str, timeout_ms: i32, got: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
     let head = [("Accept", "application/vnd.github+json")];
     let head = if url == LATEST { &head[..] } else { &[] };
-    let go = |s: windows::core::Result<Session>| s.and_then(|s| s.bytes(url, head));
+    let mut go = |s: windows::core::Result<Session>| s.and_then(|s| s.bytes(url, head, got));
     let r = go(Session::new(AGENT, timeout_ms)).or_else(|_| go(Session::direct(AGENT, timeout_ms)));
     match r {
         Ok((200, b)) => Ok(b),
@@ -117,7 +119,7 @@ fn fetch(url: &str, timeout_ms: i32) -> Result<Vec<u8>, String> {
 
 /// Спросить GitHub. Возвращает новую версию, если она есть.
 fn check() -> Result<Option<Release>, String> {
-    let body = fetch(LATEST, 8_000)?;
+    let body = fetch(LATEST, 8_000, &mut |_| {})?;
     let v: Value = serde_json::from_slice(&body).map_err(|_| "GitHub ответил не по делу".to_string())?;
     let r = newer(&v, parse(VERSION).unwrap_or_default());
     keep(r.clone());
@@ -158,6 +160,14 @@ pub fn check_said() -> Result<String, String> {
 
 fn mb(n: u64) -> String {
     format!("{:.1}\u{a0}МБ", n as f64 / 1_048_576.0).replace('.', ",")
+}
+
+/// Подпись, когда всё скачано; она же самая длинная — по ней меряется плашка.
+pub const INSTALLING: &str = "Устанавливаю — Isle перезапустится сам";
+
+pub fn found_version() -> String {
+    let r = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    r.as_ref().map_or(String::new(), |r| pretty(r.ver))
 }
 
 pub fn found() -> bool {
@@ -235,8 +245,18 @@ fn verify(r: &Release, body: &[u8]) -> Result<(), String> {
 }
 
 fn load(r: &Release) -> Result<(), String> {
-    let body = fetch(&r.url, 60_000)?;
+    let mut last = 0;
+    let body = fetch(&r.url, 60_000, &mut |got| {
+        // не чаще чем на каждый процент
+        let p = got * 100 / r.size.max(1);
+        if p != last && got < r.size {
+            last = p;
+            let sub = format!("Скачиваю… {p}\u{a0}% · {} из {}", mb(got), mb(r.size));
+            say(News::Load(p as f32 / 100.0, sub));
+        }
+    })?;
     verify(r, &body)?;
+    say(News::Load(1.0, INSTALLING.into()));
     let path = std::env::temp_dir().join(format!("Isle-Setup-{}.exe", pretty(r.ver)));
     std::fs::write(&path, &body).map_err(|e| format!("Файл не записался ({})", e.kind()))?;
     journal::info("update", &format!("ставлю версию {}", pretty(r.ver)));

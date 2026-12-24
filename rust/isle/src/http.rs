@@ -66,7 +66,7 @@ impl Session {
 
     /// Любой запрос; ответ отдаётся как есть, с кодом и заголовками. `http://` — для своих серверов (Ollama).
     pub fn send(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Reply> {
-        let (status, out, headers) = self.raw(method, url, headers, body)?;
+        let (status, out, headers) = self.raw(method, url, headers, body, &mut |_| {})?;
         Ok(Reply {
             status,
             body: String::from_utf8_lossy(&out).into_owned(),
@@ -74,12 +74,12 @@ impl Session {
         })
     }
 
-    /// GET файла: код ответа и содержимое как есть.
-    pub fn bytes(&self, url: &str, headers: &[(&str, &str)]) -> Result<(u32, Vec<u8>)> {
-        self.raw("GET", url, headers, &[]).map(|r| (r.0, r.1))
+    /// GET файла: код ответа и содержимое как есть; `got` узнаёт, сколько байт уже пришло.
+    pub fn bytes(&self, url: &str, headers: &[(&str, &str)], got: &mut dyn FnMut(u64)) -> Result<(u32, Vec<u8>)> {
+        self.raw("GET", url, headers, &[], got).map(|r| (r.0, r.1))
     }
 
-    fn raw(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<(u32, Vec<u8>, String)> {
+    fn raw(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8], got: &mut dyn FnMut(u64)) -> Result<(u32, Vec<u8>, String)> {
         let bad = || Error::new(windows::Win32::Foundation::E_INVALIDARG, "нужен адрес https:// или http://");
         let (secure, host, port, path) = split(url).ok_or_else(bad)?;
         let (host, path, method) = (HSTRING::from(host), HSTRING::from(path), HSTRING::from(method));
@@ -126,6 +126,7 @@ impl Session {
                 if read == 0 {
                     break;
                 }
+                got(out.len() as u64);
             }
             Ok((status, out, raw_headers(req.0)))
         }

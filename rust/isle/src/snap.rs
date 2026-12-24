@@ -30,7 +30,7 @@ fn wall(x: f32, y: f32) -> [f32; 3] {
     [mix(74.0, 92.0, 90.0), mix(30.0, 22.0, 46.0), mix(22.0, 58.0, 70.0)]
 }
 
-fn half(v: u16) -> f32 {
+pub fn half(v: u16) -> f32 {
     let (s, e, m) = (v >> 15, (v >> 10 & 31) as i32, (v & 1023) as f32);
     let x = if e == 0 {
         m / 1024.0 * 2f32.powi(-14)
@@ -40,7 +40,7 @@ fn half(v: u16) -> f32 {
     if s == 1 { -x } else { x }
 }
 
-fn srgb(v: f32) -> f32 {
+pub fn srgb(v: f32) -> f32 {
     let v = v.clamp(0.0, 1.0);
     if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
@@ -581,6 +581,22 @@ fn snapshots() -> Result<()> {
             isle.show_toast(w, h);
         }
         save(&g, &mut isle, &dir, "toast")?;
+
+        // обновление скачивается: кольцо, потом установка
+        isle.toasts.load_start(&g, "Обновление до 0.4.9999".into(), crate::DOWNLOAD);
+        if let Some((w, h)) = isle.toasts.next(&g) {
+            isle.show_toast(w, h);
+        }
+        save(&g, &mut isle, &dir, "toast-load-0")?;
+        assert!(isle.toasts.cur.as_ref().is_some_and(|c| c.h < 70.0), "подпись в одну строку");
+        let half = "Скачиваю… 64\u{a0}% · 5,8\u{a0}МБ из 9,1\u{a0}МБ";
+        assert!(isle.toasts.load_step(0.64, half.into()));
+        (0..120).for_each(|_| isle.toasts.step(1.0 / 60.0));
+        save(&g, &mut isle, &dir, "toast-load-1")?;
+        isle.toasts.load_step(1.0, crate::update::INSTALLING.into());
+        (0..120).for_each(|_| isle.toasts.step(1.0 / 60.0));
+        save(&g, &mut isle, &dir, "toast-load-2")?;
+        assert!(isle.toasts.load_end());
 
         // диктовка: волна голоса и готовый текст на той же плашке
         let wave = crate::voice::SharedWave::default();
