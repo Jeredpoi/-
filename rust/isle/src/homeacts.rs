@@ -8,12 +8,16 @@ use crate::shots::{self, Tool};
 use crate::{App, appcatalog, clip, home, journal, launcher, media, panel, theme, toast};
 use serde_json::{Map, Value};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
 use windows::Win32::System::Ole::CF_DIB;
 use windows::Win32::UI::Controls::Dialogs::*;
-use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_PublicDesktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+use windows::Win32::UI::Shell::{
+    FOLDERID_Desktop, FOLDERID_PublicDesktop, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, KF_FLAG_DEFAULT,
+    SHGetKnownFolderPath, SIGDN_FILESYSPATH,
+};
 use windows::Win32::UI::WindowsAndMessaging::{MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED};
-use windows::core::{GUID, PCWSTR, PWSTR};
+use windows::core::{GUID, PCWSTR, PWSTR, w};
 
 const ERASER: &str = "M9 19.5h10.5M5 13.5l8-8a1.5 1.5 0 0 1 2.1 0l3.4 3.4a1.5 1.5 0 0 1 0 2.1L11 19.5H9l-4-4a1.4 1.4 0 0 1 0-2zM9 9.5l5 5";
 pub const RECORD: &str = "M4.5 6.5h9A1.5 1.5 0 0 1 15 8v8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 3 16V8a1.5 1.5 0 0 1 1.5-1.5zM15 10.5l6-3.5v10l-6-3.5";
@@ -47,7 +51,7 @@ fn desktop() -> Vec<String> {
     let dir = |id: &GUID| unsafe {
         let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let s = p.to_string().ok();
-        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+        CoTaskMemFree(Some(p.0 as *const _));
         s
     };
     let mut out: Vec<(String, String)> = Vec::new();
@@ -76,30 +80,27 @@ pub fn stem(p: &str) -> String {
         .unwrap_or_else(|| p.to_string())
 }
 
-/// Обычный выбор файла; None — отменили.
-fn pick_file(hwnd: HWND) -> Option<String> {
-    let mut buf = [0u16; 1024];
-    let filter: Vec<u16> = "Программы и ярлыки\0*.exe;*.lnk;*.url\0Все файлы\0*.*\0\0".encode_utf16().collect();
-    let title: Vec<u16> = "Добавить ярлык в остров\0".encode_utf16().collect();
-    let mut ofn = OPENFILENAMEW {
-        lStructSize: size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: hwnd,
-        lpstrFilter: PCWSTR(filter.as_ptr()),
-        lpstrTitle: PCWSTR(title.as_ptr()),
-        lpstrFile: PWSTR(buf.as_mut_ptr()),
-        nMaxFile: buf.len() as u32,
-        // ярлык нужен сам, а не файл, на который он указывает
-        Flags: OFN_FILEMUSTEXIST | OFN_NODEREFERENCELINKS | OFN_NOCHANGEDIR,
-        ..Default::default()
-    };
-    unsafe { GetOpenFileNameW(&mut ofn) }.as_bool().then(|| {
-        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        String::from_utf16_lossy(&buf[..n])
-    })
+/// Обычный выбор папки; None — отменили.
+fn pick_folder(hwnd: HWND) -> Option<String> {
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)
+            .ok()?;
+        let _ = d.SetTitle(w!("Добавить папку в остров"));
+        d.Show(Some(hwnd)).ok()?;
+        let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
 }
 
 /// Выбор нескольких файлов.
 pub fn pick_files(hwnd: HWND, filter: &str, title: &str) -> Vec<String> {
+    pick(hwnd, filter, title, OPEN_FILENAME_FLAGS(0))
+}
+
+fn pick(hwnd: HWND, filter: &str, title: &str, more: OPEN_FILENAME_FLAGS) -> Vec<String> {
     let mut buf = vec![0u16; 32_768];
     let filter: Vec<u16> = filter.encode_utf16().collect();
     let title: Vec<u16> = title.encode_utf16().collect();
@@ -110,7 +111,7 @@ pub fn pick_files(hwnd: HWND, filter: &str, title: &str) -> Vec<String> {
         lpstrTitle: PCWSTR(title.as_ptr()),
         lpstrFile: PWSTR(buf.as_mut_ptr()),
         nMaxFile: buf.len() as u32,
-        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT | OFN_EXPLORER,
+        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT | OFN_EXPLORER | more,
         ..Default::default()
     };
     if !unsafe { GetOpenFileNameW(&mut ofn) }.as_bool() {
@@ -266,7 +267,13 @@ impl App {
             };
             items.push((100 + i as u32, name.chars().take(60).collect::<String>().replace('&', "&&"), NONE));
         }
-        match crate::menu::popup(self.hwnd, &items) {
+        let pics = info
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (10 + i as u32, crate::icons::app(&s.name, &s.id)))
+            .collect();
+        match crate::menu::popup_pics(self.hwnd, items, pics, |_| None) {
             1 => self.media_cmd(media::Cmd::Choose(None)),
             n if n >= 100 => self.media_cmd(media::Cmd::Skip(n - 99)),
             n if n >= 10 => {
@@ -320,31 +327,50 @@ impl App {
         }
     }
 
-    /// «+»: ярлыки с рабочего стола с галочками и обычный выбор файла.
+    /// «+»: ярлыки с рабочего стола со значками и галочками (можно отметить несколько подряд), выбор файлов и папки.
     fn shortcuts_menu(&mut self) {
         let desk = desktop();
-        let mut list = self.island.panel.home.shortcuts.clone();
-        let mut items = Vec::new();
-        if desk.is_empty() {
-            items.push((2, "На рабочем столе нет ярлыков".to_string(), MF_GRAYED));
-        }
-        for (i, p) in desk.iter().enumerate() {
-            items.push((10 + i as u32, stem(p).replace('&', "&&"), check(has(&list, p))));
-        }
-        items.push((0, String::new(), NONE));
-        items.push((1, "Другой файл или программа…".into(), NONE));
-        let picked = match crate::menu::popup(self.hwnd, &items) {
-            1 => pick_file(self.hwnd),
-            n if n >= 10 => desk.get(n as usize - 10).cloned(),
-            _ => None,
+        let rows = |list: &[String]| {
+            let mut items = Vec::new();
+            if desk.is_empty() {
+                items.push((3, "На рабочем столе нет ярлыков".to_string(), MF_GRAYED));
+            }
+            for (i, p) in desk.iter().enumerate() {
+                items.push((10 + i as u32, stem(p).replace('&', "&&"), check(has(list, p))));
+            }
+            items.push((0, String::new(), NONE));
+            items.push((1, "Другой файл или программа…".into(), NONE));
+            items.push((2, "Папка…".into(), NONE));
+            items
         };
-        let Some(p) = picked else { return };
-        if has(&list, &p) {
-            list.retain(|x| x.to_lowercase() != p.to_lowercase());
-        } else {
-            list.push(p);
+        let pics = desk.iter().enumerate().map(|(i, p)| (10 + i as u32, p.clone())).collect();
+        let first = rows(&self.island.panel.home.shortcuts);
+        let hwnd = self.hwnd;
+        let picked = crate::menu::popup_pics(hwnd, first, pics, |id| {
+            let p = desk.get((id as usize).checked_sub(10)?)?;
+            let mut list = self.island.panel.home.shortcuts.clone();
+            if has(&list, p) {
+                list.retain(|x| x.to_lowercase() != p.to_lowercase());
+            } else {
+                list.push(p.clone());
+            }
+            self.save_shortcuts(list);
+            Some(rows(&self.island.panel.home.shortcuts))
+        });
+        let files = match picked {
+            // ярлык нужен сам, а не файл, на который он указывает
+            1 => pick(
+                hwnd,
+                "Программы и ярлыки\0*.exe;*.lnk;*.url;*.bat;*.cmd\0Все файлы\0*.*\0\0",
+                "Добавить ярлык в остров\0",
+                OFN_NODEREFERENCELINKS,
+            ),
+            2 => pick_folder(hwnd).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        if !files.is_empty() {
+            self.add_shortcuts(files);
         }
-        self.save_shortcuts(list);
     }
 
     pub fn add_shortcuts(&mut self, files: Vec<String>) {

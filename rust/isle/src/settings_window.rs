@@ -26,6 +26,7 @@ use crate::character::{Character, Input, Outfit};
 use crate::cliptab::{measure, shell};
 use crate::edit::{Edit, Field};
 use crate::gfx::{self, Gfx};
+use crate::icons::Icons;
 use crate::ink::Ink;
 use crate::settings_list::{self as list, ACCENTS, Kind, OUTFITS, Row, STATS, Section};
 use crate::theme::{self, Rgba};
@@ -230,6 +231,8 @@ struct Win {
     kit: Kit,
     fonts: Fonts,
     icons: HashMap<&'static str, ID2D1PathGeometry>,
+    /// значки программ в списке открытых
+    pics: Icons,
     /// ширина подписей кнопок выбора
     widths: HashMap<&'static str, f32>,
     /// секунд с открытия раздела — для бегущих чисел
@@ -431,6 +434,7 @@ fn create(owner: HWND) -> Result<()> {
             kit,
             fonts,
             icons,
+            pics: Icons::default(),
             widths,
             count: 0.0,
             dpi,
@@ -1129,7 +1133,8 @@ impl Win {
     fn tick(&mut self) -> bool {
         let dt = self.last.elapsed().as_secs_f32().min(0.05);
         self.last = Instant::now();
-        let mut moved = false;
+        // значки приходят из другого потока — пока список открыт, ждём их
+        let mut moved = self.pics.news() || matches!(&self.menu, Some(Menu { ask: Ask::Running(_), .. }));
         for i in 0..self.knobs.len().min(self.rows().len()) {
             let to = self.goal(i);
             moved |= motion::toward(&mut self.knobs[i], to, 20.0, dt);
@@ -1531,6 +1536,9 @@ impl Win {
             return;
         }
         let wide = matches!(ask, Ask::Running(_));
+        if let Ask::Running(list) = &ask {
+            self.pics.want(list.iter().map(|r| crate::icons::app(&r.process, "")));
+        }
         let (row, w) = if wide { (46.0, 320.0) } else { (34.0, PICK_W.max(260.0)) };
         let (right, top, bottom) = self.anchor;
         let h = (items.len() as f32 * row + MENU_PAD * 2.0).min(MENU_MAX);
@@ -2222,10 +2230,16 @@ impl Win {
                 if sub.is_empty() {
                     k.text(g, title, &f.side, gfx::rect(l, y, r, y + m.row), theme::FG, t);
                 } else {
-                    // плитка с первой буквой — чтобы глазу было за что зацепиться
-                    k.fill_round(g, l - 4.0, y + 8.0, 30.0, 30.0, 8.0, theme::hex(0x2C2C34, 1.0), t);
-                    let first: String = title.chars().next().into_iter().flat_map(char::to_uppercase).collect();
-                    k.text(g, &first, &f.key, gfx::rect(l - 4.0, y + 8.0, l + 26.0, y + 38.0), theme::accent(), t);
+                    let key = match &m.ask {
+                        Ask::Running(list) => list.get(n).map(|r| crate::icons::app(&r.process, "")),
+                        _ => None,
+                    };
+                    if !key.is_some_and(|p| self.pics.draw(g, &p, l - 3.0, y + 9.0, 28.0, t)) {
+                        // значка нет — плитка с первой буквой
+                        k.fill_round(g, l - 4.0, y + 8.0, 30.0, 30.0, 8.0, theme::hex(0x2C2C34, 1.0), t);
+                        let first: String = title.chars().next().into_iter().flat_map(char::to_uppercase).collect();
+                        k.text(g, &first, &f.key, gfx::rect(l - 4.0, y + 8.0, l + 26.0, y + 38.0), theme::accent(), t);
+                    }
                     l += 38.0;
                     k.text(g, title, &f.side, gfx::rect(l, y + 5.0, r, y + 24.0), theme::FG, t);
                     k.text(g, sub, &f.hint, gfx::rect(l, y + 23.0, r, y + 40.0), theme::MUTED, t);

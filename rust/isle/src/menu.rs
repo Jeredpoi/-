@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::cliptab::measure;
 use crate::gfx::{self, Gfx};
+use crate::icons::Icons;
 use crate::ui::{self, Kit};
 use crate::{journal, motion, theme};
 use windows::Win32::Foundation::*;
@@ -18,6 +19,9 @@ use windows::core::{Result, w};
 
 /// Пункт: (id, текст, флаги); id 0 — разделитель.
 pub type Item = (u32, String, MENU_ITEM_FLAGS);
+
+/// Значки пунктов: id → путь или ключ `icons::app`.
+pub type Pics = Vec<(u32, String)>;
 
 /// Где раскрыть, точки экрана.
 #[derive(Clone, Copy)]
@@ -51,9 +55,18 @@ pub fn popup(hwnd: HWND, items: &[Item]) -> u32 {
     run(hwnd, Place::Cursor, items.to_vec(), |_| None)
 }
 
+/// Меню со значками слева; галочки тогда справа.
+pub fn popup_pics(hwnd: HWND, items: Vec<Item>, pics: Pics, again: impl FnMut(u32) -> Option<Vec<Item>>) -> u32 {
+    show(hwnd, Place::Cursor, items, pics, again)
+}
+
 /// `again` получает выбранный пункт: вернула список — меню остаётся открытым уже с ним (галочки можно ставить подряд).
 pub fn run(hwnd: HWND, place: Place, items: Vec<Item>, again: impl FnMut(u32) -> Option<Vec<Item>>) -> u32 {
-    match Menu::open(hwnd, place, items) {
+    show(hwnd, place, items, Pics::new(), again)
+}
+
+fn show(hwnd: HWND, place: Place, items: Vec<Item>, pics: Pics, again: impl FnMut(u32) -> Option<Vec<Item>>) -> u32 {
+    match Menu::open(hwnd, place, items, pics) {
         Ok(mut m) => m.pump(again),
         Err(e) => {
             journal::warn("menu", &format!("меню не открылось ({})", e.code()));
@@ -69,6 +82,8 @@ struct Menu {
     font: IDWriteTextFormat,
     check: ID2D1PathGeometry,
     items: Vec<Item>,
+    pics: Pics,
+    icons: Icons,
     /// место под галочки слева
     left: f32,
     w: f32,
@@ -130,7 +145,7 @@ fn fit(at: i32, size: i32, flip: i32, lo: i32, hi: i32) -> (i32, bool) {
 }
 
 impl Menu {
-    fn open(owner: HWND, place: Place, items: Vec<Item>) -> Result<Self> {
+    fn open(owner: HWND, place: Place, items: Vec<Item>, pics: Pics) -> Result<Self> {
         unsafe {
             let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
             let class = w!("IsleMenu");
@@ -179,7 +194,7 @@ impl Menu {
                 Some(hinst),
                 None,
             )?;
-            let mut m = match Self::on_window(hwnd, dpi, crate::hdr::sdr_white(mon), items) {
+            let mut m = match Self::on_window(hwnd, dpi, crate::hdr::sdr_white(mon), items, pics) {
                 Ok(m) => m,
                 Err(e) => {
                     let _ = DestroyWindow(hwnd);
@@ -207,11 +222,15 @@ impl Menu {
         }
     }
 
-    fn on_window(hwnd: HWND, dpi: f32, white: f32, items: Vec<Item>) -> Result<Self> {
+    fn on_window(hwnd: HWND, dpi: f32, white: f32, items: Vec<Item>, pics: Pics) -> Result<Self> {
         let mut g = Gfx::new(hwnd, 8, 8, dpi)?;
         g.white = white;
+        let mut icons = Icons::default();
+        icons.want(pics.iter().map(|p| p.1.clone()));
         let mut m = Self {
             hwnd,
+            pics,
+            icons,
             kit: Kit::new(&g)?,
             font: ui::one_line(&g, 13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             check: ui::geo(&g, CHECK)?,
@@ -233,10 +252,18 @@ impl Menu {
 
     fn measure(&mut self) {
         let checks = self.items.iter().any(|i| i.2.0 & MF_CHECKED.0 != 0);
-        self.left = if checks { 38.0 } else { 16.0 };
+        self.left = if checks || !self.pics.is_empty() { 38.0 } else { 16.0 };
+        if !self.pics.is_empty() {
+            self.left += 8.0;
+        }
         let text = self.items.iter().map(|i| measure(&self.g, &label(i), &self.font)).fold(0.0, f32::max);
-        self.w = (self.left + text + 20.0).ceil().clamp(150.0, 460.0);
+        self.w = (self.left + text + 20.0 + self.right()).ceil().clamp(150.0, 460.0);
         self.h = self.content().min(TALL);
+    }
+
+    /// Место под галочки справа — когда слева значки.
+    fn right(&self) -> f32 {
+        if self.pics.is_empty() { 0.0 } else { 26.0 }
     }
 
     fn content(&self) -> f32 {
@@ -351,7 +378,9 @@ impl Menu {
                         // размер окна прежний: меняются только галочки и подписи
                         self.items = items;
                         self.hover = self.hover.filter(|&h| h < self.items.len());
-                        self.left = 38.0;
+                        if self.pics.is_empty() {
+                            self.left = 38.0;
+                        }
                         self.scroll_by(0.0);
                     }
                     None => (out, closing) = (id, true),
@@ -377,6 +406,7 @@ impl Menu {
             let dt = last.elapsed().as_secs_f32().min(0.05);
             last = Instant::now();
             let mut moving = self.t < 1.0 || closing;
+            dirty |= self.icons.news();
             self.t = (self.t + dt / OPEN).min(1.0);
             if closing {
                 self.a = (self.a - dt / CLOSE).max(0.0);
@@ -446,10 +476,14 @@ impl Menu {
                 continue;
             }
             let c = if live(it) { theme::FG } else { theme::MUTED };
-            let r = gfx::rect(x + self.left, y, x + self.w - 14.0, y + ROW);
+            let r = gfx::rect(x + self.left, y, x + self.w - 14.0 - self.right(), y + ROW);
+            if let Some((_, p)) = self.pics.iter().find(|p| p.0 == it.0) {
+                self.icons.draw(g, p, x + 14.0, y + (ROW - 20.0) / 2.0, 20.0, a);
+            }
             k.text(g, &label(it), &self.font, r, c, a);
             if it.2.0 & MF_CHECKED.0 != 0 {
-                k.icon(g, &self.check, x + 14.0, y + 9.5, 14.0, 2.4, theme::accent(), a);
+                let cx = if self.pics.is_empty() { x + 14.0 } else { x + self.w - 32.0 };
+                k.icon(g, &self.check, cx, y + 9.5, 14.0, 2.4, theme::accent(), a);
             }
         }
         unsafe { g.ctx.PopAxisAlignedClip() };
@@ -490,11 +524,34 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
             ],
             4,
         ),
+        (
+            "shortcuts",
+            vec![
+                item(10, "Блокнот", on),
+                item(11, "Проводник", no),
+                item(12, "Редактор реестра", on),
+                item(13, "Папка Windows", no),
+                item(0, "", no),
+                item(1, "Другой файл или программа…", no),
+                item(2, "Папка…", no),
+            ],
+            1,
+        ),
     ] {
         unsafe {
+            let win = |id, f: &str| (id, format!(r"C:\Windows{f}"));
+            let pics = if name == "shortcuts" {
+                vec![win(10, r"\notepad.exe"), win(11, r"\explorer.exe"), win(12, r"\regedit.exe"), win(13, "")]
+            } else {
+                Pics::new()
+            };
+            let begun = Instant::now();
             let ex = WS_EX_NOREDIRECTIONBITMAP;
             let hwnd = CreateWindowExW(ex, w!("STATIC"), None, WS_POPUP, 0, 0, 8, 8, None, None, None, None)?;
-            let mut m = Menu::on_window(hwnd, 120.0, 1.0, items)?;
+            let mut m = Menu::on_window(hwnd, 120.0, 1.0, items, pics)?;
+            while !m.pics.iter().all(|p| m.icons.draw(&m.g, &p.1, 0.0, 0.0, 1.0, 0.0)) && begun.elapsed() < Duration::from_secs(8) {
+                std::thread::sleep(Duration::from_millis(30));
+            }
             m.size(120.0)?;
             (m.t, m.hover) = (1.0, Some(hover));
             m.bar = Some(m.top(hover));

@@ -1811,7 +1811,12 @@ impl Home {
                 k.fill_round(g, l, it, 38.0, 38.0, 12.0, CARD_HOVER, alpha);
             }
             if !self.icons_sys.draw(g, p, l + 6.0, it + 6.0, 26.0, alpha) {
+                // значка нет — первая буква: пустые плитки не отличить друг от друга
                 k.fill_round(g, l + 6.0, it + 6.0, 26.0, 26.0, 8.0, theme::PLATE, alpha);
+                let first: String = crate::homeacts::stem(p).chars().next().into_iter().flat_map(char::to_uppercase).collect();
+                let w = measure(&self.dwrite, &first, &self.f.semi12);
+                let x = l + 19.0 - w / 2.0;
+                k.text(g, &first, &self.f.semi12, gfx::rect(x, it, x + w + 1.0, it + 38.0), theme::FG, alpha);
             }
         }
         if !self.shortcuts.is_empty() {

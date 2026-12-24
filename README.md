@@ -21,7 +21,7 @@
 
 <br>
 
-<img src="docs/screenshots/isle.webp" width="900" alt="Чёлка раскрывается: караоке, погода, календарь, буфер">
+<img src="docs/screenshots/isle.avif" width="900" alt="Чёлка раскрывается: караоке, погода, календарь, буфер">
 
 <sub>Это не макет: каждый кадр нарисовала сама Isle</sub>
 
@@ -37,7 +37,7 @@
 |:---|:---:|:---:|
 | **На диске** | 230 МБ, 481 файл | **5 МБ, один файл** |
 | **Память на тестовом ПК** | 236 МБ | **94 МБ** |
-| **Код** | 55 335 строк | **71 887 строк** |
+| **Код** | 55 335 строк | **72 023 строк** |
 | **Картинка** | WPF | **Direct2D, частота монитора, HDR** |
 | **Нужен .NET** | да, внутри установщика | **нет** |
 
@@ -46,7 +46,7 @@
 Стоит прежняя версия? Она сама предложит обновиться. Старая программа удалится, а **буфер, календарь, заметки, чаты и настройки останутся**. При первом запуске Клоди всё покажет:
 
 <div align="center">
-<img src="docs/screenshots/welcome.webp" width="760" alt="Приветствие Isle 0.4 целиком">
+<img src="docs/screenshots/welcome.avif" width="760" alt="Приветствие Isle 0.4 целиком">
 </div>
 
 <br>
@@ -55,20 +55,20 @@
 
 <table>
 <tr>
-<td align="center" width="50%"><img src="docs/screenshots/home.png" alt="Плеер с караоке"><br><b>Караоке</b><br><sub>Слова загораются в такт, фон живёт в цветах обложки</sub></td>
-<td align="center" width="50%"><img src="docs/screenshots/clip.png" alt="Буфер"><br><b>Буфер</b><br><sub>История с поиском, папками и картинками</sub></td>
+<td align="center" valign="top" width="50%"><img src="docs/screenshots/home.png" alt="Плеер с караоке"><br><b>Караоке</b><br><sub>Слова загораются в такт, фон живёт в цветах обложки</sub></td>
+<td align="center" valign="top" width="50%"><img src="docs/screenshots/clip.png" alt="Буфер"><br><b>Буфер</b><br><sub>История с поиском, папками и картинками</sub></td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/weather.png" alt="Погода"><br><b>Погода</b><br><sub>Несколько городов, живой фон, предупреждения</sub></td>
-<td align="center"><img src="docs/screenshots/calendar.png" alt="Календарь"><br><b>Календарь</b><br><sub>Свои события и Google, Outlook, Apple по ссылке</sub></td>
+<td align="center" valign="top"><img src="docs/screenshots/weather.png" alt="Погода"><br><b>Погода</b><br><sub>Несколько городов, живой фон, предупреждения</sub></td>
+<td align="center" valign="top"><img src="docs/screenshots/calendar.png" alt="Календарь"><br><b>Календарь</b><br><sub>Свои события и Google, Outlook, Apple по ссылке</sub></td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/chat.png" alt="Чат с ИИ"><br><b>Чат с ИИ</b><br><sub>Не только отвечает: ставит таймеры, открывает программы</sub></td>
-<td align="center"><img src="docs/screenshots/notes.png" alt="Заметки"><br><b>Заметки</b><br><sub>Чек-листы, таймер и напоминания обычным языком</sub></td>
+<td align="center" valign="top"><img src="docs/screenshots/chat.png" alt="Чат с ИИ"><br><b>Чат с ИИ</b><br><sub>Не только отвечает: ставит таймеры, открывает программы</sub></td>
+<td align="center" valign="top"><img src="docs/screenshots/notes.png" alt="Заметки"><br><b>Заметки</b><br><sub>Чек-листы, таймер и напоминания обычным языком</sub></td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/phone.png" alt="Телефон"><br><b>Телефон</b><br><sub>Навёл камеру на QR — и файлы летят в обе стороны</sub></td>
-<td align="center"><img src="docs/screenshots/settings.png" alt="Настройки"><br><b>Настройки</b><br><sub>Поиск по всем разделам и обновление одной кнопкой</sub></td>
+<td align="center" valign="top"><img src="docs/screenshots/phone.png" alt="Телефон"><br><b>Телефон</b><br><sub>Навёл камеру на QR — и файлы летят в обе стороны</sub></td>
+<td align="center" valign="top"><img src="docs/screenshots/settings.png" alt="Настройки"><br><b>Настройки</b><br><sub>Поиск по всем разделам и обновление одной кнопкой</sub></td>
 </tr>
 </table>
 
