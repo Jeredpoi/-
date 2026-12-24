@@ -76,6 +76,11 @@ impl Icons {
         self.data.lock().map(|mut d| std::mem::take(&mut d.1)).unwrap_or(false)
     }
 
+    #[cfg(test)]
+    pub fn has(&self, path: &str) -> bool {
+        self.data.lock().is_ok_and(|d| d.0.get(path).is_some_and(Option::is_some))
+    }
+
     pub fn rebuild(&self) {
         self.ready.borrow_mut().clear();
     }

@@ -549,7 +549,7 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
             let ex = WS_EX_NOREDIRECTIONBITMAP;
             let hwnd = CreateWindowExW(ex, w!("STATIC"), None, WS_POPUP, 0, 0, 8, 8, None, None, None, None)?;
             let mut m = Menu::on_window(hwnd, 120.0, 1.0, items, pics)?;
-            while !m.pics.iter().all(|p| m.icons.draw(&m.g, &p.1, 0.0, 0.0, 1.0, 0.0)) && begun.elapsed() < Duration::from_secs(8) {
+            while !m.pics.iter().all(|p| m.icons.has(&p.1)) && begun.elapsed() < Duration::from_secs(8) {
                 std::thread::sleep(Duration::from_millis(30));
             }
             m.size(120.0)?;
