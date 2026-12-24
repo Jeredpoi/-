@@ -984,19 +984,31 @@ fn speed(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     unsafe { g.ctx.SetTarget(&frame) };
     for mode in ["glow", "fill"] {
         isle.panel.home.set_player(mode);
-        for (what, bits) in [("разогрев", 0), ("как есть", 0), ("без тени", 2), ("без зимы", 4), ("без панели", 8)] {
+        for (what, bits) in [
+            ("разогрев", 0),
+            ("как есть", 0),
+            ("без тени", 2),
+            ("без зимы", 4),
+            ("без панели", 8),
+            ("без масштаба", 1),
+            ("тень целиком", 16),
+            ("без текста песни", 32),
+            ("без плеера", 64),
+            ("без фона плеера", 128),
+        ] {
             SKIP.store(bits, Relaxed);
             isle.collapse();
             for _ in 0..240 {
                 isle.step(1.0 / 60.0);
             }
             isle.expand();
-            let mut ms = Vec::new();
+            let (mut ms, mut cpu) = (Vec::new(), 0.0);
             while isle.animating() && ms.len() < 400 {
                 isle.step(1.0 / 120.0);
                 isle.live(1.0 / 120.0);
                 let t = std::time::Instant::now();
                 isle.draw(g)?;
+                cpu += t.elapsed().as_secs_f64() * 1000.0;
                 // чтение точки дожидается, пока кадр и правда дорисован
                 unsafe {
                     dot.CopyFromBitmap(None, &frame, Some(&one))?;
@@ -1007,8 +1019,12 @@ fn speed(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
             }
             ms.sort_by(f64::total_cmp);
             let mean = ms.iter().sum::<f64>() / ms.len().max(1) as f64;
+            let cpu = cpu / ms.len().max(1) as f64;
             let top = ms.last().copied().unwrap_or(0.0);
-            out += &format!("{mode:5} {what:16} кадров {:3}, в среднем {mean:6.2} мс, худший {top:6.2} мс\n", ms.len());
+            out += &format!(
+                "{mode:5} {what:16} кадров {:3}, подготовка {cpu:6.2} мс, в среднем {mean:6.2} мс, худший {top:6.2} мс\n",
+                ms.len()
+            );
         }
     }
     SKIP.store(0, Relaxed);
