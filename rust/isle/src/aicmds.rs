@@ -92,6 +92,7 @@ fn repeat(s: &str) -> Option<Option<Rule>> {
             count: None,
             until: None,
             by_day,
+            nth: vec![],
         }))
     };
     match s.as_str() {

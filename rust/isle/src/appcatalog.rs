@@ -407,8 +407,12 @@ pub fn slipped(q: &str) -> Option<String> {
         let vowels = s.to_lowercase().chars().filter(|c| "aeiouаеёиоуыэюя".contains(*c)).count();
         vowels as f32 / letters as f32
     };
+    // «rtx 4090» — название, а не каша
+    if q.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
     let o = switch_layout(q);
-    (q.chars().count() >= 4 && share(q) < 0.2 && share(&o) >= 0.3).then_some(o)
+    (q.chars().filter(|c| !c.is_whitespace()).count() >= 4 && share(q) < 0.2 && share(&o) >= 0.3).then_some(o)
 }
 
 pub fn norm(s: &str) -> String {
@@ -587,7 +591,7 @@ mod tests {
         assert_eq!(switch_layout("руддщ"), "hello");
         assert_eq!(slipped("ghbdtn vbh").as_deref(), Some("привет мир"));
         assert_eq!(slipped("пщщпду").as_deref(), Some("google"));
-        for ok in ["привет", "google", "html", "погода завтра", "github", "встреча"] {
+        for ok in ["привет", "google", "html", "погода завтра", "github", "встреча", "rtx 4090", "gtx 1080", "rtx"] {
             assert_eq!(slipped(ok), None, "{ok}");
         }
         assert_eq!(other_layout("rfkmr").as_deref(), Some("кальк"));

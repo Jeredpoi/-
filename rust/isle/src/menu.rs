@@ -126,9 +126,13 @@ pub fn host<A, R>(ctx: &mut A, f: impl Fn(&mut A) -> R, mut beat: impl FnMut(&mu
         let r = f(ctx);
         let Some(ask) = REPLAY.take().and_then(|r| r.ask) else { return r };
         let (items, marks, keep) = (ask.items.clone(), ask.marks, ask.keep);
-        match menu.as_mut().filter(|_| keep) {
+        // список под меню сменился (открыли или закрыли программу) — окно нужно новое: другие значки и высота
+        match menu.as_mut().filter(|m| keep && m.items.len() == items.len() && m.pics == ask.pics) {
             Some(m) => m.set(ask.items),
-            None => menu = open(ask),
+            None => {
+                drop(menu.take()); // сначала закрыть старое: оно держит мышь
+                menu = open(ask);
+            }
         }
         let Some(m) = &mut menu else { return r };
         let id = m.pump(marks, || beat(ctx));

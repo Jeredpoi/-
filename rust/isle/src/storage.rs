@@ -50,6 +50,9 @@ pub fn read(path: &Path) -> io::Result<String> {
     fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
+/// О каких повреждённых файлах уже написано в журнал.
+static TOLD: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
 /// Прочитать JSON. Нет файла — значения по умолчанию. Битый файл — его копия `.bad` и всё, что удалось спасти.
 pub fn load<T: DeserializeOwned + Default>(name: &str) -> T {
     let path = dir().join(name);
@@ -73,6 +76,13 @@ pub fn load<T: DeserializeOwned + Default>(name: &str) -> T {
     keep_bad(name, &path, &text);
     // совсем ничего не разобрать — прошлая удачная запись лежит рядом
     let saved = value.or_else(|| parse(&read(&dir().join(format!("{name}.bak"))).ok()?).0);
+    // файл перечитывают по кругу — об одном и том же в журнал один раз
+    let seen = (name.to_string(), text);
+    let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    if told.contains(&seen) {
+        return saved.unwrap_or_default();
+    }
+    told.push(seen);
     crate::journal::error(
         "storage",
         &format!(

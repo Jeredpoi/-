@@ -234,6 +234,7 @@ fn calendar_tab(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         count: None,
         until: None,
         by_day: Vec::new(),
+        nth: Vec::new(),
     };
     for e in [
         ev("Созвон с командой", None, 600, 45, 1),

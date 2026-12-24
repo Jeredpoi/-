@@ -16,7 +16,7 @@ use crate::panel::CONTENT_W;
 use crate::spring::Spring;
 use crate::theme::{self, Rgba, hex};
 use crate::ui::{self, Kit};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use windows::Win32::Foundation::HWND;
@@ -189,6 +189,8 @@ pub struct ClipTab {
     name_buf: String,
     cursor: Option<usize>,
     undo: Option<(Undo, String, Instant)>,
+    /// где нарисована кнопка пустой папки
+    empty_at: Cell<D2D_RECT_F>,
     viewer: Option<usize>,
     /// насколько картинка выросла из своей миниатюры и где та стоит
     view_t: f32,
@@ -439,6 +441,7 @@ impl ClipTab {
             name_buf: String::new(),
             cursor: None,
             undo: None,
+            empty_at: Cell::default(),
             viewer: None,
             view_t: 0.0,
             view_from: Default::default(),
@@ -944,7 +947,9 @@ impl ClipTab {
             return None;
         }
         if self.visible().is_empty() {
-            return self.empty_btn().is_some().then_some(Hit::EmptyBtn);
+            let b = self.empty_at.get();
+            let on = (b.left..b.right).contains(&x) && (b.top..b.bottom).contains(&y);
+            return (on && self.empty_btn().is_some()).then_some(Hit::EmptyBtn);
         }
         let cy = y - lt + self.scroll.x as f32;
         let mut ly = 0.0;
@@ -1753,6 +1758,7 @@ impl ClipTab {
             if let Some(b) = btn {
                 let w = measure(g, b, &self.f_12) + 28.0;
                 let x = mid - w / 2.0;
+                self.empty_at.set(gfx::rect(x, cy + 34.0, x + w, cy + 64.0));
                 let bg = if hover == Some(Hit::EmptyBtn) { CARD_HOVER } else { theme::CARD };
                 k.fill_round(g, ox + x, oy + cy + 34.0, w, 30.0, 12.0, bg, a);
                 k.stroke_round(g, ox + x, oy + cy + 34.0, w, 30.0, 12.0, theme::CARD_BORDER, a);

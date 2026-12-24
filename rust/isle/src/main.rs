@@ -1745,11 +1745,18 @@ impl App {
     pub fn after_drag(&mut self) {
         EVENTS.with(|q| {
             q.borrow_mut()
-                .retain(|e| !matches!(e, Ev::Deactivated | Ev::Tick | Ev::Mouse | Ev::Press | Ev::Release))
+                .retain(|e| !matches!(e, Ev::Deactivated | Ev::Tick | Ev::Mouse | Ev::Press | Ev::Release | Ev::TrayMenu))
         });
         self.away_since = None;
         self.last = Instant::now();
         self.dirty = true;
+    }
+
+    /// Разобрать накопившиеся события по порядку.
+    fn drain(&mut self) {
+        while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
+            self.handle(e);
+        }
     }
 
     /// Обработчик, внутри которого открывается меню: пока оно на экране, остров живёт (снег, отсчёт, музыка).
@@ -1779,6 +1786,9 @@ impl App {
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+                for f in menu::take_later() {
+                    self.with_menu(|_| f());
                 }
                 self.beat();
                 MsgWaitForMultipleObjectsEx(None, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -2554,10 +2564,12 @@ fn run() -> Result<()> {
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+                // клавиши и клики — сразу: в пачке Shift или Ctrl к разбору был бы уже отпущен
+                if matches!(msg.message, WM_KEYDOWN | WM_CHAR | WM_LBUTTONDOWN | WM_LBUTTONUP) {
+                    app.drain();
+                }
             }
-            while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
-                app.handle(e);
-            }
+            app.drain();
             for f in menu::take_later() {
                 app.with_menu(|_| f());
             }

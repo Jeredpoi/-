@@ -330,6 +330,7 @@ impl Side {
                 self.date = e.start.date();
                 self.start = e.start.secs_of_day() / 60;
                 self.dur = match ((e.end.0 - e.start.0) / 60).rem_euclid(1440) {
+                    0 if e.end == e.start => 0, // событие без длительности
                     0 => 1440,
                     d => d,
                 };
@@ -372,6 +373,7 @@ impl Side {
             (FROM, Some(t)) => self.start = t,
             (TO, Some(t)) => {
                 self.dur = match (t - self.start).rem_euclid(1440) {
+                    0 if self.dur == 0 => 0,
                     0 => 1440,
                     d => d,
                 }
@@ -420,7 +422,7 @@ impl Side {
             };
             let b = try_time(&self.fields[TO].text()).unwrap_or((a + 60) % 1440);
             start = start.add_secs(a * 60);
-            end = timed_end(start, b, old);
+            end = if self.dur == 0 && a == b { start } else { timed_end(start, b, old) };
         }
         let text = |i: usize| Some(self.fields[i].text().trim().to_string()).filter(|t| !t.is_empty());
         let mut e = old.cloned().unwrap_or_default();
@@ -433,13 +435,20 @@ impl Side {
         // повтор не меняли — прежнее правило целиком: дни недели, «до», число раз
         e.rule = match (self.repeat, e.rule.take()) {
             (None, _) => None,
-            (Some(f), Some(r)) if r.freq == f => Some(r),
+            (Some(f), Some(mut r)) if r.freq == f => {
+                // перенесли на другой день — «второй понедельник» уже не он: повтор по числу
+                if old.is_none_or(|o| o.start.date() != start.date()) {
+                    r.nth.clear();
+                }
+                Some(r)
+            }
             (Some(freq), _) => Some(Rule {
                 freq,
                 interval: 1,
                 count: None,
                 until: None,
                 by_day: Vec::new(),
+                nth: Vec::new(),
             }),
         };
         // цвет — сам: которого в этот день ещё нет; дата прежняя — прежний

@@ -42,8 +42,13 @@ fn read<T: DeserializeOwned>(file: &str) -> Result<Vec<T>, String> {
         Err(e) => return Err(failed(file, &format!("{:?}", e.kind()))),
     };
     let text = text.trim_start_matches('\u{feff}');
-    // место ошибки, а не её текст: в нём бывают куски названий событий
-    serde_json::from_str(text).map_err(|e| failed(file, &format!("строка {}, столбец {}", e.line(), e.column())))
+    serde_json::from_str(text).or_else(|e| {
+        // место ошибки, а не её текст: в нём бывают куски названий событий
+        let err = failed(file, &format!("строка {}, столбец {}", e.line(), e.column()));
+        // прошлая удачная запись лежит рядом
+        let saved = fs::read_to_string(caldata::dir().join(format!("{file}.bak"))).map_err(|_| err.clone())?;
+        serde_json::from_str(&saved).map_err(|_| err)
+    })
 }
 
 fn failed(file: &str, why: &str) -> String {
@@ -54,6 +59,13 @@ fn failed(file: &str, why: &str) -> String {
 fn write(file: &str, text: &str) -> Result<(), String> {
     let path = caldata::dir().join(file);
     let tmp = caldata::dir().join(format!("{file}.tmp"));
+    // прежняя версия — рядом: целая в .bak, испорченная в .bad (копию она затереть не должна)
+    if file.ends_with(".json")
+        && let Ok(was) = fs::read_to_string(&path)
+    {
+        let whole = serde_json::from_str::<Value>(was.trim_start_matches('\u{feff}')).is_ok();
+        let _ = fs::copy(&path, caldata::dir().join(format!("{file}.{}", if whole { "bak" } else { "bad" })));
+    }
     fs::create_dir_all(caldata::dir())
         .and_then(|_| fs::write(&tmp, text))
         .and_then(|_| fs::rename(&tmp, &path))
@@ -91,6 +103,7 @@ fn to_value(e: &Event, old: Option<&Value>) -> Value {
             "Interval": r.interval,
             "Count": r.count,
             "Until": opt_dt(r.until),
+            "ByDayNth": if r.nth.is_empty() { Value::Null } else { json!(r.nth.iter().map(caldata::nth_name).collect::<Vec<_>>()) },
             "ByDay": if r.by_day.is_empty() { Value::Null } else { json!(r.by_day) },
         }),
     };
@@ -445,6 +458,7 @@ mod tests {
                 count: None,
                 until: Some(Dt::ymd(2027, 1, 1)),
                 by_day: vec![1, 4],
+                nth: vec![(-1, 4)],
             }),
             ex: vec![Dt::new(2026, 11, 19, 9, 0, 0)],
             source: "local".into(),
@@ -454,6 +468,7 @@ mod tests {
         let v = to_value(&e, Some(&old));
         assert_eq!(v["Чужое"], 5);
         assert_eq!(v["Rule"]["ByDay"], json!([1, 4]));
+        assert_eq!(v["Rule"]["ByDayNth"], json!(["-1TH"]));
         let back = caldata::from_value(v, 0).unwrap();
         assert_eq!((back.title.as_str(), back.start, back.end, back.reminder), ("Стало", e.start, e.end, Some(10)));
         let r = back.rule.unwrap();
