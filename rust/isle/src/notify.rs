@@ -67,6 +67,14 @@ impl Notify {
         self.queue.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
     }
 
+    /// Убрать уведомление, но потом: по вызову из другого потока.
+    pub fn later(&self, id: u32, launch: Launch) -> impl FnOnce() + Send + 'static {
+        let tx = self.tx.clone();
+        move || {
+            let _ = tx.send(Cmd::Remove(id, launch));
+        }
+    }
+
     pub fn send(&self, c: Cmd) {
         let _ = self.tx.send(c);
     }

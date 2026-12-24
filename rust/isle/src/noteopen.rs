@@ -15,7 +15,7 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetV
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Notifications::INotificationActivationCallback;
 use windows::Win32::UI::Shell::{AO_NONE, ApplicationActivationManager, IApplicationActivationManager, IShellItem2, SHCreateItemFromParsingName};
-use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::{GUID, HSTRING, PCSTR, w};
 
 /// Аргумент запуска: None внутри — искали и не нашли; пусто — ещё ищем.
@@ -290,21 +290,29 @@ fn is_telegram(aumid: &str) -> bool {
     a.contains("telegram") && !a.contains("phone")
 }
 
-/// Ссылка на чат из аргумента Telegram Desktop («…&peer=…&msg=…»). В старших битах peer — тип: 0 — человек, 2 — канал или
-/// супергруппа; у обычной группы ссылки нет.
+/// Ссылка на канал или супергруппу из аргумента Telegram Desktop («…&peer=…&msg=…»): в старших битах peer у них 2.
+/// Ссылок на людей и обычные группы Telegram на компьютере не понимает — их открывает только активатор.
 fn telegram_link(launch: &str) -> Option<String> {
     let get = |k: &str| launch.split('&').find_map(|p| p.strip_prefix(k)).and_then(|v| v.parse::<u64>().ok());
     let peer = get("peer=")?;
     let id = peer & 0xFFFF_FFFF_FFFF;
-    match peer >> 48 {
-        _ if id == 0 => None,
-        0 => Some(format!("tg://openmessage?user_id={id}")),
-        2 => Some(match get("msg=") {
-            Some(m) if m > 0 => format!("tg://privatepost?channel={id}&post={m}"),
-            _ => format!("tg://privatepost?channel={id}"),
-        }),
-        _ => None,
+    if peer >> 48 != 2 || id == 0 {
+        return None;
     }
+    Some(match get("msg=") {
+        Some(m) if m > 0 => format!("tg://privatepost?channel={id}&post={m}"),
+        _ => format!("tg://privatepost?channel={id}"),
+    })
+}
+
+/// Telegram вышел вперёд — значит, нажатие понял. Ждём до полутора секунд.
+fn telegram_front() -> bool {
+    (0..15).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        crate::audio::exe_of(pid).is_some_and(|p| p.to_lowercase().ends_with("\\telegram.exe"))
+    })
 }
 
 /// Жив ли процесс, показавший уведомление: чужой `pid=…` Telegram не поймёт.
@@ -322,7 +330,7 @@ fn same_process(launch: &str) -> bool {
 }
 
 /// CLSID, которым Windows «нажимает» уведомление приложения: из реестра или из ярлыка «Пуска».
-fn activator(aumid: &str) -> Option<GUID> {
+fn listed_activator(aumid: &str) -> Option<GUID> {
     if aumid.is_empty() {
         return None;
     }
@@ -354,6 +362,12 @@ fn activator(aumid: &str) -> Option<GUID> {
     }
 }
 
+/// То же, а у Telegram номер известен заранее: его ярлыка в «Пуске» может и не быть.
+fn activator(aumid: &str) -> Option<GUID> {
+    let telegram = GUID::from_u128(0xf11932d3_6110_4bbc_9b02_b2ec07a1bd19);
+    listed_activator(aumid).or_else(|| is_telegram(aumid).then_some(telegram))
+}
+
 fn press_toast(aumid: &str, launch: &str) -> bool {
     if is_telegram(aumid) && !same_process(launch) {
         return false;
@@ -379,7 +393,8 @@ fn activate_package(aumid: &str, launch: &str) -> bool {
 }
 
 /// Открыть уведомление приложения. Не ждёт: внешние программы бывают медленными.
-pub fn open(aumid: String, launch: Launch) {
+/// `done` — когда программа нажатие уже получила: убранное раньше времени уведомление Telegram забывает и чат не открывает.
+pub fn open(aumid: String, launch: Launch, done: impl FnOnce() + Send + 'static) {
     unsafe {
         // последний щелчок был по острову — он вправе пустить приложение вперёд
         let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -396,8 +411,9 @@ pub fn open(aumid: String, launch: Launch) {
             std::thread::sleep(Duration::from_millis(100));
         }
         let how = match launch.get().and_then(|l| l.as_deref()) {
-            Some(l) if is_telegram(&aumid) && telegram_link(l).is_some_and(|u| crate::cliptab::shell(&u, None)) => "ссылка на чат",
-            Some(l) if press_toast(&aumid, l) => "активатор приложения",
+            Some(l) if is_telegram(&aumid) && press_toast(&aumid, l) && telegram_front() => "активатор Telegram",
+            Some(l) if is_telegram(&aumid) && telegram_link(l).is_some_and(|u| crate::cliptab::shell(&u, None)) => "ссылка на канал",
+            Some(l) if !is_telegram(&aumid) && press_toast(&aumid, l) => "активатор приложения",
             Some(l) if crate::notify::find_url(l).is_some_and(|u| crate::cliptab::shell(&u, None)) => "ссылка из уведомления",
             Some(l) if aumid.contains('!') && activate_package(&aumid, l) => "пакет с аргументом",
             _ => {
@@ -406,6 +422,8 @@ pub fn open(aumid: String, launch: Launch) {
             }
         };
         journal::info("notify", &format!("клик по уведомлению: {how}"));
+        std::thread::sleep(Duration::from_millis(1500));
+        done();
     });
 }
 
@@ -434,7 +452,7 @@ mod tests {
 
     #[test]
     fn ссылка_на_чат() {
-        assert_eq!(telegram_link("session=1&peer=12345&msg=7").as_deref(), Some("tg://openmessage?user_id=12345"));
+        assert_eq!(telegram_link("session=1&peer=12345&msg=7"), None, "человека по ссылке Telegram не откроет");
         let channel = (2u64 << 48) + 77;
         assert_eq!(
             telegram_link(&format!("peer={channel}&msg=7")).as_deref(),

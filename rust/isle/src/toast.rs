@@ -133,6 +133,8 @@ pub struct Shown {
     pub url: Option<String>,
     /// буква и цвет плитки, если значка у программы нет
     mono: Option<(String, Rgba)>,
+    /// человек видел: когда плашка уйдёт, уведомление можно убрать и у Windows («только в острове»)
+    pub read: bool,
     /// снимок и его файл: кнопка «Пометки»
     pub edit: Option<(Arc<crate::shots::Shot>, Option<std::path::PathBuf>)>,
     pub action: Action,
@@ -259,6 +261,8 @@ pub struct Toasts {
     /// картинка вместо значка у следующей плашки `status`
     pub face: Option<Arc<Cover>>,
     queue: VecDeque<Shown>,
+    /// ушедшие с экрана: их пора убрать у Windows
+    pub gone: Vec<(u32, Launch)>,
     /// поверх полноэкранного окна: пропущенные напоминания ждут
     pub quiet: bool,
     /// повторы от того же отправителя подряд — «3 новых», а не очередь одинаковых
@@ -330,6 +334,7 @@ impl Toasts {
         Ok(Self {
             cur: None,
             face: None,
+            gone: Vec::new(),
             queue: VecDeque::new(),
             repeats: HashMap::new(),
             until: None,
@@ -449,6 +454,11 @@ impl Toasts {
     /// Сменить плашку: прежняя начинает гаснуть, новая — появляться.
     fn change(&mut self, s: Option<Shown>, calm: bool) {
         self.old = std::mem::replace(&mut self.cur, s);
+        if let Some(o) = self.old.as_ref().filter(|o| o.read)
+            && let Some(id) = o.id.filter(|id| self.cur.as_ref().is_none_or(|c| c.id != Some(*id)))
+        {
+            self.gone.push((id, o.launch.clone()));
+        }
         self.old_t = 0.0;
         self.t = if self.old.is_some() && !calm { -AFTER_OLD } else { 0.0 };
         self.calm = calm;
@@ -1259,6 +1269,7 @@ fn blank() -> Shown {
         code: None,
         url: None,
         mono: None,
+        read: false,
         edit: None,
         action: Action::None,
         alarm: None,
