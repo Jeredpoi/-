@@ -984,14 +984,7 @@ fn speed(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     unsafe { g.ctx.SetTarget(&frame) };
     for mode in ["glow", "fill"] {
         isle.panel.home.set_player(mode);
-        for (what, bits) in [
-            ("разогрев", 0),
-            ("как есть", 0),
-            ("панель напрямую", 1),
-            ("без тени", 2),
-            ("без зимы", 4),
-            ("без панели", 8),
-        ] {
+        for (what, bits) in [("разогрев", 0), ("как есть", 0), ("без тени", 2), ("без зимы", 4), ("без панели", 8)] {
             SKIP.store(bits, Relaxed);
             isle.collapse();
             for _ in 0..240 {
