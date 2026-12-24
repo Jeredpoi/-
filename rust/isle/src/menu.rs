@@ -734,9 +734,15 @@ mod tests {
         let first = vec![item(4, "Приложения (0)…")];
         let second = vec![item(10, "а"), item(11, "б")];
         let run = |answers: Vec<(Vec<Item>, u32)>, now: Vec<Item>| {
+            // после выбора во втором меню счётчик в подписи первого уже другой
+            let label = if answers.len() > 1 {
+                "Приложения (1)…"
+            } else {
+                "Приложения (0)…"
+            };
             REPLAY.set(Some(Replay { answers, ..Default::default() }));
             let mut done = 0;
-            if popup(HWND::default(), &[item(4, "Приложения (1)…")]) == 4 {
+            if popup(HWND::default(), &[item(4, label)]) == 4 {
                 done = popup(HWND::default(), &now);
             }
             (done, REPLAY.take().and_then(|r| r.ask).map(|a| a.items.len()))
