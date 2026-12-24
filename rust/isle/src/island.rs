@@ -83,11 +83,12 @@ pub struct Island {
     back: std::cell::RefCell<Option<(f32, ID2D1BitmapBrush1)>>,
 }
 
-/// Что не рисовать в замере скорости: 2 — тень, 4 — гирлянда и снег, 8 — панель.
+/// Что пропустить в замере скорости: 1 — масштаб панели, 2 — тень, 4 — гирлянду и снег, 8 — панель, 16 — уменьшение тени,
+/// 32 — текст песни, 64 — плеер, 128 — его фон.
 #[cfg(test)]
 pub static SKIP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-fn skip(_bit: u8) -> bool {
+pub fn skip(_bit: u8) -> bool {
     #[cfg(test)]
     return SKIP.load(std::sync::atomic::Ordering::Relaxed) & _bit != 0;
     #[cfg(not(test))]
@@ -502,7 +503,7 @@ impl Island {
                 // содержимое не вылезает за остров, пока он ещё не дорос до панели
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
                 let (ox, oy) = self.panel_origin();
-                let s = 0.95 + 0.05 * motion::out(self.show);
+                let s = if skip(1) { 1.0 } else { 0.95 + 0.05 * motion::out(self.show) };
                 motion::placed(g, s, 0.0, (xf + wf / 2.0, yf), (0.0, 0.0), || {
                     theme::on_glass(|| self.panel.draw(g, ox, oy, panel_a));
                     self.panel.draw_vpn_card(g, ox, oy, panel_a);

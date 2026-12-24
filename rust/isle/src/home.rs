@@ -1157,7 +1157,9 @@ impl Home {
             k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
             self.draw_recent(g, k, ox + dx, oy, hover, alpha * p, clip);
         } else {
-            if let Err(e) = self.backdrop(g, k, ox, oy, alpha) {
+            if !crate::island::skip(128)
+                && let Err(e) = self.backdrop(g, k, ox, oy, alpha)
+            {
                 crate::journal::debug("media", &format!("фон плеера: {e}"));
             }
             k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
@@ -1165,8 +1167,10 @@ impl Home {
             if self.player == Player::Glow || self.player != Player::Compact && self.info.cover.is_some() {
                 g.ground.set(0.35);
             }
-            self.draw_player(g, k, ox, oy, hover, alpha);
-            if self.lyr_col() {
+            if !crate::island::skip(64) {
+                self.draw_player(g, k, ox, oy, hover, alpha);
+            }
+            if self.lyr_col() && !crate::island::skip(32) {
                 self.draw_lyrics(g, k, ox, oy, hover, alpha);
             }
             g.ground.set(gfx::DARK);

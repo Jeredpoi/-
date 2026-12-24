@@ -229,15 +229,16 @@ impl Look {
     /// Тень под островом. Рисовать до заливки самого острова; `shape` — его контур.
     /// `still` — размер и место стоящего острова: пока они те же, тень не пересчитывается.
     pub fn shadow(&self, g: &Gfx, shape: &ID2D1PathGeometry, still: Option<[f32; 3]>) -> Result<()> {
+        let less = if crate::island::skip(16) { 1 } else { SHADOW_LESS };
         let mut slot = self.shade.borrow_mut();
         unsafe {
             let (mut dpi, mut dpi_y) = (96.0, 96.0);
             g.ctx.GetDpi(&mut dpi, &mut dpi_y);
             let size = D2D_SIZE_U {
-                width: g.width.div_ceil(SHADOW_LESS),
-                height: g.height.div_ceil(SHADOW_LESS),
+                width: g.width.div_ceil(less),
+                height: g.height.div_ceil(less),
             };
-            let low = dpi / SHADOW_LESS as f32;
+            let low = dpi / less as f32;
             if slot
                 .as_ref()
                 .is_none_or(|s| (s.size.width, s.size.height, s.dpi) != (size.width, size.height, dpi))
