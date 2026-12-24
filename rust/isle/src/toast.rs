@@ -88,8 +88,8 @@ pub enum Action {
     Reminders(Vec<crate::remind::Reminder>),
     /// вернуть удалённые события своего календаря
     Events(Vec<crate::caldata::Event>),
-    /// открыть уведомление приложения (AUMID): нужный чат, а не нашлось — само приложение
-    App(String),
+    /// открыть уведомление приложения (AUMID и имя): нужный чат, а не нашлось — само приложение
+    App(String, String),
     /// открыть папку
     Folder(String),
     /// показать файл в Проводнике
@@ -159,6 +159,8 @@ pub struct Shown {
     /// кольцо скачивания 0…1 вокруг значка
     ring: Option<f32>,
     logo: Option<Arc<Cover>>,
+    /// значок почти чёрный: на тёмной плитке его не видно, ему светлая
+    pale: bool,
     icon: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
     pub w: f64,
     pub h: f64,
@@ -1170,7 +1172,16 @@ impl Toasts {
             let dy = 1.2 * (secs * 3.9).sin();
             return k.icon(g, geo, cx - 7.5, cy - 7.5 + dy, 15.0, 1.8, *col, alpha);
         }
-        k.fill_round(g, tl, tt, TILE, TILE, TILE_R, c.swatch.unwrap_or(TILE_BG), alpha);
+        k.fill_round(
+            g,
+            tl,
+            tt,
+            TILE,
+            TILE,
+            TILE_R,
+            c.swatch.unwrap_or(if c.pale { theme::hex(0xE4E4EA, 1.0) } else { TILE_BG }),
+            alpha,
+        );
         if c.swatch.is_some() {
             return k.stroke_round(g, tl, tt, TILE, TILE, TILE_R, theme::CARD_BORDER, alpha);
         }
@@ -1283,6 +1294,7 @@ fn blank() -> Shown {
         level: None,
         ring: None,
         logo: None,
+        pale: false,
         icon: None,
         w: 0.0,
         h: 0.0,
@@ -1363,14 +1375,16 @@ fn build(n: Note, key: String, count: u32) -> Shown {
         (notify::find_code(&all), notify::find_url(&format!("{body} {title}")))
     };
     let source = if app.eq_ignore_ascii_case(&title) { String::new() } else { app.clone() };
+    // у плашек самого Isle номера нет; у чужих Windows иногда не говорит, чьи они, — тогда узнаём по имени
+    let foreign = !n.app_id.is_empty() || n.id != 0 && !app.is_empty();
     // клик по плашке всегда ведёт в саму программу, ссылка и код — отдельной кнопкой
     let action = match &url {
         None if code.is_none() && notify::is_download(&all) => Action::Folder(std::env::var("USERPROFILE").map(|p| p + "\\Downloads").unwrap_or_default()),
-        _ if !n.app_id.is_empty() => Action::App(n.app_id.clone()),
+        _ if foreign => Action::App(n.app_id.clone(), app.clone()),
         Some(u) => Action::Url(u.clone()),
         None => Action::None,
     };
-    let mono = (n.logo.is_none() && !n.app_id.is_empty()).then(|| monogram(&app)).flatten();
+    let mono = (n.logo.is_none() && foreign).then(|| monogram(&app)).flatten();
     let sub = truncate(&body, 400);
     let secs = if count > 1 { 6 } else { 5 } + (body.chars().count() / 60).min(4) as u64;
     Shown {
@@ -1386,6 +1400,7 @@ fn build(n: Note, key: String, count: u32) -> Shown {
         url,
         mono,
         action,
+        pale: n.logo.as_ref().is_some_and(|c| crate::appicon::dark(c)),
         logo: n.logo,
         dur: Duration::from_secs(secs),
         ..blank()
@@ -1410,10 +1425,10 @@ mod tests {
         };
         let b = |id: &str, t: &str| build(note(id, t), String::new(), 1);
         let s = b("mail", "Смотри https://ya.ru/x");
-        assert!(matches!(&s.action, Action::App(a) if a == "mail"), "со ссылкой — всё равно программа");
+        assert!(matches!(&s.action, Action::App(a, _) if a == "mail"), "со ссылкой — всё равно программа");
         assert_eq!(s.side_btn().map(|b| b.0), Some(Btn::Link));
         let s = b("mail", "Ваш код 482913");
-        assert!(matches!(s.action, Action::App(_)));
+        assert!(matches!(s.action, Action::App(..)));
         assert_eq!(s.side_btn().map(|b| b.0), Some(Btn::Code));
         assert!(matches!(b("", "https://ya.ru").action, Action::Url(_)));
         assert_eq!(b("mail", "Привет").mono.map(|m| m.0).as_deref(), Some("П"));

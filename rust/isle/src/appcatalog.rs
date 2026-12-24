@@ -37,10 +37,13 @@ pub fn apps() -> Option<Arc<Vec<Entry>>> {
     CACHE.lock().ok()?.apps.clone()
 }
 
-/// Список сейчас же: готовый или собранный на месте. Для фоновых потоков — сбор занимает доли секунды.
+/// Список сейчас же: готовый, пока ему нет 10 минут, или собранный на месте. Для фоновых потоков — сбор занимает доли секунды.
 pub fn list() -> Arc<Vec<Entry>> {
-    if let Some(a) = apps() {
-        return a;
+    if let Ok(c) = CACHE.lock()
+        && let (Some(a), Some(t)) = (&c.apps, c.at)
+        && t.elapsed() < Duration::from_secs(600)
+    {
+        return a.clone();
     }
     // своему потоку — свой COM
     let list = Arc::new(std::thread::spawn(|| unsafe { scan() }).join().unwrap_or_default());

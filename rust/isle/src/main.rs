@@ -1167,10 +1167,10 @@ impl App {
         let launch = self.island.toasts.cur.as_ref().map(|c| c.launch.clone()).unwrap_or_default();
         let action = self.island.toasts.cur.as_ref().map_or(toast::Action::None, |c| c.action.clone());
         // программа должна получить нажатие раньше, чем уведомление исчезнет
-        if let toast::Action::App(app) = action {
-            let id = self.island.toasts.cur.as_mut().and_then(|c| c.id.take());
-            let forget = self.notify.as_ref().zip(id).map(|(n, id)| n.later(id, launch.clone()));
-            noteopen::open(app, launch, move || {
+        if let toast::Action::App(id, app) = action {
+            let note = self.island.toasts.cur.as_mut().and_then(|c| c.id.take());
+            let forget = self.notify.as_ref().zip(note).map(|(n, id)| n.later(id, launch.clone()));
+            noteopen::open(id, app, launch, move || {
                 if let Some(f) = forget {
                     f();
                 }
@@ -1206,7 +1206,7 @@ impl App {
                 journal::debug("notify", "клик: открыта ссылка");
                 shell_open(&u, None);
             }
-            Action::App(id) => noteopen::open(id, launch, || {}),
+            Action::App(id, app) => noteopen::open(id, app, launch, || {}),
             Action::Folder(p) => shell_open(&p, None),
             Action::Reveal(p) => shell_open("explorer.exe", Some(&format!("/select,\"{p}\""))),
             Action::Tab(i) => {
