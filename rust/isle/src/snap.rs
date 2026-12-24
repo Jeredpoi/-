@@ -951,5 +951,76 @@ fn karaoke(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         save(g, isle, dir, &format!("home-{mode}"))?;
     }
     isle.panel.home.set_player("glow");
+    speed(g, isle, dir)
+}
+
+/// Сколько миллисекунд уходит на кадр раскрытия панели: целиком и без отдельных частей (`speed.txt`).
+fn speed(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
+    use crate::island::SKIP;
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut out = String::new();
+    let old = unsafe { g.ctx.GetTarget()? };
+    let make = |w, h, options| {
+        let p = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: DPI,
+            dpiY: DPI,
+            bitmapOptions: options,
+            ..Default::default()
+        };
+        unsafe { g.ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &p) }
+    };
+    let frame = make(g.width, g.height, D2D1_BITMAP_OPTIONS_TARGET)?;
+    let dot = make(1, 1, D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?;
+    let one = D2D_RECT_U {
+        left: 0,
+        top: 0,
+        right: 1,
+        bottom: 1,
+    };
+    unsafe { g.ctx.SetTarget(&frame) };
+    for mode in ["glow", "fill"] {
+        isle.panel.home.set_player(mode);
+        for (what, bits) in [
+            ("разогрев", 0),
+            ("как есть", 0),
+            ("панель напрямую", 1),
+            ("без тени", 2),
+            ("без зимы", 4),
+            ("без панели", 8),
+        ] {
+            SKIP.store(bits, Relaxed);
+            isle.collapse();
+            for _ in 0..240 {
+                isle.step(1.0 / 60.0);
+            }
+            isle.expand();
+            let mut ms = Vec::new();
+            while isle.animating() && ms.len() < 400 {
+                isle.step(1.0 / 120.0);
+                isle.live(1.0 / 120.0);
+                let t = std::time::Instant::now();
+                isle.draw(g)?;
+                // чтение точки дожидается, пока кадр и правда дорисован
+                unsafe {
+                    dot.CopyFromBitmap(None, &frame, Some(&one))?;
+                    dot.Map(D2D1_MAP_OPTIONS_READ)?;
+                    dot.Unmap()?;
+                }
+                ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            ms.sort_by(f64::total_cmp);
+            let mean = ms.iter().sum::<f64>() / ms.len().max(1) as f64;
+            let top = ms.last().copied().unwrap_or(0.0);
+            out += &format!("{mode:5} {what:16} кадров {:3}, в среднем {mean:6.2} мс, худший {top:6.2} мс\n", ms.len());
+        }
+    }
+    SKIP.store(0, Relaxed);
+    isle.panel.home.set_player("glow");
+    unsafe { g.ctx.SetTarget(&old) };
+    std::fs::write(dir.join("speed.txt"), out).expect("замер не записался");
     Ok(())
 }

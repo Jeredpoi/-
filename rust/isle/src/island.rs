@@ -17,6 +17,7 @@ use crate::winter::{Edge, Winter};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 use windows::core::{Interface, Result};
 use windows_numerics::Matrix3x2;
 
@@ -81,6 +82,19 @@ pub struct Island {
     undo_fmt: IDWriteTextFormat,
     /// фон «Заката» под яркость белого
     back: std::cell::RefCell<Option<(f32, ID2D1BitmapBrush1)>>,
+    /// кадр панели на время раскрытия
+    sheet: std::cell::RefCell<Option<ID2D1Bitmap1>>,
+}
+
+/// Что не рисовать в замере скорости: 1 — кадр панели (рисовать напрямую), 2 — тень, 4 — гирлянда и снег, 8 — панель.
+#[cfg(test)]
+pub static SKIP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn skip(_bit: u8) -> bool {
+    #[cfg(test)]
+    return SKIP.load(std::sync::atomic::Ordering::Relaxed) & _bit != 0;
+    #[cfg(not(test))]
+    false
 }
 
 impl Island {
@@ -115,6 +129,7 @@ impl Island {
             undo: None,
             undo_fmt: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             back: Default::default(),
+            sheet: Default::default(),
         })
     }
 
@@ -435,8 +450,12 @@ impl Island {
                 (0.0, 0.0, 0.0)
             };
             self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, 1.0));
-            self.look.shadow(g, &shape)?;
-            motion::placed(g, 1.0, 0.0, (0.0, 0.0), (0.0, -up), || self.winter.draw_snow(g, FULL_H));
+            if !skip(2) {
+                self.look.shadow(g, &shape)?;
+            }
+            if !skip(4) {
+                motion::placed(g, 1.0, 0.0, (0.0, 0.0), (0.0, -up), || self.winter.draw_snow(g, FULL_H));
+            }
             // ждут ещё уведомления — под плашкой видна «стопка»
             for i in (0..2).rev() {
                 let p = (self.toasts.stack() - i as f32).clamp(0.0, 1.0);
@@ -481,16 +500,22 @@ impl Island {
                 g.ctx.PopAxisAlignedClip();
             }
             self.sunset(g, &shape, panel_a);
-            if panel_a > 0.01 {
+            if panel_a > 0.01 && !skip(8) {
+                let sheet = self.sheet(g, panel_a)?;
                 // содержимое не вылезает за остров, пока он ещё не дорос до панели
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
                 let (ox, oy) = self.panel_origin();
                 let s = 0.95 + 0.05 * motion::out(self.show);
-                motion::placed(g, s, 0.0, (xf + wf / 2.0, yf), (0.0, 0.0), || {
-                    theme::on_glass(|| self.panel.draw(g, ox, oy, panel_a));
-                    self.panel.draw_vpn_card(g, ox, oy, panel_a);
+                motion::placed(g, s, 0.0, (xf + wf / 2.0, yf), (0.0, 0.0), || match &sheet {
+                    Some(b) => g.ctx.DrawBitmap(b, None, 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None),
+                    None => {
+                        theme::on_glass(|| self.panel.draw(g, ox, oy, panel_a));
+                        self.panel.draw_vpn_card(g, ox, oy, panel_a);
+                    }
                 });
                 g.ctx.PopAxisAlignedClip();
+            } else {
+                *self.sheet.borrow_mut() = None;
             }
             if hint {
                 self.brush.SetColor(&g.srgb(0.0, 0.0, 0.0, 0.9));
@@ -502,7 +527,9 @@ impl Island {
             }
             self.draw_undo(g, panel_a);
             self.look.over(g, f)?;
-            self.winter.draw_lights(g, &self.brush, self.edge(), &self.rim);
+            if !skip(4) {
+                self.winter.draw_lights(g, &self.brush, self.edge(), &self.rim);
+            }
             self.pill.draw_tip(g, &self.kit, xf + wf / 2.0, yf + hf, pill_a);
             // подсказка может выходить за нижний край острова
             if panel_a > 0.01 {
@@ -513,6 +540,56 @@ impl Island {
             g.ctx.EndDraw(None, None)?;
         }
         Ok(())
+    }
+
+    /// Панель в натуральную величину отдельным кадром: пока она проявляется, увеличивается уже готовая картинка.
+    /// Иначе размер букв меняется каждый кадр, и все надписи приходится рисовать заново — раскрытие шло вдвое реже монитора.
+    fn sheet(&self, g: &Gfx, alpha: f32) -> Result<Option<ID2D1Bitmap1>> {
+        let mut slot = self.sheet.borrow_mut();
+        if self.show >= 1.0 || skip(1) {
+            *slot = None;
+            return Ok(None);
+        }
+        unsafe {
+            let (mut dpi, mut dpi_y) = (96.0, 96.0);
+            g.ctx.GetDpi(&mut dpi, &mut dpi_y);
+            let same = |b: &ID2D1Bitmap1| {
+                let s = b.GetPixelSize();
+                let (mut x, mut y) = (0.0, 0.0);
+                b.GetDpi(&mut x, &mut y);
+                (s.width, s.height, x) == (g.width, g.height, dpi)
+            };
+            if !slot.as_ref().is_some_and(same) {
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: dpi,
+                    dpiY: dpi,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                    ..Default::default()
+                };
+                let size = D2D_SIZE_U {
+                    width: g.width,
+                    height: g.height,
+                };
+                *slot = Some(g.ctx.CreateBitmap(size, None, 0, &props)?);
+            }
+            let Some(b) = slot.clone() else { return Ok(None) };
+            let mut place = Matrix3x2::default();
+            g.ctx.GetTransform(&mut place);
+            let old = g.ctx.GetTarget()?;
+            g.ctx.SetTarget(&b);
+            g.ctx.SetTransform(&Matrix3x2::identity());
+            g.ctx.Clear(Some(&gfx::clear()));
+            let (ox, oy) = self.panel_origin();
+            theme::on_glass(|| self.panel.draw(g, ox, oy, alpha));
+            self.panel.draw_vpn_card(g, ox, oy, alpha);
+            g.ctx.SetTarget(&old);
+            g.ctx.SetTransform(&place);
+            Ok(Some(b))
+        }
     }
 
     /// Предложить вернуть удалённое, не сворачивая панель.
