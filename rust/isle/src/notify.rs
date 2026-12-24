@@ -55,8 +55,13 @@ impl Notify {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
-            if let Err(e) = run(rx, q, h, msg) {
-                journal::warn("notify", &format!("уведомления недоступны: {e}"));
+            // сразу после входа в Windows служба уведомлений бывает ещё не готова — пробуем, пока не ответит
+            let mut said = None;
+            while let Err(e) = run(&rx, &q, h, msg) {
+                if said.replace(e.code()) != Some(e.code()) {
+                    journal::warn("notify", &format!("уведомления недоступны: {e}"));
+                }
+                std::thread::sleep(Duration::from_secs(15));
             }
         });
         Self { tx, queue }
@@ -65,6 +70,14 @@ impl Notify {
     /// Забрать пришедшие уведомления (по порядку прихода).
     pub fn take(&self) -> Vec<Note> {
         self.queue.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
+    }
+
+    /// Убрать уведомление, но потом: по вызову из другого потока.
+    pub fn later(&self, id: u32, launch: Launch) -> impl FnOnce() + Send + 'static {
+        let tx = self.tx.clone();
+        move || {
+            let _ = tx.send(Cmd::Remove(id, launch));
+        }
     }
 
     pub fn send(&self, c: Cmd) {
@@ -109,17 +122,22 @@ fn logo(n: &UserNotification) -> Option<Cover> {
     load_image(&r.cast().ok()?, LOGO_PX).ok()
 }
 
-fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u32) -> Result<()> {
+fn run(rx: &Receiver<Cmd>, queue: &Mutex<VecDeque<Note>>, hwnd: isize, msg: u32) -> Result<()> {
     let listener = UserNotificationListener::Current()?;
     let access = listener.RequestAccessAsync()?.join()?;
     if access != UserNotificationListenerAccessStatus::Allowed {
         journal::warn("notify", "Windows не дал доступ к уведомлениям");
-        return Ok(());
+        // разрешат в Параметрах — заработает без перезапуска
+        while listener.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed {
+            std::thread::sleep(Duration::from_secs(30));
+        }
     }
     // что уже лежит в центре уведомлений до запуска — не показываем
     let mut seen: HashMap<u32, String> = HashMap::new();
     for n in listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()? {
-        seen.insert(n.Id()?, texts(&n).join("\n"));
+        if let Ok(id) = n.Id() {
+            seen.insert(id, texts(&n).join("\n"));
+        }
     }
     journal::info("notify", &format!("работает, уже в центре уведомлений: {}", seen.len()));
     // значки приложений грузим один раз на приложение
@@ -187,6 +205,10 @@ fn run(rx: Receiver<Cmd>, queue: Arc<Mutex<VecDeque<Note>>>, hwnd: isize, msg: u
                 .unwrap_or_default();
             if app.trim().is_empty() {
                 app = name_from_aumid(&app_id);
+            }
+            // «Telegram», а не «Связь с телефоном»
+            if let Some(name) = crate::appicon::phone_name(&app, &app_id) {
+                app = name;
             }
             // не нашёлся — в следующий раз попробуем снова
             let who = if app_id.is_empty() { &app } else { &app_id };

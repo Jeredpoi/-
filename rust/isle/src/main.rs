@@ -851,6 +851,11 @@ impl App {
                 self.winter_tick();
                 // поверх полноэкранной игры пропущенное напоминание не висит — вернётся после неё
                 self.island.toasts.quiet = self.island.hidden;
+                for (id, launch) in std::mem::take(&mut self.island.toasts.gone) {
+                    if let Some(n) = &self.notify {
+                        n.send(notify::Cmd::Remove(id, launch));
+                    }
+                }
                 if match self.island.state {
                     State::Toast => self.island.toasts.expired(),
                     State::Collapsed => self.island.toasts.owes(),
@@ -1076,13 +1081,8 @@ impl App {
         let Some(c) = &mut self.island.toasts.cur else { return };
         let (w, h) = (c.w, c.h);
         // никто не видел (экран заблокирован, отошли, игра на весь экран) — пусть дождётся в центре уведомлений
-        if only
-            && watched()
-            && let Some(id) = c.id.take()
-            && let Some(n) = &self.notify
-        {
-            n.send(notify::Cmd::Remove(id, c.launch.clone()));
-        }
+        // убираем, когда плашка уйдёт: пока она на экране, по ней могут кликнуть, а убранное программа уже не откроет
+        c.read |= only && watched();
         self.island.show_toast(w, h);
     }
 
@@ -1166,6 +1166,17 @@ impl App {
         }
         let launch = self.island.toasts.cur.as_ref().map(|c| c.launch.clone()).unwrap_or_default();
         let action = self.island.toasts.cur.as_ref().map_or(toast::Action::None, |c| c.action.clone());
+        // программа должна получить нажатие раньше, чем уведомление исчезнет
+        if let toast::Action::App(id, app) = action {
+            let note = self.island.toasts.cur.as_mut().and_then(|c| c.id.take());
+            let forget = self.notify.as_ref().zip(note).map(|(n, id)| n.later(id, launch.clone()));
+            noteopen::open(id, app, launch, move || {
+                if let Some(f) = forget {
+                    f();
+                }
+            });
+            return self.next_toast();
+        }
         self.toast_forget();
         if matches!(action, toast::Action::Update) {
             return self.update_install();
@@ -1195,7 +1206,7 @@ impl App {
                 journal::debug("notify", "клик: открыта ссылка");
                 shell_open(&u, None);
             }
-            Action::App(id) => noteopen::open(id, launch),
+            Action::App(id, app) => noteopen::open(id, app, launch, || {}),
             Action::Folder(p) => shell_open(&p, None),
             Action::Reveal(p) => shell_open("explorer.exe", Some(&format!("/select,\"{p}\""))),
             Action::Tab(i) => {

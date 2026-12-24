@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName};
 use windows::core::HSTRING;
 
 const STORE: &str = "ms-windows-store://pdp/?productid=9NMPJ99VJBWV";
-const PHONE_LINK: &str = "Microsoft.YourPhone_8wekyb3d8bbwe!App";
+pub const PHONE_LINK: &str = "Microsoft.YourPhone_8wekyb3d8bbwe!App";
 /// без привязанного телефона столько простоя — и сервер выключается
 const IDLE: Duration = Duration::from_secs(15 * 60);
 

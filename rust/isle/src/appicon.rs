@@ -29,7 +29,7 @@ pub fn drawn(c: &Cover) -> bool {
 /// `own` — значок, который Windows дала вместе с уведомлением.
 pub fn find(app: &str, id: &str, own: Option<Cover>) -> Option<Cover> {
     let own = own.filter(drawn).map(trim);
-    let phone = id.contains(PHONE);
+    let phone = phone(id);
     let words = tokens(app, id);
     // «просто exe» за значок не считаем; у пакетов из Магазина свой значок самый точный
     let mut best = own.clone().filter(|c| id.contains('!') && !phone && !generic(c));
@@ -62,6 +62,45 @@ pub fn find(app: &str, id: &str, own: Option<Cover>) -> Option<Cover> {
     }
     journal::debug("notify", &format!("значок: {}", if best.is_some() { from } else { "не нашёлся" }));
     best
+}
+
+/// Чем открыть программу, если «Пуск» её номера не знает (Claude и другие Electron): сам exe или ярлык с тем же именем.
+pub fn place(app: &str, id: &str) -> Option<String> {
+    let words = tokens(app, id);
+    exe_path(id)
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| running::path_of(&words))
+        .or_else(|| in_catalog(app, id, words.first()?))
+}
+
+/// Уведомление переслал телефон?
+pub fn phone(id: &str) -> bool {
+    id.contains(PHONE)
+}
+
+/// Как зовётся программа на телефоне, если Windows назвала её «Связью с телефоном».
+pub fn phone_name(app: &str, id: &str) -> Option<String> {
+    let link = |s: &str| s.trim().is_empty() || s.eq_ignore_ascii_case("YourPhone") || crate::phoneacts::from_phone(s, "");
+    if !phone(id) || !link(app) {
+        return None;
+    }
+    let key = format!(r"Software\Classes\AppUserModelId\{id}");
+    text(HKEY_CURRENT_USER, &key, "DisplayName").filter(|s| !link(s)).or_else(|| {
+        let w = tokens("", id).into_iter().next()?;
+        let mut c = w.chars();
+        Some(c.next()?.to_uppercase().chain(c).collect())
+    })
+}
+
+/// Рисунок почти чёрный на прозрачном: на тёмной плитке его не видно.
+pub fn dark(c: &Cover) -> bool {
+    let (mut ink, mut light, mut empty) = (0u64, 0u64, 0u64);
+    for p in c.bgra.as_chunks::<4>().0 {
+        ink += p[3] as u64;
+        light += p[0].max(p[1]).max(p[2]) as u64;
+        empty += (p[3] <= INK) as u64;
+    }
+    ink > 0 && light * 5 < ink && empty * 5 > (c.w * c.h) as u64
 }
 
 /// Слова, по которым узнаём программу: её имя без пробелов и куски AUMID с конца
@@ -181,12 +220,16 @@ fn exe_path(id: &str) -> Option<PathBuf> {
 
 /// Ярлык или приложение «Пуска» с тем же именем.
 fn from_catalog(app: &str, id: &str, word: &str) -> Option<Cover> {
+    shell_icon(&in_catalog(app, id, word)?).ok()
+}
+
+fn in_catalog(app: &str, id: &str, word: &str) -> Option<String> {
     let list = appcatalog::list();
     let app = appcatalog::norm(app);
     let is = |n: &str| list.iter().find(|e| e.names.iter().any(|x| x == n));
     let by_id = || list.iter().find(|e| !id.is_empty() && e.path.strip_prefix(APPS_PREFIX) == Some(id));
     let e = by_id().or_else(|| is(&app).filter(|_| !app.is_empty())).or_else(|| is(word))?;
-    shell_icon(&e.path).ok()
+    Some(e.path.clone())
 }
 
 /// Стандартный значок «просто exe»: им Windows отвечает, когда значка программы не знает.
@@ -287,6 +330,32 @@ mod tests {
             tokens("", "Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_ph.telegra.Telegraph"),
             ["telegram"]
         );
+    }
+
+    #[test]
+    fn тёмный_значок() {
+        let of = |v: u8| Cover {
+            w: 2,
+            h: 2,
+            bgra: [[v, v, v, 255], [0; 4], [v, v, v, 255], [0; 4]].concat(),
+        };
+        assert!(dark(&of(10)) && !dark(&of(220)));
+        // чёрный квадрат целиком — такая у программы плитка, не трогаем
+        let full = Cover {
+            w: 1,
+            h: 1,
+            bgra: vec![0, 0, 0, 255],
+        };
+        assert!(!dark(&full));
+    }
+
+    #[test]
+    fn имя_с_телефона() {
+        let id = "Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_com.isle.whatsapp";
+        assert_eq!(phone_name("Phone Link", id).as_deref(), Some("Whatsapp"));
+        assert_eq!(phone_name("YourPhone", id).as_deref(), Some("Whatsapp"));
+        assert_eq!(phone_name("WhatsApp", id), None);
+        assert_eq!(phone_name("Phone Link", "Microsoft.YourPhone_8wekyb3d8bbwe!App"), None);
     }
 
     #[test]

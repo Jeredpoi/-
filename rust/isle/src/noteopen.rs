@@ -15,7 +15,7 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetV
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Notifications::INotificationActivationCallback;
 use windows::Win32::UI::Shell::{AO_NONE, ApplicationActivationManager, IApplicationActivationManager, IShellItem2, SHCreateItemFromParsingName};
-use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::{GUID, HSTRING, PCSTR, w};
 
 /// Аргумент запуска: None внутри — искали и не нашли; пусто — ещё ищем.
@@ -139,7 +139,18 @@ impl Drop for Sqlite {
 }
 
 /// Значение атрибута `launch` корневого `<toast …>`.
-fn launch_attr(xml: &str) -> Option<String> {
+/// Так помечен аргумент, который Windows открывает как ссылку (`activationType="protocol"`).
+const PROTOCOL: &str = "protocol\n";
+
+/// Аргумент запуска из XML уведомления.
+fn launch_of(xml: &str) -> Option<String> {
+    let l = attr(xml, "launch")?;
+    let link = attr(xml, "activationType").is_some_and(|t| t.eq_ignore_ascii_case("protocol"));
+    Some(if link { format!("{PROTOCOL}{l}") } else { l })
+}
+
+/// Значение свойства у самого `<toast>`.
+fn attr(xml: &str, what: &str) -> Option<String> {
     let start = xml.find("<toast")?;
     let tag = &xml[start..];
     let bytes = tag.as_bytes();
@@ -166,7 +177,7 @@ fn launch_attr(xml: &str) -> Option<String> {
             return None;
         }
         let end = i + 1 + tag[i + 1..].find(q as char)?;
-        if name == "launch" {
+        if name == what {
             return Some(unescape(&tag[i + 1..end])).filter(|s| !s.is_empty());
         }
         i = end + 1;
@@ -245,7 +256,7 @@ fn pick(rows: Vec<(i64, i64, String)>, id: u32, created: i64) -> Option<String> 
     const NEAR: u64 = 5 * 10_000_000;
     let mut best: Option<(u64, String)> = None;
     for (n, at, xml) in rows {
-        let Some(l) = launch_attr(&xml) else { continue };
+        let Some(l) = launch_of(&xml) else { continue };
         if n == id as i64 {
             return Some(l);
         }
@@ -290,21 +301,29 @@ fn is_telegram(aumid: &str) -> bool {
     a.contains("telegram") && !a.contains("phone")
 }
 
-/// Ссылка на чат из аргумента Telegram Desktop («…&peer=…&msg=…»). В старших битах peer — тип: 0 — человек, 2 — канал или
-/// супергруппа; у обычной группы ссылки нет.
+/// Ссылка на канал или супергруппу из аргумента Telegram Desktop («…&peer=…&msg=…»): в старших битах peer у них 2.
+/// Ссылок на людей и обычные группы Telegram на компьютере не понимает — их открывает только активатор.
 fn telegram_link(launch: &str) -> Option<String> {
     let get = |k: &str| launch.split('&').find_map(|p| p.strip_prefix(k)).and_then(|v| v.parse::<u64>().ok());
     let peer = get("peer=")?;
     let id = peer & 0xFFFF_FFFF_FFFF;
-    match peer >> 48 {
-        _ if id == 0 => None,
-        0 => Some(format!("tg://openmessage?user_id={id}")),
-        2 => Some(match get("msg=") {
-            Some(m) if m > 0 => format!("tg://privatepost?channel={id}&post={m}"),
-            _ => format!("tg://privatepost?channel={id}"),
-        }),
-        _ => None,
+    if peer >> 48 != 2 || id == 0 {
+        return None;
     }
+    Some(match get("msg=") {
+        Some(m) if m > 0 => format!("tg://privatepost?channel={id}&post={m}"),
+        _ => format!("tg://privatepost?channel={id}"),
+    })
+}
+
+/// Telegram вышел вперёд — значит, нажатие понял. Ждём до полутора секунд.
+fn telegram_front() -> bool {
+    (0..15).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        crate::audio::exe_of(pid).is_some_and(|p| p.to_lowercase().ends_with("\\telegram.exe"))
+    })
 }
 
 /// Жив ли процесс, показавший уведомление: чужой `pid=…` Telegram не поймёт.
@@ -322,7 +341,7 @@ fn same_process(launch: &str) -> bool {
 }
 
 /// CLSID, которым Windows «нажимает» уведомление приложения: из реестра или из ярлыка «Пуска».
-fn activator(aumid: &str) -> Option<GUID> {
+fn listed_activator(aumid: &str) -> Option<GUID> {
     if aumid.is_empty() {
         return None;
     }
@@ -354,6 +373,12 @@ fn activator(aumid: &str) -> Option<GUID> {
     }
 }
 
+/// То же, а у Telegram номер известен заранее: его ярлыка в «Пуске» может и не быть.
+fn activator(aumid: &str) -> Option<GUID> {
+    let telegram = GUID::from_u128(0xf11932d3_6110_4bbc_9b02_b2ec07a1bd19);
+    listed_activator(aumid).or_else(|| is_telegram(aumid).then_some(telegram))
+}
+
 fn press_toast(aumid: &str, launch: &str) -> bool {
     if is_telegram(aumid) && !same_process(launch) {
         return false;
@@ -378,8 +403,37 @@ fn activate_package(aumid: &str, launch: &str) -> bool {
     }
 }
 
+/// Адрес из уведомления, которое Windows сама открывает как ссылку: «ms-settings:…», «steam://…». Файлы не трогаем.
+fn protocol(launch: &str) -> Option<&str> {
+    let uri = launch.strip_prefix(PROTOCOL)?;
+    let scheme = uri.split_once(':')?.0;
+    let ok = scheme.len() > 1 && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    (ok && !scheme.eq_ignore_ascii_case("file")).then_some(uri)
+}
+
+/// Само приложение: «Пуск» его знает — оттуда, нет — его exe или ярлык.
+fn start(aumid: &str, app: &str) {
+    use crate::appcatalog::APPS_PREFIX;
+    let explorer = |p: &str| crate::cliptab::shell("explorer.exe", Some(p));
+    let path = format!("{APPS_PREFIX}{aumid}");
+    // незнакомый номер Проводник открыл бы как «Документы»
+    let known = !aumid.is_empty() && unsafe { SHCreateItemFromParsingName::<_, _, IShellItem2>(&HSTRING::from(path.as_str()), None) }.is_ok();
+    if known {
+        explorer(&path);
+    } else if let Some(p) = crate::appicon::place(app, aumid) {
+        if p.starts_with(APPS_PREFIX) {
+            explorer(&p)
+        } else {
+            crate::cliptab::shell(&p, None)
+        };
+    } else {
+        journal::info("notify", "чем открыть уведомление, не нашлось");
+    }
+}
+
 /// Открыть уведомление приложения. Не ждёт: внешние программы бывают медленными.
-pub fn open(aumid: String, launch: Launch) {
+/// `done` — когда программа нажатие уже получила: убранное раньше времени уведомление Telegram забывает и чат не открывает.
+pub fn open(aumid: String, app: String, launch: Launch, done: impl FnOnce() + Send + 'static) {
     unsafe {
         // последний щелчок был по острову — он вправе пустить приложение вперёд
         let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -395,18 +449,52 @@ pub fn open(aumid: String, launch: Launch) {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let how = match launch.get().and_then(|l| l.as_deref()) {
-            Some(l) if is_telegram(&aumid) && telegram_link(l).is_some_and(|u| crate::cliptab::shell(&u, None)) => "ссылка на чат",
-            Some(l) if press_toast(&aumid, l) => "активатор приложения",
-            Some(l) if crate::notify::find_url(l).is_some_and(|u| crate::cliptab::shell(&u, None)) => "ссылка из уведомления",
-            Some(l) if aumid.contains('!') && activate_package(&aumid, l) => "пакет с аргументом",
-            _ => {
-                crate::cliptab::shell("explorer.exe", Some(&format!("shell:AppsFolder\\{aumid}")));
-                "приложение"
-            }
+        let how = if crate::phoneacts::from_phone("", &aumid) {
+            // открыть переписку на телефоне отсюда нельзя — показываем саму «Связь с телефоном»
+            start(crate::phoneacts::PHONE_LINK, "");
+            "Связь с телефоном"
+        } else {
+            press(&aumid, &app, launch.get().and_then(|l| l.as_deref()))
         };
         journal::info("notify", &format!("клик по уведомлению: {how}"));
+        std::thread::sleep(Duration::from_millis(1500));
+        done();
     });
+}
+
+/// Сделать то же, что сделала бы Windows по клику; возвращает, каким путём вышло.
+fn press(aumid: &str, app: &str, launch: Option<&str>) -> &'static str {
+    let shell = |u: &str| crate::cliptab::shell(u, None);
+    let telegram = is_telegram(aumid);
+    match launch {
+        Some(l) if l.starts_with(PROTOCOL) => {
+            if protocol(l).is_some_and(shell) {
+                return "ссылка приложения";
+            }
+        }
+        Some(l) if telegram => {
+            if press_toast(aumid, l) && telegram_front() {
+                return "активатор Telegram";
+            }
+            if telegram_link(l).is_some_and(|u| shell(&u)) {
+                return "ссылка на канал";
+            }
+        }
+        Some(l) => {
+            if press_toast(aumid, l) {
+                return "активатор приложения";
+            }
+            if crate::notify::find_url(l).is_some_and(|u| shell(&u)) {
+                return "ссылка из уведомления";
+            }
+            if aumid.contains('!') && activate_package(aumid, l) {
+                return "пакет с аргументом";
+            }
+        }
+        None => {}
+    }
+    start(aumid, app);
+    "приложение"
 }
 
 #[cfg(test)]
@@ -416,10 +504,15 @@ mod tests {
     #[test]
     fn аргумент_из_xml() {
         let x = r#"<?xml version="1.0"?><toast scenario="default" launch="a=1&amp;peer=5&#38;b='&lt;" duration="long"><visual/></toast>"#;
-        assert_eq!(launch_attr(x).as_deref(), Some("a=1&peer=5&b='<"));
-        assert_eq!(launch_attr("<toast><visual launch=\"x\"/></toast>"), None);
-        assert_eq!(launch_attr("<toast launch=\"\"/>"), None);
-        assert_eq!(launch_attr("мусор"), None);
+        assert_eq!(launch_of(x).as_deref(), Some("a=1&peer=5&b='<"));
+        assert_eq!(launch_of("<toast><visual launch=\"x\"/></toast>"), None);
+        assert_eq!(launch_of("<toast launch=\"\"/>"), None);
+        assert_eq!(launch_of("мусор"), None);
+        let link = |u: &str| launch_of(&format!("<toast activationType=\"protocol\" launch=\"{u}\"/>")).unwrap();
+        assert_eq!(protocol(&link("ms-settings:network")), Some("ms-settings:network"));
+        assert_eq!(protocol(&link("file:///C:/x.exe")), None);
+        assert_eq!(protocol(&link(r"C:\x.exe")), None, "путь — не ссылка");
+        assert_eq!(protocol("ms-settings:network"), None);
         assert_eq!(unescape("a & b &что; &amp;"), "a & b &что; &");
     }
 
@@ -434,7 +527,7 @@ mod tests {
 
     #[test]
     fn ссылка_на_чат() {
-        assert_eq!(telegram_link("session=1&peer=12345&msg=7").as_deref(), Some("tg://openmessage?user_id=12345"));
+        assert_eq!(telegram_link("session=1&peer=12345&msg=7"), None, "человека по ссылке Telegram не откроет");
         let channel = (2u64 << 48) + 77;
         assert_eq!(
             telegram_link(&format!("peer={channel}&msg=7")).as_deref(),
