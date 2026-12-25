@@ -115,6 +115,8 @@ pub struct Info {
     pub active: bool,
     /// имя адаптера
     pub name: String,
+    /// протокол, если его видно по адаптеру: «WireGuard»
+    pub kind: &'static str,
     /// код страны выхода (NL)
     pub country: String,
     pub country_name: String,
@@ -357,6 +359,7 @@ fn check(c: &Ctx, last: &mut Option<bool>, geo: &mut Geo) {
         s.ppp = nic.as_ref().is_some_and(|n| n.ppp);
         s.info = Info {
             active,
+            kind: nic.as_ref().map_or("", |n| n.kind),
             name: nic.map(|n| n.name).unwrap_or_default(),
             ..Default::default()
         };
@@ -394,17 +397,7 @@ fn check(c: &Ctx, last: &mut Option<bool>, geo: &mut Geo) {
         let (title, sub) = {
             let i = &c.lock().info;
             if active {
-                let t = if i.country.is_empty() {
-                    "VPN подключён".to_string()
-                } else {
-                    format!("VPN подключён · {}", i.country)
-                };
-                let s = if i.country_name.is_empty() {
-                    i.name.clone()
-                } else {
-                    format!("{} · {}", i.country_name, i.name)
-                };
-                (t, s)
+                ("VPN подключён".to_string(), about(i))
             } else {
                 ("VPN отключён".to_string(), "Трафик идёт напрямую".to_string())
             }
@@ -418,7 +411,38 @@ fn check(c: &Ctx, last: &mut Option<bool>, geo: &mut Geo) {
     }
 }
 
+/// «Нидерланды · 203.0.113.7 · WireGuard»: что узнали.
+fn about(i: &Info) -> String {
+    // длинный адрес IPv6 в строку не поместится
+    let ip = if i.ip.contains(':') { "" } else { &i.ip };
+    let place = if i.country_name.is_empty() { &i.name } else { &i.country_name };
+    [place, ip, i.kind].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+/// Протокол по названию драйвера и адаптера; не видно — пусто.
+fn protocol(low: &str) -> &'static str {
+    [
+        ("amneziawg", "AmneziaWG"),
+        ("warp", "WARP"),
+        ("tailscale", "Tailscale"),
+        ("wireguard", "WireGuard"),
+        ("openvpn", "OpenVPN"),
+        ("ovpn", "OpenVPN"),
+        ("tap-windows", "OpenVPN"),
+        ("sing-tun", "sing-box"),
+        ("xray", "Xray"),
+        ("ikev2", "IKEv2"),
+        ("l2tp", "L2TP"),
+        ("sstp", "SSTP"),
+        ("pptp", "PPTP"),
+    ]
+    .into_iter()
+    .find(|p| low.contains(p.0))
+    .map_or("", |p| p.1)
+}
+
 struct Adapter {
+    kind: &'static str,
     name: String,
     ppp: bool,
 }
@@ -457,7 +481,11 @@ fn find() -> Option<Adapter> {
         }
         let ppp = a.IfType == IF_TYPE_PPP;
         if ppp || MARKERS.iter().any(|m| low.contains(m)) {
-            return Some(Adapter { name, ppp });
+            return Some(Adapter {
+                kind: protocol(&low),
+                name,
+                ppp,
+            });
         }
     }
     None
@@ -908,6 +936,20 @@ mod tests {
         let t = parse_trace("fl=1\nip=192.0.2.7\nts=1\nloc=LT\n");
         assert_eq!(t, Some(("192.0.2.7".into(), "LT".into())));
         assert_eq!(parse_trace("<html>"), None);
+        assert_eq!(
+            (protocol("wireguard tunnel home"), protocol("wan miniport (ikev2)"), protocol("tun0")),
+            ("WireGuard", "IKEv2", "")
+        );
+        let mut i = Info {
+            name: "Дом".into(),
+            kind: "WireGuard",
+            ip: "192.0.2.7".into(),
+            country_name: "Литва".into(),
+            ..Default::default()
+        };
+        assert_eq!(about(&i), "Литва · 192.0.2.7 · WireGuard");
+        (i.country_name, i.ip) = (String::new(), "2001:db8::1".into());
+        assert_eq!(about(&i), "Дом · WireGuard");
         assert!(!country_name("LT").is_empty());
     }
 }

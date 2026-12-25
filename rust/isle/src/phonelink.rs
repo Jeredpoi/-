@@ -350,13 +350,13 @@ fn scan() -> Vec<(String, String)> {
 
 // ---------- HTTP ----------
 
-struct Head {
-    method: String,
-    target: String,
+pub struct Head {
+    pub method: String,
+    pub target: String,
     agent: String,
-    length: Option<u64>,
+    pub length: Option<u64>,
     /// начало тела, пришедшее вместе с заголовками
-    rest: Vec<u8>,
+    pub rest: Vec<u8>,
 }
 
 fn client(mut tcp: TcpStream) -> io::Result<()> {
@@ -380,7 +380,7 @@ fn client(mut tcp: TcpStream) -> io::Result<()> {
     Ok(())
 }
 
-fn head(s: &mut impl Read, mut buf: Vec<u8>) -> io::Result<Option<Head>> {
+pub fn head(s: &mut impl Read, mut buf: Vec<u8>) -> io::Result<Option<Head>> {
     let until = Instant::now() + Duration::from_secs(30);
     let mut b = [0u8; 4096];
     let end = loop {
@@ -420,7 +420,7 @@ fn head(s: &mut impl Read, mut buf: Vec<u8>) -> io::Result<Option<Head>> {
 }
 
 /// Сравнение за одинаковое время: по задержке ключ не подобрать.
-fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && !a.is_empty() && a.bytes().zip(b.bytes()).fold(0, |x, (a, b)| x | (a ^ b)) == 0
 }
 
@@ -468,7 +468,7 @@ fn serve(s: &mut (impl Read + Write), begun: Vec<u8>) -> io::Result<()> {
     }
 }
 
-fn send(s: &mut impl Write, code: u16, kind: &str, body: &[u8]) -> io::Result<()> {
+pub fn send(s: &mut impl Write, code: u16, kind: &str, body: &[u8]) -> io::Result<()> {
     let word = if code == 200 { "OK" } else { "Error" };
     let head = format!(
         "HTTP/1.1 {code} {word}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",

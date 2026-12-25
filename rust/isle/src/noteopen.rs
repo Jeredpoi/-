@@ -8,15 +8,16 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::journal;
+use crate::noteacts::{self, Slot, What};
 use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HMODULE, PROPERTYKEY};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows::Win32::UI::Notifications::INotificationActivationCallback;
+use windows::Win32::UI::Notifications::{INotificationActivationCallback, NOTIFICATION_USER_INPUT_DATA};
 use windows::Win32::UI::Shell::{AO_NONE, ApplicationActivationManager, IApplicationActivationManager, IShellItem2, SHCreateItemFromParsingName};
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId};
-use windows::core::{GUID, HSTRING, PCSTR, w};
+use windows::core::{GUID, HSTRING, PCSTR, PCWSTR, w};
 
 /// Аргумент запуска: None внутри — искали и не нашли; пусто — ещё ищем.
 pub type Launch = Arc<OnceLock<Option<String>>>;
@@ -185,7 +186,7 @@ fn attr(xml: &str, what: &str) -> Option<String> {
     None
 }
 
-fn unescape(s: &str) -> String {
+pub fn unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find('&') {
@@ -227,8 +228,8 @@ pub fn owner(id: u32) -> Option<String> {
     })
 }
 
-/// Аргумент уведомления `id`, пришедшего в `created` (FILETIME): по номеру, иначе ближайшее по времени, не дальше 5 с.
-fn read_launch(id: u32, aumid: &str, created: i64) -> Option<String> {
+/// XML уведомления `id`, пришедшего в `created` (FILETIME): по номеру, иначе ближайшее по времени, не дальше 5 с.
+fn read_xml(id: u32, aumid: &str, created: i64) -> Option<String> {
     pick(with_base(id, |s, file| s.rows(file, aumid))?, id, created)
 }
 
@@ -256,41 +257,65 @@ fn pick(rows: Vec<(i64, i64, String)>, id: u32, created: i64) -> Option<String> 
     const NEAR: u64 = 5 * 10_000_000;
     let mut best: Option<(u64, String)> = None;
     for (n, at, xml) in rows {
-        let Some(l) = launch_of(&xml) else { continue };
         if n == id as i64 {
-            return Some(l);
+            return Some(xml);
         }
         let d = at.abs_diff(created);
         if d <= NEAR && best.as_ref().is_none_or(|b| d < b.0) {
-            best = Some((d, l));
+            best = Some((d, xml));
         }
     }
     best.map(|b| b.1)
 }
 
-/// Искать аргумент в фоне. Запись в базе опаздывает на доли секунды, а при потоке сообщений — и дольше.
-pub fn find(id: u32, aumid: String, created: i64, to: Launch) {
+/// Уведомление, о котором спрашиваем базу.
+pub struct Seek {
+    pub id: u32,
+    pub aumid: String,
+    pub app: String,
+    pub created: i64,
+    pub text: String,
+}
+
+/// Искать аргумент и кнопки в фоне. Запись в базе опаздывает на доли секунды, а при потоке сообщений — и дольше.
+/// `ready` — когда нашлись кнопки: плашка уже может быть на экране.
+pub fn find(s: Seek, to: Launch, acts: Slot, ready: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let waits: &[u64] = if is_telegram(&aumid) || activator(&aumid).is_some() {
-            &[0, 250, 500, 1000, 1500]
-        } else {
-            &[0, 400]
-        };
+        let Seek { id, aumid, app, created, text } = s;
+        let press = activator(&aumid).is_some();
+        let waits: &[u64] = if press { &[0, 250, 500, 1000, 1500] } else { &[0, 400] };
         let found = waits.iter().enumerate().find_map(|(i, ms)| {
             std::thread::sleep(Duration::from_millis(*ms));
-            read_launch(id, &aumid, created).map(|l| (i + 1, l))
+            read_xml(id, &aumid, created).map(|x| (i + 1, x))
         });
+        let mut a = found.as_ref().map(|f| noteacts::parse(&f.1, &text)).unwrap_or_default();
+        if !press {
+            // нажать кнопку программы нечем — остаются ссылки
+            a.reply = None;
+            a.buttons.retain(|b| matches!(b.what, What::Link(_) | What::Dismiss));
+        }
+        // у телефонных уведомлений приложение — на телефоне, вставлять некуда
+        if a.reply.is_none() && noteacts::is_ai(&aumid, &app) && !crate::phoneacts::from_phone("", &aumid) {
+            let own = std::mem::take(&mut a.buttons);
+            a = noteacts::paste_only(&text);
+            a.buttons.extend(own);
+        }
         journal::debug(
             "notify",
             &match &found {
-                Some((n, _)) => format!("аргумент запуска найден, попытка {n}"),
-                None => "аргумента запуска в базе нет".into(),
+                Some((n, _)) => format!("запись в базе найдена, попытка {n}, кнопок {}, ответ {}", a.buttons.len(), a.reply.is_some()),
+                None => "записи в базе нет".into(),
             },
         );
-        let _ = to.set(found.map(|f| f.1));
+        let some = !a.buttons.is_empty();
+        let _ = acts.set(a);
+        let _ = to.set(found.and_then(|f| launch_of(&f.1)));
+        if some {
+            ready();
+        }
     });
 }
 
@@ -359,7 +384,7 @@ fn listed_activator(aumid: &str) -> Option<GUID> {
             Some(&mut n),
         );
         if r.is_ok()
-            && let Ok(g) = CLSIDFromString(windows::core::PCWSTR(buf.as_ptr()))
+            && let Ok(g) = CLSIDFromString(PCWSTR(buf.as_ptr()))
         {
             return Some(g);
         }
@@ -369,8 +394,49 @@ fn listed_activator(aumid: &str) -> Option<GUID> {
             pid: 26,
         };
         let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(format!(r"shell:AppsFolder\{aumid}")), None).ok()?;
-        item.GetCLSID(&pkey).ok().filter(|g| *g != GUID::zeroed())
+        item.GetCLSID(&pkey).ok().filter(|g| *g != GUID::zeroed()).or_else(|| packaged(aumid))
     }
+}
+
+/// То же у программы из пакета (Claude, ChatGPT и другие из Microsoft Store): номер записан в её манифесте.
+fn packaged(aumid: &str) -> Option<GUID> {
+    use windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
+    use windows::core::PWSTR;
+    let (family, app) = aumid.split_once('!')?;
+    let dir = unsafe {
+        let (mut n, mut len) = (0u32, 0u32);
+        let family = HSTRING::from(family);
+        let _ = GetPackagesByPackageFamily(&family, &mut n, None, &mut len, None);
+        if n == 0 || len == 0 {
+            return None;
+        }
+        let mut names = vec![PWSTR::null(); n as usize];
+        let mut buf = vec![0u16; len as usize];
+        GetPackagesByPackageFamily(&family, &mut n, Some(names.as_mut_ptr()), &mut len, Some(PWSTR(buf.as_mut_ptr())))
+            .ok()
+            .ok()?;
+        let mut path = [0u16; 1024];
+        let mut len = path.len() as u32;
+        GetPackagePathByFullName(names.first()?.to_owned(), &mut len, Some(PWSTR(path.as_mut_ptr())))
+            .ok()
+            .ok()?;
+        PathBuf::from(HSTRING::from_wide(&path[..(len as usize).saturating_sub(1).min(path.len())]).to_string_lossy())
+    };
+    let id = manifest_activator(&std::fs::read_to_string(dir.join("AppxManifest.xml")).ok()?, app)?;
+    unsafe { CLSIDFromString(&HSTRING::from(format!("{{{}}}", id.trim_matches(['{', '}'])))) }.ok()
+}
+
+/// Номер активатора уведомлений приложения `app` из манифеста пакета.
+fn manifest_activator(xml: &str, app: &str) -> Option<String> {
+    let mut ours = false;
+    for t in noteacts::tags(xml) {
+        match t.name.as_str() {
+            "Application" => ours = !t.close && t.get("Id") == Some(app),
+            "ToastNotificationActivation" if ours && !t.close => return t.get("ToastActivatorCLSID").map(String::from),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// То же, а у Telegram номер известен заранее: его ярлыка в «Пуске» может и не быть.
@@ -379,14 +445,23 @@ fn activator(aumid: &str) -> Option<GUID> {
     listed_activator(aumid).or_else(|| is_telegram(aumid).then_some(telegram))
 }
 
-fn press_toast(aumid: &str, launch: &str) -> bool {
+fn press_toast(aumid: &str, launch: &str, inputs: &[(String, String)]) -> bool {
     if is_telegram(aumid) && !same_process(launch) {
         return false;
     }
     let Some(clsid) = activator(aumid) else { return false };
+    // строки живут, пока идёт вызов
+    let text: Vec<(HSTRING, HSTRING)> = inputs.iter().map(|(k, v)| (k.into(), v.into())).collect();
+    let data: Vec<NOTIFICATION_USER_INPUT_DATA> = text
+        .iter()
+        .map(|(k, v)| NOTIFICATION_USER_INPUT_DATA {
+            Key: PCWSTR(k.as_ptr()),
+            Value: PCWSTR(v.as_ptr()),
+        })
+        .collect();
     let r = unsafe {
         CoCreateInstance::<_, INotificationActivationCallback>(&clsid, None, CLSCTX_LOCAL_SERVER)
-            .and_then(|cb| cb.Activate(&HSTRING::from(aumid), &HSTRING::from(launch), &[]))
+            .and_then(|cb| cb.Activate(&HSTRING::from(aumid), &HSTRING::from(launch), &data))
     };
     if let Err(e) = &r {
         journal::debug("notify", &format!("активатор отказал: {:08X}", e.code().0));
@@ -462,6 +537,31 @@ pub fn open(aumid: String, app: String, launch: Launch, done: impl FnOnce() + Se
     });
 }
 
+/// Нажать кнопку уведомления (или отправить ответ): так же, как её нажала бы Windows. Не ждёт.
+/// `done(false)` — программа нажатие не приняла.
+pub fn press_button(aumid: String, args: String, inputs: Vec<(String, String)>, done: impl FnOnce(bool) + Send + 'static) {
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let ok = press_toast(&aumid, &args, &inputs);
+        journal::info("notify", &format!("кнопка уведомления: {}", if ok { "нажата" } else { "программа не приняла" }));
+        if ok {
+            // убранное сразу уведомление программа может ещё искать
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        done(ok);
+    });
+}
+
+/// Ссылка с кнопки уведомления.
+pub fn open_link(url: &str) -> bool {
+    protocol(&format!("{PROTOCOL}{url}")).is_some_and(|u| crate::cliptab::shell(u, None))
+}
+
 /// Сделать то же, что сделала бы Windows по клику; возвращает, каким путём вышло.
 fn press(aumid: &str, app: &str, launch: Option<&str>) -> &'static str {
     let shell = |u: &str| crate::cliptab::shell(u, None);
@@ -473,7 +573,7 @@ fn press(aumid: &str, app: &str, launch: Option<&str>) -> &'static str {
             }
         }
         Some(l) if telegram => {
-            if press_toast(aumid, l) && telegram_front() {
+            if press_toast(aumid, l, &[]) && telegram_front() {
                 return "активатор Telegram";
             }
             if telegram_link(l).is_some_and(|u| shell(&u)) {
@@ -481,7 +581,7 @@ fn press(aumid: &str, app: &str, launch: Option<&str>) -> &'static str {
             }
         }
         Some(l) => {
-            if press_toast(aumid, l) {
+            if press_toast(aumid, l, &[]) {
                 return "активатор приложения";
             }
             if crate::notify::find_url(l).is_some_and(|u| shell(&u)) {
@@ -520,9 +620,19 @@ mod tests {
     fn выбор_записи() {
         let row = |id, at: i64, l: &str| (id, at, format!("<toast launch=\"{l}\"/>"));
         let rows = || vec![row(1, 100, "первый"), row(2, 40_000_000, "второй")];
+        let pick = |r, id, at| pick(r, id, at).and_then(|x| launch_of(&x));
         assert_eq!(pick(rows(), 1, 0).as_deref(), Some("первый"));
         assert_eq!(pick(rows(), 9, 39_000_000).as_deref(), Some("второй"));
         assert_eq!(pick(rows(), 9, 900_000_000), None);
+    }
+
+    #[test]
+    fn активатор_из_манифеста() {
+        let x = r#"<Package><Applications><Application Id="Other"><Extensions><desktop:ToastNotificationActivation ToastActivatorCLSID="1"/></Extensions></Application>
+            <Application Id="App" Executable="a.exe"><Extensions><desktop:Extension Category="windows.toastNotificationActivation">
+            <desktop:ToastNotificationActivation ToastActivatorCLSID="abc-2" /></desktop:Extension></Extensions></Application></Applications></Package>"#;
+        assert_eq!(manifest_activator(x, "App").as_deref(), Some("abc-2"));
+        assert_eq!(manifest_activator(x, "Нет"), None);
     }
 
     #[test]

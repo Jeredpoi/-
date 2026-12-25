@@ -175,13 +175,20 @@ impl App {
 /// Устройства Logitech — в список Bluetooth: чего там нет, добавить, у остальных дополнить заряд.
 pub fn with_ghub(mut list: Vec<Device>) -> Vec<Device> {
     for r in ghub() {
-        if r.name.trim().is_empty() {
-            continue;
+        // без названия — хотя бы что это
+        let name = match (r.name.trim(), r.kind) {
+            ("", Kind::Mouse) => "Мышь Logitech",
+            ("", Kind::Keyboard) => "Клавиатура Logitech",
+            ("", Kind::Audio) => "Наушники Logitech",
+            ("", _) if r.percent.is_none() => continue,
+            ("", _) => "Устройство Logitech",
+            (n, _) => n,
         }
-        match list.iter_mut().find(|d| same(&d.name, &r.name)) {
+        .to_string();
+        match list.iter_mut().find(|d| same(&d.name, &name)) {
             Some(d) => d.battery = d.battery.or(r.percent),
             None => list.push(Device {
-                name: r.name,
+                name,
                 kind: r.kind,
                 connected: true,
                 battery: r.percent,

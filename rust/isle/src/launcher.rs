@@ -50,6 +50,9 @@ const M: f32 = 18.0;
 const W: f32 = 560.0;
 const FIELD_H: f32 = 48.0;
 const ROW_H: f32 = 42.0;
+/// строка с ответом выше обычной на столько
+const ANSWER: f32 = 26.0;
+const WM_RATES: u32 = WM_APP + 29;
 const FOOT_H: f32 = 31.0;
 const LIST_PAD: f32 = 6.0;
 const ICON_X: f32 = 14.0;
@@ -212,6 +215,7 @@ struct Res {
     kit: Kit,
     edit: Edit,
     title: IDWriteTextFormat,
+    answer: IDWriteTextFormat,
     small: IDWriteTextFormat,
     glyphs: RefCell<HashMap<&'static str, ID2D1PathGeometry>>,
     pics: HashMap<String, Option<ID2D1Bitmap1>>,
@@ -372,6 +376,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_CATALOG => with(|l| l.refresh()).is_some(),
         WM_ICON => with(|l| l.render()).is_some(),
         WM_FILES => with(|l| l.on_files()).is_some(),
+        WM_RATES => with(|l| l.refresh()).is_some(),
         WM_FRAME => with(|l| {
             l.framing.set(false);
             l.render();
@@ -555,6 +560,10 @@ impl Launcher {
     fn rebuild(&mut self, q: String, keep: bool) {
         let chosen = self.items.get(self.sel).filter(|_| keep && self.touched).map(|i| i.key.clone());
         self.ask_files(&q);
+        let hwnd = self.hwnd.0 as isize;
+        crate::convert::prepare(&q, move || unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_RATES, WPARAM(0), LPARAM(0));
+        });
         let ql = appcatalog::norm(&q);
         let other = appcatalog::other_layout(&q);
         // пока ищутся новые файлы, показываем прежние, если подходят: список не схлопывается на каждой букве
@@ -721,6 +730,9 @@ impl Launcher {
             }
             _ => {}
         }
+        // первая строка с ответом выше остальных
+        let more = answer_h(&self.items);
+        let y = if y < TOP + ROW_H + more { y.min(TOP + ROW_H - 0.1) } else { y - more };
         let i = ((y - TOP) / ROW_H).floor();
         if !(M..M + W).contains(&x) || i < 0.0 || i as usize >= self.items.len() {
             return;
@@ -795,7 +807,7 @@ impl Launcher {
         let list = if self.peak == 0 {
             0.0
         } else {
-            1.0 + LIST_PAD + ROW_H * self.peak as f32 + FOOT_H
+            1.0 + LIST_PAD + ROW_H * self.peak as f32 + answer_h(&self.items) + FOOT_H
         };
         FIELD_H + list + M * 2.0
     }
@@ -887,7 +899,11 @@ impl Launcher {
             k.fill_round(g, x, y + FIELD_H, W, 1.0, 0.0, theme::CARD_BORDER, a);
             let top = y + TOP - M;
             for (i, it) in self.items.iter().enumerate() {
-                r.row(it, x, top + i as f32 * ROW_H, i == self.sel, a)?;
+                if matches!(it.run, Run::Calc(..)) {
+                    r.answer(it, x, top, i == self.sel, a);
+                    continue;
+                }
+                r.row(it, x, top + answer_h(&self.items) + i as f32 * ROW_H, i == self.sel, a)?;
             }
             if let Some(it) = self.items.get(self.sel) {
                 let fy = y + h - FOOT_H;
@@ -915,6 +931,7 @@ impl Res {
         Ok(Self {
             edit: Edit::new(&gfx, false, 16.0, W - TEXT_X - 16.0, FIELD_H, (0.0, 13.0), hint)?,
             title: ui::one_line(&gfx, 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, lead)?,
+            answer: ui::one_line(&gfx, 25.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, lead)?,
             small: ui::one_line(&gfx, 11.0, DWRITE_FONT_WEIGHT_NORMAL, lead)?,
             glyphs: RefCell::default(),
             pics: HashMap::new(),
@@ -940,6 +957,20 @@ impl Res {
         if let Some(i) = m.get(d) {
             self.kit.icon(&self.gfx, i, x, y, size, 2.0, c, a);
         }
+    }
+
+    /// Ответ на пример или перевод единиц: крупно.
+    fn answer(&self, it: &Item, x: f32, y: f32, sel: bool, a: f32) {
+        let (g, k, h) = (&self.gfx, &self.kit, ROW_H + ANSWER);
+        if sel {
+            k.fill_round(g, x + LIST_PAD, y, W - LIST_PAD * 2.0, h, 12.0, theme::SEL_BG, a);
+        }
+        let (cx, cy) = (x + ICON_X, y + (h - CHIP) / 2.0);
+        k.fill_round(g, cx, cy, CHIP, CHIP, 9.0, theme::accent(), a);
+        self.glyph(it.icon, cx + 7.5, cy + 7.5, 15.0, theme::BG, a);
+        let (l, r) = (x + TEXT_X, x + W - 16.0);
+        k.text(g, &it.sub, &self.small, gfx::rect(l, y + 9.0, r, y + 25.0), theme::MUTED, a);
+        k.text(g, &it.title, &self.answer, gfx::rect(l, y + 24.0, r, y + 60.0), theme::FG, a);
     }
 
     fn row(&self, it: &Item, x: f32, y: f32, sel: bool, a: f32) -> Result<()> {
@@ -1014,6 +1045,17 @@ impl App {
 
 // ---------- что показать ----------
 
+/// Прибавка высоты, когда первой стоит строка с ответом.
+fn answer_h(items: &[Item]) -> f32 {
+    if items.first().is_some_and(|i| matches!(i.run, Run::Calc(..))) {
+        ANSWER
+    } else {
+        0.0
+    }
+}
+
+const SWAP: &str = "M4 8h15M15.5 4.5L19 8l-3.5 3.5M20 16H5M8.5 12.5L5 16l3.5 3.5";
+
 fn compose(q: &str, ql: &str, other: Option<&str>, apps: &[Entry], stats: &HashMap<String, (i32, i64)>, files: &[Hit], chosen: Option<&str>) -> Vec<Item> {
     let any = !ql.is_empty();
     let now = appcatalog::now_ticks();
@@ -1045,9 +1087,28 @@ fn compose(q: &str, ql: &str, other: Option<&str>, apps: &[Entry], stats: &HashM
         out.push(Item {
             key: "calc".into(),
             title: format!("= {r}"),
-            sub: "Enter — скопировать результат".into(),
+            sub: q.into(),
             icon: CHECK,
             run: Run::Calc(q.to_string(), r),
+            score: 0,
+            hl: Vec::new(),
+            full: None,
+        });
+    }
+    if any
+        && out.is_empty()
+        && let Some(r) = crate::convert::answer(q)
+    {
+        out.push(Item {
+            key: "calc".into(),
+            title: r.to,
+            sub: if r.money {
+                format!("{} · курс exchangerate-api.com", r.from)
+            } else {
+                r.from
+            },
+            icon: SWAP,
+            run: Run::Calc(q.to_string(), r.copy),
             score: 0,
             hl: Vec::new(),
             full: None,
@@ -1303,7 +1364,15 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
         hit("Запись", r"C:\Users\user\Videos\Запись", true),
         hit("Запись звонка.mp3", r"D:\Музыка\Запись звонка.mp3", false),
     ];
-    for (name, q) in [("bar-empty", ""), ("bar-find", "зап"), ("bar-calc", "15%*2000"), ("bar-none", "ъъъ")] {
+    crate::convert::sample();
+    for (name, q) in [
+        ("bar-empty", ""),
+        ("bar-find", "зап"),
+        ("bar-calc", "15%*2000"),
+        ("bar-units", "5 км в милях"),
+        ("bar-money", "100$ в рублях"),
+        ("bar-none", "ъъъ"),
+    ] {
         let files = if q == "зап" { &files[..] } else { &[] };
         l.items = compose(q, q, None, &apps, &HashMap::new(), files, None);
         l.peak = l.items.len();

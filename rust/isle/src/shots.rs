@@ -364,6 +364,7 @@ pub fn note(o: &Outcome) -> Note {
         updated: false,
         logo: o.thumb.clone(),
         launch: Default::default(),
+        acts: Default::default(),
     }
 }
 

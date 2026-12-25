@@ -738,6 +738,7 @@ impl Pill {
 
     pub fn timer_finished(&mut self) {
         self.done_until = Some(Instant::now() + Duration::from_millis(2500));
+        self.clawd.cheer();
     }
 
     /// Сверить таймер. `true` — цифры сменились или мигают, нужен кадр.
@@ -952,6 +953,7 @@ impl Pill {
             cursor: self.cursor.map(|(x, y)| (x - cx, y - cy)),
             screen: self.screen,
             hour: self.hour,
+            clock: self.timer.running.then_some(self.timer.left),
         };
         self.clawd.step(dt, &input);
         self.words(d);

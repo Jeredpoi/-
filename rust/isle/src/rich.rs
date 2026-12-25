@@ -432,8 +432,14 @@ impl Doc {
                 self.outdent();
                 return;
             }
+            // после дела с галочкой — новое дело; в пустом Enter галочку убирает
+            let boxed = a >= s + 2 && self.boxed(s).is_some();
+            if boxed && a == b && e == s + 2 {
+                self.toggle_check();
+                return;
+            }
             self.remember(Last::Other);
-            let mut p = self.piece("\n", st);
+            let mut p = self.piece(if boxed { "\n☐ " } else { "\n" }, st);
             let mut next = self.p.paras[i].clone();
             if let Some(l) = &mut next.list {
                 l.start = false;
@@ -686,6 +692,12 @@ impl Doc {
         self.anchor = shift(anchor);
     }
 
+    /// Строка с галочкой, которая начинается в `a`: сделано ли дело.
+    fn boxed(&self, a: usize) -> Option<bool> {
+        let t = self.p.text.get(a..a + 2)?;
+        (is_box(t[0]) && t[1] == b' ' as u16).then_some(t[0] == 0x2611)
+    }
+
     /// Щелчок у начала строки: ☐ ↔ ☑. `true` — переключили.
     pub fn click_check(&mut self, pos: usize) -> bool {
         let (a, b) = self.para_bounds(pos.min(self.p.text.len()));
@@ -780,7 +792,7 @@ impl Doc {
     }
 }
 
-fn is_box(u: u16) -> bool {
+pub fn is_box(u: u16) -> bool {
     u == 0x2610 || u == 0x2611
 }
 
@@ -1263,6 +1275,13 @@ mod tests {
         assert!(!d.click_check(9) && !d.click_check(0));
         d.toggle_check();
         assert_eq!((d.plain().as_str(), d.caret), ("хлеб\r\nмолоко", 7));
+        // Enter продолжает список дел, а в пустом деле — заканчивает
+        d.toggle_check();
+        d.go(13, false);
+        d.typed('\n');
+        assert_eq!(d.plain(), "хлеб\r\n☐ молоко\r\n☐ ");
+        d.typed('\n');
+        assert_eq!(d.plain(), "хлеб\r\n☐ молоко");
     }
 
     #[test]
