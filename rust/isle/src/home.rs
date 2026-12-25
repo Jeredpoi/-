@@ -171,7 +171,7 @@ pub enum Hit {
     Repeat,
     /// Полоса прогресса; доля ×1000 — где щёлкнули.
     Progress(u16),
-    /// подпись «Spicy Lyrics»
+    /// подпись сервиса текстов
     LyricsSite,
     Source,
     /// Строка текста песни.
@@ -749,7 +749,7 @@ impl Home {
         self.cur = self.item_at(self.info.sung_pos());
     }
 
-    /// Подпись под текстом: авторы песни и чья разметка (условие Spicy Lyrics).
+    /// Подпись под текстом: авторы песни и чья разметка (условие сервисов).
     fn sign(&mut self, tw: f32) {
         let Some(c) = self.lyrics.credit.clone() else { return };
         let mut v = Vec::new();
@@ -758,7 +758,7 @@ impl Home {
                 v.push(format!("{what}: {who}"));
             }
         }
-        v.push("Текст: Spicy Lyrics".into());
+        v.push(format!("Текст: {}", c.from));
         let wide: Vec<u16> = v.join("\n").encode_utf16().collect();
         let all = DWRITE_TEXT_RANGE {
             startPosition: 0,
@@ -1036,10 +1036,15 @@ impl Home {
         None
     }
 
+    /// Сайт сервиса, чей текст показан.
+    fn lyrics_site(&self) -> &'static str {
+        self.lyrics.credit.as_ref().map_or(crate::lastwave::SITE, |c| c.site)
+    }
+
     /// Подсказка у курсора.
     pub fn tip(&self, h: Hit) -> String {
         match h {
-            Hit::LyricsSite => "Открыть spicylyrics.org".into(),
+            Hit::LyricsSite => format!("Открыть {}", self.lyrics_site().trim_start_matches("https://")),
             Hit::Source => "Откуда играет музыка".into(),
             Hit::Mixer => "Громкость программ".into(),
             Hit::Devices => "Куда выводить звук".into(),
@@ -1080,12 +1085,12 @@ impl Home {
                 self.seek_to = Some(self.info.dur * f as f64 / 1000.0);
                 Act::None
             }
-            Hit::LyricsSite => Act::Site(crate::spicy::SITE),
+            Hit::LyricsSite => Act::Site(self.lyrics_site()),
             Hit::Lyric(i) => {
                 // перемотка на начало строки; список снова следит за песней
                 let at = self.items.get(i as usize).map_or(0.0f64, |it| it.start);
                 if at.is_infinite() {
-                    return Act::Site(crate::spicy::SITE);
+                    return Act::Site(self.lyrics_site());
                 }
                 self.browsing = false;
                 self.anim = true;
@@ -1500,9 +1505,9 @@ impl Home {
             return;
         }
         let src = match &self.lyrics.credit {
-            Some(c) if !c.by.is_empty() => format!("Spicy Lyrics · {}", c.by),
-            Some(_) => "Spicy Lyrics".into(),
-            None => "LRCLIB".to_string(),
+            Some(c) if !c.by.is_empty() => format!("{} · {}", c.from, c.by),
+            Some(c) => c.from.into(),
+            None => String::new(),
         };
         let src_t = oy + CARD_H - 1.0 - 10.0 - 9.0 * LH;
         k.text(

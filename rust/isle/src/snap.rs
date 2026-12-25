@@ -931,7 +931,8 @@ fn karaoke(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         line(76.0, "Последняя строка"),
     ];
     let credit = Credit {
-        by: "сообщество",
+        from: "Lastwave Lyrics",
+        site: crate::lastwave::SITE,
         writers: "Автор Песни".into(),
         maker: "участник".into(),
         ..Default::default()

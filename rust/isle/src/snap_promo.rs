@@ -253,7 +253,13 @@ fn open(dir: &Path) -> Result<()> {
     let mut isle = ready(&set.g)?;
     let info = track();
     isle.panel.home.set(&set.g, info.clone());
-    isle.panel.home.pretend(Arc::new(song()), Credit::default());
+    isle.panel.home.pretend(
+        Arc::new(song()),
+        Credit {
+            from: "Lastwave Lyrics",
+            ..Default::default()
+        },
+    );
     isle.panel.home.set_player("glow");
     let city = City {
         name: "Москва".into(),

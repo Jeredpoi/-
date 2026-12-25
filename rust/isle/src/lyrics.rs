@@ -28,9 +28,13 @@ pub struct Word {
     pub text: String,
 }
 
-/// Чей текст (у LRCLIB подписи нет).
+/// Чей текст.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Credit {
+    /// сервис и его сайт
+    pub from: &'static str,
+    pub site: &'static str,
+    /// откуда текст у самого сервиса
     pub by: &'static str,
     pub writers: String,
     pub uploader: String,
@@ -41,6 +45,26 @@ pub struct Credit {
 pub type Times = Vec<(f64, f64)>;
 
 impl Line {
+    /// Строка из слов: текст собирается из них же, чтобы буквы и время не разошлись.
+    pub fn sung(at: f64, end: Option<f64>, text: &str, mut words: Vec<Word>) -> Option<Self> {
+        let text: String = if words.is_empty() {
+            text.into()
+        } else {
+            words.iter().map(|w| w.text.as_str()).collect()
+        };
+        let text = text.trim().to_string();
+        for w in &mut words {
+            w.text = w.text.trim().into();
+        }
+        let at = words.first().map_or(at, |w| w.at.min(at));
+        (!text.is_empty()).then(|| Self {
+            at,
+            text,
+            end: end.filter(|e| *e > at),
+            words,
+        })
+    }
+
     /// `pace` — сколько секунд в этой песне уходит на букву (см. `pace`).
     pub fn times(&self, next: Option<f64>, pace: f64) -> Times {
         let text: Vec<u16> = self.text.encode_utf16().collect();
@@ -93,6 +117,24 @@ impl Line {
         out.resize(text.len(), (e, e));
         out
     }
+}
+
+/// По порядку, а длинный проигрыш между строками — отдельной пустой строкой, иначе прошлая горит всё это время.
+pub fn with_gaps(mut lines: Vec<Line>) -> Vec<Line> {
+    lines.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let mut all: Vec<Line> = Vec::with_capacity(lines.len() + 8);
+    for l in lines {
+        if let Some(end) = all.last().and_then(|p| p.end)
+            && l.at - end >= 4.0
+        {
+            all.push(Line {
+                at: end + 0.3,
+                ..Default::default()
+            });
+        }
+        all.push(l);
+    }
+    all
 }
 
 /// Сколько времени берёт буква рядом с другими: слог держится на гласной.
@@ -179,7 +221,7 @@ pub struct Lyrics {
     pub loading: bool,
     /// Строки текущего трека; None — текста нет (или ещё ищем).
     pub lines: Option<Lines>,
-    /// Подпись Spicy Lyrics; None — LRCLIB.
+    /// Чей это текст.
     pub credit: Option<Arc<Credit>>,
 }
 
@@ -282,26 +324,53 @@ impl Lyrics {
     }
 }
 
+/// Сначала ищем время каждого слова: Lastwave, LRCLIB, Spicy Lyrics. Ни у кого нет — берём текст по строкам.
 fn song(artist: &str, title: &str, dur: f64) -> Result<Song, ()> {
-    use crate::spicy::Answer;
-    let later = match crate::spicy::find(artist, title, dur) {
-        Answer::Ok(l, c) => {
-            return Ok(Song {
-                lines: Some(Arc::new(l)),
-                credit: Some(Arc::new(c)),
-                ..Default::default()
-            });
-        }
-        a => matches!(a, Answer::Later),
+    use crate::{lastwave, spicy};
+    let by_word = |l: &[Line]| l.iter().any(|l| !l.words.is_empty());
+    let made = |lines: Vec<Line>, credit: Credit, later: bool| {
+        Ok(Song {
+            lines: Some(Arc::new(lines)),
+            credit: Some(Arc::new(credit)),
+            later,
+            ..Default::default()
+        })
     };
-    Ok(Song {
-        lines: fetch(artist, title, dur)?,
-        later,
+    let from = |from: &'static str, site: &'static str| Credit {
+        from,
+        site,
         ..Default::default()
-    })
+    };
+    let wave = || from("Lastwave Lyrics", lastwave::SITE);
+    let lrc = || from("LRCLIB", "https://lrclib.net");
+    let (mut later, mut plain) = (false, None);
+    match lastwave::find(artist, title, dur) {
+        lastwave::Answer::Ok(l) if by_word(&l) => return made(l, wave(), false),
+        lastwave::Answer::Ok(l) => plain = Some(l),
+        lastwave::Answer::None => {}
+        lastwave::Answer::Later => later = true,
+    }
+    let open = fetch(artist, title, dur);
+    if let Ok(Some(l)) = &open
+        && by_word(l)
+    {
+        return made(l.clone(), lrc(), false);
+    }
+    match spicy::find(artist, title, dur) {
+        spicy::Answer::Ok(l, c) => return made(l, c, later),
+        spicy::Answer::None => {}
+        spicy::Answer::Later => later = true,
+    }
+    if let Some(l) = plain {
+        return made(l, wave(), later);
+    }
+    match open? {
+        Some(l) => made(l, lrc(), later),
+        None => Ok(Song { later, ..Default::default() }),
+    }
 }
 
-fn fetch(artist: &str, title: &str, dur: f64) -> Result<Option<Lines>, ()> {
+fn fetch(artist: &str, title: &str, dur: f64) -> Result<Option<Vec<Line>>, ()> {
     let t0 = std::time::Instant::now();
     let mut path = format!("/api/search?track_name={}", enc(title));
     if !artist.is_empty() {
@@ -314,9 +383,100 @@ fn fetch(artist: &str, title: &str, dur: f64) -> Result<Option<Lines>, ()> {
     }
     crate::journal::debug("lyrics", &format!("поиск за {} мс, {} КБ", t0.elapsed().as_millis(), body.len() / 1024));
     let json: serde_json::Value = serde_json::from_slice(&body).map_err(|_| ())?;
-    let lines = pick(&json, dur).map(|s| parse(&s)).filter(|l| !l.is_empty());
-    crate::journal::debug("lyrics", &format!("lrclib: {} строк", lines.as_ref().map_or(0, Vec::len)));
-    Ok(lines.map(Arc::new))
+    let words = pick_words(&json, dur);
+    let by_word = words.is_some();
+    let lines = words.or_else(|| pick(&json, dur).map(|s| parse(&s)).filter(|l| !l.is_empty()));
+    crate::journal::debug(
+        "lyrics",
+        &format!(
+            "lrclib: {} строк, по словам: {}",
+            lines.as_ref().map_or(0, Vec::len),
+            if by_word { "да" } else { "нет" }
+        ),
+    );
+    Ok(lines)
+}
+
+/// Из найденного — разметка по словам, если она от записи той же длины.
+fn pick_words(json: &serde_json::Value, dur: f64) -> Option<Vec<Line>> {
+    let far = |it: &serde_json::Value| (it["duration"].as_f64().unwrap_or(0.0) - dur).abs();
+    let mut all: Vec<_> = json.as_array()?.iter().filter(|it| it["hasWordSync"] == true).collect();
+    if dur > 0.0 {
+        all.retain(|it| far(it) <= 2.0);
+        all.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    }
+    all.iter()
+        .map(|it| parse_words(it["lyricsfile"].as_str().unwrap_or("")))
+        .find(|l| l.iter().any(|l| !l.words.is_empty()))
+}
+
+/// Разбор Lyricsfile (YAML от LRCLIB): нужны только строки, слова и их время.
+fn parse_words(file: &str) -> Vec<Line> {
+    /// значение после «ключ:», без кавычек YAML; пробел в конце слова важен
+    fn plain(v: &str) -> String {
+        let v = v.trim();
+        if let Some(s) = v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+            return s.replace("''", "'");
+        }
+        if v.starts_with('"') {
+            return serde_json::from_str(v).unwrap_or_default();
+        }
+        v.into()
+    }
+    #[derive(Default)]
+    struct Raw {
+        text: String,
+        at: Option<f64>,
+        end: Option<f64>,
+        words: Vec<(String, Option<f64>, Option<f64>)>,
+    }
+    let mut raw: Vec<Raw> = Vec::new();
+    // отступ строк песни; глубже — их слова
+    let (mut inside, mut base) = (false, None);
+    for l in file.lines() {
+        let body = l.trim_start();
+        let pad = l.len() - body.len();
+        if pad == 0 && !body.starts_with('-') && !body.is_empty() {
+            inside = body.trim_end() == "lines:";
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        let (new, body) = body.strip_prefix("- ").map_or((false, body), |b| (true, b));
+        let deep = pad > *base.get_or_insert(pad) && (new || pad > base.unwrap_or(0) + 2);
+        // у слова «- text» отступ больше, чем у строки, или такой же, как у ключа «words»
+        let word = deep || !new && pad > base.unwrap_or(0) + 2;
+        if new && word {
+            if let Some(r) = raw.last_mut() {
+                r.words.push(Default::default());
+            }
+        } else if new {
+            raw.push(Raw::default());
+        }
+        let (Some(r), Some((k, v))) = (raw.last_mut(), body.split_once(':')) else {
+            continue;
+        };
+        let ms = || v.trim().parse::<f64>().ok().map(|t| t / 1000.0);
+        match (k, word, r.words.last_mut()) {
+            ("text", true, Some(w)) => w.0 = plain(v),
+            ("start_ms", true, Some(w)) => w.1 = ms(),
+            ("end_ms", true, Some(w)) => w.2 = ms(),
+            ("text", false, _) => r.text = plain(v),
+            ("start_ms", false, _) => r.at = ms(),
+            ("end_ms", false, _) => r.end = ms(),
+            _ => {}
+        }
+    }
+    let lines = raw.into_iter().filter_map(|r| {
+        let words = r.words.into_iter().filter_map(|(text, at, end)| {
+            let at = at?;
+            let end = end.filter(|e| *e > at);
+            (!text.trim().is_empty()).then_some(Word { at, end, text })
+        });
+        Line::sung(r.at?, r.end, &r.text, words.collect())
+    });
+    with_gaps(lines.collect())
 }
 
 /// Из найденного — синхронизированный текст с длительностью ближе всего к треку.
@@ -568,6 +728,28 @@ mod tests {
         // вторая попытка после сбоя сети назначена, найденное не пропало
         l.reply.lock().unwrap().push(("а|вторая".into(), 200.0, Err(())));
         assert!(!l.poll() && l.again.is_some() && l.lines.is_some());
+    }
+
+    #[test]
+    fn слова_из_lyricsfile() {
+        let head = "version: '1.0'\nmetadata:\n  title: Имя\n  duration_ms: 9000\nlines:\n";
+        let tail = "plain: |-\n  - text: не сюда\n  start_ms: 5\n";
+        // слова на одном отступе с ключом «words» и глубже — в YAML можно и так и так
+        for pad in ["  ", "    "] {
+            let w = |t: &str, at: u32| format!("{pad}- text: {t}\n{pad}  start_ms: {at}\n");
+            let file = format!(
+                "{head}- text: Don''t\n  start_ms: 1000\n  end_ms: 3000\n  words:\n{}{}- text: 'Да: нет'\n  start_ms: 8000\n{tail}",
+                w("'Don''t '", 1100),
+                w("\"stop\"", 2000),
+            );
+            let l = parse_words(&file);
+            assert_eq!(l.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Don't stop", "", "Да: нет"]);
+            assert_eq!((l[0].at, l[0].end, l[0].words.len()), (1.0, Some(3.0), 2));
+            assert_eq!((l[0].words[1].at, l[0].words[1].text.as_str()), (2.0, "stop"));
+            // версия другой длины не подходит
+            let json = serde_json::json!([{"duration": 200.0, "hasWordSync": true, "lyricsfile": file}]);
+            assert!(pick_words(&json, 230.0).is_none() && pick_words(&json, 201.0).is_some());
+        }
     }
 
     #[test]

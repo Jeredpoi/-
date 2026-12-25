@@ -1,5 +1,5 @@
 //! Тексты с разметкой по слогам из Spicy Lyrics (developers.spicylyrics.org). Как `SpicyLyrics` в C#.
-//! Сервис отказал или текста нет — берётся LRCLIB. По условиям сервиса источник всегда подписан рядом с текстом.
+//! Запасной: спрашиваем, когда по словам нет ни у Lastwave, ни у LRCLIB. По условиям сервиса источник всегда подписан рядом с текстом.
 //! В журнал — только статусы: ни названий, ни текстов.
 
 use std::sync::Mutex;
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::http::Session;
 use crate::journal;
-use crate::lyrics::{Credit, Line, Word, enc};
+use crate::lyrics::{Credit, Line, Word, enc, with_gaps};
 use serde_json::Value;
 
 pub const SITE: &str = "https://spicylyrics.org";
@@ -146,6 +146,8 @@ fn credit(body: &Value) -> Credit {
     let ours = body["source"] == "spicy_lyrics";
     let writers: Vec<_> = body["SongWriters"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).collect();
     Credit {
+        from: "Spicy Lyrics",
+        site: SITE,
         by: match body["source"].as_str() {
             Some("apple_music") => "Apple Music",
             Some("spotify") => "Spotify",
@@ -203,21 +205,7 @@ fn map(body: &Value) -> Vec<Line> {
         line.end = line.end.filter(|e| *e > at);
         out.push(line);
     }
-    out.sort_by(|a, b| a.at.total_cmp(&b.at));
-    // длинный проигрыш между строками — отдельной пустой строкой, иначе прошлая горит всё это время
-    let mut all: Vec<Line> = Vec::with_capacity(out.len() + 8);
-    for l in out {
-        if let Some(end) = all.last().and_then(|p| p.end)
-            && l.at - end >= 4.0
-        {
-            all.push(Line {
-                at: end + 0.3,
-                ..Default::default()
-            });
-        }
-        all.push(l);
-    }
-    all
+    with_gaps(out)
 }
 
 #[cfg(test)]

@@ -466,7 +466,14 @@ pub fn sections() -> Vec<Section> {
                 group("ТЕКСТ ПЕСНИ"),
                 flag(TEXT, "LyricsEnabled", true, "Текст песни", "Строки в такт музыке"),
                 flag(LAYERS, "LyricsOnHome", true, "На Главной", "Справа от обложки").under("LyricsEnabled"),
-                text(KEY, "SpicyKeyProtected", "Ключ Spicy Lyrics", "Можно свой, есть встроенный", "Вставь ключ").under("LyricsEnabled"),
+                text(
+                    KEY,
+                    "SpicyKeyProtected",
+                    "Ключ Spicy Lyrics",
+                    "Запасной источник текстов, можно без своего",
+                    "Вставь ключ",
+                )
+                .under("LyricsEnabled"),
                 group("SPOTIFY · ПО ЖЕЛАНИЮ"),
                 text(KEY, "SpotifyClientId", "Client ID", "Из своего приложения Spotify", "Вставь Client ID"),
                 press(Press::SpotifyUri),
