@@ -113,17 +113,13 @@ const IDEAS: [(&str, &str, &str); 4] = [
     ),
     (
         "Разобраться",
-        "Объясни простыми словами, как работает VPN",
+        "Объясни просто, как работает VPN",
         "M9 18h6M10.5 21h3M9 15.2a6 6 0 1 1 6 0V18H9z",
     ),
-    (
-        "Написать",
-        "Помоги написать вежливое письмо о переносе встречи",
-        "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3",
-    ),
+    ("Написать", "Напиши письмо о переносе встречи", "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"),
     (
         "Придумать",
-        "Придумай пять идей, чем заняться в выходные",
+        "Придумай пять идей на выходные",
         "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6",
     ),
 ];
@@ -512,6 +508,7 @@ impl ChatView {
             msg,
             worker: Worker::start(hwnd, msg),
         });
+        self.fit_chip();
     }
 
     /// Настройки ИИ сменились.
@@ -1931,6 +1928,9 @@ impl ChatView {
 
     /// Какой сервис и модель отвечают.
     fn draw_chip(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
+        if self.chip_w <= 0.0 {
+            return;
+        }
         let (w, r) = (self.chip_w, ox + CONTENT_W - 14.0);
         let (l, t) = (r - w, oy + 9.0);
         let on = hover == Some(Hit::Model);
@@ -2087,7 +2087,7 @@ impl ChatView {
     }
 
     fn draw_card(&self, g: &Gfx, k: &Kit, i: usize, f: &str, x: f32, y: f32, w: f32, hover: Option<Hit>, a: f32) {
-        k.fill_round(g, x, y, w, CARD, 10.0, theme::CHIP_BG, a);
+        k.fill_round(g, x, y, w, CARD, 12.0, theme::SEL_BG, a);
         if chatdata::is_image(f) {
             self.draw_pic(g, f, gfx::rect(x, y, x + w, y + CARD), true, a * if self.sees { 1.0 } else { 0.45 });
         } else {
@@ -2296,9 +2296,9 @@ impl ChatView {
             for c in &p.chips {
                 k.fill_round(
                     g,
-                    tx + c.left - 3.0,
+                    tx + c.left - 1.5,
                     ty + c.top + 1.0,
-                    c.right - c.left + 6.0,
+                    c.right - c.left + 3.0,
                     c.bottom - c.top - 2.0,
                     5.0,
                     theme::SEL_BG,

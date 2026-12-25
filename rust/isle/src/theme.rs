@@ -66,7 +66,7 @@ static ENDS: [AtomicU32; 2] = [AtomicU32::new(0xECECF1), AtomicU32::new(0xECECF1
 static SUNSET: AtomicBool = AtomicBool::new(false);
 
 /// Акцент и концы градиента.
-type Paint = [u32; 3];
+pub type Paint = [u32; 3];
 
 fn paint_of(accent: &str, sunset: bool) -> Paint {
     let light = |c: u32| 299 * (c >> 16 & 0xff) + 587 * (c >> 8 & 0xff) + 114 * (c & 0xff);
@@ -100,12 +100,18 @@ pub fn turn(accent: &str, sunset: bool) {
     SUNSET.store(sunset, Ordering::Relaxed);
     let to = paint_of(accent, sunset);
     let Ok(mut f) = FADE.lock() else { return };
-    let now = [&ACCENT, &ENDS[0], &ENDS[1]].map(|c| c.load(Ordering::Relaxed));
+    let now = shade();
     let goal = f.map_or(now, |f| f.1);
     if goal != to {
         *f = Some((now, to, Instant::now()));
         FADING.store(true, Ordering::Relaxed);
     }
+}
+
+/// Цвет на экране сейчас. Окно помнит, каким рисовало в последний раз, и рисует снова, если он другой:
+/// переход мог закончить не оно.
+pub fn shade() -> Paint {
+    [&ACCENT, &ENDS[0], &ENDS[1]].map(|c| c.load(Ordering::Relaxed))
 }
 
 /// Цвет ещё перетекает.
@@ -114,13 +120,12 @@ pub fn fading() -> bool {
 }
 
 /// Цвет на сейчас. Зовут и остров, и окно настроек — считается от часов, поэтому лишний вызов ничего не ускоряет.
-/// `true` — цвет сдвинулся.
-pub fn tick() -> bool {
+pub fn tick() {
     if !fading() {
-        return false;
+        return;
     }
-    let Ok(mut f) = FADE.lock() else { return false };
-    let Some((from, to, at)) = *f else { return false };
+    let Ok(mut f) = FADE.lock() else { return };
+    let Some((from, to, at)) = *f else { return };
     let t = at.elapsed().as_secs_f32() / FADE_SECS;
     if t >= 1.0 {
         put(to);
@@ -130,7 +135,6 @@ pub fn tick() -> bool {
         let p = crate::motion::both(t);
         put(std::array::from_fn(|i| between(from[i], to[i], p)));
     }
-    true
 }
 
 /// Цвет на доле пути `p`.

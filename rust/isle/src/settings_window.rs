@@ -278,6 +278,8 @@ struct Win {
     /// насколько выбран каждый наряд
     worn: Vec<f32>,
     view: View,
+    /// каким акцентом рисовали в последний раз
+    shade: theme::Paint,
     /// появление страницы и место подсветки раздела
     page: f32,
     nav: f32,
@@ -476,6 +478,7 @@ fn create(owner: HWND) -> Result<()> {
             slip: Vec::new(),
             worn: Vec::new(),
             view: View::default(),
+            shade: theme::shade(),
             page: 1.0,
             nav: 0.0,
             last: Instant::now(),
@@ -1199,7 +1202,9 @@ impl Win {
 
     /// Всё, что меняют настройки на открытой странице, — на шаг ближе к цели.
     fn ease(&mut self, dt: f32) -> bool {
-        let mut moved = theme::tick();
+        theme::tick();
+        let shade = theme::shade();
+        let mut moved = std::mem::replace(&mut self.shade, shade) != shade;
         for i in 0..self.knobs.len().min(self.rows().len()) {
             let (to, lit) = (self.goal(i), self.enabled(&self.rows()[i]) as u8 as f32);
             // ползунок под рукой идёт за курсором почти без отставания

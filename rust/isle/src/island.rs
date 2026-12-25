@@ -80,6 +80,8 @@ pub struct Island {
     pub opacity_to: f32,
     /// размер в настройках сменили: во сколько раз остров пока больше нового; дотягивается до 1
     pub zoom: f32,
+    /// каким акцентом рисовали в последний раз
+    shade: theme::Paint,
     /// над чёлкой держат файлы
     pub drop_hint: bool,
     kit: Kit,
@@ -131,6 +133,7 @@ impl Island {
             opacity: 1.0,
             opacity_to: 1.0,
             zoom: 1.0,
+            shade: theme::shade(),
             drop_hint: false,
             kit: Kit::new(g)?,
             undo: None,
@@ -328,6 +331,7 @@ impl Island {
             || self.opacity != self.opacity_to
             || self.zoom != 1.0
             || theme::fading()
+            || self.shade != theme::shade()
     }
 
     /// В чёлке показывают другое (часы, Клоди, вид музыки) — новое содержимое проявляется.
@@ -381,6 +385,7 @@ impl Island {
         motion::toward(&mut self.opacity, self.opacity_to, 14.0, dt as f32);
         motion::toward(&mut self.zoom, 1.0, 16.0, dt as f32);
         theme::tick();
+        self.shade = theme::shade();
         if self.w.settled() && self.h.settled() {
             self.w.snap();
             self.h.snap();
