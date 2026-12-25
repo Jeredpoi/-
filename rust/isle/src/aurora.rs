@@ -14,8 +14,6 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 use windows::core::Result;
 
-/// фон чуть темнее самих цветов: белый текст на нём читается
-const DIM: f32 = 0.72;
 const W: usize = 96;
 const H: usize = 48;
 /// клеток в сетке шума
@@ -141,7 +139,8 @@ impl Aurora {
     }
 
     /// Готовый кадр на видеокарте.
-    pub fn bitmap(&self, g: &Gfx) -> Result<ID2D1Bitmap1> {
+    /// `dim` — во сколько раз темнее самих цветов: под белым текстом. У одного фона всегда одинаковое.
+    pub fn bitmap(&self, g: &Gfx, dim: f32) -> Result<ID2D1Bitmap1> {
         let mut slot = self.bmp.borrow_mut();
         if let Some(b) = slot.as_ref().filter(|_| !self.fresh.get()) {
             return Ok(b.clone());
@@ -151,7 +150,7 @@ impl Aurora {
             .px
             .iter()
             .map(|p| {
-                let [r, gr, b] = p.map(|x| half(hdr::linear(x) * g.white * DIM));
+                let [r, gr, b] = p.map(|x| half(hdr::linear(x) * g.white * dim));
                 [r, gr, b, one]
             })
             .collect();

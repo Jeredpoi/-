@@ -653,7 +653,7 @@ impl Win {
         if a <= 0.0 {
             return Ok(());
         }
-        let b = self.aurora.bitmap(g)?;
+        let b = self.aurora.bitmap(g, 1.0)?;
         let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
             extendModeX: D2D1_EXTEND_MODE_CLAMP,
             extendModeY: D2D1_EXTEND_MODE_CLAMP,

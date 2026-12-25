@@ -1417,9 +1417,9 @@ impl Home {
         Ok(())
     }
 
-    /// Живой фон: маленький кадр, плавно растянутый на карточку (затемнён он сразу, в `aurora.rs`).
+    /// Живой фон: маленький кадр, плавно растянутый на карточку сразу затемнённый под белый текст.
     fn glow(&self, g: &Gfx, ox: f32, oy: f32, alpha: f32) -> Result<()> {
-        let b = self.aurora.bitmap(g)?;
+        let b = self.aurora.bitmap(g, 0.72)?;
         let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
             extendModeX: D2D1_EXTEND_MODE_CLAMP,
             extendModeY: D2D1_EXTEND_MODE_CLAMP,
