@@ -143,7 +143,13 @@ fn hero(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     };
     isle.pill.pose("21:05", 14, 0.0, None);
     isle.panel.home.set(g, info.clone());
-    isle.panel.home.pretend(Arc::new(song()), Credit::default());
+    isle.panel.home.pretend(
+        Arc::new(song()),
+        Credit {
+            from: "Lastwave Lyrics",
+            ..Default::default()
+        },
+    );
     isle.panel.home.set_player("glow");
     let city = City {
         name: "Алматы".into(),

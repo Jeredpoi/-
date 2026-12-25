@@ -49,6 +49,7 @@ mod ink;
 mod island;
 mod journal;
 mod keys;
+mod lastwave;
 mod launcher;
 mod loadacts;
 mod look;
