@@ -1,4 +1,4 @@
-//! Текст песни: сначала Spicy Lyrics (по слогам, `spicy.rs`), потом LRCLIB. Как `LyricsService` в C#-версии: поиск в фоновом потоке, разбор LRC.
+//! Текст песни: Lastwave (`lastwave.rs`), LRCLIB, запасным Spicy Lyrics (`spicy.rs`). Как `LyricsService` в C#-версии: поиск в фоновом потоке, разбор LRC.
 //! Готовый результат забирается опросом из такта панели — своих таймеров нет.
 //! В журнал — только числа: названия треков и тексты не пишем.
 
@@ -57,7 +57,8 @@ impl Line {
             w.text = w.text.trim().into();
         }
         let at = words.first().map_or(at, |w| w.at.min(at));
-        (!text.is_empty()).then(|| Self {
+        // «♪» и прочие значки вместо слов — это проигрыш, а не строка
+        text.contains(char::is_alphanumeric).then(|| Self {
             at,
             text,
             end: end.filter(|e| *e > at),
@@ -170,6 +171,34 @@ pub fn sung(t: &[(f64, f64)], pos: f64) -> f32 {
     let Some(i) = t.iter().rposition(|x| x.0 < pos) else { return 0.0 };
     let (a, b) = t[i];
     i as f32 + ((pos - a) / (b - a).max(0.001)).clamp(0.0, 1.0) as f32
+}
+
+/// Насколько буква «на голосе»: растёт, пока её поют, и плавно опадает следом. 0 — обычная, 1 — самая большая.
+pub fn swell((a, b): (f64, f64), pos: f64) -> f32 {
+    let soft = |p: f64| {
+        let p = p.clamp(0.0, 1.0);
+        p * p * (3.0 - 2.0 * p)
+    };
+    let up = soft((pos - a + 0.12) / 0.2);
+    let down = soft((pos - b) / FADE);
+    // долгую ноту подчёркиваем сильнее, скороговорку — едва
+    let held = 0.6 + 0.4 * ((b - a - 0.06) / 0.2).clamp(0.0, 1.0);
+    (up * (1.0 - down) * held) as f32
+}
+
+/// За сколько секунд спетая буква возвращается к обычному размеру.
+pub const FADE: f64 = 0.45;
+
+/// Три точки проигрыша: насколько горит каждая. `p` — пройденная доля проигрыша.
+pub fn dots(p: f32) -> [f32; 3] {
+    std::array::from_fn(|i| (p * 3.0 - i as f32).clamp(0.0, 1.0))
+}
+
+/// Место буквы в раскладке: (x, верх строки, ширина, высота).
+pub fn cell(lay: &IDWriteTextLayout, i: usize) -> Option<(f32, f32, f32, f32)> {
+    let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+    unsafe { lay.HitTestTextPosition(i as u32, false, &mut x, &mut y, &mut m).ok()? };
+    Some((m.left, m.top, m.width, m.height))
 }
 
 /// Где в раскладке граница спетого: (x, верх строки, высота строки).
@@ -356,13 +385,22 @@ fn song(artist: &str, title: &str, dur: f64) -> Result<Song, ()> {
     {
         return made(l.clone(), lrc(), false);
     }
+    // не от сообщества — время у Spicy Lyrics часто врёт: такой текст берём, только если другого нет совсем
+    let mut spare = None;
     match spicy::find(artist, title, dur) {
-        spicy::Answer::Ok(l, c) => return made(l, c, later),
+        spicy::Answer::Ok(l, c) if c.by == spicy::PEOPLE && by_word(&l) => return made(l, c, later),
+        spicy::Answer::Ok(l, c) => spare = Some((l, c)),
         spicy::Answer::None => {}
         spicy::Answer::Later => later = true,
     }
     if let Some(l) = plain {
         return made(l, wave(), later);
+    }
+    if let Ok(Some(l)) = open {
+        return made(l, lrc(), later);
+    }
+    if let Some((l, c)) = spare {
+        return made(l, c, later || open.is_err());
     }
     match open? {
         Some(l) => made(l, lrc(), later),
@@ -750,6 +788,19 @@ mod tests {
             let json = serde_json::json!([{"duration": 200.0, "hasWordSync": true, "lyricsfile": file}]);
             assert!(pick_words(&json, 230.0).is_none() && pick_words(&json, 201.0).is_some());
         }
+    }
+
+    #[test]
+    fn буква_растёт_и_опадает() {
+        let t = (10.0, 10.3);
+        assert_eq!((swell(t, 9.8), swell(t, 10.3 + FADE)), (0.0, 0.0));
+        assert!(swell(t, 10.2) > 0.95);
+        assert!(swell(t, 10.5) < swell(t, 10.35));
+        // скороговорка подрастает слабее протяжной ноты
+        assert!(swell((10.0, 10.06), 10.06) < 0.65);
+        assert_eq!(dots(0.0), [0.0; 3]);
+        assert_eq!(dots(0.5), [1.0, 0.5, 0.0]);
+        assert_eq!(dots(1.0), [1.0; 3]);
     }
 
     #[test]

@@ -147,6 +147,8 @@ const LYR_FONT: f32 = 16.0;
 const LYR_ANCHOR: f32 = 0.3;
 const LYR_DIM: f32 = 0.9;
 const LYR_GAP_ROW: f32 = 30.0;
+/// на сколько подрастает буква, которую поют
+const GROW: f32 = 0.13;
 // «Недавно скопировано»
 const RECENT_T: f32 = IN + 28.0 + 8.0;
 const RECENT_ROW: f32 = 40.0;
@@ -1447,14 +1449,100 @@ impl Home {
             g.ctx
                 .DrawTextLayout(gfx::pt(x, y), lay, k.color(g, theme::FG, a), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT)
         };
-        let n = lyrics::sung(&it.times, self.info.sung_pos());
-        if it.times.is_empty() || n >= it.times.len() as f32 - 0.01 {
+        let pos = self.info.sung_pos();
+        let n = lyrics::sung(&it.times, pos);
+        // буквы на голосе рисуются отдельно, крупнее: из самой строки их на этот кадр прячем
+        let big: Vec<(usize, f32)> = (it.times.iter().map(|t| lyrics::swell(*t, pos)).enumerate())
+            .filter(|(_, s)| *s > 0.02)
+            .collect();
+        let hide = |on: bool| -> Result<()> {
+            let (Some(a), Some(b)) = (big.first(), big.last()) else { return Ok(()) };
+            let r = DWRITE_TEXT_RANGE {
+                startPosition: a.0 as u32,
+                length: (b.0 - a.0 + 1) as u32,
+            };
+            unsafe {
+                if on {
+                    let none = g.ctx.CreateSolidColorBrush(&g.srgb(0.0, 0.0, 0.0, 0.0), None)?;
+                    lay.SetDrawingEffect(&none, r)
+                } else {
+                    lay.SetDrawingEffect(None, r)
+                }
+            }
+        };
+        let done = it.times.is_empty() || n >= it.times.len() as f32 - 0.01;
+        hide(true)?;
+        let drawn = if done {
             plain(it.op);
-            return Ok(());
+            Ok(None)
+        } else {
+            self.sweep(g, k, it, lay, (x, y), n, alpha, &hide)
+        };
+        hide(false)?;
+        let front = drawn?;
+        let ends = (big.first().map_or(0, |b| b.0), big.last().map_or(0, |b| b.0));
+        for i in ends.0..=ends.1 {
+            let s = big.iter().find(|b| b.0 == i).map_or(0.0, |b| b.1);
+            let Some((cx, top, w, h)) = lyrics::cell(lay, i).filter(|c| !big.is_empty() && c.2 > 0.1) else {
+                continue;
+            };
+            // растёт от низа строки и чуть приподнимается
+            let sc = 1.0 + GROW * s;
+            let (px, py) = (x + cx + w / 2.0, y + top + h * 0.8);
+            let m = Matrix3x2 {
+                m11: sc,
+                m12: 0.0,
+                m21: 0.0,
+                m22: sc,
+                m31: px - px * sc,
+                m32: py - py * sc - 0.8 * s,
+            };
+            unsafe {
+                let mut old = Matrix3x2::default();
+                g.ctx.GetTransform(&mut old);
+                g.ctx.SetTransform(&(m * old));
+                let r = gfx::rect(x + cx, y + top - 2.0, x + cx + w, y + top + h + 2.0);
+                g.ctx.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                match &front {
+                    _ if done || (i as f32) < n - 3.0 => plain(it.op),
+                    Some(b) if (i as f32) < n + 3.0 => {
+                        plain(it.op.min(0.45));
+                        // граница спетого — только на своей строчке; выше всё спето, ниже ещё нет
+                        match lyrics::edge(lay, n) {
+                            Some(e) if (e.1 - top).abs() < 1.0 => g.ctx.DrawTextLayout(gfx::pt(x, y), lay, b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT),
+                            Some(e) if e.1 > top => plain(it.op),
+                            _ => {}
+                        }
+                    }
+                    _ => plain(it.op.min(0.45)),
+                }
+                g.ctx.PopAxisAlignedClip();
+                g.ctx.SetTransform(&old);
+            }
         }
+        Ok(())
+    }
+
+    /// Строка с границей спетого на букве `n`. Возвращает кисть границы — ею же красятся подросшие буквы.
+    #[allow(clippy::too_many_arguments)]
+    fn sweep(
+        &self,
+        g: &Gfx,
+        k: &Kit,
+        it: &LyrItem,
+        lay: &IDWriteTextLayout,
+        (x, y): (f32, f32),
+        n: f32,
+        alpha: f32,
+        hide: &dyn Fn(bool) -> Result<()>,
+    ) -> Result<Option<ID2D1LinearGradientBrush>> {
+        let plain = |a: f32| unsafe {
+            g.ctx
+                .DrawTextLayout(gfx::pt(x, y), lay, k.color(g, theme::FG, a), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT)
+        };
         plain(it.op.min(0.45));
         let Some((ex, top, h)) = lyrics::edge(lay, n).filter(|_| n > 0.0) else {
-            return Ok(());
+            return Ok(None);
         };
         let clip = |t: f32, b: f32| gfx::rect(x - 4.0, t, x + LYR_W, b);
         unsafe {
@@ -1477,15 +1565,17 @@ impl Home {
                     (x + ex + 14.0, 0.0),
                 )
             {
+                hide(false)?;
                 for (dx, dy) in [(-1.1, 0.0), (1.1, 0.0), (0.0, -1.1), (0.0, 1.1)] {
                     g.ctx
                         .DrawTextLayout(gfx::pt(x + dx, y + dy), lay, &halo, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                 }
+                hide(true)?;
             }
             g.ctx.DrawTextLayout(gfx::pt(x, y), lay, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             g.ctx.PopAxisAlignedClip();
+            Ok(Some(b))
         }
-        Ok(())
     }
 
     fn draw_lyrics(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, alpha: f32) {
@@ -1542,10 +1632,20 @@ impl Home {
                 }
                 match &it.layout {
                     None if h > 0.5 => {
-                        // проигрыш: три точки
-                        let a = (h / LYR_GAP_ROW).clamp(0.0, 1.0) * 0.7;
-                        for d in 0..3 {
-                            k.circle(g, vx + 12.0 + d as f32 * 12.0, top + h / 2.0, 3.0, theme::FG, a);
+                        // проигрыш: три точки загораются по очереди, а перед словами вспыхивают и гаснут
+                        let pos = self.info.sung_pos();
+                        let next = self.items.get(i + 1).map_or(self.info.dur, |n| n.start);
+                        // последняя дозагорается чуть раньше слов
+                        let p = ((pos - it.start) / (next - it.start - 0.45).max(0.5)).clamp(0.0, 1.0) as f32;
+                        let bye = motion::span((pos - next) as f32, -0.45, 0.45);
+                        let a = (h / LYR_GAP_ROW).clamp(0.0, 1.0) * (1.0 - bye * bye);
+                        let breath = 1.0 + 0.07 * (pos * 2.6).sin() as f32 + 0.35 * (bye * std::f32::consts::PI).sin();
+                        for (d, on) in lyrics::dots(p).into_iter().enumerate() {
+                            let on = motion::out(on);
+                            let (r, dx) = ((3.0 + 1.2 * on) * breath, (d as f32 - 1.0) * 14.0 * breath);
+                            let c = (vx + 25.0 + dx, top + h / 2.0);
+                            k.circle(g, c.0, c.1, r + 3.0, theme::FG, a * 0.12 * on);
+                            k.circle(g, c.0, c.1, r, theme::FG, a * (0.3 + 0.7 * on));
                         }
                     }
                     None => {}
@@ -1570,7 +1670,9 @@ impl Home {
                         if hov && i as i32 != self.cur {
                             op = (op + 0.22).min(1.0);
                         }
-                        if i as i32 == self.cur {
+                        // у только что допетой строки последние буквы ещё опадают
+                        let fresh = i as i32 + 1 == self.cur && it.times.last().is_some_and(|t| (0.0..lyrics::FADE).contains(&(self.info.sung_pos() - t.1)));
+                        if i as i32 == self.cur || fresh {
                             let _ = self.karaoke(g, k, it, lay, (vx + 6.0, top + 3.0), alpha);
                         } else {
                             g.ctx.DrawTextLayout(
