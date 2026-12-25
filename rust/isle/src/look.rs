@@ -226,10 +226,10 @@ impl Look {
         self.glow.step(dt);
     }
 
-    /// Тень под островом. Рисовать до заливки самого острова; `shape` — его контур.
+    /// Готовит тень под островом; `shape` — его контур. Меняет цель рисования — вызывать до обрезки.
     /// `still` — размер и место стоящего острова: пока они те же, тень не пересчитывается.
-    pub fn shadow(&self, g: &Gfx, shape: &ID2D1PathGeometry, still: Option<[f32; 3]>) -> Result<()> {
-        let less = if crate::island::skip(16) { 1 } else { SHADOW_LESS };
+    pub fn cast(&self, g: &Gfx, shape: &ID2D1PathGeometry, still: Option<[f32; 3]>) -> Result<()> {
+        let less = SHADOW_LESS;
         let mut slot = self.shade.borrow_mut();
         unsafe {
             let (mut dpi, mut dpi_y) = (96.0, 96.0);
@@ -261,8 +261,6 @@ impl Look {
                 });
             }
             let Some(s) = slot.as_mut() else { return Ok(()) };
-            let mut place = Matrix3x2::default();
-            g.ctx.GetTransform(&mut place);
             if still.is_none() || s.still != still {
                 s.still = None;
                 // размытие во весь размер съедало половину кадра раскрытия, а мелкому размытому рисунку чёткость не нужна
@@ -274,11 +272,25 @@ impl Look {
                 done?;
                 s.still = still;
             }
-            g.ctx.SetTransform(&Matrix3x2::identity());
-            g.ctx.DrawBitmap(&s.bmp, None, 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
-            g.ctx.SetTransform(&place);
         }
         Ok(())
+    }
+
+    /// Готовая тень — до заливки самого острова. `parts` — где её видно: под непрозрачным островом она не нужна.
+    pub fn shadow(&self, g: &Gfx, parts: &[D2D_RECT_F]) {
+        let slot = self.shade.borrow();
+        let Some(s) = slot.as_ref() else { return };
+        unsafe {
+            let mut place = Matrix3x2::default();
+            g.ctx.GetTransform(&mut place);
+            g.ctx.SetTransform(&Matrix3x2::identity());
+            for p in parts {
+                g.ctx.PushAxisAlignedClip(p, D2D1_ANTIALIAS_MODE_ALIASED);
+                g.ctx.DrawBitmap(&s.bmp, None, 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                g.ctx.PopAxisAlignedClip();
+            }
+            g.ctx.SetTransform(&place);
+        }
     }
 
     /// Размытый контур — в маленький кадр `to`.

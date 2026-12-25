@@ -646,8 +646,8 @@ impl WeatherView {
     }
 
     /// Через сколько секунд нужен следующий кадр: без погоды двигаться нечему.
-    pub fn wait(&self, max_fps: f64) -> Option<f64> {
-        self.data.is_some().then(|| 1.0 / max_fps.max(1.0))
+    pub fn alive(&self) -> bool {
+        self.data.is_some()
     }
 
     /// (x, ширина) городов по порядку: не помещаются — длинные имена сокращаются.

@@ -245,16 +245,24 @@ impl Winter {
         !self.flakes.is_empty()
     }
 
-    /// Через сколько секунд нужен следующий кадр.
-    pub fn wait(&self, max_fps: f64) -> Option<f64> {
+    /// Где сейчас снежинки (DIP окна) — с запасом на покачивание и тень.
+    pub fn spot(&self) -> Option<D2D_RECT_F> {
+        let of = |f: &Flake| {
+            let m = f.sway + f.r * STAR_K + 3.0;
+            gfx::rect((f.x - m) as f32, (f.y - m) as f32, (f.x + m) as f32, (f.y + m) as f32)
+        };
+        self.flakes
+            .iter()
+            .map(of)
+            .reduce(|a, b| gfx::rect(a.left.min(b.left), a.top.min(b.top), a.right.max(b.right), a.bottom.max(b.bottom)))
+    }
+
+    /// Сколько кадров в секунду нужно.
+    pub fn wait(&self) -> Option<f64> {
         if self.snowing || !self.flakes.is_empty() {
-            Some(1.0 / max_fps.clamp(1.0, 60.0))
+            Some(60.0)
         } else if self.lit {
-            Some(if self.lights == Lights::Music && self.quiet < 6.0 {
-                1.0 / 30.0
-            } else {
-                1.0 / 20.0
-            })
+            Some(if self.lights == Lights::Music && self.quiet < 6.0 { 30.0 } else { 20.0 })
         } else {
             None
         }
@@ -758,7 +766,7 @@ mod tests {
         assert!(!w.snowing && w.lit);
         w.mode = "off".into();
         w.check(12, 22, Some(2.0), false);
-        assert!(!w.snowing && !w.lit && w.wait(60.0).is_none());
+        assert!(!w.snowing && !w.lit && w.wait().is_none());
     }
 
     #[test]
@@ -779,7 +787,7 @@ mod tests {
             w.step(1.0 / 60.0, PILL, &Heard::SILENCE);
         }
         assert!(w.flakes.is_empty());
-        assert_eq!(w.wait(60.0), Some(1.0 / 20.0), "осталась гирлянда");
+        assert_eq!(w.wait(), Some(20.0), "осталась гирлянда");
     }
 
     #[test]

@@ -4,11 +4,13 @@ use crate::gfx::{self, Gfx};
 use crate::svgpath;
 use crate::theme::{self, Rgba};
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::core::Result;
+use windows::core::{Interface, Result};
 use windows_numerics::Matrix3x2;
 
 pub struct Kit {
@@ -18,7 +20,29 @@ pub struct Kit {
     accent: RefCell<Option<(Ends, ID2D1LinearGradientBrush)>>,
     /// подсвеченные плашки: место, с какого момента и когда рисовали в последний раз
     hot: RefCell<Vec<Hot>>,
+    /// готовые раскладки подписей
+    laid: RefCell<Laid>,
 }
+
+/// Подписи на экране почти всегда те же, что кадром раньше, — раскладка букв запоминается.
+#[derive(Default)]
+struct Laid {
+    /// счётчик обращений: по нему видно, что давно не рисовали
+    now: u32,
+    map: HashMap<u64, Line>,
+}
+
+struct Line {
+    text: String,
+    /// держим сам формат: пока он жив, его адрес не достанется другому
+    fmt: IDWriteTextFormat,
+    size: [u32; 2],
+    lay: IDWriteTextLayout,
+    used: u32,
+}
+
+/// Больше стольких подписей не запоминаем: давно не нужные выбрасываются.
+const LAID_MAX: usize = 400;
 
 type Hot = ([f32; 4], Instant, Instant);
 
@@ -46,6 +70,7 @@ impl Kit {
             stroke,
             accent: RefCell::new(None),
             hot: RefCell::default(),
+            laid: RefCell::default(),
         })
     }
 
@@ -201,7 +226,51 @@ impl Kit {
         }
     }
 
+    /// Раскладка подписи в месте `w`×`h`: готовая или новая.
+    fn lay(&self, g: &Gfx, s: &str, fmt: &IDWriteTextFormat, w: f32, h: f32) -> Option<IDWriteTextLayout> {
+        // сотые доли точки в ширине — шум вычислений, а не новое место
+        let size = [w, h].map(|v| (v * 64.0).round() / 64.0);
+        let bits = size.map(f32::to_bits);
+        let mut hash = DefaultHasher::new();
+        (s, fmt.as_raw() as usize, bits).hash(&mut hash);
+        let key = hash.finish();
+        let mut laid = self.laid.borrow_mut();
+        laid.now = laid.now.wrapping_add(1);
+        let now = laid.now;
+        if let Some(l) = laid.map.get_mut(&key).filter(|l| l.text == s && l.fmt == *fmt && l.size == bits) {
+            l.used = now;
+            return Some(l.lay.clone());
+        }
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        let lay = unsafe { g.dwrite.CreateTextLayout(&wide, fmt, size[0], size[1]) }.ok()?;
+        if laid.map.len() >= LAID_MAX {
+            let mut ages: Vec<u32> = laid.map.values().map(|l| now.wrapping_sub(l.used)).collect();
+            let mid = ages.len() / 2;
+            let old = *ages.select_nth_unstable(mid).1;
+            laid.map.retain(|_, l| now.wrapping_sub(l.used) < old);
+        }
+        let line = Line {
+            text: s.into(),
+            fmt: fmt.clone(),
+            size: bits,
+            lay: lay.clone(),
+            used: now,
+        };
+        laid.map.insert(key, line);
+        Some(lay)
+    }
+
     pub fn text(&self, g: &Gfx, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, c: Rgba, alpha: f32) {
+        if s.is_empty() || alpha <= 0.0 {
+            return;
+        }
+        if let Some(lay) = self.lay(g, s, fmt, r.right - r.left, r.bottom - r.top) {
+            let at = gfx::pt(r.left, r.top);
+            return unsafe {
+                g.ctx
+                    .DrawTextLayout(at, &lay, self.color(g, c, alpha), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT)
+            };
+        }
         let wide: Vec<u16> = s.encode_utf16().collect();
         unsafe {
             g.ctx.DrawText(

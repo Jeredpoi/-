@@ -34,6 +34,9 @@ const PANEL_R: f64 = 40.0;
 const UNDO_H: f32 = 38.0;
 const UNDO_W: f32 = 58.0;
 
+/// Непрерывному движению (край под музыку, облака) чаще не нужно: глаз разницы не видит, а кадры стоят дорого.
+const SMOOTH: f64 = 90.0;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
     Collapsed,
@@ -83,7 +86,7 @@ pub struct Island {
     back: std::cell::RefCell<Option<(f32, ID2D1BitmapBrush1)>>,
 }
 
-/// Что пропустить в замере скорости: 1 — масштаб панели, 2 — тень, 4 — гирлянду и снег, 8 — панель, 16 — уменьшение тени,
+/// Что пропустить в замере скорости: 1 — масштаб панели, 2 — тень, 4 — гирлянду и снег, 8 — панель, 16 — тень и кадр целиком,
 /// 32 — текст песни, 64 — плеер, 128 — его фон.
 #[cfg(test)]
 pub static SKIP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -243,11 +246,11 @@ impl Island {
     pub fn pill_wait(&self) -> Option<f64> {
         if self.away() {
             // чёлка уже за краем, а снежинки ещё долетают
-            return (self.winter.falling() && !self.hidden).then(|| 1.0 / self.pill.max_fps.clamp(1.0, 60.0));
+            return (self.winter.falling() && !self.hidden).then(|| self.pill.even(60.0));
         }
         let own = self.own_wait();
-        let snow = self.winter.wait(self.pill.max_fps);
-        let rim = self.rim.moving().then_some(1.0 / self.pill.max_fps);
+        let snow = self.winter.wait().map(|f| self.pill.even(f));
+        let rim = self.rim.moving().then(|| self.pill.even(SMOOTH));
         own.into_iter().chain(snow).chain(rim).reduce(f64::min)
     }
 
@@ -257,9 +260,9 @@ impl Island {
         } else if self.state == State::Expanded && self.panel.current == crate::panel::CHAT {
             self.panel.chat.wait()
         } else if self.state == State::Expanded && self.panel.current == crate::panel::WEATHER {
-            self.panel.weather.wait(self.pill.max_fps)
+            self.panel.weather.alive().then(|| self.pill.even(SMOOTH))
         } else if self.state == State::Expanded && self.panel.current == 0 {
-            self.panel.home.alive().then(|| 1.0 / self.pill.max_fps.clamp(1.0, 60.0))
+            self.panel.home.alive().then(|| self.pill.even(60.0))
         } else {
             None
         }
@@ -424,25 +427,85 @@ impl Island {
         }
     }
 
+    /// Где в этом кадре что-то есть (DIP окна). Свёрнутая чёлка занимает сотую часть окна — остальное не трогаем.
+    pub fn spot(&self) -> D2D_RECT_F {
+        let full = gfx::rect(0.0, 0.0, FULL_W as f32, FULL_H as f32);
+        let calm = self.state == State::Collapsed && self.show <= 0.0 && !self.toasts.visible() && !self.pill.tip_shown();
+        if !calm {
+            return full;
+        }
+        let snow = if self.hidden { None } else { self.winter.spot() };
+        let mut r = snow.unwrap_or(gfx::rect(0.0, 0.0, 1.0, 1.0));
+        if !self.away() {
+            // тень, «плечи», лампочки гирлянды и вытянутый под музыку край
+            let (x, _, w, h) = self.bounds();
+            let deep = self.rim.deepest() + 48.0;
+            r.left = r.left.min((x - 48.0) as f32);
+            r.right = r.right.max((x + w + 48.0) as f32);
+            r.bottom = r.bottom.max((h + deep) as f32);
+            r.top = 0.0;
+        }
+        r
+    }
+
+    /// Куски окна, где тень видна из-под острова.
+    fn shaded(&self, up: f32) -> Vec<D2D_RECT_F> {
+        let (x, _, w, h) = self.bounds();
+        let (fw, fh) = (FULL_W as f32, FULL_H as f32);
+        // просвечивающий остров или маленькая чёлка: делить незачем
+        if self.opacity < 1.0 || h < 120.0 {
+            return vec![gfx::rect(0.0, 0.0, fw, fh)];
+        }
+        // границы — по целым точкам и чуть внутри острова: стыков не видно
+        let (l, r) = ((x + 2.0).ceil() as f32, (x + w - 2.0).floor() as f32);
+        let b = (h - self.radius()).floor() as f32 + up;
+        vec![gfx::rect(0.0, 0.0, l, fh), gfx::rect(r, 0.0, fw, fh), gfx::rect(l, b, r, fh)]
+    }
+
     pub fn draw(&self, g: &Gfx) -> Result<()> {
-        let (x, y, w, h) = self.bounds();
+        let (_, _, w, h) = self.bounds();
         let shape = self.shape(g)?;
         unsafe {
             g.ctx.BeginDraw();
-            g.ctx.Clear(Some(&gfx::clear()));
             // уезжает за край весь остров, кроме снега: тот остаётся на месте
             let px = DPI.load(std::sync::atomic::Ordering::Relaxed).max(96) as f64 / 96.0;
             let up = ((self.shift() * px).round() / px) as f32;
+            let at = Matrix3x2 {
+                m32: up,
+                ..Matrix3x2::identity()
+            };
+            if !self.away() && !skip(2) {
+                // край под музыку живой — тень каждый раз новая, иначе до смены размера годится прежняя
+                let still = (!self.rim.moving()).then_some([w as f32, h as f32, up]);
+                g.ctx.SetTransform(&at);
+                self.look.cast(g, &shape, still)?;
+                g.ctx.SetTransform(&Matrix3x2::identity());
+            }
+            let spot = if skip(16) {
+                gfx::rect(0.0, 0.0, FULL_W as f32, FULL_H as f32)
+            } else {
+                self.spot()
+            };
+            g.ctx.PushAxisAlignedClip(&g.only(spot), D2D1_ANTIALIAS_MODE_ALIASED);
+            g.ctx.Clear(Some(&gfx::clear()));
+            let drawn = self.paint(g, &shape, &at, up);
+            g.ctx.SetTransform(&Matrix3x2::identity());
+            g.ctx.PopAxisAlignedClip();
+            g.ctx.EndDraw(None, None)?;
+            drawn
+        }
+    }
+
+    unsafe fn paint(&self, g: &Gfx, shape: &ID2D1PathGeometry, at: &Matrix3x2, up: f32) -> Result<()> {
+        let (x, y, w, h) = self.bounds();
+        unsafe {
             if self.away() {
                 if !self.hidden {
                     self.winter.draw_snow(g, FULL_H);
                 }
-                return g.ctx.EndDraw(None, None);
+                return Ok(());
             }
-            g.ctx.SetTransform(&Matrix3x2 {
-                m32: up,
-                ..Matrix3x2::identity()
-            });
+            g.ctx.SetTransform(at);
             // звенит будильник — фон переливается от тёмно-красного к серому
             let bg = if self.state == State::Toast && self.toasts.ringing() {
                 let p = self.toasts.pulse();
@@ -451,11 +514,8 @@ impl Island {
             } else {
                 (0.0, 0.0, 0.0)
             };
-            self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, 1.0));
             if !skip(2) {
-                // край под музыку живой — тень каждый раз новая, иначе до смены размера годится прежняя
-                let still = (!self.rim.moving()).then_some([w as f32, h as f32, up]);
-                self.look.shadow(g, &shape, still)?;
+                self.look.shadow(g, &self.shaded(up));
             }
             if !skip(4) {
                 motion::placed(g, 1.0, 0.0, (0.0, 0.0), (0.0, -up), || self.winter.draw_snow(g, FULL_H));
@@ -474,7 +534,7 @@ impl Island {
                 }
             }
             self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, self.opacity));
-            g.ctx.FillGeometry(&shape, &self.brush, None);
+            g.ctx.FillGeometry(shape, &self.brush, None);
             let r = self.radius() as f32;
             let f = Frame {
                 x: x as f32,
@@ -485,9 +545,9 @@ impl Island {
                 s: (r * 0.5).min(8.0),
                 dip: self.rim.dip(),
             };
-            self.look.under(g, &shape, f)?;
+            self.look.under(g, shape, f)?;
             let (tips, red) = self.rim.tips();
-            self.look.tips(g, &shape, f.h, self.rim.deepest() as f32, tips as f32, red)?;
+            self.look.tips(g, shape, f.h, self.rim.deepest() as f32, tips as f32, red)?;
 
             let toast = self.state == State::Toast;
             // свёрнутое содержимое гаснет, как только остров начал расти; содержимое панели всплывает следом за краем
@@ -503,7 +563,7 @@ impl Island {
                 self.toasts.draw(g, xf + wf / 2.0, yf, wf, 1.0);
                 g.ctx.PopAxisAlignedClip();
             }
-            self.sunset(g, &shape, panel_a);
+            self.sunset(g, shape, panel_a);
             if panel_a > 0.01 && !skip(8) {
                 // содержимое не вылезает за остров, пока он ещё не дорос до панели
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -517,7 +577,7 @@ impl Island {
             }
             if hint {
                 self.brush.SetColor(&g.srgb(0.0, 0.0, 0.0, 0.9));
-                g.ctx.FillGeometry(&shape, &self.brush, None);
+                g.ctx.FillGeometry(shape, &self.brush, None);
                 // пока чёлка растёт под подсказку, текст за край не вылезает
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
                 self.panel.draw_drop_hint(g, xf, yf, wf, hf);
@@ -534,8 +594,6 @@ impl Island {
                 let (ox, oy) = self.panel_origin();
                 self.panel.draw_tip(g, ox, oy, panel_a);
             }
-            g.ctx.SetTransform(&Matrix3x2::identity());
-            g.ctx.EndDraw(None, None)?;
         }
         Ok(())
     }
