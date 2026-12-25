@@ -1014,11 +1014,8 @@ impl PhoneView {
             self.empty(p, x0, w, lt, lh);
         } else {
             let scroll = self.scroll[which].x as f32;
-            unsafe {
-                p.g.ctx
-                    .PushAxisAlignedClip(&p.r([x0 + PAD, lt, w - 2.0 * PAD, lh]), D2D1_ANTIALIAS_MODE_ALIASED);
-            }
             let max = self.max_scroll(which);
+            let view = ui::view(p.g, p.r([x0 + PAD, lt, w - 2.0 * PAD, lh]), scroll, max);
             let rw = w - 2.0 * PAD - if max > 0.0 { 10.0 } else { 0.0 };
             for i in 0..n {
                 let y = lt + i as f32 * STEP - scroll;
@@ -1037,7 +1034,7 @@ impl PhoneView {
                     self.row(&row, i, x0 + PAD, y, rw, (lt, lh));
                 }
             }
-            unsafe { p.g.ctx.PopAxisAlignedClip() };
+            drop(view);
             if max > 0.0 {
                 edit::bar(p.g, p.k, p.ox + x0 + w - PAD - 4.0, p.oy + lt, lh, scroll, max, p.a);
             }

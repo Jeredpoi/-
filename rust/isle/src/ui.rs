@@ -6,12 +6,69 @@ use crate::theme::{self, Rgba};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::{Interface, Result};
 use windows_numerics::Matrix3x2;
+
+/// Окошко прокручиваемого списка: строки не вылезают за него, а у края, за которым есть ещё, мягко растворяются.
+/// Закрывается, когда значение уходит из области видимости.
+pub struct View {
+    ctx: ID2D1DeviceContext,
+    soft: bool,
+}
+
+/// Высота растворения и с какой прокрутки оно видно полностью.
+const MELT: f32 = 16.0;
+
+/// `at` из `max` — прокрутка. Список на месте целиком — обычная обрезка: слой видеокарте не бесплатен.
+pub fn view(g: &Gfx, r: D2D_RECT_F, at: f32, max: f32) -> View {
+    let (up, down) = ((at / MELT).clamp(0.0, 1.0), ((max - at) / MELT).clamp(0.0, 1.0));
+    let mut v = View {
+        ctx: g.ctx.clone(),
+        soft: max > 0.5 && r.bottom - r.top > MELT * 3.0 && up + down > 0.01,
+    };
+    if v.soft {
+        let m = MELT / (r.bottom - r.top);
+        let ink = theme::hex(0, 1.0);
+        let stops = [(0.0, ink, 1.0 - up), (m, ink, 1.0), (1.0 - m, ink, 1.0), (1.0, ink, 1.0 - down)];
+        match crate::weather_view::linear(g, &stops, (0.0, r.top), (0.0, r.bottom)) {
+            Ok(b) => unsafe {
+                let p = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: r,
+                    geometricMask: ManuallyDrop::new(None),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_ALIASED,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 1.0,
+                    opacityBrush: ManuallyDrop::new(b.cast().ok()),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                v.ctx.PushLayer(&p, None);
+                drop(ManuallyDrop::into_inner(p.opacityBrush));
+            },
+            Err(_) => v.soft = false,
+        }
+    }
+    if !v.soft {
+        unsafe { v.ctx.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+    }
+    v
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        unsafe {
+            if self.soft {
+                self.ctx.PopLayer();
+            } else {
+                self.ctx.PopAxisAlignedClip();
+            }
+        }
+    }
+}
 
 pub struct Kit {
     pub brush: ID2D1SolidColorBrush,

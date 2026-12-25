@@ -1350,7 +1350,7 @@ impl Home {
     /// Фон карточки по виду плеера: живой или обложка, сильно размытая, и лёгкая тень сверху.
     fn backdrop(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, alpha: f32) -> Result<()> {
         if self.player == Player::Glow {
-            return self.glow(g, k, ox, oy, alpha);
+            return self.glow(g, ox, oy, alpha);
         }
         let Some((b, _)) = self.cover.as_ref().filter(|_| self.player != Player::Compact) else {
             return Ok(());
@@ -1417,8 +1417,8 @@ impl Home {
         Ok(())
     }
 
-    /// Живой фон: маленький кадр, плавно растянутый на карточку, и лёгкая тень под белый текст.
-    fn glow(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, alpha: f32) -> Result<()> {
+    /// Живой фон: маленький кадр, плавно растянутый на карточку (затемнён он сразу, в `aurora.rs`).
+    fn glow(&self, g: &Gfx, ox: f32, oy: f32, alpha: f32) -> Result<()> {
         let b = self.aurora.bitmap(g)?;
         let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
             extendModeX: D2D1_EXTEND_MODE_CLAMP,
@@ -1443,7 +1443,6 @@ impl Home {
             });
             br.SetOpacity(alpha);
             g.ctx.FillRoundedRectangle(&card, &br);
-            g.ctx.FillRoundedRectangle(&card, k.color(g, BLACK, alpha * 0.28));
         }
         Ok(())
     }

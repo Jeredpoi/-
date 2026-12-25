@@ -1765,7 +1765,7 @@ impl ClipTab {
                 k.text(g, b, &self.f_12, r(x + 14.0, cy + 34.0, x + w, cy + 64.0), theme::FG, a);
             }
         } else {
-            unsafe { g.ctx.PushAxisAlignedClip(&r(RX - 1.0, lt, RR + 1.0, lb), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            let view = ui::view(g, r(RX - 1.0, lt, RR + 1.0, lb), self.scroll.x as f32, self.max_scroll());
             let mut y = lt - self.scroll.x as f32;
             let mut want = Vec::new();
             let mut nth = 0;
@@ -1797,7 +1797,7 @@ impl ClipTab {
                 }
                 y += h;
             }
-            unsafe { g.ctx.PopAxisAlignedClip() };
+            std::mem::drop(view);
             // миниатюр, которых ещё нет, просим у фона
             for (key, p) in want {
                 self.ask(key, p);

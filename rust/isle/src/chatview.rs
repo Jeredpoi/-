@@ -1885,17 +1885,14 @@ impl ChatView {
             self.draw_welcome(g, k, ox, oy, hover, a);
         } else {
             let (vt, vh) = self.view();
-            unsafe {
-                let view = gfx::rect(l + 1.0, oy + vt, l + MW - 1.0, oy + vt + vh);
-                g.ctx.PushAxisAlignedClip(&view, D2D1_ANTIALIAS_MODE_ALIASED);
-            }
+            let view = ui::view(g, gfx::rect(l + 1.0, oy + vt, l + MW - 1.0, oy + vt + vh), self.scroll, self.max_scroll());
             for (i, r) in self.rows.iter().enumerate() {
                 let y = self.bubble(r).1;
                 if y < vt + vh && y + r.h > vt {
                     self.draw_row(g, k, i, r, ox, oy, hover, a);
                 }
             }
-            unsafe { g.ctx.PopAxisAlignedClip() };
+            drop(view);
             // лента уходит под шапку — их разделяет тонкая черта
             let under = (self.scroll / 12.0).clamp(0.0, 1.0);
             k.fill_round(g, l + 1.0, oy + vt - 1.0, MW - 2.0, 1.0, 0.0, theme::CARD_BORDER, a * under);
@@ -1965,9 +1962,7 @@ impl ChatView {
             let r = gfx::rect(ox + 12.0, t, ox + SIDE, t + 24.0);
             return k.text(g, s, &self.f.small, r, theme::MUTED, a);
         }
-        unsafe {
-            g.ctx.PushAxisAlignedClip(&gfx::rect(ox, t, ox + SIDE, t + h), D2D1_ANTIALIAS_MODE_ALIASED);
-        }
+        let view = ui::view(g, gfx::rect(ox, t, ox + SIDE, t + h), self.side, self.side_max());
         let t = t - self.side;
         let row = |y: f32, c: Rgba, a: f32| k.fill_round(g, ox, t + y, SIDE - 8.0, CHAT_H - 2.0, 10.0, c, a);
         row(self.mark.0, theme::SEL_BG, a * self.mark.1);
@@ -1997,7 +1992,7 @@ impl ChatView {
                 k.icon(g, &self.i.close, ox + SIDE - 27.0, t + y + 9.0, 12.0, 1.75, c, a);
             }
         }
-        unsafe { g.ctx.PopAxisAlignedClip() };
+        drop(view);
         let max = self.side_max();
         if max > 0.0 {
             edit::bar(g, k, ox + SIDE - 5.0, oy + LIST_Y, h, self.side.min(max), max, a);

@@ -1231,9 +1231,7 @@ impl Controls {
             self.chip(g, k, t, (l + 4.0, oy + LIST_T + 36.0, 160.0), true, hover == Some(Hit::BtOn), a);
         }
         let (top, bottom) = (oy + LIST_T, oy + self.list_b());
-        unsafe {
-            g.ctx.PushAxisAlignedClip(&gfx::rect(l, top, r, bottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        }
+        let view = ui::view(g, gfx::rect(l, top, r, bottom), self.slid, self.max_scroll());
         for i in 0..self.count() {
             let y = top - self.slid + self.row_y(i);
             if y > bottom || y + ROW_H + 70.0 < top {
@@ -1249,7 +1247,7 @@ impl Controls {
                 self.draw_net(g, k, i, l, y, r, hover, o);
             }
         }
-        unsafe { g.ctx.PopAxisAlignedClip() };
+        drop(view);
         let max = self.max_scroll();
         if max > 0.0 {
             edit::bar(g, k, r + 4.0, top, bottom - top, self.slid, max, a);

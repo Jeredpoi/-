@@ -136,7 +136,19 @@ struct Fonts {
     wrap: IDWriteTextFormat,
 }
 
+/// Набранное, но не сохранённое событие: форму закрыли по Esc или ушли на другой вид.
+struct Draft {
+    title: String,
+    place: String,
+    start: i64,
+    dur: i64,
+    all: bool,
+    remind: Option<i64>,
+    repeat: Option<Freq>,
+}
+
 pub struct Side {
+    draft: Option<Draft>,
     pub pane: Pane,
     /// закрытая форма ещё гаснет: какая и насколько видна
     gone: (Pane, f32),
@@ -263,6 +275,7 @@ impl Side {
             head_w: HEAD.map(w),
             all_w,
             old: None,
+            draft: None,
             fields: [
                 Edit::new(g, false, 14.0, W, 38.0, (10.0, 6.0), "Что будет?")?,
                 time("18:00")?,
@@ -305,7 +318,27 @@ impl Side {
         self.fields.iter_mut().for_each(|f| f.focus(false));
     }
 
+    /// Набранное новое событие не пропадает: «+» вернёт его. Правку существующего не бережём — Esc её отменяет.
     pub fn close(&mut self) {
+        if self.pane == Pane::Form && self.old.is_none() {
+            self.commit();
+            let text = |i: usize| self.fields[i].text().trim().to_string();
+            let (title, place) = (text(TITLE), text(PLACE));
+            self.draft = (!title.is_empty() || !place.is_empty()).then_some(Draft {
+                title,
+                place,
+                start: self.start,
+                dur: self.dur,
+                all: self.all,
+                remind: self.remind,
+                repeat: self.repeat,
+            });
+        }
+        self.show(Pane::List);
+    }
+
+    /// Закрыть, ничего не запоминая: сохранили, удалили или нажали ✕.
+    fn finish(&mut self) {
         self.show(Pane::List);
     }
 
@@ -323,6 +356,12 @@ impl Side {
                 let h = if day.date() == now.date() { (now.hm().0 as i64 + 1).min(23) } else { 10 };
                 (self.date, self.start, self.dur) = (day.date(), h * 60, 60);
                 (self.all, self.remind, self.repeat) = (false, Some(10), None);
+                if let Some(d) = self.draft.take() {
+                    self.fields[TITLE].set_text(&d.title);
+                    self.fields[PLACE].set_text(&d.place);
+                    (self.start, self.dur, self.all) = (d.start, d.dur, d.all);
+                    (self.remind, self.repeat) = (d.remind, d.repeat);
+                }
             }
             Some(e) => {
                 self.fields[TITLE].set_text(&e.title);
@@ -460,7 +499,7 @@ impl Side {
             Ok(()) => {
                 let what = if self.old.is_some() { "изменено" } else { "добавлено" };
                 crate::journal::info("calendar", &format!("событие {what} {repeat}"));
-                self.close();
+                self.finish();
                 Out::Saved(start.date())
             }
             Err(e) => {
@@ -485,7 +524,7 @@ impl Side {
         let Some(e) = &self.old else { return Out::None };
         match calsync::delete_event(&e.id) {
             Ok(()) => {
-                self.close();
+                self.finish();
                 Out::Saved(self.date)
             }
             Err(e) => {
@@ -673,7 +712,7 @@ impl Side {
             Hit::Save => self.save(store),
             Hit::Delete => self.delete(),
             Hit::Cancel | Hit::Close => {
-                self.close();
+                self.finish();
                 Out::Close
             }
             Hit::Import => Out::Import,
@@ -1011,7 +1050,7 @@ impl Side {
         cross(x + W - 28.0, y, is(Hit::Close));
 
         let clip = gfx::rect(x - 2.0, y + FEEDS_T, x + W + 2.0, y + H);
-        unsafe { g.ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        let view = ui::view(g, clip, self.scroll.x as f32, self.max_scroll(store));
         let base = y + FEEDS_T - self.scroll.x as f32;
         let row = |i: usize, color: &str, name: &str, sub: &str, bad: bool| {
             let t = base + i as f32 * (FEED_H + GAP);
@@ -1074,7 +1113,7 @@ impl Side {
             theme::FG,
             a * 0.85,
         );
-        unsafe { g.ctx.PopAxisAlignedClip() };
+        drop(view);
         let max = self.max_scroll(store);
         if max > 0.0 {
             crate::edit::bar(g, k, x + W + 4.0, y + FEEDS_T, H - FEEDS_T, self.scroll.x as f32, max, a);

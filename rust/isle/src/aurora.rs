@@ -14,6 +14,8 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 use windows::core::Result;
 
+/// фон чуть темнее самих цветов: белый текст на нём читается
+const DIM: f32 = 0.72;
 const W: usize = 96;
 const H: usize = 48;
 /// клеток в сетке шума
@@ -149,7 +151,7 @@ impl Aurora {
             .px
             .iter()
             .map(|p| {
-                let [r, gr, b] = p.map(|x| half(hdr::linear(x) * g.white));
+                let [r, gr, b] = p.map(|x| half(hdr::linear(x) * g.white * DIM));
                 [r, gr, b, one]
             })
             .collect();
