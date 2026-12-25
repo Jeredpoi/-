@@ -818,6 +818,10 @@ impl Toasts {
     }
 
     fn put_brief(&mut self, g: &Gfx, mut n: Shown) -> bool {
+        // пишут ответ: переключили раскладку или громкость — поле не закрываем
+        if self.typing.is_some() {
+            return true;
+        }
         self.measure(g, &mut n, false);
         self.queue.retain(|q| q.key != BRIEF);
         match self.cur.as_ref().map(|c| c.key.as_str()) {
