@@ -227,7 +227,10 @@ pub fn answers(text: &str) -> Vec<Button> {
 /// Последним спросили то, на что отвечают «да» или «нет»: «Выпускать?», а не «Где ты?» и не «Чай или кофе?».
 pub fn yes_no(text: &str) -> bool {
     let text = text.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '?');
-    let Some(q) = text.strip_suffix('?') else { return false };
+    if !text.ends_with('?') {
+        return false;
+    }
+    let q = text.trim_end_matches(['?', '!']);
     let q = q.rsplit(['.', '!', '?', '\n', ';']).next().unwrap_or("").to_lowercase();
     const OTHER: [&str; 40] = [
         "или",

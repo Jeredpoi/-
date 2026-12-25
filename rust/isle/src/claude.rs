@@ -429,13 +429,16 @@ fn hooked(mut v: Value, url: Option<&str>) -> Option<Value> {
     let had = !map.is_empty();
     let ours = |h: &Value| h["url"].as_str().is_some_and(|u| u.contains(MARK));
     let mut touched = false;
-    for list in map.values_mut().filter_map(|l| l.as_array_mut()) {
+    // пустые списки убираем только те, что опустели без нас
+    map.retain(|_, v| {
+        let Some(list) = v.as_array_mut() else { return true };
+        let mut mine = false;
         for group in list.iter_mut() {
             if let Some(h) = group["hooks"].as_array_mut() {
                 let n = h.len();
                 h.retain(|h| !ours(h));
                 if h.len() != n {
-                    touched = true;
+                    mine = true;
                     if h.is_empty() {
                         *group = Value::Null;
                     }
@@ -443,10 +446,9 @@ fn hooked(mut v: Value, url: Option<&str>) -> Option<Value> {
             }
         }
         list.retain(|g| !g.is_null());
-    }
-    if touched {
-        map.retain(|_, l| l.as_array().is_none_or(|l| !l.is_empty()));
-    }
+        touched |= mine;
+        !(mine && list.is_empty())
+    });
     if let Some(url) = url {
         for (event, only) in [("PermissionRequest", None), ("PreToolUse", Some("AskUserQuestion")), ("Stop", None)] {
             let mut g = json!({"hooks": [{"type": "http", "url": url, "timeout": WAIT}]});
