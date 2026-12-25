@@ -9,8 +9,9 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 use windows::core::{Interface, Result};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 /// насколько сильно цвет обложки подмешивается к низу чёлки
 const TINT_MIX: f32 = 0.30;
@@ -22,6 +23,8 @@ const TINT_STOPS: usize = 8;
 const SHADOW_BLUR: f32 = 9.0;
 const SHADOW_DY: f32 = 6.0;
 const SHADOW_A: f32 = 0.35;
+/// во сколько раз кадр тени меньше острова
+const SHADOW_LESS: u32 = 4;
 
 /// Геометрия острова для отрисовки: прямоугольник, радиус нижних углов, высота «плеч» у верха.
 #[derive(Clone, Copy)]
@@ -100,9 +103,19 @@ pub struct Look {
 
     solid: ID2D1SolidColorBrush,
     shadow: ID2D1Effect,
+    shade: RefCell<Option<Shade>>,
     /// кисти-градиенты пересоздаются только при смене цвета или белого SDR
     tint_brush: RefCell<Option<(Key, ID2D1LinearGradientBrush)>>,
     glow_brushes: RefCell<Option<(Key, ID2D1LinearGradientBrush, ID2D1LinearGradientBrush)>>,
+}
+
+/// Готовая тень в маленьком кадре.
+struct Shade {
+    bmp: ID2D1Bitmap1,
+    size: D2D_SIZE_U,
+    dpi: f32,
+    /// для какого острова посчитана; `None` — край двигался
+    still: Option<[f32; 3]>,
 }
 
 type Key = [u32; 4];
@@ -148,6 +161,7 @@ impl Look {
                 glow_col: theme::OUTLINE,
                 solid,
                 shadow,
+                shade: RefCell::new(None),
                 tint_brush: RefCell::new(None),
                 glow_brushes: RefCell::new(None),
             })
@@ -213,16 +227,71 @@ impl Look {
     }
 
     /// Тень под островом. Рисовать до заливки самого острова; `shape` — его контур.
-    pub fn shadow(&self, g: &Gfx, shape: &ID2D1PathGeometry) -> Result<()> {
+    /// `still` — размер и место стоящего острова: пока они те же, тень не пересчитывается.
+    pub fn shadow(&self, g: &Gfx, shape: &ID2D1PathGeometry, still: Option<[f32; 3]>) -> Result<()> {
+        let less = if crate::island::skip(16) { 1 } else { SHADOW_LESS };
+        let mut slot = self.shade.borrow_mut();
+        unsafe {
+            let (mut dpi, mut dpi_y) = (96.0, 96.0);
+            g.ctx.GetDpi(&mut dpi, &mut dpi_y);
+            let size = D2D_SIZE_U {
+                width: g.width.div_ceil(less),
+                height: g.height.div_ceil(less),
+            };
+            let low = dpi / less as f32;
+            if slot
+                .as_ref()
+                .is_none_or(|s| (s.size.width, s.size.height, s.dpi) != (size.width, size.height, dpi))
+            {
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: low,
+                    dpiY: low,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                    ..Default::default()
+                };
+                *slot = Some(Shade {
+                    bmp: g.ctx.CreateBitmap(size, None, 0, &props)?,
+                    size,
+                    dpi,
+                    still: None,
+                });
+            }
+            let Some(s) = slot.as_mut() else { return Ok(()) };
+            let mut place = Matrix3x2::default();
+            g.ctx.GetTransform(&mut place);
+            if still.is_none() || s.still != still {
+                s.still = None;
+                // размытие во весь размер съедало половину кадра раскрытия, а мелкому размытому рисунку чёткость не нужна
+                let old = g.ctx.GetTarget()?;
+                g.ctx.SetDpi(low, low);
+                let done = self.blurred(g, shape, &s.bmp);
+                g.ctx.SetTarget(&old);
+                g.ctx.SetDpi(dpi, dpi_y);
+                done?;
+                s.still = still;
+            }
+            g.ctx.SetTransform(&Matrix3x2::identity());
+            g.ctx.DrawBitmap(&s.bmp, None, 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+            g.ctx.SetTransform(&place);
+        }
+        Ok(())
+    }
+
+    /// Размытый контур — в маленький кадр `to`.
+    unsafe fn blurred(&self, g: &Gfx, shape: &ID2D1PathGeometry, to: &ID2D1Bitmap1) -> Result<()> {
         unsafe {
             // форма записывается в список команд, эффект «Тень» размывает её на видеокарте
             let list = g.ctx.CreateCommandList()?;
-            let old = g.ctx.GetTarget()?;
             g.ctx.SetTarget(&list);
             self.solid.SetColor(&g.srgb(0.0, 0.0, 0.0, 1.0));
             g.ctx.FillGeometry(shape, &self.solid, None);
-            g.ctx.SetTarget(&old);
+            g.ctx.SetTarget(to);
             list.Close()?;
+            g.ctx.Clear(Some(&gfx::clear()));
             self.shadow.SetInput(0, &list, true);
             let img = self.shadow.GetOutput()?;
             let off = Vector2 { x: 0.0, y: SHADOW_DY };

@@ -1157,7 +1157,9 @@ impl Home {
             k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
             self.draw_recent(g, k, ox + dx, oy, hover, alpha * p, clip);
         } else {
-            if let Err(e) = self.backdrop(g, k, ox, oy, alpha) {
+            if !crate::island::skip(128)
+                && let Err(e) = self.backdrop(g, k, ox, oy, alpha)
+            {
                 crate::journal::debug("media", &format!("фон плеера: {e}"));
             }
             k.stroke_round(g, ox, oy, CARD_W, CARD_H, 16.0, theme::CARD_BORDER, alpha);
@@ -1165,8 +1167,10 @@ impl Home {
             if self.player == Player::Glow || self.player != Player::Compact && self.info.cover.is_some() {
                 g.ground.set(0.35);
             }
-            self.draw_player(g, k, ox, oy, hover, alpha);
-            if self.lyr_col() {
+            if !crate::island::skip(64) {
+                self.draw_player(g, k, ox, oy, hover, alpha);
+            }
+            if self.lyr_col() && !crate::island::skip(32) {
                 self.draw_lyrics(g, k, ox, oy, hover, alpha);
             }
             g.ground.set(gfx::DARK);
@@ -1433,7 +1437,7 @@ impl Home {
     }
 
     /// Поющаяся строка: спетое — белое, дальше — приглушённое, граница мягко едет по буквам.
-    unsafe fn karaoke(&self, g: &Gfx, k: &Kit, it: &LyrItem, lay: &IDWriteTextLayout, x: f32, y: f32) -> Result<()> {
+    unsafe fn karaoke(&self, g: &Gfx, k: &Kit, it: &LyrItem, lay: &IDWriteTextLayout, (x, y): (f32, f32), alpha: f32) -> Result<()> {
         let plain = |a: f32| unsafe {
             g.ctx
                 .DrawTextLayout(gfx::pt(x, y), lay, k.color(g, theme::FG, a), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT)
@@ -1457,12 +1461,21 @@ impl Home {
             let stops = [(0.0, theme::FG, it.op), (0.5, theme::FG, it.op * 0.62), (1.0, theme::FG, 0.0)];
             let b = crate::weather_view::linear(g, &stops, (x + ex - 9.0, 0.0), (x + ex + 13.0, 0.0))?;
             // ореол у буквы, которую поют: догорает за ней и чуть опережает
-            let halo = [(0.0, theme::FG, 0.0), (0.7, theme::FG, it.op * 0.2), (1.0, theme::FG, 0.0)];
-            let halo = crate::weather_view::linear(g, &halo, (x + ex - 52.0, 0.0), (x + ex + 14.0, 0.0))?;
+            // пока панель проявляется, его не видно — не рисуем: каждый кадр на счету
+            let glow = motion::span(alpha, 0.75, 0.25);
             g.ctx.PushAxisAlignedClip(&clip(y + top, y + top + h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            for (dx, dy) in [(-1.1, 0.0), (1.1, 0.0), (0.0, -1.1), (0.0, 1.1)] {
-                g.ctx
-                    .DrawTextLayout(gfx::pt(x + dx, y + dy), lay, &halo, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            if glow > 0.0
+                && let Ok(halo) = crate::weather_view::linear(
+                    g,
+                    &[(0.0, theme::FG, 0.0), (0.7, theme::FG, it.op * 0.2 * glow), (1.0, theme::FG, 0.0)],
+                    (x + ex - 52.0, 0.0),
+                    (x + ex + 14.0, 0.0),
+                )
+            {
+                for (dx, dy) in [(-1.1, 0.0), (1.1, 0.0), (0.0, -1.1), (0.0, 1.1)] {
+                    g.ctx
+                        .DrawTextLayout(gfx::pt(x + dx, y + dy), lay, &halo, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                }
             }
             g.ctx.DrawTextLayout(gfx::pt(x, y), lay, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             g.ctx.PopAxisAlignedClip();
@@ -1553,7 +1566,7 @@ impl Home {
                             op = (op + 0.22).min(1.0);
                         }
                         if i as i32 == self.cur {
-                            let _ = self.karaoke(g, k, it, lay, vx + 6.0, top + 3.0);
+                            let _ = self.karaoke(g, k, it, lay, (vx + 6.0, top + 3.0), alpha);
                         } else {
                             g.ctx.DrawTextLayout(
                                 gfx::pt(vx + 6.0, top + 3.0),

@@ -83,6 +83,18 @@ pub struct Island {
     back: std::cell::RefCell<Option<(f32, ID2D1BitmapBrush1)>>,
 }
 
+/// Что пропустить в замере скорости: 1 — масштаб панели, 2 — тень, 4 — гирлянду и снег, 8 — панель, 16 — уменьшение тени,
+/// 32 — текст песни, 64 — плеер, 128 — его фон.
+#[cfg(test)]
+pub static SKIP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn skip(_bit: u8) -> bool {
+    #[cfg(test)]
+    return SKIP.load(std::sync::atomic::Ordering::Relaxed) & _bit != 0;
+    #[cfg(not(test))]
+    false
+}
+
 impl Island {
     pub fn new(g: &Gfx) -> Result<Self> {
         let brush = unsafe { g.ctx.CreateSolidColorBrush(&g.srgb(1.0, 1.0, 1.0, 1.0), None)? };
@@ -435,8 +447,14 @@ impl Island {
                 (0.0, 0.0, 0.0)
             };
             self.brush.SetColor(&g.srgb(bg.0, bg.1, bg.2, 1.0));
-            self.look.shadow(g, &shape)?;
-            motion::placed(g, 1.0, 0.0, (0.0, 0.0), (0.0, -up), || self.winter.draw_snow(g, FULL_H));
+            if !skip(2) {
+                // край под музыку живой — тень каждый раз новая, иначе до смены размера годится прежняя
+                let still = (!self.rim.moving()).then_some([w as f32, h as f32, up]);
+                self.look.shadow(g, &shape, still)?;
+            }
+            if !skip(4) {
+                motion::placed(g, 1.0, 0.0, (0.0, 0.0), (0.0, -up), || self.winter.draw_snow(g, FULL_H));
+            }
             // ждут ещё уведомления — под плашкой видна «стопка»
             for i in (0..2).rev() {
                 let p = (self.toasts.stack() - i as f32).clamp(0.0, 1.0);
@@ -481,11 +499,11 @@ impl Island {
                 g.ctx.PopAxisAlignedClip();
             }
             self.sunset(g, &shape, panel_a);
-            if panel_a > 0.01 {
+            if panel_a > 0.01 && !skip(8) {
                 // содержимое не вылезает за остров, пока он ещё не дорос до панели
                 g.ctx.PushAxisAlignedClip(&gfx::rect(xf, yf, xf + wf, yf + hf), D2D1_ANTIALIAS_MODE_ALIASED);
                 let (ox, oy) = self.panel_origin();
-                let s = 0.95 + 0.05 * motion::out(self.show);
+                let s = if skip(1) { 1.0 } else { 0.95 + 0.05 * motion::out(self.show) };
                 motion::placed(g, s, 0.0, (xf + wf / 2.0, yf), (0.0, 0.0), || {
                     theme::on_glass(|| self.panel.draw(g, ox, oy, panel_a));
                     self.panel.draw_vpn_card(g, ox, oy, panel_a);
@@ -502,7 +520,9 @@ impl Island {
             }
             self.draw_undo(g, panel_a);
             self.look.over(g, f)?;
-            self.winter.draw_lights(g, &self.brush, self.edge(), &self.rim);
+            if !skip(4) {
+                self.winter.draw_lights(g, &self.brush, self.edge(), &self.rim);
+            }
             self.pill.draw_tip(g, &self.kit, xf + wf / 2.0, yf + hf, pill_a);
             // подсказка может выходить за нижний край острова
             if panel_a > 0.01 {
