@@ -1026,13 +1026,20 @@ impl App {
             .iter()
             .any(|k| s.rest.get(*k) != self.settings.rest.get(*k));
         let vpn = s.vpn_status != self.settings.vpn_status;
+        let pill = ["Character", "BuddyOutfit", "MusicPill", "ShowClock", "ClockSeconds", "Use24h"]
+            .iter()
+            .any(|k| s.rest.get(*k) != self.settings.rest.get(*k));
         self.settings = s;
         launcher::apply(&self.settings);
+        if !self.island.animating() {
+            self.last = Instant::now();
+        }
+        if pill {
+            self.island.refresh_pill();
+        }
         self.look_apply();
         self.winter_tick();
-        if sized(self.hwnd, self.real_dpi, &self.settings) != self.dpi {
-            self.handle(Ev::Dpi(self.real_dpi));
-        }
+        self.resize_island();
         if place && let Some(w) = &self.weather {
             w.send(weather::Cmd::Refresh);
         }
@@ -1049,11 +1056,23 @@ impl App {
         let Some((key, v)) = settings_window::live() else { return };
         self.settings.rest.insert(key.into(), (v as f64 / 100.0).into());
         if key == "IslandOpacity" {
-            self.island.opacity = v as f32 / 100.0;
-        } else if sized(self.hwnd, self.real_dpi, &self.settings) != self.dpi {
-            self.handle(Ev::Dpi(self.real_dpi));
+            self.island.opacity_to = v as f32 / 100.0;
+        } else {
+            self.resize_island();
         }
         self.dirty = true;
+    }
+
+    /// Размер из настроек: окно сразу нового размера, а остров плавно дорастает до него с прежнего.
+    fn resize_island(&mut self) {
+        let old = self.dpi;
+        if sized(self.hwnd, self.real_dpi, &self.settings) == old {
+            return;
+        }
+        self.handle(Ev::Dpi(self.real_dpi));
+        let z = self.island.zoom * old as f32 / self.dpi as f32;
+        self.island.zoom = z.clamp(0.3, 3.0);
+        self.last = Instant::now();
     }
 
     /// Вид и вкладки из настроек.
@@ -1075,8 +1094,8 @@ impl App {
         let s = &self.settings;
         let on = |k: &str| ai::flag(s, k, true);
         self.island.look.tint_on = on("CoverTint");
-        theme::apply(&ai::text(s, "AccentHex", "#ECECF1"), ai::text(s, "Theme", "dark") == "sunset");
-        self.island.opacity = s.rest.get("IslandOpacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 1.0) as f32;
+        theme::turn(&ai::text(s, "AccentHex", "#ECECF1"), ai::text(s, "Theme", "dark") == "sunset");
+        self.island.opacity_to = s.rest.get("IslandOpacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 1.0) as f32;
         self.island.panel.set_tabs(s);
         self.island.winter.apply(s);
         self.island.rim.dance = on("EdgeDance");
@@ -2908,6 +2927,9 @@ fn run() -> Result<()> {
         dragdrop::accept(hwnd);
         app.island.panel.clip.attach(hwnd, WM_CLIPIMG);
         app.look_apply();
+        // при запуске переходить не от чего
+        app.island.opacity = app.island.opacity_to;
+        theme::apply(&ai::text(&app.settings, "AccentHex", "#ECECF1"), theme::sunset());
         app.island.panel.weather.set_cities(weather::cities(&app.settings.rest));
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);

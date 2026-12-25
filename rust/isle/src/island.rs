@@ -76,6 +76,10 @@ pub struct Island {
     pub peek: bool,
     /// непрозрачность чёрного (`IslandOpacity`)
     pub opacity: f32,
+    /// к какой непрозрачности идём
+    pub opacity_to: f32,
+    /// размер в настройках сменили: во сколько раз остров пока больше нового; дотягивается до 1
+    pub zoom: f32,
     /// над чёлкой держат файлы
     pub drop_hint: bool,
     kit: Kit,
@@ -125,6 +129,8 @@ impl Island {
             hidden: false,
             peek: false,
             opacity: 1.0,
+            opacity_to: 1.0,
+            zoom: 1.0,
             drop_hint: false,
             kit: Kit::new(g)?,
             undo: None,
@@ -319,6 +325,16 @@ impl Island {
             || self.toasts.animating()
             || self.show != self.show_to()
             || self.pill_a != self.pill_to()
+            || self.opacity != self.opacity_to
+            || self.zoom != 1.0
+            || theme::fading()
+    }
+
+    /// В чёлке показывают другое (часы, Клоди, вид музыки) — новое содержимое проявляется.
+    pub fn refresh_pill(&mut self) {
+        if self.state == State::Collapsed {
+            self.pill_a = 0.0;
+        }
     }
 
     /// Левый верхний угол содержимого панели: оно фиксированного размера и стоит по центру острова,
@@ -362,6 +378,9 @@ impl Island {
         self.show = go(self.show, self.show_to(), 0.40, 0.15);
         self.pill_a = go(self.pill_a, self.pill_to(), 0.24, 0.09);
         self.look.step(dt, self.state == State::Collapsed);
+        motion::toward(&mut self.opacity, self.opacity_to, 14.0, dt as f32);
+        motion::toward(&mut self.zoom, 1.0, 16.0, dt as f32);
+        theme::tick();
         if self.w.settled() && self.h.settled() {
             self.w.snap();
             self.h.snap();
@@ -430,8 +449,10 @@ impl Island {
     /// Где в этом кадре что-то есть (DIP окна). Свёрнутая чёлка занимает сотую часть окна — остальное не трогаем.
     pub fn spot(&self) -> D2D_RECT_F {
         let full = gfx::rect(0.0, 0.0, FULL_W as f32, FULL_H as f32);
-        let calm = self.state == State::Collapsed && self.show <= 0.0 && !self.toasts.visible() && !self.pill.tip_shown();
-        if !calm {
+        let calm = self.zoom == 1.0 && self.state == State::Collapsed && self.show <= 0.0 && !self.toasts.visible() && !self.pill.tip_shown();
+        // раскрытая панель стоит на месте: ниже неё только тень, подсказка и полоска «Вернуть»
+        let open = self.zoom == 1.0 && self.state == State::Expanded && self.show >= 1.0 && !self.toasts.visible();
+        if !calm && !open {
             return full;
         }
         let snow = if self.hidden { None } else { self.winter.spot() };
@@ -439,7 +460,7 @@ impl Island {
         if !self.away() {
             // тень, «плечи», лампочки гирлянды и вытянутый под музыку край
             let (x, _, w, h) = self.bounds();
-            let deep = self.rim.deepest() + 48.0;
+            let deep = self.rim.deepest() + if open { 80.0 } else { 48.0 };
             r.left = r.left.min((x - 48.0) as f32);
             r.right = r.right.max((x + w + 48.0) as f32);
             r.bottom = r.bottom.max((h + deep) as f32);
@@ -451,15 +472,21 @@ impl Island {
     /// Куски окна, где тень видна из-под острова.
     fn shaded(&self, up: f32) -> Vec<D2D_RECT_F> {
         let (x, _, w, h) = self.bounds();
-        let (fw, fh) = (FULL_W as f32, FULL_H as f32);
+        // размытие кончается в трёх сигмах от края — дальше тени нет, и трогать эти точки незачем
+        let far = 46.0;
+        let (x0, x1, fh) = if self.zoom == 1.0 {
+            ((x - far).max(0.0) as f32, (x + w + far) as f32, (h + self.rim.deepest() + far) as f32 + up)
+        } else {
+            (0.0, FULL_W as f32, FULL_H as f32)
+        };
         // просвечивающий остров или маленькая чёлка: делить незачем
-        if self.opacity < 1.0 || h < 120.0 {
-            return vec![gfx::rect(0.0, 0.0, fw, fh)];
+        if self.opacity < 1.0 || h < 120.0 || self.zoom != 1.0 {
+            return vec![gfx::rect(x0, 0.0, x1, fh)];
         }
         // границы — по целым точкам и чуть внутри острова: стыков не видно
         let (l, r) = ((x + 2.0).ceil() as f32, (x + w - 2.0).floor() as f32);
         let b = (h - self.radius()).floor() as f32 + up;
-        vec![gfx::rect(0.0, 0.0, l, fh), gfx::rect(r, 0.0, fw, fh), gfx::rect(l, b, r, fh)]
+        vec![gfx::rect(x0, 0.0, l, fh), gfx::rect(r, 0.0, x1, fh), gfx::rect(l, b, r, fh)]
     }
 
     pub fn draw(&self, g: &Gfx) -> Result<()> {
@@ -471,12 +498,15 @@ impl Island {
             let px = DPI.load(std::sync::atomic::Ordering::Relaxed).max(96) as f64 / 96.0;
             let up = ((self.shift() * px).round() / px) as f32;
             let at = Matrix3x2 {
+                m11: self.zoom,
+                m22: self.zoom,
+                m31: FULL_W as f32 / 2.0 * (1.0 - self.zoom),
                 m32: up,
                 ..Matrix3x2::identity()
             };
             if !self.away() && !skip(2) {
                 // край под музыку живой — тень каждый раз новая, иначе до смены размера годится прежняя
-                let still = (!self.rim.moving()).then_some([w as f32, h as f32, up]);
+                let still = (!self.rim.moving() && self.zoom == 1.0).then_some([w as f32, h as f32, up]);
                 g.ctx.SetTransform(&at);
                 self.look.cast(g, &shape, still)?;
                 g.ctx.SetTransform(&Matrix3x2::identity());

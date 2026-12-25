@@ -1045,6 +1045,14 @@ impl ChatView {
         if self.session.id == id && !self.rows.is_empty() {
             (self.session.title, self.session.ai_title) = (title, true);
             self.save();
+            return;
+        }
+        // уже открыли другой разговор — название всё равно пригодится в списке
+        self.history.sync();
+        if let Some(mut s) = self.history.chats.iter().find(|c| c.id == id).cloned() {
+            (s.title, s.ai_title) = (title, true);
+            self.history.save(&s);
+            self.find();
         }
     }
 

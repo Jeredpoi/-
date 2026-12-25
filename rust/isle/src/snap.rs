@@ -1157,6 +1157,11 @@ fn speed(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         }
         out += &format!("покой {what:16} подготовка {:6.2} мс, в среднем {:6.2} мс\n", cpu / 120.0, all / 120.0);
     }
+    // размер в настройках сменили только что: чёлка ещё крупнее нового
+    isle.zoom = 1.3;
+    g.whole();
+    shoot(g, isle, dir, "zoom")?;
+    isle.zoom = 1.0;
     // следующие снимки — снова с раскрытой панелью
     isle.expand();
     for _ in 0..240 {

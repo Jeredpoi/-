@@ -1,7 +1,9 @@
 //! Цвета и размеры из `Themes/Styles.xaml` C#-версии (sRGB, как в дизайне).
 
 use std::cell::Cell;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Instant;
 
 /// Цвет (r, g, b, a) в долях 0..1.
 pub type Rgba = (f32, f32, f32, f32);
@@ -63,14 +65,86 @@ static ENDS: [AtomicU32; 2] = [AtomicU32::new(0xECECF1), AtomicU32::new(0xECECF1
 /// Тема «Закат»: размытые пальмы и матовое стекло на панели.
 static SUNSET: AtomicBool = AtomicBool::new(false);
 
-/// Применить `AccentHex` и `Theme`.
-pub fn apply(accent: &str, sunset: bool) {
+/// Акцент и концы градиента.
+type Paint = [u32; 3];
+
+fn paint_of(accent: &str, sunset: bool) -> Paint {
     let light = |c: u32| 299 * (c >> 16 & 0xff) + 587 * (c >> 8 & 0xff) + 114 * (c & 0xff);
     let (a, b) = if sunset { (PINK, 0xFF8A5B) } else { accent_ends(accent) };
-    ACCENT.store(if !sunset && light(b) > light(a) { b } else { a }, Ordering::Relaxed);
-    ENDS[0].store(a, Ordering::Relaxed);
-    ENDS[1].store(b, Ordering::Relaxed);
+    [if !sunset && light(b) > light(a) { b } else { a }, a, b]
+}
+
+fn put(p: Paint) {
+    ACCENT.store(p[0], Ordering::Relaxed);
+    ENDS[0].store(p[1], Ordering::Relaxed);
+    ENDS[1].store(p[2], Ordering::Relaxed);
+}
+
+/// Применить `AccentHex` и `Theme` сразу.
+pub fn apply(accent: &str, sunset: bool) {
+    if let Ok(mut f) = FADE.lock() {
+        *f = None;
+    }
+    FADING.store(false, Ordering::Relaxed);
+    put(paint_of(accent, sunset));
     SUNSET.store(sunset, Ordering::Relaxed);
+}
+
+/// Цвет меняется не сразу: откуда, куда, когда начали.
+static FADE: Mutex<Option<(Paint, Paint, Instant)>> = Mutex::new(None);
+static FADING: AtomicBool = AtomicBool::new(false);
+const FADE_SECS: f32 = 0.32;
+
+/// То же, но цвет плавно перетекает в новый — кадр за кадром через `tick`.
+pub fn turn(accent: &str, sunset: bool) {
+    SUNSET.store(sunset, Ordering::Relaxed);
+    let to = paint_of(accent, sunset);
+    let Ok(mut f) = FADE.lock() else { return };
+    let now = [&ACCENT, &ENDS[0], &ENDS[1]].map(|c| c.load(Ordering::Relaxed));
+    let goal = f.map_or(now, |f| f.1);
+    if goal != to {
+        *f = Some((now, to, Instant::now()));
+        FADING.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Цвет ещё перетекает.
+pub fn fading() -> bool {
+    FADING.load(Ordering::Relaxed)
+}
+
+/// Цвет на сейчас. Зовут и остров, и окно настроек — считается от часов, поэтому лишний вызов ничего не ускоряет.
+/// `true` — цвет сдвинулся.
+pub fn tick() -> bool {
+    if !fading() {
+        return false;
+    }
+    let Ok(mut f) = FADE.lock() else { return false };
+    let Some((from, to, at)) = *f else { return false };
+    let t = at.elapsed().as_secs_f32() / FADE_SECS;
+    if t >= 1.0 {
+        put(to);
+        *f = None;
+        FADING.store(false, Ordering::Relaxed);
+    } else {
+        let p = crate::motion::both(t);
+        put(std::array::from_fn(|i| between(from[i], to[i], p)));
+    }
+    true
+}
+
+/// Цвет на доле пути `p`.
+fn between(a: u32, b: u32, p: f32) -> u32 {
+    [16, 8, 0].iter().fold(0, |out, s| {
+        let (x, y) = ((a >> s & 0xff) as f32, (b >> s & 0xff) as f32);
+        out | ((x + (y - x) * p).round() as u32) << s
+    })
+}
+
+/// Между двумя цветами.
+pub fn mix(a: Rgba, b: Rgba, p: f32) -> Rgba {
+    let m = |x: f32, y: f32| x + (y - x) * p;
+    (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), m(a.3, b.3))
 }
 
 pub fn sunset() -> bool {
@@ -136,6 +210,13 @@ mod tests {
         assert_eq!(accent_ends("#22D3EE>#A855F7"), (0x22D3EE, 0xA855F7));
         assert_eq!(accent_ends("#FF2DD4BF"), (0x2DD4BF, 0x2DD4BF));
         assert_eq!(accent_ends("ерунда"), (0xECECF1, 0xECECF1));
+    }
+
+    #[test]
+    fn цвет_на_полпути() {
+        assert_eq!(super::between(0x000000, 0xFF8040, 0.0), 0);
+        assert_eq!(super::between(0x000000, 0xFF8040, 1.0), 0xFF8040);
+        assert_eq!(super::between(0x102030, 0x304050, 0.5), 0x203040);
     }
 
     #[test]
