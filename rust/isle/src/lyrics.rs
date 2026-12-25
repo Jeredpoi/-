@@ -194,6 +194,18 @@ pub fn dots(p: f32) -> [f32; 3] {
     std::array::from_fn(|i| (p * 3.0 - i as f32).clamp(0.0, 1.0))
 }
 
+/// Слова строки: с какой буквы и по какую.
+pub fn spans(text: &[u16]) -> Vec<std::ops::Range<usize>> {
+    let mut at = 0;
+    text.split(|c| *c == 32)
+        .map(|w| {
+            at += w.len() + 1;
+            at - w.len() - 1..at - 1
+        })
+        .filter(|r| !r.is_empty())
+        .collect()
+}
+
 /// Место буквы в раскладке: (x, верх строки, ширина, высота).
 pub fn cell(lay: &IDWriteTextLayout, i: usize) -> Option<(f32, f32, f32, f32)> {
     let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
@@ -798,6 +810,8 @@ mod tests {
         assert!(swell(t, 10.5) < swell(t, 10.35));
         // скороговорка подрастает слабее протяжной ноты
         assert!(swell((10.0, 10.06), 10.06) < 0.65);
+        let line: Vec<u16> = "Да  же ты".encode_utf16().collect();
+        assert_eq!(spans(&line), [0..2, 4..6, 7..9]);
         assert_eq!(dots(0.0), [0.0; 3]);
         assert_eq!(dots(0.5), [1.0, 0.5, 0.0]);
         assert_eq!(dots(1.0), [1.0; 3]);
