@@ -105,7 +105,7 @@ pub fn sheets(g: &Gfx, dir: &Path) -> Result<()> {
             (n, c)
         })
         .collect();
-    sheet(g, dir, "clawd-outfits", 8, 5, &wear)
+    sheet(g, dir, "clawd-outfits", 8, 6, &wear)
 }
 
 pub fn states(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {

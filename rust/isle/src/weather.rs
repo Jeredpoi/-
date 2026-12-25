@@ -1121,7 +1121,10 @@ pub fn sample(code: i32, day: bool, temp: f64, wind: f64, rain: &[f64]) -> State
         }
     });
     State {
-        data: parse(&j, start * 60 + 300, true).map(Arc::new),
+        data: parse(&j, start * 60 + 300, true).map(|mut d| {
+            d.met = true;
+            Arc::new(d)
+        }),
         error: false,
     }
 }

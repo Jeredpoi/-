@@ -188,6 +188,8 @@ pub fn question(v: &Value, tx: Sender<String>, pid: u32) -> Option<Question> {
         }
         _ => return None,
     };
+    let mut buttons = buttons;
+    buttons.push(Button::new("В терминале", What::Open, false));
     Some(Question {
         title,
         text,
@@ -196,8 +198,7 @@ pub fn question(v: &Value, tx: Sender<String>, pid: u32) -> Option<Question> {
             buttons,
             reply,
             inputs: Vec::new(),
-        }
-        .with_open(),
+        },
         secs,
     })
 }
