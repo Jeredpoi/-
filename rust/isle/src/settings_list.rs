@@ -328,6 +328,13 @@ pub fn sections() -> Vec<Section> {
                     "Прятать в полноэкранных",
                     "Игры и видео — курсор вверх, и он выглянет",
                 ),
+                flag(
+                    NOTCH,
+                    "NotchMode",
+                    false,
+                    "Режим выреза",
+                    "Чёрная полоса вверху экрана — окна начинаются под чёлкой",
+                ),
                 flag(EYE, "ShowInCaptures", false, "Виден на снимках и записи", "Обычно остров на них не попадает"),
                 group("ЗАПУСК"),
                 row(Kind::Autostart, BOLT, "Запуск с Windows", "Isle появится сразу после входа в систему"),
@@ -497,6 +504,7 @@ pub fn sections() -> Vec<Section> {
                     "Мышь и наушники садятся",
                     "Bluetooth и Logitech G HUB: на 20, 10 и 5 %",
                 ),
+                flag(MIC, "MicToasts", true, "Кто слушает микрофон", "Программа взяла микрофон — покажем какая"),
                 flag(SHIELD, "VpnStatus", true, "VPN и страна", "При подключении VPN и смене страны"),
                 group("КАЛЕНДАРЬ"),
                 flag(

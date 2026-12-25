@@ -94,6 +94,9 @@ pub fn sheets(g: &Gfx, dir: &Path) -> Result<()> {
             },
         ));
     }
+    for (n, left) in [("таймер", 42.4), ("таймер: 3 с", 2.7)] {
+        wear.push((n.into(), Input { clock: Some(left), ..calm }));
+    }
     let wear: Vec<_> = wear
         .into_iter()
         .map(|(n, i)| {

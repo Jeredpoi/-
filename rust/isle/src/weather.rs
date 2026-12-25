@@ -1,9 +1,10 @@
-//! Погода: прогноз Open-Meteo для города из настроек (`City`, `Latitude`, `Longitude` в `settings.json`, как в C#-версии).
+//! Погода: прогноз MET Norway для города из настроек (`City`, `Latitude`, `Longitude` в `settings.json`, как в C#-версии).
 //! Всё общение с сетью — в отдельном потоке (WinHTTP, см. `http.rs`): интерфейс не ждёт. Поток кладёт снимок в общую ячейку
 //! и будит окно сообщением. Повторы при ошибке — 15 с, 30 с, 1, 2, потом каждые 5 минут; вернулась сеть — пробуем сразу.
 //! Сырой ответ хранится целиком: «сейчас» и почасовой список пересчитываются от текущего времени без нового запроса.
 //! Городов до шести (`Cities`): первый — основной, его погода и в чёлке; остальные грузятся, когда их открыли.
-//! Open-Meteo не отвечает, а показать нечего — берём прогноз MET Norway и приводим его к тому же виду.
+//! Ответ MET Norway приводим к виду Open-Meteo: разбор один. Сам Open-Meteo — запасной источник, а ещё от него
+//! часовой пояс города и границы температуры за весь сегодняшний день: у MET Norway их нет.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -40,6 +41,7 @@ pub struct Hour {
     pub label: String,
     pub temp: String,
     pub kind: &'static str,
+    pub mm: f64,
 }
 
 /// День прогноза.
@@ -99,9 +101,17 @@ pub struct Data {
     pub precip: f64,
     pub pressure: f64,
     pub uv: f64, // −1 — нет данных
+    /// давление растёт (1), падает (−1) или стоит
+    pub trend: i32,
+    /// самый большой УФ-индекс за завтра; −1 — нет данных
+    pub uv_next: f64,
+    /// точка росы
+    pub dew: f64,
     pub humidity: i32,
     pub code: i32,
     pub is_day: bool,
+    /// минуты суток в городе: сейчас, восход, закат
+    pub sun: (i64, Option<i64>, Option<i64>),
     pub today_min: f64,
     pub today_max: f64,
     pub sunrise: Option<String>,
@@ -110,10 +120,10 @@ pub struct Data {
     pub summary: String,
     pub hours: Vec<Hour>,
     pub days: Vec<Day>,
-    /// Осадки по часам на сутки вперёд; пусто — дождя и снега не ждём.
+    /// Осадки по часам на сутки вперёд.
     pub rain: Vec<Rain>,
     pub alert: Option<Alert>,
-    /// Прогноз из запасного источника (MET Norway).
+    /// Прогноз MET Norway, а не запасного источника.
     pub met: bool,
 }
 
@@ -410,25 +420,25 @@ impl Worker {
             // ни города, ни координат: журнал люди присылают нам, а это место, где они живут
             let (lat, lon) = (key.0 as f64 / 1e4, key.1 as f64 / 1e4);
             journal::debug("weather", "запрос");
-            let mut got = fetch(&self.client, lat, lon);
+            let mut got = fetch_met(&self.client, lat, lon);
             if let Err(e) = &got {
-                journal::warn("weather", &format!("Open-Meteo недоступен: {}", e.code()));
+                journal::warn("weather", &format!("MET Norway недоступен: {}", e.code()));
                 if slot.json.is_none() {
-                    got = fetch_met(&self.client, lat, lon);
+                    got = fetch(&self.client, lat, lon);
                     match &got {
-                        Ok(_) => journal::info("weather", "прогноз из запасного источника MET Norway"),
-                        Err(e) => journal::warn("weather", &format!("MET Norway недоступен: {}", e.code())),
+                        Ok(_) => journal::info("weather", "прогноз из запасного источника Open-Meteo"),
+                        Err(e) => journal::warn("weather", &format!("Open-Meteo недоступен: {}", e.code())),
                     }
                 }
             }
             let now = Instant::now();
             match got {
                 Ok(v) => {
-                    // запасной прогноз держим недолго: Open-Meteo подробнее
+                    // запасной прогноз держим недолго
                     let met = v["met"] == true;
                     slot.json = Some(v);
                     slot.fetched = Some(now);
-                    slot.due = Some(now + if met { RETRY_WITH_CACHE } else { FETCH_EVERY });
+                    slot.due = Some(now + if met { FETCH_EVERY } else { RETRY_WITH_CACHE });
                     slot.failures = 0;
                 }
                 // показываем уже скачанный прогноз и пробуем позже
@@ -464,7 +474,7 @@ fn fetch(client: &Session, lat: f64, lon: f64) -> Result<Value> {
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}\
          &current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover,surface_pressure,uv_index\
-         &hourly=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation_probability,precipitation,snowfall,weather_code,is_day,wind_speed_10m,wind_direction_10m\
+         &hourly=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation_probability,precipitation,snowfall,weather_code,is_day,wind_speed_10m,wind_direction_10m,surface_pressure,dew_point_2m,uv_index\
          &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,sunrise,sunset\
          &timezone=auto&wind_speed_unit=ms&forecast_days=7"
     );
@@ -475,10 +485,17 @@ fn fetch(client: &Session, lat: f64, lon: f64) -> Result<Value> {
 /// Прогноз MET Norway, приведённый к виду ответа Open-Meteo: дальше разбор один.
 fn fetch_met(client: &Session, lat: f64, lon: f64) -> Result<Value> {
     let bad = || Error::new(E_FAIL, "неверный JSON");
-    let text = client.get(&format!("https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={lat}&lon={lon}"))?;
+    let text = client.get(&format!("https://api.met.no/weatherapi/locationforecast/2.0/complete?lat={lat}&lon={lon}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|_| bad())?;
-    // часового пояса города в ответе нет — берём пояс компьютера, как C#-версия
-    let offset = local_offset();
+    let more: Value = client
+        .get(&format!(
+            "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1"
+        ))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    // не узнали пояс города — берём пояс компьютера
+    let offset = more["utc_offset_seconds"].as_i64().map_or_else(local_offset, |s| s / 60);
     let day = day_of(now_utc().div_euclid(60) + offset);
     let sign = if offset < 0 { "-" } else { "%2B" };
     let (h, m) = (offset.abs() / 60, offset.abs() % 60);
@@ -490,7 +507,32 @@ fn fetch_met(client: &Session, lat: f64, lon: f64) -> Result<Value> {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
-    from_met(&v, &sun, offset).ok_or_else(bad)
+    let mut out = from_met(&v, &sun, offset).ok_or_else(bad)?;
+    // прогноз начинается с этого часа, а «сегодня» — это весь день
+    for (k, low) in [("temperature_2m_min", true), ("temperature_2m_max", false)] {
+        if let (Some(a), Some(b)) = (arr(&more["daily"][k], 0), arr(&out["daily"][k], 0)) {
+            out["daily"][k][0] = json!(if low { a.min(b) } else { a.max(b) });
+        }
+    }
+    Ok(out)
+}
+
+/// Как ощущается: температура с поправкой на влажность и ветер (формула Стедмана).
+fn feels(t: f64, humidity: f64, wind: f64) -> f64 {
+    let e = humidity / 100.0 * 6.105 * (17.27 * t / (237.7 + t)).exp();
+    t + 0.33 * e - 0.7 * wind - 4.0
+}
+
+/// Давление на высоте города из давления на уровне моря.
+fn on_ground(sea: f64, t: f64, height: f64) -> f64 {
+    let k = 0.0065 * height;
+    sea * (1.0 - k / (t + k + 273.15)).powf(5.257)
+}
+
+/// Точка росы по температуре и влажности.
+fn dew_point(t: f64, humidity: f64) -> f64 {
+    let g = (humidity.max(1.0) / 100.0).ln() + 17.62 * t / (243.12 + t);
+    243.12 * g / (17.62 - g)
 }
 
 /// Сдвиг пояса компьютера от UTC, минуты.
@@ -535,7 +577,8 @@ fn from_met(v: &Value, sun: &Value, offset: i64) -> Option<Value> {
         /// (насколько далеко от 13:00, код)
         noon: (i64, i32),
     }
-    let mut cols: [Vec<Value>; 9] = Default::default();
+    let height = v["geometry"]["coordinates"][2].as_f64().unwrap_or(0.0);
+    let mut cols: [Vec<Value>; 15] = Default::default();
     let mut days: Vec<Day> = Vec::new();
     for item in v["properties"]["timeseries"].as_array()? {
         let Some(at) = item["time"].as_str().and_then(parse_time).map(|t| t + offset) else {
@@ -565,6 +608,12 @@ fn from_met(v: &Value, sun: &Value, offset: i64) -> Option<Value> {
             json!(prob),
             json!(code),
             json!(light as i32),
+            json!(feels(temp, num(now, "relative_humidity", 0.0), num(now, "wind_speed", 0.0))),
+            json!(now["air_pressure_at_sea_level"].as_f64().map(|p| on_ground(p, temp, height))),
+            json!(now["dew_point_temperature"].as_f64()),
+            json!(now["ultraviolet_index_clear_sky"].as_f64()),
+            json!(now["wind_speed_of_gust"].as_f64()),
+            json!(now["cloud_area_fraction"].as_f64()),
         ];
         cols.iter_mut().zip(row).for_each(|(c, x)| c.push(x));
         let (min, max) = (num(det, "air_temperature_min", temp), num(det, "air_temperature_max", temp));
@@ -599,14 +648,15 @@ fn from_met(v: &Value, sun: &Value, offset: i64) -> Option<Value> {
         None => json!([]),
     };
     let col = |f: &dyn Fn(&Day) -> Value| days.iter().map(f).collect::<Value>();
-    let [time, temp, hum, wind, deg, mm, prob, code, light] = cols;
+    let [time, temp, hum, wind, deg, mm, prob, code, light, feel, press, dew, uv, gust, cloud] = cols;
     Some(json!({
         "met": true,
         "utc_offset_seconds": offset * 60,
         "current": {},
         "hourly": {
             "time": time, "temperature_2m": temp, "relative_humidity_2m": hum, "wind_speed_10m": wind, "wind_direction_10m": deg,
-            "precipitation": mm, "precipitation_probability": prob, "weather_code": code, "is_day": light
+            "precipitation": mm, "precipitation_probability": prob, "weather_code": code, "is_day": light,
+            "apparent_temperature": feel, "surface_pressure": press, "dew_point_2m": dew, "uv_index": uv, "wind_gusts_10m": gust, "cloud_cover": cloud
         },
         "daily": {
             "time": col(&|d| json!(iso(d.day * 1440)[..10])),
@@ -706,14 +756,17 @@ pub fn num1(v: f64) -> String {
 
 /// «5 · умеренный»
 pub fn uv_text(v: f64) -> String {
-    let word = match v {
+    format!("{} · {}", v.round(), uv_word(v))
+}
+
+pub fn uv_word(v: f64) -> &'static str {
+    match v {
         v if v < 3.0 => "низкий",
         v if v < 6.0 => "умеренный",
         v if v < 8.0 => "высокий",
         v if v < 11.0 => "очень высокий",
         _ => "экстремальный",
-    };
-    format!("{} · {word}", v.round())
+    }
 }
 
 pub fn describe(c: i32) -> &'static str {
@@ -833,9 +886,9 @@ fn find_alert(points: &[Point], cur: &Point, now: Mins) -> Option<(Mins, &'stati
         .find_map(|p| hazard(p.code, p.temp, p.wind).filter(|h| Some(h.0) != now_kind).map(|h| (p.at, h.0, h.1)))
 }
 
-/// Осадки по часам на сутки вперёд. Сухо и вероятность мала — пусто: рисовать нечего.
+/// Осадки по часам на сутки вперёд.
 fn rain_hours(points: &[Point], now: Mins, h24: bool) -> Vec<Rain> {
-    let list: Vec<Rain> = points
+    points
         .iter()
         .filter(|p| p.at > now - 60)
         .take(RAIN_HOURS)
@@ -847,9 +900,7 @@ fn rain_hours(points: &[Point], now: Mins, h24: bool) -> Vec<Rain> {
             prob: p.prob.round() as i32,
             snow: is_snow(p.code),
         })
-        .collect();
-    let wet = list.iter().any(|r| r.mm >= 0.1 || r.prob >= 30);
-    if wet { list } else { Vec::new() }
+        .collect()
 }
 
 /// «Около 02:00 начнётся дождь, до 04:00» / «Дождь закончится около 03:00» — из почасовых данных на сутки вперёд.
@@ -926,8 +977,9 @@ fn parse(root: &Value, utc: i64, h24: bool) -> Option<Data> {
         });
     }
     let nearest = *points.iter().min_by_key(|p| (p.at - now).abs())?;
-
-    let c = |k: &str, d: f64| cur[k].as_f64().unwrap_or(d);
+    // чего нет в «сейчас», берём из ближайшего часа
+    let near = times.iter().position(|t| t.as_str().and_then(parse_time) == Some(nearest.at)).unwrap_or(0);
+    let c = |k: &str, d: f64| cur[k].as_f64().or_else(|| arr(&hourly[k], near)).unwrap_or(d);
     let code = c("weather_code", nearest.code as f64) as i32;
     let precip = c("precipitation", nearest.precip);
     let mut w = Data {
@@ -942,6 +994,22 @@ fn parse(root: &Value, utc: i64, h24: bool) -> Option<Data> {
         pressure: c("surface_pressure", 0.0),
         uv: c("uv_index", -1.0),
         cloud: c("cloud_cover", -1.0),
+        uv_next: times
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.as_str().and_then(parse_time).is_some_and(|t| day_of(t) == today + 1))
+            .filter_map(|(i, _)| arr(&hourly["uv_index"], i))
+            .fold(-1.0, f64::max),
+        trend: match (arr(&hourly["surface_pressure"], near), arr(&hourly["surface_pressure"], near + 3)) {
+            (Some(a), Some(b)) if b - a >= 1.0 => 1,
+            (Some(a), Some(b)) if a - b >= 1.0 => -1,
+            _ => 0,
+        },
+        dew: c(
+            "dew_point_2m",
+            dew_point(c("temperature_2m", nearest.temp), c("relative_humidity_2m", nearest.humidity)),
+        ),
+        sun: (now.rem_euclid(1440), None, None),
         is_day: c("is_day", if nearest.is_day { 1.0 } else { 0.0 }) > 0.0,
         ..Default::default()
     };
@@ -956,6 +1024,7 @@ fn parse(root: &Value, utc: i64, h24: bool) -> Option<Data> {
                 label: if w.hours.is_empty() { "Сейчас".into() } else { clock(p.at, h24) },
                 temp: format!("{}°", deg(p.temp)),
                 kind: kind_for(p.code, p.is_day, p.temp, p.wind),
+                mm: p.precip,
             });
         }
     }
@@ -980,6 +1049,13 @@ fn parse(root: &Value, utc: i64, h24: bool) -> Option<Data> {
         },
     };
 
+    // ближайшая ночь: насколько похолодает
+    let night = |p: &&Point| p.at > now && p.at <= now + 24 * 60 && p.at.rem_euclid(1440) < 7 * 60;
+    let low = points.iter().filter(night).map(|p| p.temp).fold(f64::INFINITY, f64::min);
+    if low.is_finite() {
+        w.summary += &format!(", ночью до {}°", deg(low));
+    }
+
     let d = |k: &str, i: usize| arr(&daily[k], i).unwrap_or(0.0);
     if let Some(dt) = daily["time"].as_array() {
         for (i, t) in dt.iter().enumerate() {
@@ -997,16 +1073,12 @@ fn parse(root: &Value, utc: i64, h24: bool) -> Option<Data> {
             if day == today {
                 w.today_min = min;
                 w.today_max = max;
-                // у запасного источника солнце только на сегодня
-                let sun = |k: &str| {
-                    daily[k]
-                        .get(if w.met { 0 } else { i })
-                        .and_then(Value::as_str)
-                        .and_then(parse_time)
-                        .map(|t| clock(t, h24))
-                };
-                w.sunrise = sun("sunrise");
-                w.sunset = sun("sunset");
+                // у MET Norway солнце только на сегодня
+                let sun = |k: &str| daily[k].get(if w.met { 0 } else { i }).and_then(Value::as_str).and_then(parse_time);
+                let (up, down) = (sun("sunrise"), sun("sunset"));
+                (w.sun.1, w.sun.2) = (up.map(|t| t.rem_euclid(1440)), down.map(|t| t.rem_euclid(1440)));
+                w.sunrise = up.map(|t| clock(t, h24));
+                w.sunset = down.map(|t| clock(t, h24));
             }
         }
     }
@@ -1026,11 +1098,13 @@ pub fn sample(code: i32, day: bool, temp: f64, wind: f64, rain: &[f64]) -> State
         "utc_offset_seconds": 0,
         "current": {"temperature_2m": temp, "apparent_temperature": temp - 3.0, "weather_code": code, "is_day": day as i32,
             "wind_speed_10m": wind, "wind_direction_10m": 225, "wind_gusts_10m": wind * 1.8, "cloud_cover": 74,
-            "surface_pressure": 1003.4, "relative_humidity_2m": 81, "precipitation": mm(0), "uv_index": 1.2},
+            "surface_pressure": 1001.4, "relative_humidity_2m": 81, "precipitation": mm(0), "uv_index": 1.2},
         "hourly": {
             "time": list(&|i| json!(iso(start + i as i64 * 60)), n),
             "temperature_2m": list(&|i| json!(temp + (i as f64 / 4.0).sin() * 3.0), n),
             "wind_speed_10m": list(&|_| json!(wind), n),
+            "surface_pressure": list(&|i| json!(1001.4 - i as f64 * 0.5), n),
+            "uv_index": list(&|i| json!(if (8..15).contains(&(i % 24)) { 0.8 } else { 0.0 }), n),
             "precipitation": list(&|i| json!(mm(i)), n),
             "precipitation_probability": list(&|i| json!(if mm(i) > 0.0 { 55.0 + mm(i) * 12.0 } else if rain.is_empty() { 0.0 } else { 12.0 }), n),
             "weather_code": list(&|i| json!(if i == 0 { code } else if mm(i) > 0.0 { wet } else { code.min(3) }), n)
@@ -1140,11 +1214,16 @@ mod tests {
         let utc = (days_from_civil(2026, 12, 21) * 1440 + 7 * 60) * 60;
         let w = parse(&j, utc, true).unwrap();
         assert!(w.met && w.temp == -4.0 && w.code == 3 && w.cloud < 0.0);
-        assert_eq!(w.summary, "Сильный снег сегодня около 11:00");
+        assert_eq!(w.summary, "Сильный снег сегодня около 11:00, ночью до −7°");
         assert_eq!((w.today_min, w.today_max, w.days.len()), (-4.0, -1.0, 2));
         assert_eq!((w.days[0].kind, w.days[0].precip, w.days[1].min), ("sun", 1.5, -7.0));
         assert_eq!((w.sunrise.as_deref(), w.sunset), (Some("08:58"), None));
         assert!(w.rain[1].snow);
         assert!(from_met(&json!({}), &Value::Null, 0).is_none());
+        assert_eq!(w.sun, (10 * 60, Some(8 * 60 + 58), None));
+        // при −4°, ветре 3 м/с холоднее; на высоте 150 м давление ниже, чем у моря
+        assert!((-10.0..-7.0).contains(&w.feels));
+        assert!((on_ground(1013.0, 0.0, 150.0) - 994.0).abs() < 1.5);
+        assert!((dew_point(0.0, 88.0) + 1.7).abs() < 0.3);
     }
 }

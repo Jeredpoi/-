@@ -73,13 +73,56 @@ pub struct Running {
 }
 
 /// Описание из exe («Google Chrome»); нет — None.
-fn description(exe: &str) -> Option<String> {
+pub fn description(exe: &str) -> Option<String> {
     property(exe, "FileDescription")
 }
 
 /// Название программы из exe.
 pub fn product(exe: &str) -> Option<String> {
     property(exe, "ProductName")
+}
+
+/// Окно программы, внутри которой запущен процесс: терминала, редактора. Идём от него вверх по родителям.
+pub fn window_above(pid: u32) -> Option<HWND> {
+    let mut all: Vec<(u32, u32, String)> = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            all.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n])));
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    let (mut p, mut line) = (pid, Vec::new());
+    // дальше Проводника — уже не терминал, а рабочий стол
+    while let Some(e) = all.iter().find(|e| e.0 == p && p != 0)
+        && !e.2.eq_ignore_ascii_case("explorer.exe")
+        && !line.contains(&p)
+    {
+        line.push(p);
+        p = e.1;
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        unsafe {
+            if IsWindowVisible(h).as_bool() && GetWindowTextLengthW(h) > 0 && GetWindow(h, GW_OWNER).is_err() {
+                let mut pid = 0;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                (*(l.0 as *mut Vec<(u32, HWND)>)).push((pid, h));
+            }
+        }
+        TRUE
+    }
+    let mut wins: Vec<(u32, HWND)> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut wins as *mut Vec<(u32, HWND)> as isize));
+    }
+    line.iter().find_map(|p| wins.iter().find(|w| w.0 == *p).map(|w| w.1))
 }
 
 /// Имя процесса без .exe — работает и там, где путь не отдают (античит, права).

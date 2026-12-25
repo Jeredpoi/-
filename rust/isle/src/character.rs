@@ -295,6 +295,8 @@ pub struct Input {
     pub cursor: Option<(f32, f32)>,
     pub screen: (f32, f32),
     pub hour: u16,
+    /// идёт таймер: сколько секунд осталось
+    pub clock: Option<f32>,
 }
 
 impl Default for Input {
@@ -313,6 +315,7 @@ impl Default for Input {
             cursor: None,
             screen: (1920.0, 1080.0),
             hour: 14,
+            clock: None,
         }
     }
 }
@@ -1255,7 +1258,20 @@ impl Character {
             self.music(dt);
         }
         if mood == Mood::Idle {
-            self.idle();
+            match (was.clock, inp.clock) {
+                // завели таймер — машет: «засёк!»
+                (None, Some(_)) => {
+                    self.start(Act::Wave, 1.6);
+                    self.next_act = self.next_act.max(self.t + 8.0);
+                }
+                // последняя минута — не до игр: стоит и ждёт
+                (_, Some(left)) if left < 60.0 => {
+                    if self.act != Act::Stand && self.t >= self.act_until.min(self.at + 1.6) {
+                        self.start(Act::Stand, 0.0);
+                    }
+                }
+                _ => self.idle(),
+            }
         }
         self.eyes(dt);
 
@@ -1409,6 +1425,8 @@ impl Character {
                         };
                         Some((x, 0.85))
                     }
+                    // поглядывает на цифры таймера, под конец не сводит глаз
+                    Act::Stand if self.inp.clock.is_some_and(|c| c < 10.0 || t % 7.0 < 2.2) => Some((0.95, 0.0)),
                     Act::Phone | Act::Game => Some(((t * 0.7).sin() * 0.3, 0.75)),
                     Act::Paint => Some((0.45, 0.1)),
                     Act::Ball => Some((0.85, (wardrobe::ball(at).1 - 4.5) / 4.5)),
@@ -1628,6 +1646,27 @@ impl Character {
             p.both(-0.5, -0.3);
         }
         match self.act {
+            Act::Stand if self.inp.clock.is_some() => {
+                let left = self.inp.clock.unwrap_or(0.0);
+                let tick = 1.0 - left.fract(); // от щелчка секунды до следующего
+                if left > 10.0 {
+                    // притопывает раз в секунду, под конец минуты ещё и покачивается
+                    p.foot[3].1 = 0.8 * hop((tick / 0.4).min(1.0));
+                    if left < 60.0 {
+                        p.tilt = wave(left / 2.0) * 3.0;
+                        p.both(0.0, -0.5);
+                    }
+                } else {
+                    // последние секунды: подпрыгивает на каждую, ручки всё выше
+                    let near = 1.0 - left / 10.0;
+                    let h = hop((tick / 0.55).min(1.0));
+                    p.dy = -h * (0.7 + 1.5 * near);
+                    p.squash = land(h) * 0.7 - 0.15 * h;
+                    p.dx = (t * 40.0).sin() * 0.18 * near;
+                    p.both(0.4, -0.8 - 2.2 * near);
+                    p.tuck(0.4 * h * near);
+                }
+            }
             Act::Stand | Act::Wink | Act::Plane => {
                 if self.act == Act::Plane {
                     p.arm[0] = (0.4, -2.2 * smooth(((a * 0.75).sin() - 0.8) * 6.0)); // машет самолётику

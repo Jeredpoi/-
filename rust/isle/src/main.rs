@@ -29,6 +29,7 @@ mod clip;
 mod clipimg;
 mod cliptab;
 mod controls;
+mod convert;
 mod devbat;
 mod dnd;
 mod downloads;
@@ -58,8 +59,10 @@ mod lyrics;
 mod markup;
 mod media;
 mod menu;
+mod micwatch;
 mod migrate;
 mod motion;
+mod notch;
 mod noteacts;
 mod notedata;
 mod noteopen;
@@ -177,6 +180,8 @@ enum Ev {
     Media,
     /// индикатор VPN: состояние или плашки
     Vpn,
+    /// сменились слушающие микрофон
+    Mic,
     /// правая кнопка мыши над окном
     Right,
     Weather,
@@ -275,6 +280,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_NOTIFY => push(Ev::Notify),
         WM_VPN => push(Ev::Vpn),
         claude::WM_CLAUDE => push(Ev::Claude),
+        micwatch::WM_MIC => push(Ev::Mic),
         WM_SAID => push(Ev::Said(wp.0 == 1)),
         settings_window::WM_EXIT => push(Ev::Quit),
         WM_VOICE => push(Ev::Voice),
@@ -652,6 +658,7 @@ impl App {
                 recorder::finish(std::time::Duration::from_secs(20));
                 alarm::stop();
                 tray::remove(self.hwnd);
+                notch::apply(self.hwnd, false, self.dpi);
                 let _ = DestroyWindow(self.hwnd);
             },
             Ev::Media => {
@@ -736,6 +743,7 @@ impl App {
                 self.dirty |= self.island.state == State::Expanded && self.island.panel.current == panel::CLIP;
             }
             Ev::Vpn => self.on_vpn(),
+            Ev::Mic => self.on_mic(),
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Clip(_))) => {
                 if let Some(panel::Target::Clip(h)) = self.panel_target() {
                     self.with_menu(|a| a.island.panel.clip.right(h, a.hwnd, &a.settings));
@@ -955,6 +963,7 @@ impl App {
                 if let Err(e) = self.gfx.resize(w as u32, h as u32, dpi as f32) {
                     eprintln!("смена DPI: {e}");
                 }
+                notch::apply(self.hwnd, ai::flag(&self.settings, "NotchMode", false), dpi);
                 self.dirty = true;
             }
         }
@@ -983,6 +992,8 @@ impl App {
         notify::ONLY_IN_ISLAND.store(s.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
         register_keys(self.hwnd, &s);
         claude::apply(self.hwnd, ai::flag(&s, "ClaudeCode", false));
+        micwatch::apply(self.hwnd, ai::flag(&s, "MicToasts", true));
+        notch::apply(self.hwnd, ai::flag(&s, "NotchMode", false), self.dpi);
         shots::apply(&s);
         keys::apply(&s);
         devbat::apply(&s);
@@ -1255,6 +1266,15 @@ impl App {
                 return self.toast_fit(size);
             }
             What::Say(t) => return self.toast_say(t),
+            What::Open => {
+                // терминал с Claude или сам чат: дальше разберутся там
+                if let Some(Reply::Claude(a)) = &c.acts.reply {
+                    a.show();
+                    journal::debug("claude", "вопрос отложен до терминала");
+                    return self.next_toast();
+                }
+                return self.toast_open();
+            }
             What::Allow(yes) => {
                 if let Some(Reply::Claude(a)) = &c.acts.reply {
                     let ok = a.allow(yes);
@@ -1364,6 +1384,7 @@ impl App {
         match self.toast_btn() {
             Some(toast::Btn::Act(i)) => return self.toast_press_act(i),
             Some(toast::Btn::Send) => return self.toast_send(),
+            Some(toast::Btn::Mic) => return self.mic_press(),
             Some(toast::Btn::Field) => {
                 let (x, y) = self.toast_xy();
                 unsafe {
@@ -1413,6 +1434,11 @@ impl App {
             self.dirty = true;
             return;
         }
+        self.toast_open();
+    }
+
+    /// Открыть то, о чём плашка: чат, программу, вкладку.
+    fn toast_open(&mut self) {
         let launch = self.island.toasts.cur.as_ref().map(|c| c.launch.clone()).unwrap_or_default();
         let action = self.island.toasts.cur.as_ref().map_or(toast::Action::None, |c| c.action.clone());
         // программа должна получить нажатие раньше, чем уведомление исчезнет
@@ -1908,7 +1934,7 @@ impl App {
                     self.island.collapse();
                     self.begin_anim();
                     if let Some(e) = self.vpn.as_ref().and_then(|v| v.open_client()) {
-                        self.vpn_toast(e.into(), String::new());
+                        self.vpn_toast(e.into(), String::new(), false);
                     }
                 }
             }
@@ -2350,18 +2376,56 @@ impl App {
     }
 
     /// Поток VPN: новое состояние чипа и плашки «VPN подключён/отключён».
+    /// Программа взяла микрофон — показать, кто слушает.
+    fn on_mic(&mut self) {
+        let (list, fresh) = micwatch::now();
+        if list.is_empty() {
+            return self.island.toasts.mic_done();
+        }
+        if !fresh || self.island.panel.dnd || self.island.state == State::Expanded {
+            return;
+        }
+        let off = self.island.panel.home.audio.mic_muted();
+        self.wake();
+        if !self.island.toasts.mic(&self.gfx, &micwatch::names(&list), off) && self.island.state == State::Collapsed {
+            self.next_toast();
+        }
+        self.dirty = true;
+    }
+
+    /// Круглая кнопка на плашке микрофона.
+    fn mic_press(&mut self) {
+        let audio = &self.island.panel.home.audio;
+        let want = !audio.mic_muted();
+        audio.set_mic_muted(want);
+        let off = audio.mic_muted();
+        journal::debug(
+            "mic",
+            if off {
+                "выключен с плашки"
+            } else {
+                "включён с плашки"
+            },
+        );
+        if self.island.toasts.mic(&self.gfx, &micwatch::names(&micwatch::now().0), off) {
+            self.toast_shown();
+        }
+        self.dirty = true;
+    }
+
     fn on_vpn(&mut self) {
         let Some(v) = &self.vpn else { return };
         let (info, toasts) = v.take();
+        let on = info.active;
         if self.island.panel.vpn.set(&self.gfx, info) {
             self.dirty = true;
         }
         for (title, body) in toasts {
-            self.vpn_toast(title, body);
+            self.vpn_toast(title, body, on);
         }
     }
 
-    fn vpn_toast(&mut self, title: String, body: String) {
+    fn vpn_toast(&mut self, title: String, body: String, on: bool) {
         if self.island.panel.dnd || self.island.state == State::Expanded {
             journal::debug("vpn", "плашка не показана («Не беспокоить» или открыта панель)");
             return;
@@ -2371,7 +2435,7 @@ impl App {
             title,
             sub: body,
             icon: vpn::SHIELD,
-            accent: theme::accent(),
+            accent: if on { theme::status::SUCCESS } else { theme::MUTED },
             action: toast::Action::None,
             ms: 5000,
             important: false,
@@ -2787,6 +2851,8 @@ fn run() -> Result<()> {
         keys::start(hwnd);
         devbat::apply(&app.settings);
         claude::apply(app.hwnd, ai::flag(&app.settings, "ClaudeCode", false));
+        micwatch::apply(app.hwnd, ai::flag(&app.settings, "MicToasts", true));
+        notch::apply(app.hwnd, ai::flag(&app.settings, "NotchMode", false), app.dpi);
         steamlive::apply(&app.settings);
         devbat::start(hwnd);
         games::apply(&app.settings.rest);

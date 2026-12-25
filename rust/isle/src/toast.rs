@@ -12,7 +12,7 @@ use crate::gfx::{self, Gfx};
 use crate::home::cover_bitmap;
 use crate::media::Cover;
 use crate::motion::{self, placed, span};
-use crate::noteacts::{Acts, Slot};
+use crate::noteacts::{Acts, Slot, What};
 use crate::noteopen::Launch;
 use crate::notify::{self, Note};
 use crate::theme::{self, Rgba};
@@ -144,6 +144,8 @@ pub struct Shown {
     pub acts: Acts,
     /// где стоят кнопки: слева от текста, от верха ряда, ширина
     spots: Vec<(f32, f32, f32)>,
+    /// плашка «кто слушает микрофон»: выключен ли он сейчас
+    pub mic: Option<bool>,
     /// сколько места заняли кнопки или поле ответа
     acts_h: f32,
     pub title: String,
@@ -204,7 +206,7 @@ impl Shown {
         let Some(a) = self.slot.get().filter(|a| !a.buttons.is_empty()) else {
             return false;
         };
-        self.acts = a.clone();
+        self.acts = a.clone().with_open();
         self.slot = Slot::default();
         self.dur = self.dur.max(ACT_TIME);
         true
@@ -230,7 +232,9 @@ impl Shown {
 
     /// Кнопка справа и её ширина: код — скопировать, снимок — нарисовать пометки.
     fn side_btn(&self) -> Option<(Btn, &'static str, f32)> {
-        if self.code.is_some() {
+        if self.mic.is_some() {
+            Some((Btn::Mic, "", MIC_W))
+        } else if self.code.is_some() {
             Some((Btn::Code, "Копировать", CODE_W))
         } else if self.edit.is_some() {
             Some((Btn::Edit, "Пометки", EDIT_W))
@@ -265,6 +269,8 @@ pub enum Btn {
     Code,
     Edit,
     Link,
+    /// выключить или включить микрофон
+    Mic,
     Again(Duration),
     /// напомнить ещё раз через десять минут
     Later,
@@ -274,6 +280,15 @@ pub enum Btn {
     Field,
     Send,
 }
+
+/// круглая кнопка микрофона
+const MIC_W: f32 = 38.0;
+const MIC_ON: &str = "M12 3.5a3 3 0 0 0-3 3V12a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3M18 11.5a6 6 0 0 1-12 0M12 17.5v3";
+const MIC_OFF: &str = "M9 9.5V12a3 3 0 0 0 4.8 2.4M15 11.5v-5a3 3 0 0 0-5.7-1.3M6 11.5a6 6 0 0 0 9.6 4.8M17.6 13.6a6 6 0 0 0 .4-2.1M12 17.5v3M4.5 4.5l15 15";
+const MIC_C: Rgba = theme::hex(0xFF9F0A, 1.0);
+const MIC_KEY: &str = "mic";
+/// Поле ответа вырастает из кнопки столько секунд.
+const GROW: f32 = 0.46;
 
 /// ширина кнопки ссылки
 const LINK_W: f32 = 116.0;
@@ -327,6 +342,8 @@ pub struct Toasts {
     btn_fmt: IDWriteTextFormat,
     side_fmt: IDWriteTextFormat,
     mono_fmt: IDWriteTextFormat,
+    /// пояснение к варианту ответа
+    note_fmt: IDWriteTextFormat,
     check: ID2D1PathGeometry,
     since: Instant,
     bell: ID2D1PathGeometry,
@@ -353,6 +370,11 @@ pub struct Toasts {
     pub typing: Option<Edit>,
     /// кнопки проявляются, когда нашлись
     acts_a: f32,
+    /// секунд с появления кнопок или поля ответа и откуда поле вырастает
+    grow: f32,
+    seed: (f32, f32, f32),
+    mics: [ID2D1PathGeometry; 2],
+    go: ID2D1PathGeometry,
     up: ID2D1PathGeometry,
     /// Клоди на плашке голоса и его погода с нарядом; None — Клоди в настройках выключен
     buddy: Character,
@@ -396,6 +418,7 @@ impl Toasts {
             kit: Kit::new(g)?,
             title_fmt: ui::one_line(g, 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, left)?,
             src_fmt: ui::one_line(g, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+            note_fmt: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_NORMAL, left)?,
             sub_fmt: sub(DWRITE_FONT_STYLE_NORMAL)?,
             sub_italic: sub(DWRITE_FONT_STYLE_ITALIC)?,
             btn_fmt: ui::one_line(g, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
@@ -420,6 +443,10 @@ impl Toasts {
             hover: None,
             typing: None,
             acts_a: 0.0,
+            grow: GROW,
+            seed: (0.0, 0.0, REPLY_W),
+            mics: [ui::geo(g, MIC_ON)?, ui::geo(g, MIC_OFF)?],
+            go: ui::geo(g, "M8 16L16 8M9.5 8H16v6.5")?,
             up: ui::geo(g, UP)?,
             buddy: Character::new(9),
             world: None,
@@ -553,7 +580,7 @@ impl Toasts {
         self.cur = Some(c);
         if new {
             if !had {
-                self.acts_a = 0.0;
+                (self.acts_a, self.grow) = (0.0, 0.0);
             }
             if self.until.is_some() {
                 self.restart();
@@ -567,7 +594,11 @@ impl Toasts {
         let mut e = Edit::new(g, true, 13.0, REPLY_W, SEND, (11.0, 8.0), "Ответ…").ok()?;
         e.focus(true);
         self.typing = Some(e);
-        self.acts_a = 0.0;
+        (self.acts_a, self.grow) = (0.0, 0.0);
+        if let Some(c) = &self.cur {
+            let at = c.acts.buttons.iter().position(|b| b.what == What::Write);
+            self.seed = at.and_then(|i| c.spots.get(i).copied()).unwrap_or((0.0, 0.0, REPLY_W));
+        }
         self.until = None;
         self.refit(g)
     }
@@ -575,7 +606,7 @@ impl Toasts {
     /// Вернуться от поля ответа к кнопкам.
     pub fn unwrite(&mut self, g: &Gfx) -> Option<(f64, f64)> {
         self.typing.take()?;
-        self.acts_a = 0.0;
+        (self.acts_a, self.grow) = (0.0, 0.0);
         self.restart();
         self.refit(g)
     }
@@ -638,7 +669,7 @@ impl Toasts {
     fn change(&mut self, s: Option<Shown>, calm: bool) {
         if s.as_ref().map(|s| &s.key) != self.cur.as_ref().map(|c| &c.key) {
             self.typing = None;
-            self.acts_a = 1.0;
+            (self.acts_a, self.grow) = (1.0, GROW);
         }
         self.old = std::mem::replace(&mut self.cur, s);
         if let Some(o) = self.old.as_ref().filter(|o| o.read)
@@ -672,6 +703,7 @@ impl Toasts {
             self.buddy.step(dt as f64, &Input { mood, voice, ..world });
         }
         motion::toward(&mut self.acts_a, 1.0, 13.0, dt);
+        self.grow = (self.grow + dt).min(GROW);
         let (cross, stack, bar) = (self.cross_to(), self.stack_to(), self.bar_to());
         motion::toward(&mut self.cross_a, cross, 16.0, dt);
         motion::toward(&mut self.stack, stack, 11.0, dt);
@@ -698,7 +730,7 @@ impl Toasts {
             || self.ringing()
             || self.cur.as_ref().is_some_and(|c| c.wave.is_some() || c.buddy.is_some() || c.ring.is_some())
             || (self.cur.is_some() && self.t < ENTER)
-            || (self.cur.is_some() && self.acts_a != 1.0)
+            || (self.cur.is_some() && (self.acts_a != 1.0 || self.grow < GROW))
             || self.cross_a != self.cross_to()
             || self.stack != self.stack_to()
             || self.bar != self.bar_to()
@@ -836,6 +868,42 @@ impl Toasts {
         }
         self.queue.push_front(n);
         false
+    }
+
+    /// Кто слушает микрофон; справа — круглая кнопка, которая его выключает. `true` — плашка уже на экране.
+    pub fn mic(&mut self, g: &Gfx, names: &str, off: bool) -> bool {
+        let title = if names.is_empty() {
+            "Микрофон".into()
+        } else {
+            format!("Микрофон: {names}")
+        };
+        let mut n = Shown {
+            key: MIC_KEY.into(),
+            title: truncate(&title, 60),
+            sub: if off {
+                "Выключен во всей системе. Кнопка справа включит обратно"
+            } else {
+                "Кнопка справа выключит его во всей системе"
+            }
+            .into(),
+            glyph: ui::geo(g, MIC_ON).ok().map(|i| (i, if off { theme::status::ERROR } else { MIC_C })),
+            mic: Some(off),
+            dur: Duration::from_secs(5),
+            ..blank()
+        };
+        self.measure(g, &mut n, false);
+        self.queue.retain(|q| q.key != MIC_KEY);
+        if self.cur.as_ref().is_some_and(|c| c.key == MIC_KEY) {
+            self.change(Some(n), true);
+            return true;
+        }
+        self.queue.push_back(n);
+        false
+    }
+
+    /// Микрофон отпустили — плашка о нём, если ещё ждёт, уже не нужна.
+    pub fn mic_done(&mut self) {
+        self.queue.retain(|q| q.key != MIC_KEY);
     }
 
     /// Плашка диктовки: одна на всё, сменяется на месте («Слушаю…» → «Распознаю…» → текст).
@@ -978,7 +1046,7 @@ impl Toasts {
             let l = w - PAD - BTN - BTN_GAP - AGAIN_W;
             return ((l..l + AGAIN_W).contains(&x) && mid).then_some(btn);
         }
-        if c.alarm.is_none() && x >= w - CLOSE - 12.0 && y <= CLOSE + 10.0 {
+        if c.alarm.is_none() && c.mic.is_none() && x >= w - CLOSE - 12.0 && y <= CLOSE + 10.0 {
             return Some(Btn::Close);
         }
         // между кнопками и чуть мимо них — не клик по плашке: промах открыл бы программу
@@ -1001,6 +1069,9 @@ impl Toasts {
         }
         let (btn, _, bw) = c.side_btn()?;
         let l = w - PAD - bw;
+        if btn == Btn::Mic {
+            return (x >= l - 6.0).then_some(btn);
+        }
         ((l - 2.0..l + bw + 2.0).contains(&x) && (y - code_y(c) - SIDE_H / 2.0).abs() <= SIDE_H / 2.0 + 3.0).then_some(btn)
     }
 
@@ -1125,10 +1196,18 @@ impl Toasts {
                 .acts
                 .buttons
                 .iter()
-                .map(|b| (measure(g, &b.label, &self.side_fmt).ceil() + ACT_PAD * 2.0).clamp(46.0, ACT_MAX))
+                .map(|b| {
+                    let extra = if b.what == What::Open { 12.0 } else { 0.0 };
+                    match b.row {
+                        Some(_) => room,
+                        None => (measure(g, &b.label, &self.side_fmt).ceil() + ACT_PAD * 2.0 + extra).clamp(46.0, ACT_MAX),
+                    }
+                })
                 .collect();
-            let (spots, used, h) = flow(&wide, room);
+            let (mut spots, used, h) = flow(&wide, room);
             w = w.max((used + PAD * 2.0 + TILE + GAP).ceil()).min(MAX_W);
+            let open = c.acts.buttons.iter().position(|b| b.what == What::Open);
+            justify(&mut spots, open, w - PAD * 2.0 - TILE - GAP);
             c.spots = spots;
             c.acts_h = ACT_TOP + h;
         }
@@ -1271,7 +1350,7 @@ impl Toasts {
         } else {
             measure(g, &c.source, &self.src_fmt).min(SRC_MAX) + 14.0
         };
-        let cross = if live && !c.missed { self.cross_a } else { 0.0 };
+        let cross = if live && !c.missed && c.mic.is_none() { self.cross_a } else { 0.0 };
         let badge_w = self.badge_w(g, c);
         // крестику под курсором уступает место источник, а если его нет — конец заголовка
         let spare = src_w.max(if c.alarm.is_none() { (CLOSE - 6.0) * cross } else { 0.0 });
@@ -1375,6 +1454,15 @@ impl Toasts {
         }
         if let Some((btn, text, bw)) = c.side_btn() {
             let (l, t) = (right - bw, y + code_y(c) + sd);
+            if let Some(off) = c.mic {
+                // оранжевая — слушают, красная — выключен
+                let (cx, cy) = (l + MIC_W / 2.0, y + h / 2.0);
+                let hot = live && self.hover == Some(btn);
+                let bg = if off { theme::status::ERROR } else { MIC_C };
+                k.circle(g, cx, cy, MIC_W / 2.0 + 3.0, bg, sa * if hot { 0.35 } else { 0.0 });
+                k.circle(g, cx, cy, MIC_W / 2.0, bg, sa);
+                return k.icon(g, &self.mics[off as usize ^ 1], cx - 9.0, cy - 9.0, 18.0, 2.0, theme::hex(0x0A0A0C, 1.0), sa);
+            }
             // светлая, с тёмными буквами: небольшая, но на чёрном её видно сразу
             let bg = theme::hex(if live && self.hover == Some(btn) { 0xFFFFFF } else { 0xD9D9E0 }, 1.0);
             k.fill_round(g, l, t, bw, SIDE_H, SIDE_H / 2.0, bg, sa);
@@ -1391,30 +1479,130 @@ impl Toasts {
     fn buttons(&self, g: &Gfx, c: &Shown, x: f32, y: f32, a: f32, live: bool) {
         let k = &self.kit;
         let dark = theme::hex(0x101014, 1.0);
+        let brand = brand(c);
+        // главная кнопка и «отправить»: перелив цвета программы, под ним мягкое свечение
+        let bright = |l: f32, t: f32, w: f32, h: f32, hot: bool, a: f32| {
+            let r = h / 2.0;
+            let (from, to) = brand.unwrap_or((0xFFFFFF, 0xCFCFD8));
+            if brand.is_some() {
+                for (grow, o) in [(5.0, 0.05), (3.0, 0.09), (1.5, 0.16)] {
+                    let o = if hot { o * 2.0 } else { o };
+                    k.fill_round(
+                        g,
+                        l - grow,
+                        t - grow + 1.0,
+                        w + grow * 2.0,
+                        h + grow * 2.0,
+                        r + grow,
+                        theme::hex(to, 1.0),
+                        a * o,
+                    );
+                }
+            }
+            let (from, to) = if hot { (light(from, 0.18), light(to, 0.18)) } else { (from, to) };
+            let fill = |list: &[(f32, Rgba, f32)], p: (f32, f32), q: (f32, f32), a: f32| {
+                if let Ok(b) = crate::weather_view::linear(g, list, p, q) {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: gfx::rect(l, t, l + w, t + h),
+                        radiusX: r,
+                        radiusY: r,
+                    };
+                    unsafe {
+                        b.SetOpacity(a);
+                        g.ctx.FillRoundedRectangle(&rr, &b);
+                    }
+                }
+            };
+            fill(
+                &[(0.0, theme::hex(from, 1.0), 1.0), (1.0, theme::hex(to, 1.0), 1.0)],
+                (l, t),
+                (l + w * 0.6, t + h),
+                a,
+            );
+            // рядом с живым Клоди по кнопке пробегает блик
+            if live && c.buddy.is_some() {
+                let p = (self.since.elapsed().as_secs_f32() % 3.4) / 1.1;
+                if p < 1.0 {
+                    let m = l - 30.0 + (w + 60.0) * p;
+                    let white = theme::hex(0xFFFFFF, 1.0);
+                    let list = [(0.0, white, 0.0), (0.5, white, 0.38), (1.0, white, 0.0)];
+                    fill(&list, (m - 22.0, t), (m + 22.0, t + 12.0), a);
+                }
+            }
+        };
+        let on_bright = if brand.is_some() { theme::hex(0xFFFFFF, 1.0) } else { dark };
         if let Some(e) = self.typing.as_ref().filter(|_| live) {
-            e.draw(g, k, x, y, a);
+            // поле вырастает из нажатой кнопки, следом выпрыгивает стрелка
+            let p = motion::out(span(self.grow, 0.0, 0.3));
+            let mix = |from: f32, to: f32| from + (to - from) * p;
+            if p < 1.0 {
+                let (sl, st, sw) = self.seed;
+                let (l, t, w, h) = (x + mix(sl, 0.0), y + mix(st, 0.0), mix(sw, REPLY_W), mix(ACT_H, e.height()));
+                k.fill_round(g, l, t, w, h, mix(ACT_H / 2.0, 12.0), theme::CARD, alpha_of(a, self.acts_a));
+                let c = brand.map_or(theme::SEL_BG, |b| theme::hex(b.1, 1.0));
+                k.fill_round(g, l, t, w, h, mix(ACT_H / 2.0, 12.0), c, alpha_of(a, self.acts_a) * (1.0 - p));
+            }
+            e.draw(g, k, x, y, alpha_of(a, self.acts_a) * span(self.grow, 0.14, 0.18));
             let (l, t) = (x + REPLY_W + ACT_GAP, y + e.height() - SEND);
             let ready = !e.text().trim().is_empty();
-            let bg = match (ready, self.hover == Some(Btn::Send)) {
-                (true, true) => 0xFFFFFF,
-                (true, false) => 0xD9D9E0,
-                _ => 0x2C2C33,
-            };
-            k.circle(g, l + SEND / 2.0, t + SEND / 2.0, SEND / 2.0, theme::hex(bg, 1.0), a);
-            return k.icon(g, &self.up, l + 9.0, t + 9.0, 16.0, 2.2, if ready { dark } else { theme::MUTED }, a);
+            let q = span(self.grow, 0.16, 0.3);
+            let a = alpha_of(a, self.acts_a) * q.min(0.4) / 0.4;
+            return placed(g, 0.4 + 0.6 * motion::back(q), 0.0, (l + SEND / 2.0, t + SEND / 2.0), (0.0, 0.0), || {
+                if ready {
+                    bright(l, t, SEND, SEND, self.hover == Some(Btn::Send), a);
+                } else {
+                    k.circle(g, l + SEND / 2.0, t + SEND / 2.0, SEND / 2.0, theme::hex(0x2C2C33, 1.0), a);
+                }
+                let ink = if ready { on_bright } else { theme::MUTED };
+                k.icon(g, &self.up, l + 9.0, t + 9.0, 16.0, 2.2, ink, a);
+            });
         }
         for (i, (b, &(l, t, bw))) in c.acts.buttons.iter().zip(&c.spots).enumerate() {
             let on = live && self.hover == Some(Btn::Act(i));
-            let (l, t) = (x + l, y + t);
-            let bg = match (b.main, on) {
-                (true, true) => 0xFFFFFF,
-                (true, false) => 0xD9D9E0,
-                (false, true) => 0x3E3E48,
-                (false, false) => 0x2C2C33,
-            };
-            k.fill_round(g, l, t, bw, ACT_H, ACT_H / 2.0, theme::hex(bg, 1.0), a);
-            let r = gfx::rect(l + 8.0, t, l + bw - 8.0, t + ACT_H);
-            k.text(g, &b.label, &self.side_fmt, r, if b.main { dark } else { theme::FG }, a);
+            // нашлись, когда плашка уже на экране, — встают одна за другой
+            let q = if live { motion::out(span(self.grow, i as f32 * 0.04, 0.26)) } else { 1.0 };
+            let a = a * q;
+            let (l, t) = (x + l, y + t + 7.0 * (1.0 - q));
+            if let Some(note) = &b.row {
+                let tint = brand.map_or(theme::hex(0xFFFFFF, 1.0), |b| theme::hex(b.0, 1.0));
+                k.fill_round(g, l, t, bw, ACT_H, 10.0, theme::hex(0x19191D, 1.0), a);
+                k.fill_round(g, l, t, bw, ACT_H, 10.0, tint, a * if on { 0.30 } else { 0.05 });
+                k.stroke_round(g, l, t, bw, ACT_H, 10.0, tint, a * if on { 0.55 } else { 0.12 });
+                let name = measure(g, &b.label, &self.title_fmt).min(bw - 24.0);
+                k.text(
+                    g,
+                    &b.label,
+                    &self.title_fmt,
+                    gfx::rect(l + 12.0, t + 5.0, l + 13.0 + name, t + 25.0),
+                    theme::FG,
+                    a,
+                );
+                let from = l + 12.0 + name + 9.0;
+                if l + bw - 12.0 - from > 30.0 {
+                    let r = gfx::rect(from, t + 5.0, l + bw - 12.0, t + 25.0);
+                    k.text(g, note, &self.note_fmt, r, theme::MUTED, a);
+                }
+                continue;
+            }
+            let mut r = gfx::rect(l + 8.0, t, l + bw - 8.0, t + ACT_H);
+            if b.what == What::Open {
+                let ink = if on { theme::FG } else { theme::MUTED };
+                k.fill_round(g, l, t, bw, ACT_H, ACT_H / 2.0, theme::hex(0xFFFFFF, 1.0), a * if on { 0.10 } else { 0.0 });
+                r.right -= 14.0;
+                k.text(g, &b.label, &self.side_fmt, r, ink, a);
+                k.icon(g, &self.go, l + bw - 27.0, t + 7.0, 16.0, 1.8, ink, a);
+            } else if b.main {
+                bright(l, t, bw, ACT_H, on, a);
+                k.text(g, &b.label, &self.side_fmt, r, on_bright, a);
+            } else {
+                k.fill_round(g, l, t, bw, ACT_H, ACT_H / 2.0, theme::hex(if on { 0x3E3E48 } else { 0x26262C }, 1.0), a);
+                if let Some((from, _)) = brand {
+                    let c = theme::hex(from, 1.0);
+                    k.fill_round(g, l, t, bw, ACT_H, ACT_H / 2.0, c, a * if on { 0.28 } else { 0.14 });
+                    k.stroke_round(g, l, t, bw, ACT_H, ACT_H / 2.0, c, a * if on { 0.6 } else { 0.32 });
+                }
+                k.text(g, &b.label, &self.side_fmt, r, theme::FG, a);
+            }
         }
     }
 
@@ -1541,6 +1729,64 @@ fn acts_top(c: &Shown) -> f32 {
     c.h as f32 - c.acts_h - PAD_Y + ACT_TOP
 }
 
+/// Поле и кнопки сменяют друг друга сами: общее проявление им не нужно.
+fn alpha_of(a: f32, acts: f32) -> f32 {
+    if acts > 0.01 { (a / acts).min(1.0) } else { 0.0 }
+}
+
+/// Цвет светлее на долю `p`.
+fn light(c: u32, p: f32) -> u32 {
+    [16, 8, 0].iter().fold(0, |out, s| {
+        let v = (c >> s & 0xFF) as f32;
+        out | ((v + (255.0 - v) * p) as u32) << s
+    })
+}
+
+/// Цвета программы для её кнопок; незнакомая — кнопки светлые.
+fn brand(c: &Shown) -> Option<(u32, u32)> {
+    let app = match &c.action {
+        Action::App(id, app) => format!("{id} {app}"),
+        _ if c.asked() => "claude".into(),
+        _ => c.source.clone(),
+    };
+    let app = app.to_lowercase();
+    [
+        ("claude", (0xEE9A72, 0xC4552F)),
+        ("chatgpt", (0x35C9A0, 0x0B8465)),
+        ("openai", (0x35C9A0, 0x0B8465)),
+        ("telegram", (0x58BDF7, 0x1C86D8)),
+        ("whatsapp", (0x45D97E, 0x12934A)),
+        ("discord", (0x8791FF, 0x4752D6)),
+        ("viber", (0x9A86F5, 0x6545D0)),
+        ("slack", (0xB45FC0, 0x6B2A78)),
+        ("vk", (0x5AA2FF, 0x1F66E0)),
+    ]
+    .into_iter()
+    .find(|b| app.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(b.0)))
+    .map(|b| b.1)
+}
+
+/// Прижать ряды вправо; кнопка `open` встаёт слева в последнем ряду.
+fn justify(spots: &mut [(f32, f32, f32)], open: Option<usize>, room: f32) {
+    let mut i = 0;
+    while i < spots.len() {
+        let t = spots[i].1;
+        let row = spots[i..].iter().take_while(|s| s.1 == t).count();
+        let line = &mut spots[i..i + row];
+        // «Открыть» идёт последней: остальные занимают место до неё
+        let own = open.is_some_and(|o| o == i + row - 1);
+        let others = if own { row - 1 } else { row };
+        if others > 0 {
+            let end = line[others - 1].0 + line[others - 1].2;
+            line[..others].iter_mut().for_each(|s| s.0 += room - end);
+        }
+        if own {
+            line[row - 1].0 = 0.0;
+        }
+        i += row;
+    }
+}
+
 /// Расставить кнопки в ряды шириной до `room`: места, занятая ширина и высота.
 fn flow(wide: &[f32], room: f32) -> (Vec<(f32, f32, f32)>, f32, f32) {
     let (mut l, mut t, mut used) = (0.0f32, 0.0f32, 0.0f32);
@@ -1571,6 +1817,7 @@ fn blank() -> Shown {
         slot: Slot::default(),
         acts: Acts::default(),
         spots: Vec::new(),
+        mic: None,
         acts_h: 0.0,
         title: String::new(),
         sub: String::new(),
@@ -1748,6 +1995,19 @@ mod tests {
         let (s, used, h) = flow(&[100.0, 100.0, 60.0], 220.0);
         assert_eq!(s, [(0.0, 0.0, 100.0), (106.0, 0.0, 100.0), (0.0, 36.0, 60.0)]);
         assert_eq!((used, h), (206.0, 66.0));
+    }
+
+    #[test]
+    fn кнопки_у_правого_края() {
+        // «Да», «Нет» справа, «Открыть» (последняя) — слева
+        let (mut s, _, _) = flow(&[50.0, 60.0, 80.0], 400.0);
+        justify(&mut s, Some(2), 400.0);
+        assert_eq!(s, [(400.0 - 116.0, 0.0, 50.0), (400.0 - 60.0, 0.0, 60.0), (0.0, 0.0, 80.0)]);
+        // не поместилась — в своём ряду, тоже слева
+        let (mut s, _, _) = flow(&[200.0, 80.0], 200.0);
+        justify(&mut s, Some(1), 200.0);
+        assert_eq!(s, [(0.0, 0.0, 200.0), (0.0, ACT_H + ACT_GAP, 80.0)]);
+        assert_eq!(light(0x000000, 0.5), 0x7F7F7F);
     }
 
     #[test]

@@ -422,11 +422,9 @@ impl Controls {
             self.bt_busy = true;
             self.ask(|tx| {
                 let on = sysctl::bluetooth();
-                let list = if on == Some(true) {
-                    crate::devbat::with_ghub(sysctl::bt_paired())
-                } else {
-                    Vec::new()
-                };
+                // мышь и наушники с радиоприёмником видит G HUB — им Bluetooth не нужен
+                let paired = if on == Some(true) { sysctl::bt_paired() } else { Vec::new() };
+                let list = crate::devbat::with_ghub(paired);
                 let _ = tx.send(Msg::Paired(on, list));
             });
         }
@@ -784,7 +782,7 @@ impl Controls {
         if bt && inside(x, y, LIST_L + 4.0, H - 13.0 - 18.0, 170.0, 20.0) {
             return Some(Hit::BtSettings);
         }
-        if bt && matches!(self.paired, Some((Some(false), _))) && inside(x, y, LIST_L + 4.0, LIST_T + 36.0, 160.0, 30.0) {
+        if self.bt_off() && inside(x, y, LIST_L + 4.0, LIST_T + 36.0, 160.0, 30.0) {
             return Some(Hit::BtOn);
         }
         if !inside(x, y, LIST_L, LIST_T, LIST_R - LIST_L, self.list_b() - LIST_T) {
@@ -858,11 +856,8 @@ impl Controls {
                         let _ = tx.send(Msg::Names(turn, sysctl::bt_connected()));
                     }
                     if list {
-                        let all = if on == Some(true) {
-                            crate::devbat::with_ghub(sysctl::bt_paired())
-                        } else {
-                            Vec::new()
-                        };
+                        let paired = if on == Some(true) { sysctl::bt_paired() } else { Vec::new() };
+                        let all = crate::devbat::with_ghub(paired);
                         let _ = tx.send(Msg::Paired(on, all));
                     }
                 });
@@ -1231,7 +1226,7 @@ impl Controls {
         if let Some(s) = self.empty() {
             k.text(g, s, &self.f.sub, gfx::rect(l + 4.0, oy + LIST_T + 6.0, r, oy + LIST_T + 26.0), theme::MUTED, a);
         }
-        if bt && matches!(self.paired, Some((Some(false), _))) {
+        if self.bt_off() {
             let t = if self.toggling { "Включаю…" } else { "Включить Bluetooth" };
             self.chip(g, k, t, (l + 4.0, oy + LIST_T + 36.0, 160.0), true, hover == Some(Hit::BtOn), a);
         }
@@ -1272,8 +1267,8 @@ impl Controls {
         }
         match &self.paired {
             None => "ищу устройства…".into(),
-            Some((None, _)) => "нет адаптера".into(),
-            Some((Some(false), _)) => "выключен".into(),
+            Some((None, v)) if v.is_empty() => "нет адаптера".into(),
+            Some((Some(false), v)) if v.is_empty() => "выключен".into(),
             Some((_, v)) if v.is_empty() => "нет сопряжённых устройств".into(),
             Some((_, v)) => match v.iter().filter(|d| d.connected).count() {
                 0 => format!("{} {}", v.len(), plural(v.len(), "устройство", "устройства", "устройств")),
@@ -1282,10 +1277,16 @@ impl Controls {
         }
     }
 
+    /// Bluetooth выключен и показать нечего — тогда большая кнопка «Включить».
+    fn bt_off(&self) -> bool {
+        self.last == List::Bt && matches!(&self.paired, Some((Some(false), v)) if v.is_empty())
+    }
+
     /// Текст вместо пустого списка.
     fn empty(&self) -> Option<&str> {
         match (self.last, &self.nets, &self.paired) {
             (List::Wifi, Some(Err(e)), _) => Some(e),
+            (List::Bt, _, Some((_, v))) if !v.is_empty() => None,
             (List::Bt, _, Some((None, _))) => Some("Bluetooth-адаптер не найден"),
             (List::Bt, _, Some((Some(false), _))) => Some("Bluetooth выключен — включи, чтобы увидеть устройства"),
             (List::Bt, _, Some((_, v))) if v.is_empty() => Some("Сопряги устройство в Параметрах Windows — оно появится здесь"),

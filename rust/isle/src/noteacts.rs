@@ -24,6 +24,8 @@ pub enum What {
     Write,
     /// ответить готовым словом
     Say(String),
+    /// открыть чат или окно, откуда пришло
+    Open,
     /// разрешить Claude то, о чём он спросил, или нет
     Allow(bool),
 }
@@ -34,6 +36,8 @@ pub struct Button {
     pub what: What,
     /// светлая, главная
     pub main: bool,
+    /// вариант ответа: отдельной строкой, с пояснением
+    pub row: Option<String>,
 }
 
 impl Button {
@@ -42,6 +46,15 @@ impl Button {
             label: label.trim().into(),
             what,
             main,
+            row: None,
+        }
+    }
+
+    /// Вариант ответа строкой во всю ширину.
+    pub fn choice(label: &str, note: &str) -> Self {
+        Self {
+            row: Some(note.split_whitespace().collect::<Vec<_>>().join(" ")),
+            ..Self::new(label, What::Say(label.into()), false)
         }
     }
 }
@@ -66,6 +79,18 @@ pub struct Acts {
 }
 
 impl Acts {
+    /// «Открыть» — первой, у левого края. Своя такая кнопка у программы есть — вторая не нужна.
+    pub fn with_open(mut self) -> Self {
+        let has = |b: &Button| {
+            let l = b.label.to_lowercase();
+            b.what == What::Open || ["откр", "open", "показать", "show"].iter().any(|w| l.starts_with(w))
+        };
+        if !self.buttons.is_empty() && !self.buttons.iter().any(has) {
+            self.buttons.push(Button::new("Открыть", What::Open, false));
+        }
+        self
+    }
+
     /// Ответ, набранный или выбранный, вместе с остальными полями.
     pub fn filled(&self, field: &str, text: &str) -> Vec<(String, String)> {
         let mut v: Vec<_> = self.inputs.iter().filter(|i| i.0 != field).cloned().collect();

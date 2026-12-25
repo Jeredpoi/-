@@ -191,6 +191,11 @@ fn weather_tab(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         live(isle, 0.2);
         shoot(g, isle, dir, &format!("film-weather-{i:02}"))?;
     }
+    // неделя вместо часов
+    isle.panel.weather.press(Hit::Mode(true), 0.0, 0.0, false);
+    live(isle, 2.0);
+    save(g, isle, dir, "weather-week")?;
+    isle.panel.weather.press(Hit::Mode(false), 0.0, 0.0, false);
     // другой город: сначала грузится, потом пришёл; наведение на час графика
     let (home, sea) = (sample(73, true, -6.0, 4.0, &rain), sample(2, true, 11.0, 4.0, &rain));
     isle.panel.weather.set(Snap::fake(vec![(&list[0], home.clone())]));
@@ -359,6 +364,7 @@ fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     };
     let s = isle.toasts.write(g);
     fit(isle, s);
+    film(g, isle, dir, "note-reply-open", 12, 2)?;
     save(g, isle, dir, "note-reply-empty")?;
     for c in "Да, буду! Возьми мне билет рядом с собой, а я куплю попкорн и воду. Встретимся у входа без десяти восемь".chars()
     {
@@ -382,10 +388,34 @@ fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     isle.toasts.world = Some(isle.pill.world());
     for (name, v) in crate::claude::samples() {
         let (tx, _rx) = std::sync::mpsc::channel();
-        isle.toasts.push_ask(g, crate::claude::question(&v, tx).expect("вопрос"));
+        isle.toasts.push_ask(g, crate::claude::question(&v, tx, 0).expect("вопрос"));
         next(g, isle);
         save(g, isle, dir, name)?;
     }
+    // кто слушает микрофон: включён, выключен с плашки
+    isle.toasts.mic(g, "Claude, Discord, Obs64", false);
+    next(g, isle);
+    isle.toasts.hover = Some(crate::toast::Btn::Mic);
+    save(g, isle, dir, "mic-on")?;
+    isle.toasts.mic(g, "Claude, Discord, Obs64", true);
+    let s = isle.toasts.cur.as_ref().map(|c| (c.w, c.h));
+    fit(isle, s);
+    save(g, isle, dir, "mic-off")?;
+    isle.toasts.hover = None;
+    isle.toasts.status(
+        g,
+        crate::toast::Status {
+            title: "VPN подключён".into(),
+            sub: "Нидерланды · 203.0.113.7 · WireGuard".into(),
+            icon: crate::vpn::SHIELD,
+            accent: crate::theme::status::SUCCESS,
+            action: crate::toast::Action::None,
+            ms: 5000,
+            important: false,
+        },
+    );
+    next(g, isle);
+    save(g, isle, dir, "vpn-toast")?;
     isle.end_toast();
     film(g, isle, dir, "note-out", 10, 3)?;
     save(g, isle, dir, "pill")
@@ -727,6 +757,7 @@ fn snapshots() -> Result<()> {
             crate::vpn::Info {
                 active: true,
                 name: "Amnezia".into(),
+                kind: "WireGuard",
                 country: "NL".into(),
                 country_name: "Нидерланды".into(),
                 ip: "203.0.113.7".into(),

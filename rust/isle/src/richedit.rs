@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{MENU_ITEM_FLAGS, MF_GRAYED};
-use windows::core::{HSTRING, Result};
+use windows::core::{HSTRING, Interface, Result};
 
 const PAD: (f32, f32) = (13.0, 9.0);
 /// отступ под абзацем
@@ -28,6 +28,11 @@ const INDENT: f32 = 22.0;
 const LABEL_W: f32 = 60.0;
 
 /// Раскладка одного абзаца. Правка одного абзаца не пересобирает остальные.
+/// Абзац — дело с галочкой? Сделано ли оно.
+fn task(text: &[u16]) -> Option<bool> {
+    (text.len() >= 2 && crate::rich::is_box(text[0]) && text[1] == b' ' as u16).then(|| text[0] == 0x2611)
+}
+
 struct Block {
     text: Vec<u16>,
     runs: Vec<(usize, usize, Style)>,
@@ -131,6 +136,16 @@ impl RichEdit {
                 _ => DWRITE_TEXT_ALIGNMENT_LEADING,
             };
             let _ = layout.SetTextAlignment(align);
+            // вместо знака ☐ рисуется кружок: ему нужно чуть больше места
+            if let Some(done) = task(&text)
+                && let Ok(l) = layout.cast::<IDWriteTextLayout1>()
+            {
+                let at = |from, length| DWRITE_TEXT_RANGE { startPosition: from, length };
+                let _ = l.SetCharacterSpacing(0.0, 7.0, 0.0, at(0, 1));
+                if done {
+                    let _ = layout.SetStrikethrough(true, at(2, text.len() as u32 - 2));
+                }
+            }
             for (a, b, st) in &runs {
                 let r = DWRITE_TEXT_RANGE {
                     startPosition: *a as u32,
@@ -454,6 +469,19 @@ impl RichEdit {
         }
     }
 
+    /// Кружок дела: пустой или с галочкой.
+    fn circle(&self, g: &Gfx, k: &Kit, m: &DWRITE_HIT_TEST_METRICS, done: bool, alpha: f32) {
+        let (cx, cy) = (m.left + 8.0, m.top + m.height / 2.0);
+        if done {
+            k.fill_round(g, cx - 8.0, cy - 8.0, 16.0, 16.0, 8.0, theme::accent(), alpha);
+            let ink = theme::hex(0x08080A, 1.0);
+            k.line(g, (cx - 3.4, cy + 0.3), (cx - 0.9, cy + 2.9), 1.8, ink, alpha);
+            k.line(g, (cx - 0.9, cy + 2.9), (cx + 3.7, cy - 2.6), 1.8, ink, alpha);
+        } else {
+            k.ring(g, cx, cy, 7.3, 1.4, 1.0, theme::MUTED, theme::MUTED, alpha);
+        }
+    }
+
     pub fn draw(&self, g: &Gfx, k: &Kit, x: f32, y: f32, alpha: f32) {
         k.fill_round(g, x, y, self.w, self.h, 12.0, theme::CARD, alpha);
         k.stroke_round(g, x, y, self.w, self.h, 12.0, theme::CARD_BORDER, alpha);
@@ -502,6 +530,22 @@ impl RichEdit {
                             length: (e - a) as u32,
                         };
                         let _ = b.layout.SetDrawingEffect(&br, r);
+                    }
+                }
+                if let Some(done) = task(&b.text) {
+                    if let Some(m) = Self::spans(b, 0, 1, ox, oy).first() {
+                        self.circle(g, k, m, done, alpha);
+                    }
+                    if let Ok(none) = g.ctx.CreateSolidColorBrush(&g.srgb(0.0, 0.0, 0.0, 0.0), None) {
+                        let _ = b.layout.SetDrawingEffect(&none, DWRITE_TEXT_RANGE { startPosition: 0, length: 1 });
+                    }
+                    let c = theme::MUTED;
+                    if done && let Ok(dim) = g.ctx.CreateSolidColorBrush(&g.srgb(c.0, c.1, c.2, 0.8 * alpha), None) {
+                        let r = DWRITE_TEXT_RANGE {
+                            startPosition: 2,
+                            length: b.text.len() as u32 - 2,
+                        };
+                        let _ = b.layout.SetDrawingEffect(&dim, r);
                     }
                 }
                 g.ctx.DrawTextLayout(

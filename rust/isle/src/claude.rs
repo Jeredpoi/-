@@ -16,7 +16,11 @@ use crate::noteacts::{Acts, Button, Reply, What, answers};
 use crate::phonelink::{head, random, same, send};
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_APP};
+use windows::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, TCP_TABLE_OWNER_PID_ALL};
+use windows::Win32::Networking::WinSock::AF_INET;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, PostMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_APP,
+};
 
 /// Главному окну: Claude что-то спросил (`take`).
 pub const WM_CLAUDE: u32 = WM_APP + 0x4A;
@@ -42,12 +46,30 @@ enum Kind {
 pub struct Ask {
     kind: Kind,
     tx: Mutex<Option<Sender<String>>>,
+    /// процесс Claude Code, который спросил
+    pid: u32,
 }
 
 impl Ask {
     fn answer(&self, v: Value) -> bool {
         let tx = self.tx.lock().ok().and_then(|mut t| t.take());
         tx.is_some_and(|t| t.send(v.to_string()).is_ok())
+    }
+
+    /// Показать окно, где работает Claude: терминал или редактор.
+    pub fn show(&self) {
+        let pid = self.pid;
+        std::thread::spawn(move || {
+            let Some(h) = crate::running::window_above(pid) else {
+                return journal::debug("claude", "окно Claude Code не нашлось");
+            };
+            unsafe {
+                if IsIconic(h).as_bool() {
+                    let _ = ShowWindow(h, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(h);
+            }
+        });
     }
 
     pub fn allow(&self, yes: bool) -> bool {
@@ -106,7 +128,7 @@ pub fn take() -> Vec<Question> {
 // ---------- вопрос ----------
 
 /// Разобрать событие Claude Code. None — нас не касается, пусть идёт своим чередом.
-pub fn question(v: &Value, tx: Sender<String>) -> Option<Question> {
+pub fn question(v: &Value, tx: Sender<String>, pid: u32) -> Option<Question> {
     let s = |v: &Value| v.as_str().unwrap_or("").trim().to_string();
     let cwd = s(&v["cwd"]);
     let place = cwd.rsplit(['\\', '/']).find(|p| !p.is_empty()).unwrap_or("").to_string();
@@ -115,6 +137,7 @@ pub fn question(v: &Value, tx: Sender<String>) -> Option<Question> {
         Some(Reply::Claude(Arc::new(Ask {
             kind,
             tx: Mutex::new(Some(tx)),
+            pid,
         })))
     };
     let (title, text, buttons, reply, secs) = match v["hook_event_name"].as_str()? {
@@ -149,11 +172,9 @@ pub fn question(v: &Value, tx: Sender<String>) -> Option<Question> {
             let options = all[0]["options"].as_array()?;
             let mut b: Vec<Button> = options
                 .iter()
-                .filter_map(|o| o["label"].as_str())
-                .enumerate()
-                .map(|(i, l)| Button::new(l, What::Say(l.into()), i == 0))
+                .filter_map(|o| Some(Button::choice(o["label"].as_str()?, o["description"].as_str().unwrap_or(""))))
                 .collect();
-            b.push(Button::new("Ответить", What::Write, b.is_empty()));
+            b.push(Button::new("Свой ответ", What::Write, true));
             let text = s(&all[0]["question"]);
             ("Claude спрашивает".into(), text, b, ask(Kind::Choice(all.clone())), 90)
         }
@@ -175,7 +196,8 @@ pub fn question(v: &Value, tx: Sender<String>) -> Option<Question> {
             buttons,
             reply,
             inputs: Vec::new(),
-        },
+        }
+        .with_open(),
         secs,
     })
 }
@@ -235,7 +257,8 @@ pub fn samples() -> [(&'static str, Value); 4] {
     let cwd = "C:\\dev\\Isle";
     let stop = |t: &str| json!({"hook_event_name": "Stop", "cwd": cwd, "last_assistant_message": t});
     let pick = json!([{"question": "Какой вид сделать у плеера на «Главной»?", "options": [
-        {"label": "Свечение"}, {"label": "Обложка на весь фон"}, {"label": "Как сейчас"}]}]);
+        {"label": "Свечение", "description": "цвета обложки мягко переливаются за текстом"},
+        {"label": "Обложка на весь фон", "description": "размытая и затемнённая"}, {"label": "Как сейчас"}]}]);
     [
         (
             "claude-stop",
@@ -329,13 +352,31 @@ fn serve(mut c: TcpStream) -> io::Result<()> {
     c.flush()
 }
 
+/// Чей это порт на нашем же компьютере: процесс.
+fn owner(port: u16) -> Option<u32> {
+    let mut size = 0u32;
+    let ask =
+        |to: Option<*mut core::ffi::c_void>, size: &mut u32| unsafe { GetExtendedTcpTable(to, size, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_ALL, 0) };
+    ask(None, &mut size);
+    size += 4096; // пока спрашивали, соединений могло прибавиться
+    let mut buf = vec![0u32; size as usize / 4 + 1];
+    if ask(Some(buf.as_mut_ptr().cast()), &mut size) != 0 {
+        return None;
+    }
+    // сначала число строк, потом строки по шесть чисел: состояние, свой адрес и порт, чужие, процесс
+    let port = port.to_be() as u32;
+    let rows = buf[1..].as_chunks::<6>().0.iter().take(buf[0] as usize);
+    rows.map(|r| (r[2] & 0xFFFF, r[5])).find(|r| r.0 == port).map(|r| r.1)
+}
+
 /// Показать вопрос и дождаться ответа.
 fn wait(v: &Value, c: &TcpStream) -> Option<String> {
     if !ON.load(Acquire) || looking() {
         return None;
     }
     let (tx, rx) = channel();
-    let q = question(v, tx)?;
+    let pid = c.peer_addr().ok().and_then(|a| owner(a.port())).unwrap_or(0);
+    let q = question(v, tx, pid)?;
     ASKS.lock().ok()?.push(q);
     unsafe {
         let _ = PostMessageW(Some(HWND(MAIN.load(Acquire) as *mut _)), WM_CLAUDE, WPARAM(0), LPARAM(0));
@@ -472,7 +513,7 @@ mod tests {
     fn вопрос_claude_и_ответ_на_него() {
         let (tx, rx) = channel();
         let v = json!({"hook_event_name": "PermissionRequest", "cwd": "C:\\dev\\Isle", "tool_name": "Bash", "tool_input": {"command": "cargo test"}});
-        let q = question(&v, tx).unwrap();
+        let q = question(&v, tx, 0).unwrap();
         assert_eq!(
             (q.title.as_str(), q.text.as_str(), q.place.as_str()),
             ("Можно выполнить команду?", "cargo test", "Isle")
@@ -486,8 +527,8 @@ mod tests {
         let (tx, rx) = channel();
         let one = json!([{"question": "Какой цвет?", "options": [{"label": "Синий"}, {"label": "Белый"}]}]);
         let v = json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": one}});
-        let q = question(&v, tx).unwrap();
-        assert_eq!(q.acts.buttons.len(), 3);
+        let q = question(&v, tx, 0).unwrap();
+        assert_eq!(q.acts.buttons.len(), 4);
         let Some(Reply::Claude(a)) = &q.acts.reply else { panic!() };
         assert!(a.say("Синий"));
         let said: Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
@@ -496,7 +537,7 @@ mod tests {
 
         let (tx, rx) = channel();
         let v = json!({"hook_event_name": "Stop", "last_assistant_message": "**Готово.** Выпускать новую версию?"});
-        let q = question(&v, tx).unwrap();
+        let q = question(&v, tx, 0).unwrap();
         assert_eq!((q.text.as_str(), q.acts.buttons[0].label.as_str()), ("Готово. Выпускать новую версию?", "Да"));
         drop(q);
         assert!(rx.recv().is_err(), "плашка ушла — Claude больше не ждёт");

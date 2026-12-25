@@ -38,7 +38,11 @@ pub enum Hit {
     /// строка о ближайшем явлении: целиком — в подсказке
     Summary,
     Feels,
-    Sun,
+    /// прогноз по часам (`false`) или на неделю
+    Mode(bool),
+    /// плитка: подробности в подсказке
+    Wind,
+    Uv,
     /// час графика осадков
     Rain(usize),
 }
@@ -64,26 +68,35 @@ const HERO_W: f32 = 240.0;
 const M: f32 = 16.0; // поля карточки
 const IN_W: f32 = HERO_W - 2.0 * M;
 const HEAD_H: f32 = 28.0;
-const TEMP_Y: f32 = M + HEAD_H + 8.0;
-const TEMP_H: f32 = 66.0;
-const DESC_Y: f32 = TEMP_Y + TEMP_H;
+const ICON_Y: f32 = M + HEAD_H + 6.0;
+const TEMP_Y: f32 = ICON_Y + 54.0;
+const TEMP_H: f32 = 62.0;
+const DESC_Y: f32 = TEMP_Y + TEMP_H + 2.0;
 const ACT_Y: f32 = DESC_Y + 20.0 + 8.0;
 const ACT_H: f32 = 30.0;
+/// плашка с ближайшим явлением внизу карточки
+const NEWS_H: f32 = 50.0;
+const NEWS_Y: f32 = H - M - 14.0 - 8.0 - NEWS_H;
 const RIGHT_X: f32 = HERO_W + 12.0;
 const RIGHT_W: f32 = crate::panel::CONTENT_W - RIGHT_X;
-const HOURS_H: f32 = 76.0;
-const RAIN_H: f32 = 50.0;
-const RAIN_X: f32 = 112.0; // столбики графика — после подписи
+const HOURS_H: f32 = 98.0;
+/// переключатель «Часы / Неделя»
+const MODE_W: f32 = 78.0;
+const MODE_X: f32 = RIGHT_W - 12.0 - MODE_W;
+const MODE_H: f32 = 31.0;
+const MODE_Y: f32 = (HOURS_H - MODE_H * 2.0 - 6.0) / 2.0;
+const GAP: f32 = 8.0;
+const TILE_W: f32 = (RIGHT_W - 2.0 * GAP) / 3.0;
+const TILE_H: f32 = (H - HOURS_H - 2.0 * GAP) / 2.0;
+/// поля плитки
+const P: f32 = 14.0;
 const RETRY_W: f32 = 92.0;
 const PICK_W: f32 = 112.0;
 
 const REFRESH: &str = "M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.5H15";
 const CLOUD: &str = "M 6,17 C 3.6,17 2,15.3 2,13.3 C 2,11.3 3.6,9.8 5.6,9.7 C 6.3,7 8.7,5 11.6,5 C 14.4,5 16.7,6.9 17.3,9.5 C 19.6,9.6 21.5,11.4 21.5,13.6 C 21.5,15.5 20,17 18,17 Z";
 const BOLT: &str = "M 12.8,13 L 9.6,18.4 L 12,18.4 L 10.6,23 L 15,16.8 L 12.6,16.8 L 14.2,13 Z";
-const SUN_HALF: &str = "M1,12 A6,6 0 0 1 13,12 Z";
-const SUN_LINE: &str = "M0,14.5 L14,14.5";
-const ARROW_UP: &str = "M7,5 L7,0 M5,2 L7,0 L9,2";
-const ARROW_DOWN: &str = "M7,0 L7,5 M5,3 L7,5 L9,3";
+const PIN: &str = "M12 21s6.5-5.8 6.5-11a6.5 6.5 0 0 0-13 0c0 5.2 6.5 11 6.5 11zM12 7.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5";
 
 const fn rgb(v: u32, a: f32) -> Rgba {
     (
@@ -105,11 +118,9 @@ const FOG: Rgba = rgb(0xD6DDE5, 200.0 / 255.0);
 const WHITE: Rgba = rgb(0xFFFFFF, 1.0);
 const HERO_FG: Rgba = rgb(0xF2F2F5, 1.0);
 const HERO_SUB: Rgba = rgb(0xE4E4EA, 1.0);
-const SUNRISE: Rgba = rgb(0xFFC857, 1.0);
-const SUNSET: Rgba = rgb(0xFF8A5C, 1.0);
-const DATE: Rgba = rgb(0xA4A4AF, 1.0);
-const BAR_FROM: Rgba = rgb(0x55555F, 1.0);
-const BAR_TO: Rgba = rgb(0xECECF1, 1.0);
+const MINT: Rgba = rgb(0x5FD0A5, 1.0);
+const BLUE: Rgba = rgb(0x7DB4F5, 1.0);
+const VIOLET: Rgba = rgb(0x8B86F0, 1.0);
 const CROSS: &str = "M7 7l10 10M17 7L7 17";
 const PLUS: &str = "M12 6v12M6 12h12";
 const RAIN_DROP: Rgba = rgb(0xC8E8FF, 205.0 / 255.0);
@@ -139,26 +150,24 @@ fn palette(code: i32, day: bool) -> (Rgba, Rgba) {
 
 struct Fmts {
     city: IDWriteTextFormat,
-    sun: IDWriteTextFormat,
     temp: IDWriteTextFormat,
     desc: IDWriteTextFormat,
-    small_b: IDWriteTextFormat,
     small: IDWriteTextFormat,
-    label: IDWriteTextFormat,
-    value: IDWriteTextFormat,
+    news: IDWriteTextFormat,
     btn: IDWriteTextFormat,
     btn2: IDWriteTextFormat,
     hour_t: IDWriteTextFormat,
     hour_v: IDWriteTextFormat,
     day: IDWriteTextFormat,
-    date: IDWriteTextFormat,
-    min: IDWriteTextFormat,
-    max: IDWriteTextFormat,
-    prec: IDWriteTextFormat,
-    prob: IDWriteTextFormat,
     foot: IDWriteTextFormat,
-    tick: IDWriteTextFormat,
     chip: IDWriteTextFormat,
+    /// плитки: заголовок, крупное число, единица, подпись, стороны света
+    head: IDWriteTextFormat,
+    big: IDWriteTextFormat,
+    unit: IDWriteTextFormat,
+    note: IDWriteTextFormat,
+    side: IDWriteTextFormat,
+    note_r: IDWriteTextFormat,
 }
 
 /// Число, которое плавно идёт к новому значению.
@@ -195,6 +204,7 @@ const TEMP: usize = 0;
 const FEELS: usize = 1;
 const WIND: usize = 2;
 const HUM: usize = 3;
+/// осадки за сутки
 const PREC: usize = 4;
 
 /// Случайное, но постоянное число 0…1 для `i`-й частицы.
@@ -227,10 +237,7 @@ struct Geos {
     moon_big: ID2D1PathGeometry,
     moon_small: ID2D1PathGeometry,
     refresh: ID2D1PathGeometry,
-    sun_half: ID2D1PathGeometry,
-    sun_line: ID2D1PathGeometry,
-    up: ID2D1PathGeometry,
-    down: ID2D1PathGeometry,
+    pin: ID2D1PathGeometry,
 }
 
 pub struct WeatherView {
@@ -263,10 +270,12 @@ pub struct WeatherView {
     f: Fmts,
     geo: Geos,
     round: ID2D1StrokeStyle1,
-    // ширины подписей, посчитанные при смене данных
-    sunrise_w: f32,
-    sunset_w: f32,
-    prob_w: Vec<f32>,
+    /// сверху неделя, а не часы
+    week: bool,
+    /// где сейчас светлая подложка переключателя: 0 — часы, 1 — неделя
+    slide: f32,
+    /// секунд с переключения
+    flip: f32,
 }
 
 /// Луна-серп: круг без смещённого круга (в сетке 24×24).
@@ -338,31 +347,28 @@ impl WeatherView {
     pub fn new(g: &Gfx) -> Result<Self> {
         let lead = DWRITE_TEXT_ALIGNMENT_LEADING;
         let center = DWRITE_TEXT_ALIGNMENT_CENTER;
-        let trail = DWRITE_TEXT_ALIGNMENT_TRAILING;
-        let (n, sb, b) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_WEIGHT_MEDIUM);
+        let (n, sb) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         let f = Fmts {
-            city: ui::one_line(g, 12.0, n, lead)?,
-            sun: ui::one_line(g, 12.0, sb, lead)?,
-            temp: ui::one_line(g, 50.0, sb, lead)?,
-            desc: ui::one_line(g, 14.0, b, lead)?,
-            small_b: ui::one_line(g, 11.0, sb, lead)?,
-            small: ui::one_line(g, 11.0, n, lead)?,
-            label: ui::one_line(g, 10.0, n, lead)?,
-            value: ui::one_line(g, 12.0, sb, lead)?,
+            city: ui::one_line(g, 15.0, sb, lead)?,
+            temp: ui::one_line(g, 54.0, DWRITE_FONT_WEIGHT_LIGHT, lead)?,
+            desc: ui::one_line(g, 15.0, sb, lead)?,
+            small: ui::one_line(g, 12.5, n, lead)?,
+            news: ui::one_line(g, 12.5, n, lead)?,
             btn: ui::one_line(g, 13.0, sb, center)?,
             btn2: ui::one_line(g, 12.0, n, center)?,
-            hour_t: ui::one_line(g, 10.0, n, center)?,
-            hour_v: ui::one_line(g, 13.0, sb, center)?,
+            hour_t: ui::one_line(g, 11.0, n, center)?,
+            hour_v: ui::one_line(g, 13.5, sb, center)?,
             day: ui::one_line(g, 12.0, n, lead)?,
-            date: ui::one_line(g, 10.0, n, lead)?,
-            min: ui::one_line(g, 12.0, n, trail)?,
-            max: ui::one_line(g, 12.0, n, lead)?,
-            prec: ui::one_line(g, 11.0, n, trail)?,
-            prob: ui::one_line(g, 10.0, n, trail)?,
-            foot: ui::one_line(g, 9.0, n, trail)?,
-            tick: ui::one_line(g, 9.0, n, center)?,
+            foot: ui::one_line(g, 10.5, n, lead)?,
             chip: ui::one_line(g, 12.0, sb, lead)?,
+            head: ui::one_line(g, 10.5, sb, lead)?,
+            big: ui::one_line(g, 25.0, sb, lead)?,
+            unit: ui::one_line(g, 12.5, n, lead)?,
+            note: ui::one_line(g, 12.0, n, lead)?,
+            side: ui::one_line(g, 8.5, n, center)?,
+            note_r: ui::one_line(g, 12.0, n, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
         };
+        unsafe { f.news.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)? };
         let geo = Geos {
             puff: puff(g)?,
             cross: ui::geo(g, CROSS)?,
@@ -372,10 +378,7 @@ impl WeatherView {
             moon_big: crescent(g, 12.0, 12.0, 1.0)?,
             moon_small: crescent(g, 15.5, 8.5, 0.7)?,
             refresh: ui::geo(g, REFRESH)?,
-            sun_half: fill_geo(g, SUN_HALF)?,
-            sun_line: ui::geo(g, SUN_LINE)?,
-            up: ui::geo(g, ARROW_UP)?,
-            down: ui::geo(g, ARROW_DOWN)?,
+            pin: ui::geo(g, PIN)?,
         };
         let props = D2D1_STROKE_STYLE_PROPERTIES1 {
             startCap: D2D1_CAP_STYLE_ROUND,
@@ -409,9 +412,9 @@ impl WeatherView {
             f,
             geo,
             round,
-            sunrise_w: 0.0,
-            sunset_w: 0.0,
-            prob_w: Vec::new(),
+            week: false,
+            slide: 0.0,
+            flip: OPEN,
         })
     }
 
@@ -452,12 +455,10 @@ impl WeatherView {
         if self.data.as_ref().is_some_and(|o| Arc::ptr_eq(o, &d)) {
             return;
         }
-        let sun = |s: &Option<String>| s.as_deref().map_or(0.0, |s| measure(&self.dwrite, &self.f.sun, s));
-        (self.sunrise_w, self.sunset_w) = (sun(&d.sunrise), sun(&d.sunset));
-        self.prob_w = d.days.iter().map(|day| measure(&self.dwrite, &self.f.prob, &prob_text(day))).collect();
+        let rain: f64 = d.rain.iter().map(|r| r.mm).sum();
         let first = self.data.is_none();
         let smooth = !first && self.seen.is_some_and(|t| t.elapsed().as_millis() < 500);
-        for (i, v) in [d.temp, d.feels, d.wind, d.humidity as f64, d.precip].into_iter().enumerate() {
+        for (i, v) in [d.temp, d.feels, d.wind, d.humidity as f64, rain].into_iter().enumerate() {
             self.nums[i].set(v, smooth);
         }
         if first {
@@ -549,7 +550,12 @@ impl WeatherView {
                 self.edit.focus(true);
                 self.edit.down(x - self.field_x(), y, shift);
             }
-            Hit::Summary | Hit::Feels | Hit::Sun | Hit::Rain(_) => {}
+            Hit::Mode(week) => {
+                if week != self.week {
+                    (self.week, self.flip) = (week, 0.0);
+                }
+            }
+            Hit::Summary | Hit::Feels | Hit::Wind | Hit::Uv | Hit::Rain(_) => {}
         }
     }
 
@@ -632,7 +638,9 @@ impl WeatherView {
         self.t += dt;
         let dt = dt as f32;
         self.open_t = (self.open_t + dt).min(OPEN);
+        self.flip = (self.flip + dt).min(OPEN);
         self.fx_a = (self.fx_a + dt / 0.3).min(1.0);
+        motion::toward(&mut self.slide, if self.week { 1.0 } else { 0.0 }, 14.0, dt);
         motion::toward(&mut self.dim, if self.foreign { 0.35 } else { 1.0 }, 9.0, dt);
         self.nums.iter_mut().for_each(|n| n.step(dt));
     }
@@ -689,22 +697,30 @@ impl WeatherView {
             return Some(Hit::Refresh);
         }
         if let Some(d) = &self.data {
-            let sun = self.sun_w();
-            if inside((M, TEMP_Y, IN_W, TEMP_H)) {
+            if inside((M, ICON_Y, IN_W, TEMP_Y + TEMP_H - ICON_Y)) {
                 return Some(Hit::OpenApp);
             }
-            if inside((M, DESC_Y + 22.0, IN_W, 17.0)) {
+            if inside((M, NEWS_Y, IN_W, NEWS_H)) {
                 return Some(Hit::Summary);
             }
-            if inside((M, DESC_Y + 39.0, IN_W, 17.0)) {
+            if inside((M, DESC_Y + 22.0, IN_W, 18.0)) {
                 return Some(Hit::Feels);
             }
-            if sun > 0.0 && inside((M + IN_W - 30.0 - sun, M, sun, HEAD_H)) {
-                return Some(Hit::Sun);
+            for week in [false, true] {
+                let t = MODE_Y + if week { MODE_H + 3.0 } else { 0.0 };
+                if inside((RIGHT_X + MODE_X, t, MODE_W, MODE_H + 3.0)) {
+                    return Some(Hit::Mode(week));
+                }
             }
-            let step = rain_step(d.rain.len());
-            let i = (x - RIGHT_X - RAIN_X) / step;
-            if !d.rain.is_empty() && inside((RIGHT_X, HOURS_H + 8.0, RIGHT_W, RAIN_H)) && i >= 0.0 && (i as usize) < d.rain.len() {
+            for (i, h) in [(0, Hit::Wind), (5, Hit::Uv)] {
+                let (l, t) = tile(i);
+                if inside((RIGHT_X + l, t, TILE_W, TILE_H)) {
+                    return Some(h);
+                }
+            }
+            let (l, t) = tile(4);
+            let i = (x - RIGHT_X - l - P) / rain_step(d.rain.len());
+            if inside((RIGHT_X + l, t, TILE_W, TILE_H)) && i >= 0.0 && (i as usize) < d.rain.len() {
                 return Some(Hit::Rain(i as usize));
             }
         } else if self.error {
@@ -729,23 +745,28 @@ impl WeatherView {
             Hit::Drop(_) => "Убрать город".into(),
             Hit::Add => "Добавить город".into(),
             Hit::Summary => d.map_or(String::new(), |d| d.summary.clone()),
-            Hit::Feels => "Примерная температура с учётом ветра и влажности".into(),
-            Hit::Sun => d
+            Hit::Feels => {
+                let sky = d
+                    .filter(|d| d.cloud >= 0.0)
+                    .map_or(String::new(), |d| format!(" · облачность {}\u{a0}%", d.cloud.round()));
+                format!("С учётом ветра и влажности{sky}")
+            }
+            Hit::Uv => d
                 .filter(|d| d.uv >= 0.0)
-                .map_or(String::new(), |d| format!("УФ-индекс: {}", weather::uv_text(d.uv))),
+                .map_or(String::new(), |d| format!("УФ-индекс сейчас: {}", weather::uv_text(d.uv))),
+            Hit::Wind => d.map_or(String::new(), |d| {
+                let gust = if d.gust >= 0.0 {
+                    format!(", порывы до {} м/с", weather::num1(d.gust))
+                } else {
+                    String::new()
+                };
+                format!("Ветер {} м/с{gust}", weather::num1(d.wind))
+            }),
             Hit::Rain(i) => d
                 .and_then(|d| d.rain.get(i))
                 .map_or(String::new(), |r| format!("{} · {} мм · {}\u{a0}%", r.label, weather::num1(r.mm), r.prob)),
-            Hit::City(_) | Hit::Field => String::new(),
+            Hit::City(_) | Hit::Field | Hit::Mode(_) => String::new(),
         }
-    }
-
-    /// Ширина «восход, закат» в шапке; 0 — не показываем: данных нет или город важнее.
-    fn sun_w(&self) -> f32 {
-        let one = |w: f32| if w > 0.0 { 19.0 + w + 8.0 } else { 0.0 };
-        let w = one(self.sunrise_w) + one(self.sunset_w) - 8.0;
-        let name = self.names.get(self.sel).copied().unwrap_or(0.0);
-        if w > 0.0 && name + 8.0 + w + 2.0 + 28.0 <= IN_W { w } else { 0.0 }
     }
 
     /// Появление `i`-й строки: (прозрачность, сдвиг вниз).
@@ -773,15 +794,9 @@ impl WeatherView {
         }
         g.ground.set(gfx::DARK);
         let data = self.data.as_deref();
-        self.draw_hours(g, k, ox + RIGHT_X, oy, data, alpha);
-        let mut y = HOURS_H + 10.0;
-        if let Some(d) = data.filter(|d| !d.rain.is_empty()) {
-            y = HOURS_H + 8.0;
-            self.draw_rain(g, k, ox + RIGHT_X, oy + y, d, hover, alpha);
-            y += RAIN_H + 8.0;
-        }
-        if let Err(e) = self.draw_days(g, k, ox + RIGHT_X, oy + y, H - y, data, alpha) {
-            crate::journal::debug("weather", &format!("дни: {e}"));
+        self.draw_top(g, k, ox + RIGHT_X, oy, data, hover, alpha);
+        if let Err(e) = self.draw_tiles(g, k, ox + RIGHT_X, oy, data, hover, alpha) {
+            crate::journal::debug("weather", &format!("плитки: {e}"));
         }
     }
 
@@ -814,45 +829,6 @@ impl WeatherView {
             let (bg, fg) = color(false, hover == Some(Hit::Add));
             k.fill_round(g, x, oy, 30.0, CHIP_H, 14.0, bg, alpha);
             k.icon(g, &self.geo.plus, x + 8.0, oy + 7.0, 14.0, 1.6, fg, alpha);
-        }
-    }
-
-    /// Осадки на сутки: столбик — миллиметры, бледный за ним — вероятность.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_rain(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, d: &Data, hover: Option<Hit>, alpha: f32) {
-        k.fill_round(g, ox, oy, RIGHT_W, RAIN_H, 16.0, theme::CARD, alpha);
-        k.stroke_round(g, ox, oy, RIGHT_W, RAIN_H, 16.0, theme::CARD_BORDER, alpha);
-        let alpha = alpha * self.dim;
-        let (sum, max) = d.rain.iter().fold((0.0, 2.0f64), |(s, m), r| (s + r.mm, m.max(r.mm)));
-        let l = ox + 14.0;
-        k.text(g, "Осадки", &self.f.day, gfx::rect(l, oy + 8.0, ox + RAIN_X, oy + 24.0), theme::FG, alpha);
-        let sub = format!("{} мм за сутки", weather::num1(sum));
-        k.text(g, &sub, &self.f.date, gfx::rect(l, oy + 26.0, ox + RAIN_X, oy + 40.0), DATE, alpha);
-        let step = rain_step(d.rain.len());
-        let (base, full, w) = (oy + 33.0, 25.0, (step - 7.0).min(14.0));
-        for (i, r) in d.rain.iter().enumerate() {
-            let mid = ox + RAIN_X + (i as f32 + 0.5) * step;
-            let grow = quint(motion::span(self.open_t, 0.12 + i as f32 * 0.02, 0.7));
-            let hov = hover == Some(Hit::Rain(i));
-            let c = if r.snow { WHITE } else { DROP };
-            let bar = |h: f32, a: f32| {
-                let h = h * grow;
-                k.fill_round(g, mid - w / 2.0, base - h, w, h, (h / 2.0).min(3.0), c, alpha * a);
-            };
-            bar((full * r.prob as f32 / 100.0).max(2.0), if hov { 0.4 } else { 0.18 });
-            if r.mm >= 0.05 {
-                bar((full * (r.mm / max).sqrt() as f32).max(3.0), if hov { 1.0 } else { 0.85 });
-            }
-            if r.hour % 6 == 0 && i > 0 && i + 1 < d.rain.len() {
-                k.text(
-                    g,
-                    &r.label,
-                    &self.f.tick,
-                    gfx::rect(mid - 30.0, base + 2.0, mid + 30.0, base + 14.0),
-                    theme::MUTED,
-                    alpha,
-                );
-            }
         }
     }
 
@@ -901,43 +877,27 @@ impl WeatherView {
         let bright = alpha;
         let alpha = alpha * self.dim;
         let (l, r) = (ox + M, ox + M + IN_W);
-        // шапка: город слева, восход/закат и «обновить» справа
+        // шапка: город слева, «обновить» справа
         let (bx, by, bw, bh) = self.refresh_rect();
         if hover == Some(Hit::Refresh) {
             k.fill_round(g, ox + bx, oy + by, bw, bh, 8.0, theme::TAB_HOVER, alpha);
         }
-        k.icon(g, &self.geo.refresh, ox + bx + 7.5, oy + by + 7.5, 13.0, 1.6, rgb(0xA1A1AB, 1.0), bright);
-        let head = |x0: f32, x1: f32| gfx::rect(x0, oy + M, x1, oy + M + HEAD_H);
-        let mut city_r = r - 28.0 - 8.0;
-        let row_w = self.sun_w();
-        if let Some(d) = data.filter(|_| row_w > 0.0) {
-            let mut x = r - 28.0 - 2.0 - row_w;
-            city_r = x - 8.0;
-            let iy = oy + M + (HEAD_H - 16.0) / 2.0;
-            for (geo, c, text, w) in [
-                (&self.geo.up, SUNRISE, d.sunrise.as_deref(), self.sunrise_w),
-                (&self.geo.down, SUNSET, d.sunset.as_deref(), self.sunset_w),
-            ] {
-                let Some(text) = text else { continue };
-                self.sun_icon(g, k, geo, x, iy, c, alpha);
-                x += 19.0;
-                self.shadowed(g, k, text, &self.f.sun, head(x, x + w + 2.0), HERO_FG, alpha);
-                x += w + 8.0;
-            }
-        }
+        k.icon(g, &self.geo.refresh, ox + bx + 7.0, oy + by + 7.0, 14.0, 1.6, HERO_SUB, bright);
+        k.icon(g, &self.geo.pin, l - 2.0, oy + M + 6.0, 16.0, 1.6, HERO_FG, bright);
         let city = self.cities.get(self.sel).map_or("", |c| c.name.as_str());
-        self.shadowed(g, k, city, &self.f.city, head(l, city_r.max(l + 20.0)), HERO_SUB, bright);
+        let head = gfx::rect(l + 19.0, oy + M, r - 34.0, oy + M + HEAD_H);
+        self.shadowed(g, k, city, &self.f.city, head, HERO_FG, bright);
 
         // значок и температура
         let ty = oy + TEMP_Y;
         let kind = data.map(|d| weather::kind_for(d.code, d.is_day, d.temp, d.wind)).unwrap_or("cloud");
-        let (gy, pop) = (ty + (TEMP_H - 54.0) / 2.0, self.pop());
+        let (gy, pop) = (oy + ICON_Y, self.pop());
         motion::placed(g, pop, 0.0, (l + 27.0, gy + 27.0), (0.0, 0.0), || {
             self.glyph_at(g, k, kind, l, gy, 54.0, self.t, alpha)
         });
         let now = |i: usize| self.nums[i].now;
         let temp = data.map(|_| format!("{}°", weather::deg(now(TEMP)))).unwrap_or_else(|| "—".into());
-        self.shadowed(g, k, &temp, &self.f.temp, gfx::rect(l + 64.0, ty, r, ty + TEMP_H), theme::FG, alpha);
+        self.shadowed(g, k, &temp, &self.f.temp, gfx::rect(l - 2.0, ty, r, ty + TEMP_H), theme::FG, alpha);
 
         let line = |y: f32, h: f32| gfx::rect(l, oy + y, r, oy + y + h);
         let desc = match data {
@@ -964,83 +924,19 @@ impl WeatherView {
                 let px = ax + RETRY_W + 4.0;
                 k.text(g, "Выбрать город", &self.f.btn2, gfx::rect(px, ay, px + PICK_W, ay + ACT_H), theme::FG, alpha);
             }
-            self.tiles(
-                g,
-                k,
-                l,
-                oy + DESC_Y + 83.0,
-                3.0,
-                7.0,
-                [("Давление", "—"), ("Облака", "—"), ("Порывы", "—")],
-                alpha,
-            );
-            self.tiles(
-                g,
-                k,
-                l,
-                oy + H - M - 41.0,
-                4.0,
-                6.0,
-                [("Ветер", "—"), ("Влажность", "—"), ("Осадки", "—")],
-                alpha,
-            );
             return Ok(());
         };
 
-        let mut y = DESC_Y + 20.0 + 3.0;
-        // не помещается — без «сегодня»: целиком строка в подсказке
-        let mut summary = d.summary.clone();
-        if measure(&self.dwrite, &self.f.small_b, &summary) > IN_W {
-            summary = summary.replacen(" сегодня", "", 1);
-        }
-        self.shadowed(g, k, &summary, &self.f.small_b, line(y, 15.0), theme::FG, alpha);
-        y += 15.0 + 2.0;
-        let feels = format!("По ощущениям ≈ {}°", weather::deg(now(FEELS)));
-        self.shadowed(g, k, &feels, &self.f.small, line(y, 15.0), HERO_SUB, alpha);
-        y += 15.0 + 3.0;
-        let range = format!("Сегодня: {}° … {}°", weather::deg(d.today_min), weather::deg(d.today_max));
-        self.shadowed(g, k, &range, &self.f.small, line(y, 15.0), HERO_SUB, alpha);
-        y += 15.0 + 10.0;
-
-        let pressure = if d.pressure > 0.0 {
-            format!("{} гПа", d.pressure.round())
-        } else {
-            "—".into()
-        };
-        let cloud = if d.cloud < 0.0 {
-            "—".into()
-        } else {
-            format!("{}\u{a0}%", d.cloud.round().clamp(0.0, 100.0))
-        };
-        let gust = if d.gust < 0.0 {
-            "—".into()
-        } else {
-            format!("{} м/с", weather::num1(d.gust))
-        };
-        self.tiles(
-            g,
-            k,
-            l,
-            oy + y,
-            3.0,
-            7.0,
-            [("Давление", &pressure), ("Облака", &cloud), ("Порывы", &gust)],
-            alpha,
-        );
-        let wind_l = format!("Ветер {}", weather::wind_from(d.wind_deg));
-        let wind = format!("{} м/с", weather::num1(now(WIND)));
-        let hum = format!("{}\u{a0}%", now(HUM).round());
-        let prec = format!("{} мм", weather::num1(now(PREC)));
-        self.tiles(
-            g,
-            k,
-            l,
-            oy + H - M - 41.0,
-            4.0,
-            6.0,
-            [(&wind_l, &wind), ("Влажность", &hum), ("Осадки", &prec)],
-            alpha,
-        );
+        let feels = format!("Ощущается как {}°", weather::deg(now(FEELS)));
+        self.shadowed(g, k, &feels, &self.f.small, line(DESC_Y + 22.0, 17.0), HERO_SUB, alpha);
+        let range = format!("Сегодня {}°…{}°", weather::deg(d.today_min), weather::deg(d.today_max));
+        self.shadowed(g, k, &range, &self.f.small, line(DESC_Y + 40.0, 17.0), HERO_SUB, alpha);
+        let on = if hover == Some(Hit::Summary) { 0.42 } else { 0.32 };
+        k.fill_round(g, l, oy + NEWS_Y, IN_W, NEWS_H, 12.0, rgb(0x000000, on), alpha);
+        let news = gfx::rect(l + 11.0, oy + NEWS_Y + 4.0, r - 8.0, oy + NEWS_Y + NEWS_H - 4.0);
+        k.text(g, &d.summary, &self.f.news, news, HERO_FG, alpha);
+        let from = if d.met { "Данные MET Norway" } else { "Данные Open-Meteo" };
+        k.text(g, from, &self.f.foot, gfx::rect(l, oy + H - M - 14.0, r, oy + H - M), HERO_SUB, alpha * 0.7);
         Ok(())
     }
 
@@ -1177,29 +1073,6 @@ impl WeatherView {
         Ok((left, w, top + h))
     }
 
-    /// Ряд из трёх плашек «подпись / значение». `gap` — зазор между плашками, `pad` — поле сверху и снизу.
-    fn tiles(&self, g: &Gfx, k: &Kit, x: f32, y: f32, gap: f32, pad: f32, items: [(&str, &str); 3], alpha: f32) {
-        let w = (IN_W - 2.0 * gap) / 3.0;
-        let h = pad * 2.0 + 13.0 + 16.0;
-        for (i, (label, value)) in items.iter().enumerate() {
-            let tx = x + i as f32 * (w + gap);
-            k.fill_round(g, tx, y, w, h, 10.0, theme::PLATE, alpha);
-            let (l, r) = (tx + 6.0, tx + w - 6.0);
-            k.text(g, label, &self.f.label, gfx::rect(l, y + pad, r, y + pad + 13.0), theme::MUTED, alpha);
-            k.text(g, value, &self.f.value, gfx::rect(l, y + pad + 13.0, r, y + pad + 29.0), theme::FG, alpha);
-        }
-    }
-
-    /// Значок восхода/заката 14×16: полусолнце над чертой и стрелка.
-    fn sun_icon(&self, g: &Gfx, k: &Kit, arrow: &ID2D1PathGeometry, x: f32, y: f32, c: Rgba, alpha: f32) {
-        self.with(g, x, y, 1.0, || unsafe {
-            let b = k.color(g, c, alpha);
-            g.ctx.FillGeometry(&self.geo.sun_half, b, None);
-            g.ctx.DrawGeometry(&self.geo.sun_line, b, 1.4, &self.round);
-            g.ctx.DrawGeometry(arrow, b, 1.4, &self.round);
-        });
-    }
-
     /// Рисовать в своей системе координат: сдвиг (x, y) и масштаб `s`.
     fn with(&self, g: &Gfx, x: f32, y: f32, s: f32, f: impl FnOnce()) {
         unsafe {
@@ -1219,125 +1092,235 @@ impl WeatherView {
         }
     }
 
-    fn draw_hours(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, data: Option<&Data>, alpha: f32) {
+    /// Полоса сверху: ближайшие часы или неделя, справа — переключатель.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_top(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, data: Option<&Data>, hover: Option<Hit>, alpha: f32) {
         k.fill_round(g, ox, oy, RIGHT_W, HOURS_H, 16.0, theme::CARD, alpha);
         k.stroke_round(g, ox, oy, RIGHT_W, HOURS_H, 16.0, theme::CARD_BORDER, alpha);
+        let room = MODE_X - 14.0;
         let Some(d) = data else {
             // погоды ещё нет — бледные заготовки вместо пустой карточки
-            let cw = (RIGHT_W - 16.0) / 8.0;
+            let cw = room / 8.0;
             for i in 0..8 {
                 let cx = ox + 8.0 + (i as f32 + 0.5) * cw;
-                for (y, w, h) in [(13.0, 22.0, 7.0), (27.0, 18.0, 18.0), (53.0, 16.0, 9.0)] {
+                for (y, w, h) in [(14.0, 26.0, 8.0), (31.0, 20.0, 20.0), (60.0, 18.0, 9.0), (77.0, 24.0, 7.0)] {
                     k.fill_round(g, cx - w / 2.0, oy + y, w, h, h / 2.0, theme::PLATE, alpha);
                 }
             }
             return;
         };
-        let n = d.hours.len().max(1) as f32;
-        let cw = (RIGHT_W - 16.0) / n;
-        for (i, h) in d.hours.iter().enumerate() {
+        let (mx, my) = (ox + MODE_X, oy + MODE_Y);
+        k.fill_round(g, mx - 3.0, my - 3.0, MODE_W + 6.0, MODE_H * 2.0 + 9.0, 12.0, theme::PLATE, alpha);
+        k.fill_round(g, mx, my + self.slide * (MODE_H + 3.0), MODE_W, MODE_H, 9.5, theme::SEL_BG, alpha);
+        for (week, name) in [(false, "Часы"), (true, "Неделя")] {
+            let t = my + if week { MODE_H + 3.0 } else { 0.0 };
+            let on = self.week == week || hover == Some(Hit::Mode(week));
+            let c = if on { theme::FG } else { theme::MUTED };
+            k.text(g, name, &self.f.btn2, gfx::rect(mx, t, mx + MODE_W, t + MODE_H), c, alpha);
+        }
+        let rows: Vec<(&str, &'static str, String, f64)> = if self.week {
+            let range = |x: &weather::Day| format!("{}° {}°", weather::deg(x.max), weather::deg(x.min));
+            d.days.iter().map(|x| (x.name.as_str(), x.kind, range(x), x.precip)).collect()
+        } else {
+            d.hours.iter().map(|h| (h.label.as_str(), h.kind, h.temp.clone(), h.mm)).collect()
+        };
+        let cw = room / rows.len().max(1) as f32;
+        for (i, (label, kind, temp, mm)) in rows.iter().enumerate() {
+            // после переключения столбики проявляются заново
             let (up, dy) = self.rise(i, 0.06, 10.0);
-            let alpha = alpha * self.dim * up;
+            let p = motion::out(motion::span(self.flip, i as f32 * 0.025, 0.3));
+            let alpha = alpha * self.dim * up * p;
             let x = ox + 8.0 + i as f32 * cw;
-            let y = oy + 10.0 + dy;
-            k.text(g, &h.label, &self.f.hour_t, gfx::rect(x, y, x + cw, y + 13.0), theme::MUTED, alpha);
-            self.glyph(g, k, h.kind, x + (cw - 20.0) / 2.0, y + 16.0, 20.0, alpha);
-            k.text(g, &h.temp, &self.f.hour_v, gfx::rect(x, y + 39.0, x + cw, y + 56.0), theme::FG, alpha);
+            let y = oy + 9.0 + dy + 6.0 * (1.0 - p);
+            let col = |t: f32, h: f32| gfx::rect(x, y + t, x + cw, y + t + h);
+            k.text(g, label, &self.f.hour_t, col(0.0, 15.0), theme::MUTED, alpha);
+            self.glyph(g, k, kind, x + (cw - 22.0) / 2.0, y + 19.0, 22.0, alpha);
+            k.text(g, temp, &self.f.hour_v, col(45.0, 18.0), theme::FG, alpha);
+            if *mm >= 0.05 {
+                k.text(g, &format!("{} мм", weather::num1(*mm)), &self.f.hour_t, col(64.0, 15.0), BLUE, alpha);
+            }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_days(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, h: f32, data: Option<&Data>, alpha: f32) -> Result<()> {
-        k.fill_round(g, ox, oy, RIGHT_W, h, 16.0, theme::CARD, alpha);
-        k.stroke_round(g, ox, oy, RIGHT_W, h, 16.0, theme::CARD_BORDER, alpha);
-        let (l, r) = (ox + 14.0, ox + RIGHT_W - 14.0);
-        k.text(
-            g,
-            if data.is_some_and(|d| d.met) {
-                "Прогноз MET Norway · запасной источник"
-            } else {
-                "Прогноз Open-Meteo · модель по региону"
-            },
-            &self.f.foot,
-            gfx::rect(l, oy + h - 8.0 - 12.0, r, oy + h - 8.0),
-            theme::MUTED,
-            alpha,
-        );
-        let Some(d) = data else {
-            let rows = ((h - 40.0) / 36.0).floor().min(7.0) as usize;
-            for i in 0..rows {
-                let y = oy + 44.0 + i as f32 * 36.0;
-                for (x, w) in [(l, 64.0), (l + 84.0, 20.0), (l + 124.0, r - l - 124.0)] {
-                    k.fill_round(g, x, y, w, 9.0, 4.5, theme::PLATE, alpha);
-                }
+    /// Ломаная с круглыми концами.
+    fn path(&self, g: &Gfx, k: &Kit, pts: &[(f32, f32)], w: f32, c: Rgba, alpha: f32) -> Result<()> {
+        unsafe {
+            let p = g.factory.CreatePathGeometry()?;
+            let s = p.Open()?;
+            s.BeginFigure(gfx::pt(pts[0].0, pts[0].1), D2D1_FIGURE_BEGIN_HOLLOW);
+            for a in &pts[1..] {
+                s.AddLine(gfx::pt(a.0, a.1));
             }
-            return Ok(());
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+            s.Close()?;
+            g.ctx.DrawGeometry(&p, k.color(g, c, alpha), w, &self.round);
+        }
+        Ok(())
+    }
+
+    /// Крупное число и единица за ним.
+    fn value(&self, g: &Gfx, k: &Kit, x: f32, y: f32, n: &str, unit: &str, alpha: f32) {
+        k.text(g, n, &self.f.big, gfx::rect(x, y, x + 120.0, y + 32.0), theme::FG, alpha);
+        let l = x + measure(&self.dwrite, &self.f.big, n) + 6.0;
+        k.text(g, unit, &self.f.unit, gfx::rect(l, y + 9.0, l + 130.0, y + 27.0), theme::CHIP_FG, alpha);
+    }
+
+    /// Полоса с переливом от `a` к `b`.
+    fn blend(&self, g: &Gfx, (l, t, w, h): (f32, f32, f32, f32), list: &[(f32, Rgba, f32)], alpha: f32) -> Result<()> {
+        let b = linear(g, list, (l, t), (l + w, t))?;
+        let rr = D2D1_ROUNDED_RECT {
+            rect: gfx::rect(l, t, l + w, t + h),
+            radiusX: h / 2.0,
+            radiusY: h / 2.0,
         };
-        // полоски «от минимума до максимума» — в общей шкале недели
-        let gmin = d.days.iter().map(|x| x.min).fold(f64::INFINITY, f64::min);
-        let gmax = d.days.iter().map(|x| x.max).fold(f64::NEG_INFINITY, f64::max);
-        let span = (gmax - gmin).max(1.0);
-        // рядом график осадков — строки ниже, и дата встаёт справа от дня
-        let row = ((h - 8.0 - 22.0) / d.days.len().max(1) as f32).min(36.0);
-        let tight = row < 34.0;
-        let first = if tight { 90.0 } else { 72.0 };
-        // колонки: день 72 (90), значок 28, минимум 44, полоска *, максимум 44, осадки 120
-        let bar_l = l + first + 28.0 + 44.0 + 4.0;
-        let bar_r = r - 120.0 - 44.0 - 4.0;
-        let bar_w = bar_r - bar_l;
-        let bar = linear(g, &[(0.0, BAR_FROM, alpha), (1.0, BAR_TO, alpha)], (0.0, 0.0), (1.0, 0.0))?;
-        let whole = alpha * self.dim;
-        for (i, day) in d.days.iter().enumerate() {
-            let (up, dy) = self.rise(i, 0.09, 12.0);
-            let alpha = whole * up;
-            unsafe { bar.SetOpacity(up * self.dim) };
-            let mid = oy + 8.0 + (i as f32 + 0.5) * row + dy;
-            if tight {
-                k.text(g, &day.name, &self.f.day, gfx::rect(l, mid - 9.0, l + 52.0, mid + 9.0), theme::FG, alpha);
-                k.text(g, &day.date, &self.f.date, gfx::rect(l + 53.0, mid - 7.5, l + first, mid + 9.0), DATE, alpha);
-            } else {
-                k.text(g, &day.name, &self.f.day, gfx::rect(l, mid - 15.0, l + first, mid + 1.0), theme::FG, alpha);
-                k.text(g, &day.date, &self.f.date, gfx::rect(l, mid + 2.0, l + first, mid + 15.0), DATE, alpha);
-            }
-            self.glyph(g, k, day.kind, l + first, mid - 9.0, 18.0, alpha);
-            let mx = l + first + 28.0;
-            let min = format!("{}°", weather::deg(day.min));
-            k.text(g, &min, &self.f.min, gfx::rect(mx, mid - 9.0, mx + 44.0 - 8.0, mid + 9.0), theme::MUTED, alpha);
-            k.fill_round(g, bar_l, mid - 2.5, bar_w, 5.0, 2.0, theme::TRACK, alpha);
-            let bl = bar_l + ((day.min - gmin) / span) as f32 * bar_w;
-            let bw = (((day.max - day.min) / span) as f32 * bar_w).max(6.0).min(bar_r - bl);
-            // полоска вырастает слева направо
-            let bw = bw * quint(motion::span(self.open_t, 0.18 + i as f32 * 0.09, 0.95));
-            unsafe {
-                bar.SetStartPoint(gfx::pt(bl, 0.0));
-                bar.SetEndPoint(gfx::pt(bl + bw, 0.0));
-                let rr = D2D1_ROUNDED_RECT {
-                    rect: gfx::rect(bl, mid - 2.5, bl + bw, mid + 1.5),
-                    radiusX: 2.0,
-                    radiusY: 2.0,
-                };
-                g.ctx.FillRoundedRectangle(&rr, &bar);
-            }
-            let xx = bar_r + 4.0 + 8.0;
-            let max = format!("{}°", weather::deg(day.max));
-            k.text(g, &max, &self.f.max, gfx::rect(xx, mid - 9.0, xx + 36.0, mid + 9.0), theme::FG, alpha);
-            // осадки справа: «0,5 мм · 40 %»
-            let pr = r - 6.0;
-            let pw = self.prob_w.get(i).copied().unwrap_or(0.0);
-            if day.prob > 0 {
-                k.text(
-                    g,
-                    &prob_text(day),
-                    &self.f.prob,
-                    gfx::rect(pr - pw - 4.0, mid - 9.0, pr, mid + 9.0),
-                    theme::MUTED,
-                    alpha * 0.75,
-                );
-            }
-            if day.precip >= 0.1 {
-                let tx = if day.prob > 0 { pr - pw - 4.0 } else { pr };
-                let t = format!("{} мм", weather::num1(day.precip));
-                k.text(g, &t, &self.f.prec, gfx::rect(tx - 90.0, mid - 9.0, tx, mid + 9.0), theme::MUTED, alpha);
+        unsafe {
+            b.SetOpacity(alpha);
+            g.ctx.FillRoundedRectangle(&rr, &b);
+        }
+        Ok(())
+    }
+
+    /// Шесть плиток: ветер, влажность, давление, солнце, осадки, ультрафиолет.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tiles(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, data: Option<&Data>, hover: Option<Hit>, alpha: f32) -> Result<()> {
+        const HEADS: [&str; 6] = ["ВЕТЕР", "ВЛАЖНОСТЬ", "ДАВЛЕНИЕ", "СОЛНЦЕ", "ОСАДКИ", "УФ-ИНДЕКС"];
+        let now = |i: usize| self.nums[i].now;
+        for (i, head) in HEADS.into_iter().enumerate() {
+            let (x, y) = tile(i);
+            let (x, y) = (ox + x, oy + y);
+            k.fill_round(g, x, y, TILE_W, TILE_H, 16.0, theme::CARD, alpha);
+            k.stroke_round(g, x, y, TILE_W, TILE_H, 16.0, theme::CARD_BORDER, alpha);
+            let (l, r) = (x + P, x + TILE_W - P);
+            k.text(g, head, &self.f.head, gfx::rect(l, y + 11.0, r, y + 26.0), theme::MUTED, alpha);
+            let Some(d) = data else {
+                for (t, w, h) in [(40.0, 70.0, 16.0), (72.0, TILE_W - 2.0 * P, 7.0), (100.0, 96.0, 9.0)] {
+                    k.fill_round(g, l, y + t, w, h, h / 2.0, theme::PLATE, alpha);
+                }
+                continue;
+            };
+            let (a, dy) = self.rise(i, 0.05, 8.0);
+            let a = alpha * self.dim * a;
+            let y = y + dy;
+            // стрелки и полоски доезжают до места, когда вкладку открыли
+            let go = quint(motion::span(self.open_t, 0.12 + i as f32 * 0.05, 1.0));
+            let foot = gfx::rect(l, y + TILE_H - 29.0, r, y + TILE_H - 11.0);
+            let note = |s: &str| k.text(g, s, &self.f.note, foot, theme::CHIP_FG, a);
+            match i {
+                0 => {
+                    let (cx, cy, rad) = (l + 34.0, y + 74.0, 33.0);
+                    k.ring(g, cx, cy, rad, 2.0, 0.0, theme::SEL_BG, theme::SEL_BG, a);
+                    for (n, s) in ["С", "В", "Ю", "З"].into_iter().enumerate() {
+                        let t = n as f32 * std::f32::consts::FRAC_PI_2;
+                        let (sx, sy) = (cx + t.sin() * (rad - 8.0), cy - t.cos() * (rad - 8.0));
+                        let box_ = gfx::rect(sx - 8.0, sy - 6.5, sx + 8.0, sy + 6.5);
+                        k.text(g, s, &self.f.side, box_, theme::MUTED, a);
+                    }
+                    // стрелка — куда дует: северный ветер — вниз
+                    let t = (d.wind_deg as f32 + 180.0 - 90.0 * (1.0 - go)).to_radians();
+                    let at = |f: f32, side: f32| (cx + t.sin() * f + t.cos() * side, cy - t.cos() * f + t.sin() * side);
+                    self.path(g, k, &[at(-17.0, 0.0), at(10.0, 0.0)], 2.4, theme::FG, a)?;
+                    self.path(g, k, &[at(10.0, -5.5), at(18.0, 0.0), at(10.0, 5.5), at(10.0, -5.5)], 2.0, theme::FG, a)?;
+                    let tx = cx + rad + 15.0;
+                    self.value(g, k, tx, y + 44.0, &format!("{}", now(WIND).round()), "м/с", a);
+                    let name = gfx::rect(tx, y + 77.0, r + 8.0, y + 95.0);
+                    k.text(g, wind_name(d.wind_deg), &self.f.note, name, theme::CHIP_FG, a);
+                }
+                1 => {
+                    self.value(g, k, l, y + 32.0, &format!("{}%", now(HUM).round()), "", a);
+                    let (w, t) = (r - l, y + 74.0);
+                    k.fill_round(g, l, t, w, 6.0, 3.0, theme::SEL_BG, a);
+                    let on = (w * now(HUM) as f32 / 100.0 * go).max(6.0);
+                    self.blend(g, (l, t, on, 6.0), &[(0.0, MINT, 1.0), (1.0, BLUE, 1.0)], a)?;
+                    note(&format!("Точка росы {}°", weather::deg(d.dew)));
+                }
+                2 => {
+                    let (cx, cy, rad) = (l + 34.0, y + 80.0, 31.0);
+                    let mm = d.pressure * 0.750_062;
+                    // шкала от 720 до 780 мм: обычная погода — посередине
+                    let part = ((mm as f32 - 720.0) / 60.0).clamp(0.03, 0.97) * go;
+                    let arc = |to: f32| -> Vec<(f32, f32)> {
+                        let n = (to * 32.0).ceil().max(1.0) as usize;
+                        (0..=n)
+                            .map(|i| std::f32::consts::PI * (1.0 + to * i as f32 / n as f32))
+                            .map(|t| (cx + rad * t.cos(), cy + rad * t.sin()))
+                            .collect()
+                    };
+                    self.path(g, k, &arc(1.0), 5.0, theme::SEL_BG, a)?;
+                    if d.pressure > 0.0 {
+                        self.path(g, k, &arc(part), 5.0, VIOLET, a)?;
+                        let t = std::f32::consts::PI * (1.0 + part);
+                        self.path(g, k, &[(cx, cy), (cx + 20.0 * t.cos(), cy + 20.0 * t.sin())], 2.4, theme::FG, a)?;
+                    }
+                    k.circle(g, cx, cy, 4.0, theme::FG, a);
+                    let tx = cx + rad + 17.0;
+                    let n = if d.pressure > 0.0 { format!("{}", mm.round()) } else { "—".into() };
+                    self.value(g, k, tx, y + 44.0, &n, "", a);
+                    let unit = gfx::rect(tx, y + 75.0, r + 8.0, y + 92.0);
+                    k.text(g, "мм рт. ст.", &self.f.note, unit, theme::CHIP_FG, a);
+                    note(["↓ падает", "→ не меняется", "↑ растёт"][(d.trend + 1) as usize]);
+                }
+                3 => {
+                    let (base, top) = (y + 84.0, y + 36.0);
+                    let at = |p: f32| (l + 8.0 + (r - l - 16.0) * p, base - (base - top) * 4.0 * p * (1.0 - p));
+                    let day = match d.sun {
+                        (n, Some(up), Some(down)) if down > up => Some((n - up) as f32 / (down - up) as f32),
+                        _ => None,
+                    };
+                    let part = day.unwrap_or(0.0).clamp(0.0, 1.0) * go;
+                    k.fill_round(g, l, base, r - l, 1.0, 0.5, theme::SEL_BG, a);
+                    for n in 0..=30 {
+                        let p = n as f32 / 30.0;
+                        let (px, py) = at(p);
+                        let done = p <= part;
+                        k.circle(g, px, py, if done { 1.3 } else { 1.0 }, SUN, a * if done { 0.95 } else { 0.35 });
+                    }
+                    if day.is_some_and(|p| (0.0..=1.0).contains(&p)) {
+                        let (px, py) = at(part);
+                        k.circle(g, px, py, 10.0, SUN, a * 0.18);
+                        k.circle(g, px, py, 6.0, SUN, a);
+                    }
+                    let t = |arrow: &str, v: &Option<String>| format!("{arrow} {}", v.as_deref().unwrap_or("—"));
+                    note(&t("↑", &d.sunrise));
+                    k.text(g, &t("↓", &d.sunset), &self.f.note_r, foot, theme::CHIP_FG, a);
+                }
+                4 => {
+                    self.value(g, k, l, y + 30.0, &weather::num1(now(PREC)), "мм за сутки", a);
+                    let step = rain_step(d.rain.len());
+                    let (base, full, w) = (y + TILE_H - 13.0, 38.0, (step - 2.0).max(2.0));
+                    let max = d.rain.iter().map(|r| r.mm).fold(1.0, f64::max);
+                    for (n, h) in d.rain.iter().enumerate() {
+                        let grow = quint(motion::span(self.open_t, 0.12 + n as f32 * 0.02, 0.7));
+                        let on = hover == Some(Hit::Rain(n));
+                        let (high, c) = if h.mm >= 0.05 {
+                            (((h.mm / max).sqrt() as f32 * full).max(4.0), BLUE)
+                        } else {
+                            (3.0, theme::SEL_BG)
+                        };
+                        let high = high * grow;
+                        let c = if on { theme::FG } else { c };
+                        k.fill_round(g, l + n as f32 * step, base - high, w, high, (w / 2.0).min(high / 2.0), c, a);
+                    }
+                }
+                _ => {
+                    let v = d.uv.max(0.0);
+                    let (n, word) = if d.uv < 0.0 {
+                        ("—".to_string(), "")
+                    } else {
+                        (format!("{}", v.round()), weather::uv_word(v))
+                    };
+                    self.value(g, k, l, y + 32.0, &n, word, a);
+                    let (w, t) = (r - l, y + 74.0);
+                    let list = [(0.0, MINT, 1.0), (0.35, SUN, 1.0), (0.65, rgb(0xFF7A59, 1.0), 1.0), (1.0, VIOLET, 1.0)];
+                    self.blend(g, (l, t, w, 6.0), &list, a)?;
+                    if d.uv >= 0.0 {
+                        let kx = l + 6.0 + (w - 12.0) * (v as f32 / 11.0).min(1.0) * go;
+                        k.circle(g, kx, t + 3.0, 7.5, theme::CARD, a);
+                        k.circle(g, kx, t + 3.0, 6.0, theme::FG, a);
+                    }
+                    if d.uv_next >= 0.0 {
+                        note(&format!("Завтра до {}", d.uv_next.round()));
+                    }
+                }
             }
         }
         Ok(())
@@ -1520,11 +1503,6 @@ impl WeatherView {
 }
 
 /// Вероятность дня; точка впереди — только когда перед ней стоят миллиметры.
-fn prob_text(d: &weather::Day) -> String {
-    let dot = if d.precip >= 0.1 { "· " } else { "" };
-    format!("{dot}{}\u{a0}%", d.prob)
-}
-
 /// Контурный значок предупреждения для плашки.
 pub fn alert_icon(kind: &str) -> &'static str {
     match kind {
@@ -1537,9 +1515,29 @@ pub fn alert_icon(kind: &str) -> &'static str {
     }
 }
 
+/// Место плитки от левого верхнего угла правой половины.
+fn tile(i: usize) -> (f32, f32) {
+    let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+    (col * (TILE_W + GAP), HOURS_H + GAP + row * (TILE_H + GAP))
+}
+
+/// «Северо-западный»: откуда дует.
+fn wind_name(d: f64) -> &'static str {
+    match weather::wind_from(d) {
+        "С" => "Северный",
+        "СВ" => "Сев.-восточный",
+        "В" => "Восточный",
+        "ЮВ" => "Юго-восточный",
+        "Ю" => "Южный",
+        "ЮЗ" => "Юго-западный",
+        "З" => "Западный",
+        _ => "Сев.-западный",
+    }
+}
+
 /// Ширина часа на графике осадков.
 fn rain_step(n: usize) -> f32 {
-    (RIGHT_W - RAIN_X - 14.0) / n.max(1) as f32
+    (TILE_W - 2.0 * P) / n.max(1) as f32
 }
 
 /// Меню города из одного пункта. `true` — выбрали «Убрать город».
