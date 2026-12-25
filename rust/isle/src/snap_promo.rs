@@ -11,7 +11,7 @@ use crate::character::{Act, Character, Input, Mood};
 use crate::gfx::Gfx;
 use crate::ink::Ink;
 use crate::island::{FULL_W, Island};
-use crate::lyrics::Credit;
+use crate::lyrics::{Credit, Line, Word};
 use crate::media::{Cover, Info};
 use crate::notify::Note;
 use crate::snap::sample;
@@ -293,6 +293,91 @@ fn open(dir: &Path) -> Result<()> {
     a.play(&mut isle, 1.4, |_, _| {})
 }
 
+/// Слова песни «Остров» по записи; у плеера время на четверть секунды больше — так удар приходится на начало доли.
+fn tune() -> Vec<Line> {
+    [
+        ("1.12 Сверху 1.88 экрана 2.52 было 3.00 пусто", 4.4),
+        ("4.64 Было 5.08 тихо, 6.66 было 7.02 грустно", 7.7),
+        ("7.74 А 7.96 теперь 8.28 живёт 8.76 там 9.12 остров", 9.7),
+        ("9.74 С 9.86 ним 10.00 на 10.18 компе 10.46 всё 10.76 так 11.10 просто", 11.9),
+        ("12.74 Остров, 13.38 остров, 14.20 пой 14.45 со 14.60 мной", 15.0),
+        ("15.86 Загорайся, 16.50 чёлка, 17.10 пой", 17.7),
+    ]
+    .iter()
+    .filter_map(|(s, end)| {
+        let mut it = s.split(' ');
+        let mut words = Vec::new();
+        while let (Some(at), Some(w)) = (it.next(), it.next()) {
+            words.push(Word {
+                at: at.parse::<f64>().ok()? + 0.25,
+                end: None,
+                text: format!("{w} "),
+            });
+        }
+        Line::sung(f64::MAX, Some(end + 0.25), "", words)
+    })
+    .collect()
+}
+
+/// Новый год и караоке: чёлка раскрывается под песню, второй вид плеера, гирлянда у чёлки.
+fn sing(dir: &Path) -> Result<()> {
+    let credit = || Credit {
+        from: "Lastwave Lyrics",
+        ..Default::default()
+    };
+    let info = |at: f64| Info {
+        pos: at + 0.25,
+        dur: 21.0,
+        ..track()
+    };
+    let festive = |isle: &mut Island| {
+        let mut w = crate::settings::Settings::default();
+        w.rest.insert("GarlandMode".into(), "music".into());
+        isle.winter.apply(&w);
+        isle.winter.check(12, 31, None, false);
+    };
+    for (name, look, from, to) in [("sing", "glow", 0.0, 9.0), ("sing2", "fill", 6.5, 13.0)] {
+        let mut set = Set::new(dir, 216.0, 960.0, 510.0)?;
+        let mut isle = ready(&set.g)?;
+        festive(&mut isle);
+        isle.panel.home.set(&set.g, info(from));
+        isle.panel.home.pretend(Arc::new(tune()), credit());
+        isle.panel.home.set_player(look);
+        fill(&mut isle);
+        if from > 0.0 {
+            isle.expand();
+        }
+        (0..300).for_each(|_| {
+            isle.step(STEP);
+            isle.live(STEP);
+        });
+        let mut a = Actor {
+            set: &mut set,
+            name,
+            n: 0,
+            info: info(from),
+        };
+        if from == 0.0 {
+            a.play(&mut isle, 0.7, |_, _| {})?;
+            isle.expand();
+            a.play(&mut isle, to - 0.7, |_, _| {})?;
+        } else {
+            a.play(&mut isle, to - from, |_, _| {})?;
+        }
+    }
+    let mut set = Set::new(dir, 288.0, 560.0, 260.0)?;
+    let mut isle = ready(&set.g)?;
+    festive(&mut isle);
+    (0..300).for_each(|_| isle.step(STEP));
+    let mut a = Actor {
+        set: &mut set,
+        name: "xmas",
+        n: 0,
+        info: info(11.5),
+    };
+    a.play(&mut isle, 9.5, |_, _| {})
+}
+
 /// Уведомления и голосовая команда.
 fn talk(dir: &Path) -> Result<()> {
     let mut set = Set::new(dir, 288.0, 560.0, 150.0)?;
@@ -480,6 +565,7 @@ fn promo() -> Result<()> {
     unsafe {
         let _ = windows::Win32::System::Ole::OleInitialize(None);
     }
+    sing(&dir)?;
     bar(&dir)?;
     more(&dir)?;
     close(&dir)?;
