@@ -188,17 +188,17 @@ pub fn question(v: &Value, tx: Sender<String>, pid: u32) -> Option<Question> {
         }
         _ => return None,
     };
-    let mut buttons = buttons;
-    buttons.push(Button::new("В терминале", What::Open, false));
+    let mut acts = Acts {
+        buttons,
+        reply,
+        inputs: Vec::new(),
+    };
+    acts.open_as("В терминале");
     Some(Question {
         title,
         text,
         place,
-        acts: Acts {
-            buttons,
-            reply,
-            inputs: Vec::new(),
-        },
+        acts,
         secs,
     })
 }
@@ -539,7 +539,7 @@ mod tests {
         let (tx, rx) = channel();
         let v = json!({"hook_event_name": "Stop", "last_assistant_message": "**Готово.** Выпускать новую версию?"});
         let q = question(&v, tx, 0).unwrap();
-        assert_eq!((q.text.as_str(), q.acts.buttons[0].label.as_str()), ("Готово. Выпускать новую версию?", "Да"));
+        assert_eq!((q.text.as_str(), q.acts.buttons[1].label.as_str()), ("Готово. Выпускать новую версию?", "Да"));
         drop(q);
         assert!(rx.recv().is_err(), "плашка ушла — Claude больше не ждёт");
     }

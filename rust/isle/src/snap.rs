@@ -187,12 +187,10 @@ fn weather_tab(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     }
     // появление вкладки
     isle.panel.weather.shown();
-    for i in 0..5 {
-        live(isle, 0.2);
-        shoot(g, isle, dir, &format!("film-weather-{i:02}"))?;
-    }
+    film(g, isle, dir, "weather", 45, 2)?;
     // неделя вместо часов
     isle.panel.weather.press(Hit::Mode(true), 0.0, 0.0, false);
+    film(g, isle, dir, "weather-mode", 24, 2)?;
     live(isle, 2.0);
     save(g, isle, dir, "weather-week")?;
     isle.panel.weather.press(Hit::Mode(false), 0.0, 0.0, false);

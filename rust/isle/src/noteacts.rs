@@ -79,16 +79,22 @@ pub struct Acts {
 }
 
 impl Acts {
-    /// «Открыть» — первой, у левого края. Своя такая кнопка у программы есть — вторая не нужна.
+    /// «Открыть» — первой в ряду. Своя такая кнопка у программы есть — вторая не нужна.
     pub fn with_open(mut self) -> Self {
         let has = |b: &Button| {
             let l = b.label.to_lowercase();
             b.what == What::Open || ["откр", "open", "показать", "show"].iter().any(|w| l.starts_with(w))
         };
         if !self.buttons.is_empty() && !self.buttons.iter().any(has) {
-            self.buttons.push(Button::new("Открыть", What::Open, false));
+            self.open_as("Открыть");
         }
         self
+    }
+
+    /// Кнопка «открыть» перед ответами, но после вариантов строками.
+    pub fn open_as(&mut self, label: &str) {
+        let at = self.buttons.iter().take_while(|b| b.row.is_some()).count();
+        self.buttons.insert(at, Button::new(label, What::Open, false));
     }
 
     /// Ответ, набранный или выбранный, вместе с остальными полями.

@@ -1206,8 +1206,7 @@ impl Toasts {
                 .collect();
             let (mut spots, used, h) = flow(&wide, room);
             w = w.max((used + PAD * 2.0 + TILE + GAP).ceil()).min(MAX_W);
-            let open = c.acts.buttons.iter().position(|b| b.what == What::Open);
-            justify(&mut spots, open, w - PAD * 2.0 - TILE - GAP);
+            justify(&mut spots, w - PAD * 2.0 - TILE - GAP);
             c.spots = spots;
             c.acts_h = ACT_TOP + h;
         }
@@ -1586,11 +1585,13 @@ impl Toasts {
             }
             let mut r = gfx::rect(l + 8.0, t, l + bw - 8.0, t + ACT_H);
             if b.what == What::Open {
-                let ink = if on { theme::FG } else { theme::MUTED };
-                k.fill_round(g, l, t, bw, ACT_H, ACT_H / 2.0, theme::hex(0xFFFFFF, 1.0), a * if on { 0.10 } else { 0.0 });
+                // светлая рамка: видно, что кнопка, но с ответом не спорит
+                let white = theme::hex(0xFFFFFF, 1.0);
+                k.fill_round(g, l, t, bw, ACT_H, ACT_H / 2.0, white, a * if on { 0.20 } else { 0.08 });
+                k.stroke_round(g, l, t, bw, ACT_H, ACT_H / 2.0, white, a * if on { 0.6 } else { 0.32 });
                 r.right -= 14.0;
-                k.text(g, &b.label, &self.side_fmt, r, ink, a);
-                k.icon(g, &self.go, l + bw - 27.0, t + 7.0, 16.0, 1.8, ink, a);
+                k.text(g, &b.label, &self.side_fmt, r, theme::FG, a);
+                k.icon(g, &self.go, l + bw - 27.0, t + 7.0, 16.0, 1.8, theme::FG, a);
             } else if b.main {
                 bright(l, t, bw, ACT_H, on, a);
                 k.text(g, &b.label, &self.side_fmt, r, on_bright, a);
@@ -1766,24 +1767,11 @@ fn brand(c: &Shown) -> Option<(u32, u32)> {
     .map(|b| b.1)
 }
 
-/// Прижать ряды вправо; кнопка `open` встаёт слева в последнем ряду.
-fn justify(spots: &mut [(f32, f32, f32)], open: Option<usize>, room: f32) {
-    let mut i = 0;
-    while i < spots.len() {
-        let t = spots[i].1;
-        let row = spots[i..].iter().take_while(|s| s.1 == t).count();
-        let line = &mut spots[i..i + row];
-        // «Открыть» идёт последней: остальные занимают место до неё
-        let own = open.is_some_and(|o| o == i + row - 1);
-        let others = if own { row - 1 } else { row };
-        if others > 0 {
-            let end = line[others - 1].0 + line[others - 1].2;
-            line[..others].iter_mut().for_each(|s| s.0 += room - end);
-        }
-        if own {
-            line[row - 1].0 = 0.0;
-        }
-        i += row;
+/// Прижать ряды вправо.
+fn justify(spots: &mut [(f32, f32, f32)], room: f32) {
+    for line in spots.chunk_by_mut(|a, b| a.1 == b.1) {
+        let end = line.last().map_or(room, |s| s.0 + s.2);
+        line.iter_mut().for_each(|s| s.0 += room - end);
     }
 }
 
@@ -1999,14 +1987,13 @@ mod tests {
 
     #[test]
     fn кнопки_у_правого_края() {
-        // «Да», «Нет» справа, «Открыть» (последняя) — слева
-        let (mut s, _, _) = flow(&[50.0, 60.0, 80.0], 400.0);
-        justify(&mut s, Some(2), 400.0);
-        assert_eq!(s, [(400.0 - 116.0, 0.0, 50.0), (400.0 - 60.0, 0.0, 60.0), (0.0, 0.0, 80.0)]);
-        // не поместилась — в своём ряду, тоже слева
+        let (mut s, _, _) = flow(&[50.0, 60.0], 400.0);
+        justify(&mut s, 400.0);
+        assert_eq!(s, [(400.0 - 116.0, 0.0, 50.0), (400.0 - 60.0, 0.0, 60.0)]);
+        // не поместилась — в своём ряду, тоже справа
         let (mut s, _, _) = flow(&[200.0, 80.0], 200.0);
-        justify(&mut s, Some(1), 200.0);
-        assert_eq!(s, [(0.0, 0.0, 200.0), (0.0, ACT_H + ACT_GAP, 80.0)]);
+        justify(&mut s, 200.0);
+        assert_eq!(s, [(0.0, 0.0, 200.0), (120.0, ACT_H + ACT_GAP, 80.0)]);
         assert_eq!(light(0x000000, 0.5), 0x7F7F7F);
     }
 
