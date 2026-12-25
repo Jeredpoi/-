@@ -947,6 +947,18 @@ fn karaoke(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         isle.panel.tick();
         save(g, isle, dir, &format!("home-karaoke-{i}"))?;
     }
+    // вступление: точки загораются по очереди и вспыхивают перед словами; потом переход между строками
+    for (i, pos) in [8.0, 32.0, 55.0, 59.55, 67.1].into_iter().enumerate() {
+        info.pos = pos;
+        isle.panel.home.set(g, info.clone());
+        for _ in 0..90 {
+            isle.panel.home.step(1.0 / 30.0);
+            isle.panel.home.live(1.0 / 30.0, &crate::spectrum::Heard::SILENCE);
+        }
+        isle.panel.tick();
+        (0..90).for_each(|_| isle.panel.home.step(1.0 / 30.0));
+        save(g, isle, dir, &format!("home-dots-{i}"))?;
+    }
     for mode in ["mirror", "fill", "compact"] {
         isle.panel.home.set_player(mode);
         save(g, isle, dir, &format!("home-{mode}"))?;

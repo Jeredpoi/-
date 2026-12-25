@@ -11,6 +11,8 @@ use crate::journal;
 use crate::lyrics::{Credit, Line, Word, enc, with_gaps};
 use serde_json::Value;
 
+/// Текст разметили люди, а не взяли у другого сервиса.
+pub const PEOPLE: &str = "сообщество";
 pub const SITE: &str = "https://spicylyrics.org";
 pub const KEYS: &str = "https://developers.spicylyrics.org/dashboard/applications";
 const API: &str = "https://api.spicylyrics.org/v1";
@@ -151,7 +153,7 @@ fn credit(body: &Value) -> Credit {
         by: match body["source"].as_str() {
             Some("apple_music") => "Apple Music",
             Some("spotify") => "Spotify",
-            Some("spicy_lyrics") => "сообщество",
+            Some("spicy_lyrics") => PEOPLE,
             _ => "",
         },
         writers: writers.join(", "),
