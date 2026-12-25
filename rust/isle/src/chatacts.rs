@@ -31,6 +31,7 @@ impl App {
                     self.island.panel.chat.resolved(i, done);
                 }
             }
+            Act::Open(url) => crate::shell_open(&url, None),
             Act::Removed(s) => self.show_status(Status {
                 title: "Разговор удалён".into(),
                 sub: "Нажми, чтобы вернуть".into(),
@@ -149,7 +150,7 @@ impl App {
                     if self.island.state != crate::island::State::Expanded {
                         match ask.first() {
                             Some(a) => self.chat_note("ИИ ждёт подтверждения", &a.label()),
-                            None => self.chat_note("ИИ ответил", &text),
+                            None => self.chat_note("ИИ ответил", &crate::chatmd::plain(&text)),
                         }
                     }
                     self.island.panel.chat.answered(text, ask);

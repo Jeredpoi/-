@@ -23,6 +23,7 @@ mod capture;
 mod character;
 mod chatacts;
 mod chatdata;
+mod chatmd;
 mod chatview;
 mod claude;
 mod clip;

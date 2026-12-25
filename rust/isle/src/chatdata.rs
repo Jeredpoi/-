@@ -70,11 +70,6 @@ impl Session {
         }
     }
 
-    pub fn letter(&self) -> Option<String> {
-        let c = self.title.chars().find(|c| c.is_alphanumeric())?;
-        Some(c.to_uppercase().collect())
-    }
-
     /// «21.12 14:05».
     pub fn when(&self) -> String {
         let (h, m) = self.updated.hm();
@@ -188,9 +183,12 @@ pub fn title_of(msgs: &[Msg]) -> String {
     }
 }
 
+/// Ответ остановили кнопкой.
+pub const STOPPED: &str = "Остановлено";
+
 /// Ошибки сервиса и подсказки Isle — не реплики ИИ, в разговор их не отправляем.
 pub fn service_error(t: &str) -> bool {
-    t.starts_with("Ошибка сети:") || t.starts_with("Ошибка:") || t.starts_with("Нужен API-ключ") || t == "(пустой ответ)"
+    t.starts_with("Ошибка сети:") || t.starts_with("Ошибка:") || t.starts_with("Нужен API-ключ") || t == "(пустой ответ)" || t == STOPPED
 }
 
 /// Реплики должны чередоваться и начинаться с пользователя, иначе Claude отвечает ошибкой 400.

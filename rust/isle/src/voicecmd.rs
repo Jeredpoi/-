@@ -166,14 +166,18 @@ impl App {
         let done: Vec<String> = now.iter().map(|a| self.ai_run(a)).collect();
         let failed = failed || done.iter().any(|d| d.starts_with('✗'));
         let title = if !done.is_empty() && (1..=80).contains(&clean.chars().count()) {
-            clean.clone()
+            crate::chatmd::plain(&clean)
         } else {
             quoted(&t)
         };
         let full = if done.is_empty() { clean.clone() } else { done.join("\n") };
         // в плашку не влезает (список дел, прогноз на неделю) — целиком кладём в чат, клик его откроет
         let long = !failed && (full.chars().count() > 160 || full.lines().count() > 2);
-        let flat = full.split('\n').filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" · ");
+        let flat = crate::chatmd::plain(&full)
+            .split('\n')
+            .filter(|l| !l.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
         let sub = short(&flat, 160);
         let ms = (2000 + sub.chars().count() as u64 * 40).clamp(3000, 9000);
         let (icon, tint) = if failed {

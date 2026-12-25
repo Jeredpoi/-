@@ -839,12 +839,13 @@ fn snapshots() -> Result<()> {
         save(&g, &mut isle, &dir, "chat-empty")?;
         use crate::chatview::Hit as Ch;
         for (what, hover) in [
-            ("recent", Some(Ch::Recent(1))),
-            ("talk", Some(Ch::Add)),
+            ("recent", Some(Ch::Idea(1))),
+            ("talk", Some(Ch::Chat(2))),
+            ("code", Some(Ch::Copy(1))),
             ("retry", Some(Ch::Retry)),
             ("ask", Some(Ch::File(0))),
             ("rec", None),
-            ("menu", Some(Ch::Chat(2))),
+            ("find", Some(Ch::ChatX(4))),
         ] {
             isle.panel.chat.fake(what);
             isle.panel.set_hover(hover.map(panel::Target::Chat));
@@ -1155,6 +1156,11 @@ fn speed(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
             all += t.elapsed().as_secs_f64() * 1000.0;
         }
         out += &format!("покой {what:16} подготовка {:6.2} мс, в среднем {:6.2} мс\n", cpu / 120.0, all / 120.0);
+    }
+    // следующие снимки — снова с раскрытой панелью
+    isle.expand();
+    for _ in 0..240 {
+        isle.step(1.0 / 60.0);
     }
     SKIP.store(0, Relaxed);
     isle.panel.home.set_player("glow");
