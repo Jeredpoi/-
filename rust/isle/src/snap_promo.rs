@@ -391,6 +391,7 @@ fn talk(dir: &Path) -> Result<()> {
         updated: false,
         logo: None,
         launch: Default::default(),
+        acts: Default::default(),
     };
     let next = |g: &Gfx, isle: &mut Island| {
         if let Some((w, h)) = isle.toasts.next(g) {

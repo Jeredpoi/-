@@ -164,6 +164,11 @@ impl Island {
         self.frames = 0;
     }
 
+    /// Размер, к которому остров идёт.
+    pub fn size_to(&self) -> (f64, f64) {
+        (self.w.target, self.h.target)
+    }
+
     /// Показать плашку уведомления размера `w`×`h` (или сменить на следующую).
     pub fn show_toast(&mut self, w: f64, h: f64) {
         self.state = State::Toast;

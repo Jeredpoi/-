@@ -516,6 +516,13 @@ pub fn sections() -> Vec<Section> {
                     "Мессенджеры, почта и другие программы",
                 ),
                 flag(NOTCH, "NotificationsOnlyInIsland", false, "Только в острове", "Без баннеров Windows").under("NotificationToasts"),
+                flag(
+                    BELL,
+                    "ClaudeCode",
+                    false,
+                    "Отвечать Claude Code из острова",
+                    "Вопросы и разрешения — кнопками в чёлке",
+                ),
                 flag(MOON, "DoNotDisturb", false, "Не беспокоить", "Не показывать уведомления, пока включено"),
                 press(Press::NotifyAccess),
             ],

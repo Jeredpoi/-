@@ -296,6 +296,7 @@ fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         updated: false,
         logo: with_logo.then(|| logo.clone()),
         launch: Default::default(),
+        acts: Default::default(),
     };
     let long = "Привет! Я посмотрел макет: в целом всё хорошо, но отступы сверху надо чуть увеличить, а кнопку справа сделать \
                 поменьше. И ещё проверь, пожалуйста, как это выглядит на маленьком экране — там подписи налезают друг на друга.";
@@ -337,6 +338,54 @@ fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         .push(g, note("Почта", "Команда 🎉", "Смотри, что вышло 😀 https://example.com/new", false));
     next(g, isle);
     save(g, isle, dir, "note-link")?;
+    // кнопки программы: Telegram со своим полем ответа, вопрос — ещё и «Да» с «Нет»
+    let chat = r#"<toast><actions><input id="r" type="text"/><action content="Send" arguments="a" hint-inputId="r"/>
+        <action content="Прочитано" arguments="b"/></actions></toast>"#;
+    let with = |mut n: Note, acts| {
+        let _ = n.acts.set(acts);
+        n.id = 0;
+        n
+    };
+    let text = "Мы сегодня в кино, начало в восемь. Пойдёшь с нами?";
+    isle.toasts
+        .push(g, with(note("Telegram", "Аня", text, true), crate::noteacts::parse(chat, text)));
+    next(g, isle);
+    film(g, isle, dir, "note-acts-in", 12, 3)?;
+    isle.toasts.hover = Some(crate::toast::Btn::Act(0));
+    save(g, isle, dir, "note-acts")?;
+    let fit = |isle: &mut Island, s: Option<(f64, f64)>| {
+        let (w, h) = s.expect("размер плашки");
+        isle.show_toast(w, h);
+    };
+    let s = isle.toasts.write(g);
+    fit(isle, s);
+    save(g, isle, dir, "note-reply-empty")?;
+    for c in "Да, буду! Возьми мне билет рядом с собой, а я куплю попкорн и воду. Встретимся у входа без десяти восемь".chars()
+    {
+        isle.toasts.char(g, c);
+    }
+    let s = isle.toasts.char(g, '.');
+    fit(isle, s);
+    save(g, isle, dir, "note-reply")?;
+    // обычное сообщение: кнопки нашлись, когда плашка уже на экране
+    let late = note("Telegram", "Дима", "Скинул тебе файлы", true);
+    let slot = late.acts.clone();
+    isle.toasts.push(g, late);
+    next(g, isle);
+    save(g, isle, dir, "note-acts-before")?;
+    let _ = slot.set(crate::noteacts::parse(chat, "Скинул тебе файлы"));
+    let s = isle.toasts.arrived(g);
+    fit(isle, s);
+    film(g, isle, dir, "note-acts-late", 10, 2)?;
+    save(g, isle, dir, "note-acts-after")?;
+    // вопросы Claude Code
+    isle.toasts.world = Some(isle.pill.world());
+    for (name, v) in crate::claude::samples() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        isle.toasts.push_ask(g, crate::claude::question(&v, tx).expect("вопрос"));
+        next(g, isle);
+        save(g, isle, dir, name)?;
+    }
     isle.end_toast();
     film(g, isle, dir, "note-out", 10, 3)?;
     save(g, isle, dir, "pill")
@@ -556,6 +605,7 @@ fn snapshots() -> Result<()> {
                     updated: false,
                     logo: None,
                     launch: Default::default(),
+                    acts: Default::default(),
                 },
             );
         }

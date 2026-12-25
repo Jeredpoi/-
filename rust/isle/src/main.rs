@@ -24,6 +24,7 @@ mod character;
 mod chatacts;
 mod chatdata;
 mod chatview;
+mod claude;
 mod clip;
 mod clipimg;
 mod cliptab;
@@ -59,6 +60,7 @@ mod media;
 mod menu;
 mod migrate;
 mod motion;
+mod noteacts;
 mod notedata;
 mod noteopen;
 mod notesview;
@@ -157,6 +159,10 @@ enum Ev {
     Mouse,
     CtrlKey(u16),
     Quit,
+    /// Claude Code что-то спросил
+    Claude,
+    /// ушёл ли программе ответ из плашки
+    Said(bool),
     Deactivated,
     Escape,
     Dpi(u32),
@@ -223,6 +229,8 @@ const WM_CHAT: u32 = WM_APP + 0x42;
 const WM_CLIPIMG: u32 = WM_APP + 0x60;
 /// вставить не вышло: окно не стало активным
 const WM_PASTE_FAIL: u32 = WM_APP + 0x61;
+/// Ответ из плашки ушёл программе (1) или она его не приняла (0).
+const WM_SAID: u32 = WM_APP + 0x64;
 
 thread_local! {
     /// вид курсора над островом
@@ -266,6 +274,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_CALENDAR => push(Ev::Calendar),
         WM_NOTIFY => push(Ev::Notify),
         WM_VPN => push(Ev::Vpn),
+        claude::WM_CLAUDE => push(Ev::Claude),
+        WM_SAID => push(Ev::Said(wp.0 == 1)),
         settings_window::WM_EXIT => push(Ev::Quit),
         WM_VOICE => push(Ev::Voice),
         WM_CHAT => push(Ev::Chat),
@@ -481,6 +491,9 @@ impl App {
                     let _ = ReleaseCapture();
                 }
                 self.dirty |= self.island.panel.mouse_up();
+                if let Some(e) = &mut self.island.toasts.typing {
+                    e.up();
+                }
                 if self.island.panel.clip.pressed() {
                     let act = self.island.panel.clip.up();
                     self.clip_act(act);
@@ -503,6 +516,9 @@ impl App {
                 self.dirty = true;
             }
             Ev::Dropped(files) => self.dropped(files),
+            Ev::CtrlKey(k) if self.toast_key(k, true) => {}
+            Ev::Key(k) if self.toast_key(k, false) => {}
+            Ev::Char(c) if self.toast_char(c) => {}
             Ev::CtrlKey(k) if self.edit_key(k, true) => {}
             Ev::Key(k) if self.edit_key(k, false) => {}
             // Ctrl+I и подобные приходят управляющими символами — это не набор текста
@@ -561,6 +577,18 @@ impl App {
             Ev::Escape if self.island.state == State::Expanded && self.island.panel.current == panel::NOTES && self.island.panel.notes.escape() => {
                 self.dirty = true;
             }
+            Ev::Escape if self.island.state == State::Toast && self.island.toasts.typing.is_some() => {
+                let size = self.island.toasts.unwrite(&self.gfx);
+                self.toast_fit(size);
+                self.focus_back();
+            }
+            Ev::Deactivated if self.island.state == State::Toast => {
+                self.island.toasts.blur();
+                self.dirty = true;
+            }
+            Ev::Claude => self.on_claude(),
+            Ev::Said(true) => {}
+            Ev::Said(false) => self.said("Не отправилось", "Ответ в буфере обмена: Ctrl+V", INFO, false),
             Ev::Escape | Ev::Deactivated => {
                 self.island.panel.notes.flush();
                 // закреплённую панель потеря фокуса не сворачивает, Esc — сворачивает (как в C#-версии)
@@ -854,6 +882,10 @@ impl App {
                 self.winter_tick();
                 // поверх полноэкранной игры пропущенное напоминание не висит — вернётся после неё
                 self.island.toasts.quiet = self.island.hidden;
+                self.island.toasts.let_go();
+                if self.island.state == State::Toast && self.island.toasts.typing.as_ref().is_some_and(|e| e.tick()) {
+                    self.dirty = true;
+                }
                 for (id, launch) in std::mem::take(&mut self.island.toasts.gone) {
                     if let Some(n) = &self.notify {
                         n.send(notify::Cmd::Remove(id, launch));
@@ -950,6 +982,7 @@ impl App {
         self.island.panel.dnd = s.do_not_disturb;
         notify::ONLY_IN_ISLAND.store(s.notifications_only_in_island, std::sync::atomic::Ordering::Relaxed);
         register_keys(self.hwnd, &s);
+        claude::apply(self.hwnd, ai::flag(&s, "ClaudeCode", false));
         shots::apply(&s);
         keys::apply(&s);
         devbat::apply(&s);
@@ -1056,7 +1089,202 @@ impl App {
                 self.toast_shown();
             }
         }
+        // кнопки прежней плашки нашлись позже неё самой
+        if self.island.state == State::Toast {
+            let size = self.island.toasts.arrived(&self.gfx);
+            self.toast_fit(size);
+        }
         self.dirty = true;
+    }
+
+    /// Claude Code что-то спросил.
+    fn on_claude(&mut self) {
+        for q in claude::take() {
+            // не увидят (не беспокоить, игра, отошли) — вопрос отпускаем, Claude задаст его у себя
+            if self.island.panel.dnd || self.island.hidden || !watched() {
+                journal::debug("claude", "плашка не показана");
+                continue;
+            }
+            self.island.toasts.world = self.island.pill.has_clawd().then(|| self.island.pill.world());
+            self.wake();
+            self.island.pill.noticed();
+            if self.island.toasts.push_ask(&self.gfx, q) && self.island.state == State::Collapsed {
+                self.next_toast();
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Плашка сменила размер — остров за ней.
+    fn toast_fit(&mut self, size: Option<(f64, f64)>) {
+        if let Some((w, h)) = size
+            && self.island.state == State::Toast
+        {
+            self.wake();
+            if (w, h) != self.island.size_to() {
+                self.island.show_toast(w, h);
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Точка под курсором от середины верхнего края плашки.
+    fn toast_xy(&self) -> (f32, f32) {
+        let ((cx, cy), (x, y, w, _)) = (self.cursor_dip(), self.island.bounds());
+        ((cx - x - w / 2.0) as f32, (cy - y) as f32)
+    }
+
+    /// Клавиша — полю ответа. `true` — взяло.
+    fn toast_key(&mut self, vk: u16, ctrl: bool) -> bool {
+        if self.island.state != State::Toast || !self.island.toasts.writes() {
+            return false;
+        }
+        let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+        let shift = down(VK_SHIFT);
+        if vk == VK_RETURN.0 && !shift {
+            self.toast_send();
+            return true;
+        }
+        // Ctrl+Alt — это AltGr, им набирают символы
+        if !(ctrl && down(VK_MENU)) {
+            let size = self.island.toasts.key(&self.gfx, vk, ctrl, shift, self.hwnd);
+            self.toast_fit(size);
+        }
+        true
+    }
+
+    fn toast_char(&mut self, c: char) -> bool {
+        if self.island.state != State::Toast || !self.island.toasts.writes() {
+            return false;
+        }
+        let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+        // Enter отправляет, новая строка — Shift+Enter; Ctrl с буквой — не набор
+        let skip = c.is_control() && (down(VK_CONTROL) || !(c == '\r' && down(VK_SHIFT)));
+        if !skip {
+            let size = self.island.toasts.char(&self.gfx, c);
+            self.toast_fit(size);
+        }
+        true
+    }
+
+    /// Вернуть клавиатуру окну, в котором работали до ответа.
+    fn focus_back(&self) {
+        unsafe {
+            if GetForegroundWindow() == self.hwnd && !self.prev_fg.is_invalid() {
+                let _ = SetForegroundWindow(self.prev_fg);
+            }
+        }
+    }
+
+    /// Отправить набранное.
+    fn toast_send(&mut self) {
+        let text = self.island.toasts.typing.as_ref().map(|e| e.text().trim().to_string()).unwrap_or_default();
+        if !text.is_empty() {
+            self.toast_say(text);
+        }
+    }
+
+    /// Ответить на уведомление этим текстом.
+    fn toast_say(&mut self, text: String) {
+        use noteacts::Reply;
+        let Some(c) = &mut self.island.toasts.cur else { return };
+        let Some(reply) = c.acts.reply.clone() else { return };
+        let app = match &c.action {
+            toast::Action::App(id, app) => Some((id.clone(), app.clone())),
+            _ => None,
+        };
+        let (launch, me) = (c.launch.clone(), self.hwnd.0 as isize);
+        let tell = move |m: u32, ok: bool| unsafe {
+            let _ = PostMessageW(Some(HWND(me as *mut _)), m, WPARAM(ok as usize), LPARAM(0));
+        };
+        match reply {
+            Reply::Claude(ask) => {
+                let ok = ask.say(&text);
+                journal::debug("claude", if ok { "ответ из плашки" } else { "ответ опоздал" });
+                if !ok {
+                    clip::copy_text(self.hwnd, &text);
+                    tell(WM_SAID, false);
+                }
+                self.focus_back();
+            }
+            Reply::Native(field, args) => {
+                let inputs = c.acts.filled(&field, &text);
+                let forget = self.notify.as_ref().zip(c.id.take()).map(|(n, id)| n.later(id, launch));
+                let aumid = app.map(|a| a.0).unwrap_or_default();
+                noteopen::press_button(aumid, args, inputs, move |ok| {
+                    if ok {
+                        if let Some(f) = forget {
+                            f();
+                        }
+                    } else {
+                        // набранное не теряем
+                        clip::copy_text(HWND(me as *mut _), &text);
+                    }
+                    tell(WM_SAID, ok);
+                });
+                self.focus_back();
+            }
+            Reply::Paste => {
+                let Some((id, name)) = app else { return };
+                clip::copy_text(self.hwnd, &text);
+                let forget = self.notify.as_ref().zip(c.id.take()).map(|(n, id)| n.later(id, launch.clone()));
+                noteopen::open(id, name, launch, move || {
+                    if let Some(f) = forget {
+                        f();
+                    }
+                    if !noteacts::ai_front().is_some_and(clip::paste_into) {
+                        tell(WM_PASTE_FAIL, false);
+                    }
+                });
+            }
+        }
+        self.next_toast();
+    }
+
+    /// Нажали кнопку программы на плашке.
+    fn toast_press_act(&mut self, i: usize) {
+        use noteacts::{Reply, What};
+        let Some(c) = &mut self.island.toasts.cur else { return };
+        let Some(b) = c.acts.buttons.get(i).cloned() else { return };
+        match b.what {
+            What::Write => {
+                unsafe {
+                    let _ = SetForegroundWindow(self.hwnd); // клавиатура нужна полю
+                }
+                let size = self.island.toasts.write(&self.gfx);
+                return self.toast_fit(size);
+            }
+            What::Say(t) => return self.toast_say(t),
+            What::Allow(yes) => {
+                if let Some(Reply::Claude(a)) = &c.acts.reply {
+                    let ok = a.allow(yes);
+                    journal::debug(
+                        "claude",
+                        if ok {
+                            "решение из плашки"
+                        } else {
+                            "решение опоздало"
+                        },
+                    );
+                }
+            }
+            What::Dismiss => self.toast_forget(),
+            What::Link(u) => {
+                noteopen::open_link(&u);
+                self.toast_forget();
+            }
+            What::Press(args) => {
+                let toast::Action::App(id, _) = c.action.clone() else { return };
+                let (launch, inputs) = (c.launch.clone(), c.acts.inputs.clone());
+                let forget = self.notify.as_ref().zip(c.id.take()).map(|(n, id)| n.later(id, launch));
+                noteopen::press_button(id, args, inputs, move |_| {
+                    if let Some(f) = forget {
+                        f();
+                    }
+                });
+            }
+        }
+        self.next_toast();
     }
 
     /// Следующая плашка из очереди, а если её нет — обратно в чёлку.
@@ -1103,8 +1331,8 @@ impl App {
         if self.island.state != State::Toast {
             return None;
         }
-        let ((cx, cy), (x, y, w, _)) = (self.cursor_dip(), self.island.bounds());
-        self.island.toasts.btn_at((cx - x - w / 2.0) as f32, (cy - y) as f32)
+        let (x, y) = self.toast_xy();
+        self.island.toasts.btn_at(x, y)
     }
 
     /// Клик по плашке: ссылка из текста или само приложение-источник.
@@ -1131,6 +1359,24 @@ impl App {
         {
             shots::edit(shot, path);
             self.next_toast();
+            return;
+        }
+        match self.toast_btn() {
+            Some(toast::Btn::Act(i)) => return self.toast_press_act(i),
+            Some(toast::Btn::Send) => return self.toast_send(),
+            Some(toast::Btn::Field) => {
+                let (x, y) = self.toast_xy();
+                unsafe {
+                    let _ = SetForegroundWindow(self.hwnd);
+                }
+                self.island.toasts.field_down(x, y, unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
+                self.dirty = true;
+                return;
+            }
+            _ => {}
+        }
+        // пишут ответ или Claude ждёт — клик мимо кнопок ничего не закрывает
+        if self.island.toasts.typing.is_some() || (self.island.toasts.cur.as_ref()).is_some_and(|c| matches!(c.acts.reply, Some(noteacts::Reply::Claude(_)))) {
             return;
         }
         // клик по «Слушаю…» — готово, распознаём
@@ -1698,7 +1944,14 @@ impl App {
 
     /// Мышь двигается с нажатой кнопкой: выделение текста или вынос файла с полки.
     fn mouse_drag(&mut self) {
-        if self.island.state != State::Expanded || unsafe { GetKeyState(VK_LBUTTON.0 as i32) } >= 0 {
+        if unsafe { GetKeyState(VK_LBUTTON.0 as i32) } >= 0 {
+            return;
+        }
+        if self.island.state == State::Toast {
+            let (x, y) = self.toast_xy();
+            self.dirty |= self.island.toasts.field_drag(x, y);
+        }
+        if self.island.state != State::Expanded {
             return;
         }
         let (x, y) = self.body_xy();
@@ -2139,9 +2392,9 @@ impl App {
         if self.modal {
             return;
         }
-        PANEL_OPEN.set(self.island.state == State::Expanded);
+        PANEL_OPEN.set(self.island.state == State::Expanded || self.island.state == State::Toast && self.island.toasts.typing.is_some());
         if let Some(v) = &self.vpn {
-            v.watched(PANEL_OPEN.get());
+            v.watched(self.island.state == State::Expanded);
         }
         let fg = unsafe { GetForegroundWindow() };
         if fg != self.hwnd && fg != self.seen_fg {
@@ -2186,7 +2439,7 @@ impl App {
                 self.island.toasts.hover = btn;
                 self.dirty = true;
             }
-            CURSOR.set(IDC_HAND);
+            CURSOR.set(if btn == Some(toast::Btn::Field) { IDC_IBEAM } else { IDC_HAND });
         }
         let (ox, oy) = self.island.panel_origin();
         self.island.panel.cursor = (dx as f32 - ox, dy as f32 - oy);
@@ -2533,6 +2786,7 @@ fn run() -> Result<()> {
         keys::apply(&app.settings);
         keys::start(hwnd);
         devbat::apply(&app.settings);
+        claude::apply(app.hwnd, ai::flag(&app.settings, "ClaudeCode", false));
         steamlive::apply(&app.settings);
         devbat::start(hwnd);
         games::apply(&app.settings.rest);

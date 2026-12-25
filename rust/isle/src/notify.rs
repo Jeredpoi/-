@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use crate::journal;
 use crate::media::{Cover, load_image};
-use crate::noteopen::Launch;
+use crate::noteacts::Slot;
+use crate::noteopen::{Launch, Seek};
 use windows::Foundation::Size;
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
@@ -31,6 +32,8 @@ pub struct Note {
     pub logo: Option<Arc<Cover>>,
     /// аргумент запуска — ищется в фоне
     pub launch: Launch,
+    /// кнопки и поле ответа — тоже ищутся в фоне
+    pub acts: Slot,
 }
 
 pub enum Cmd {
@@ -222,13 +225,22 @@ fn run(rx: &Receiver<Cmd>, queue: &Mutex<VecDeque<Note>>, hwnd: isize, msg: u32)
             if crate::shots::just_taken() && is_snip(&app) {
                 continue;
             }
-            let launch = Launch::default();
+            let (launch, acts) = (Launch::default(), Slot::default());
+            let body = t.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
             if app_id.is_empty() {
                 let _ = launch.set(None);
             } else {
-                crate::noteopen::find(id, app_id.clone(), created, launch.clone());
+                let seek = Seek {
+                    id,
+                    aumid: app_id.clone(),
+                    app: app.clone(),
+                    created,
+                    text: if body.is_empty() { title.clone() } else { body.clone() },
+                };
+                crate::noteopen::find(seek, launch.clone(), acts.clone(), move || unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0));
+                });
             }
-            let body = t.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
             fresh.push((
                 created,
                 Note {
@@ -240,6 +252,7 @@ fn run(rx: &Receiver<Cmd>, queue: &Mutex<VecDeque<Note>>, hwnd: isize, msg: u32)
                     updated,
                     logo,
                     launch,
+                    acts,
                 },
             ));
         }

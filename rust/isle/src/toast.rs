@@ -7,10 +7,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::character::{Character, Input, Mood};
+use crate::edit::{Edit, Field};
 use crate::gfx::{self, Gfx};
 use crate::home::cover_bitmap;
 use crate::media::Cover;
 use crate::motion::{self, placed, span};
+use crate::noteacts::{Acts, Slot};
 use crate::noteopen::Launch;
 use crate::notify::{self, Note};
 use crate::theme::{self, Rgba};
@@ -75,6 +77,24 @@ const AGAIN_W: f32 = 80.0;
 const BTN: f32 = 32.0;
 const BTN_GAP: f32 = 6.0;
 
+/// Кнопки программы под текстом: высота, зазоры, поля внутри, самая широкая.
+const ACT_H: f32 = 30.0;
+const ACT_GAP: f32 = 6.0;
+const ACT_PAD: f32 = 14.0;
+const ACT_MAX: f32 = 260.0;
+/// от текста до кнопок
+const ACT_TOP: f32 = 9.0;
+/// поле ответа: растёт вместе с текстом
+const REPLY_W: f32 = MAX_W - PAD * 2.0 - TILE - GAP - ACT_GAP - SEND;
+const REPLY_MAX: f32 = 92.0;
+const SEND: f32 = 34.0;
+/// стрелка «Отправить»
+const UP: &str = "M12 19V5.5M6 11l6-6 6 6";
+/// с кнопками плашка висит дольше: надо успеть прочитать и решить
+const ACT_TIME: Duration = Duration::from_secs(10);
+/// вопрос Claude не ждёт под открытой панелью дольше этого
+const ASK_WAIT: Duration = Duration::from_secs(60);
+
 /// Что сделать по клику на плашку.
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -119,6 +139,13 @@ pub struct Shown {
     /// номер у Windows — чтобы убрать из центра уведомлений, когда плашку действительно показали
     pub id: Option<u32>,
     pub launch: Launch,
+    /// кнопки: ищутся в фоне, найденные — уже на плашке
+    slot: Slot,
+    pub acts: Acts,
+    /// где стоят кнопки: слева от текста, от верха ряда, ширина
+    spots: Vec<(f32, f32, f32)>,
+    /// сколько места заняли кнопки или поле ответа
+    acts_h: f32,
     pub title: String,
     sub: String,
     sub_placeholder: bool,
@@ -172,6 +199,22 @@ pub struct Shown {
 }
 
 impl Shown {
+    /// Взять найденные в фоне кнопки. `true` — появились.
+    fn learn(&mut self) -> bool {
+        let Some(a) = self.slot.get().filter(|a| !a.buttons.is_empty()) else {
+            return false;
+        };
+        self.acts = a.clone();
+        self.slot = Slot::default();
+        self.dur = self.dur.max(ACT_TIME);
+        true
+    }
+
+    /// Ждёт ли эту плашку Claude Code.
+    fn asked(&self) -> bool {
+        matches!(self.acts.reply, Some(crate::noteacts::Reply::Claude(_)))
+    }
+
     /// Показать последние сообщения отправителя строками.
     fn list(&mut self) {
         self.listed = true;
@@ -225,6 +268,11 @@ pub enum Btn {
     Again(Duration),
     /// напомнить ещё раз через десять минут
     Later,
+    /// кнопка программы под текстом
+    Act(usize),
+    /// поле ответа и стрелка «Отправить»
+    Field,
+    Send,
 }
 
 /// ширина кнопки ссылки
@@ -301,6 +349,11 @@ pub struct Toasts {
     /// сколько ещё ждёт: «стопка» под плашкой (плавно)
     stack: f32,
     pub hover: Option<Btn>,
+    /// поле ответа текущей плашки
+    pub typing: Option<Edit>,
+    /// кнопки проявляются, когда нашлись
+    acts_a: f32,
+    up: ID2D1PathGeometry,
     /// Клоди на плашке голоса и его погода с нарядом; None — Клоди в настройках выключен
     buddy: Character,
     pub world: Option<Input>,
@@ -365,6 +418,9 @@ impl Toasts {
             arc: 0.0,
             stack: 0.0,
             hover: None,
+            typing: None,
+            acts_a: 0.0,
+            up: ui::geo(g, UP)?,
             buddy: Character::new(9),
             world: None,
         })
@@ -419,6 +475,13 @@ impl Toasts {
             s.past = past;
         }
         more(&mut s);
+        // от того же отправителя: пока ищем кнопки нового сообщения, остаются прежние
+        if !s.learn()
+            && let Some(c) = self.cur.as_ref().filter(|c| c.key == s.key)
+        {
+            s.acts = c.acts.clone();
+            s.dur = s.dur.max(c.dur);
+        }
         // список уже раскрыт — новое сообщение встаёт в него
         if let Some(c) = self.cur.as_ref().filter(|c| c.key == s.key && c.listed) {
             s.list();
@@ -453,8 +516,130 @@ impl Toasts {
         self.cur.is_none()
     }
 
+    /// Вопрос Claude Code: у каждого своя плашка, вместо значка — Клоди.
+    pub fn push_ask(&mut self, g: &Gfx, q: crate::claude::Question) -> bool {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let mut s = Shown {
+            key: format!("claude|{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+            title: q.title,
+            sub: q.text,
+            source: if q.place.is_empty() { "Claude Code".into() } else { truncate(&q.place, 24) },
+            acts: q.acts,
+            buddy: self.world.is_some().then_some(Mood::Attention),
+            mono: Some(("C".into(), theme::hex(0xD97757, 1.0))),
+            dur: Duration::from_secs(q.secs),
+            ..blank()
+        };
+        self.measure(g, &mut s, false);
+        self.queue.push_back(s);
+        self.cur.is_none()
+    }
+
+    /// Панель открыта слишком долго — вопросы Claude отпускаем: он спросит у себя.
+    pub fn let_go(&mut self) {
+        self.queue.retain(|q| !q.asked() || q.at.elapsed() < ASK_WAIT);
+    }
+
+    /// Нашлись кнопки текущей плашки — вернуть её новый размер.
+    pub fn arrived(&mut self, g: &Gfx) -> Option<(f64, f64)> {
+        let mut c = self.cur.take()?;
+        let had = !c.acts.buttons.is_empty();
+        let new = c.learn();
+        let size = new.then(|| {
+            let open = c.open;
+            self.measure(g, &mut c, open);
+            (c.w, c.h)
+        });
+        self.cur = Some(c);
+        if new {
+            if !had {
+                self.acts_a = 0.0;
+            }
+            if self.until.is_some() {
+                self.restart();
+            }
+        }
+        size
+    }
+
+    /// Открыть поле ответа.
+    pub fn write(&mut self, g: &Gfx) -> Option<(f64, f64)> {
+        let mut e = Edit::new(g, true, 13.0, REPLY_W, SEND, (11.0, 8.0), "Ответ…").ok()?;
+        e.focus(true);
+        self.typing = Some(e);
+        self.acts_a = 0.0;
+        self.until = None;
+        self.refit(g)
+    }
+
+    /// Вернуться от поля ответа к кнопкам.
+    pub fn unwrite(&mut self, g: &Gfx) -> Option<(f64, f64)> {
+        self.typing.take()?;
+        self.acts_a = 0.0;
+        self.restart();
+        self.refit(g)
+    }
+
+    /// Клавиатура ушла другому окну: текст остаётся, плашка ждёт ещё немного.
+    pub fn blur(&mut self) {
+        if let Some(e) = &mut self.typing {
+            e.focus(false);
+            let wait = if e.text().trim().is_empty() { 8 } else { 45 };
+            self.until = Some(Instant::now() + Duration::from_secs(wait));
+        }
+    }
+
+    /// Поле ответа открыто и в нём клавиатура.
+    pub fn writes(&self) -> bool {
+        self.typing.as_ref().is_some_and(|e| e.focused)
+    }
+
+    pub fn char(&mut self, g: &Gfx, c: char) -> Option<(f64, f64)> {
+        self.typing.as_mut()?.char(c);
+        self.refit(g)
+    }
+
+    pub fn key(&mut self, g: &Gfx, vk: u16, ctrl: bool, shift: bool, hwnd: windows::Win32::Foundation::HWND) -> Option<(f64, f64)> {
+        self.typing.as_mut()?.key(vk, ctrl, shift, hwnd);
+        self.refit(g)
+    }
+
+    /// Мышь в поле ответа: координаты — как у `btn_at`.
+    pub fn field_down(&mut self, x: f32, y: f32, shift: bool) {
+        let Some(c) = &self.cur else { return };
+        let (l, t) = (c.w as f32 / 2.0 + x - PAD - TILE - GAP, y - acts_top(c));
+        if let Some(e) = &mut self.typing {
+            e.focus(true);
+            e.down(l, t, shift);
+            self.until = None;
+        }
+    }
+
+    /// Мышь тянет выделение в поле ответа.
+    pub fn field_drag(&mut self, x: f32, y: f32) -> bool {
+        let Some(c) = &self.cur else { return false };
+        let (l, t) = (c.w as f32 / 2.0 + x - PAD - TILE - GAP, y - acts_top(c));
+        self.typing.as_mut().is_some_and(|e| e.dragging() && e.drag(l, t))
+    }
+
+    fn refit(&mut self, g: &Gfx) -> Option<(f64, f64)> {
+        if let Some(e) = &mut self.typing {
+            e.fit(SEND, REPLY_MAX);
+        }
+        let mut c = self.cur.take()?;
+        let open = c.open;
+        self.measure(g, &mut c, open);
+        let size = (c.w, c.h);
+        self.cur = Some(c);
+        Some(size)
+    }
+
     /// Сменить плашку: прежняя начинает гаснуть, новая — появляться.
     fn change(&mut self, s: Option<Shown>, calm: bool) {
+        if s.as_ref().map(|s| &s.key) != self.cur.as_ref().map(|c| &c.key) {
+            self.typing = None;
+            self.acts_a = 1.0;
+        }
         self.old = std::mem::replace(&mut self.cur, s);
         if let Some(o) = self.old.as_ref().filter(|o| o.read)
             && let Some(id) = o.id.filter(|id| self.cur.as_ref().is_none_or(|c| c.id != Some(*id)))
@@ -467,7 +652,7 @@ impl Toasts {
         self.hover = None;
         self.restart();
         // курсор уже стоит на плашке — не гасим и новую
-        if self.over && self.cur.is_some() && !self.ringing() {
+        if self.writes() || self.over && self.cur.is_some() && !self.ringing() {
             self.until = None;
         }
     }
@@ -486,6 +671,7 @@ impl Toasts {
             let voice = wave.and_then(|w| w.lock().ok()).map_or(0.0, |w| w.now());
             self.buddy.step(dt as f64, &Input { mood, voice, ..world });
         }
+        motion::toward(&mut self.acts_a, 1.0, 13.0, dt);
         let (cross, stack, bar) = (self.cross_to(), self.stack_to(), self.bar_to());
         motion::toward(&mut self.cross_a, cross, 16.0, dt);
         motion::toward(&mut self.stack, stack, 11.0, dt);
@@ -512,6 +698,7 @@ impl Toasts {
             || self.ringing()
             || self.cur.as_ref().is_some_and(|c| c.wave.is_some() || c.buddy.is_some() || c.ring.is_some())
             || (self.cur.is_some() && self.t < ENTER)
+            || (self.cur.is_some() && self.acts_a != 1.0)
             || self.cross_a != self.cross_to()
             || self.stack != self.stack_to()
             || self.bar != self.bar_to()
@@ -790,6 +977,24 @@ impl Toasts {
         if c.alarm.is_none() && x >= w - CLOSE - 12.0 && y <= CLOSE + 10.0 {
             return Some(Btn::Close);
         }
+        // между кнопками и чуть мимо них — не клик по плашке: промах открыл бы программу
+        let (ax, ay) = (x - PAD - TILE - GAP, y - acts_top(c));
+        if c.acts_h > 0.0 && ay >= -4.0 {
+            if let Some(e) = &self.typing {
+                return Some(if ax > REPLY_W && ay >= e.height() - SEND - 3.0 {
+                    Btn::Send
+                } else {
+                    Btn::Field
+                });
+            }
+            let i = c
+                .spots
+                .iter()
+                .position(|&(l, t, bw)| (l - 2.0..l + bw + 3.0).contains(&ax) && (t - 3.0..t + ACT_H + 3.0).contains(&ay));
+            if i.is_some() {
+                return i.map(Btn::Act);
+            }
+        }
         let (btn, _, bw) = c.side_btn()?;
         let l = w - PAD - bw;
         ((l - 2.0..l + bw + 2.0).contains(&x) && (y - code_y(c) - SIDE_H / 2.0).abs() <= SIDE_H / 2.0 + 3.0).then_some(btn)
@@ -808,7 +1013,13 @@ impl Toasts {
             self.queue.extend(self.cur.clone());
         }
         let i = self.queue.iter().position(|q| !q.missed).or((!self.quiet).then_some(0));
-        let n = i.and_then(|i| self.queue.remove(i));
+        let mut n = i.and_then(|i| self.queue.remove(i));
+        // пока ждала очереди, кнопки уже нашлись
+        if let Some(s) = &mut n
+            && s.learn()
+        {
+            self.measure(g, s, false);
+        }
         self.change(n, false);
         self.load_icon(g);
         self.cur.as_ref().map(|c| (c.w, c.h))
@@ -836,7 +1047,7 @@ impl Toasts {
         let hurry = self.queue.len() >= 3;
         self.until = self.cur.as_ref().map(|c| {
             Instant::now()
-                + if hurry && c.alarm.is_none() {
+                + if hurry && c.alarm.is_none() && !c.asked() {
                     c.dur.min(Duration::from_secs(3))
                 } else {
                     c.dur
@@ -854,8 +1065,10 @@ impl Toasts {
         }
         if on {
             self.until = None;
-        } else if self.until.is_none() {
-            self.until = Some(Instant::now() + Duration::from_millis(2500));
+        } else if self.until.is_none() && !self.writes() {
+            // вопрос Claude с курсора не торопим: пока ответа нет, он стоит
+            let ms = if self.cur.as_ref().is_some_and(|c| c.asked()) { 15_000 } else { 2500 };
+            self.until = Some(Instant::now() + Duration::from_millis(ms));
         }
         let c = self.cur.as_ref()?;
         if c.listed || c.open == on || (on && c.full_h <= c.h + 1.0) {
@@ -895,7 +1108,26 @@ impl Toasts {
             MIN_W
         };
         // вверх: на полпикселя уже — и последнее слово ушло бы на вторую строку
-        let w = (fixed + head.max(body) + side).ceil().clamp(min, MAX_W);
+        let mut w = (fixed + head.max(body) + side).ceil().clamp(min, MAX_W);
+        let typing = self.typing.as_ref().filter(|_| self.cur.as_ref().is_none_or(|n| n.key == c.key));
+        c.spots.clear();
+        c.acts_h = 0.0;
+        if let Some(e) = typing {
+            w = MAX_W;
+            c.acts_h = ACT_TOP + e.height();
+        } else if !c.acts.buttons.is_empty() {
+            let room = MAX_W - PAD * 2.0 - TILE - GAP;
+            let wide: Vec<f32> = c
+                .acts
+                .buttons
+                .iter()
+                .map(|b| (measure(g, &b.label, &self.side_fmt).ceil() + ACT_PAD * 2.0).clamp(46.0, ACT_MAX))
+                .collect();
+            let (spots, used, h) = flow(&wide, room);
+            w = w.max((used + PAD * 2.0 + TILE + GAP).ceil()).min(MAX_W);
+            c.spots = spots;
+            c.acts_h = ACT_TOP + h;
+        }
         let line = |max: u32| sub_h(g, &c.sub, &self.sub_fmt, w - fixed - side, max);
         let h = |sub: f32| {
             if sub > 0.0 {
@@ -905,6 +1137,7 @@ impl Toasts {
             }
         };
         let wave = if c.wave.is_some() { WAVE_H + 6.0 } else { 0.0 };
+        let wave = wave + c.acts_h;
         c.full_h = (h(line(LINES_OPEN)) + wave).ceil() as f64;
         c.w = w as f64;
         c.h = if open { c.full_h } else { (h(line(LINES)) + wave).ceil() as f64 };
@@ -986,7 +1219,8 @@ impl Toasts {
             return;
         }
         let k = &self.kit;
-        let (w, h) = (c.w as f32, c.h as f32);
+        // выше — всё как у плашки без кнопок, они отдельной полосой снизу
+        let (w, h) = (c.w as f32, c.h as f32 - c.acts_h);
         let x = cx - w / 2.0;
         let calm = live && self.calm;
         // части появляются одна за другой: значок, заголовок, текст
@@ -1142,6 +1376,42 @@ impl Toasts {
             k.fill_round(g, l, t, bw, SIDE_H, SIDE_H / 2.0, bg, sa);
             k.text(g, text, &self.side_fmt, gfx::rect(l, t, l + bw, t + SIDE_H), theme::hex(0x101014, 1.0), sa);
         }
+        if c.acts_h > 0.0 {
+            let (a, d) = part(if calm { 0.0 } else { 0.18 });
+            let a = if calm { alpha } else { a } * if live { self.acts_a } else { 1.0 };
+            self.buttons(g, c, left, y + acts_top(c) + if calm { 0.0 } else { d }, a, live);
+        }
+    }
+
+    /// Кнопки программы или поле ответа.
+    fn buttons(&self, g: &Gfx, c: &Shown, x: f32, y: f32, a: f32, live: bool) {
+        let k = &self.kit;
+        let dark = theme::hex(0x101014, 1.0);
+        if let Some(e) = self.typing.as_ref().filter(|_| live) {
+            e.draw(g, k, x, y, a);
+            let (l, t) = (x + REPLY_W + ACT_GAP, y + e.height() - SEND);
+            let ready = !e.text().trim().is_empty();
+            let bg = match (ready, self.hover == Some(Btn::Send)) {
+                (true, true) => 0xFFFFFF,
+                (true, false) => 0xD9D9E0,
+                _ => 0x2C2C33,
+            };
+            k.circle(g, l + SEND / 2.0, t + SEND / 2.0, SEND / 2.0, theme::hex(bg, 1.0), a);
+            return k.icon(g, &self.up, l + 9.0, t + 9.0, 16.0, 2.2, if ready { dark } else { theme::MUTED }, a);
+        }
+        for (i, (b, &(l, t, bw))) in c.acts.buttons.iter().zip(&c.spots).enumerate() {
+            let on = live && self.hover == Some(Btn::Act(i));
+            let (l, t) = (x + l, y + t);
+            let bg = match (b.main, on) {
+                (true, true) => 0xFFFFFF,
+                (true, false) => 0xD9D9E0,
+                (false, true) => 0x3E3E48,
+                (false, false) => 0x2C2C33,
+            };
+            k.fill_round(g, l, t, bw, ACT_H, ACT_H / 2.0, theme::hex(bg, 1.0), a);
+            let r = gfx::rect(l + 8.0, t, l + bw - 8.0, t + ACT_H);
+            k.text(g, &b.label, &self.side_fmt, r, if b.main { dark } else { theme::FG }, a);
+        }
     }
 
     /// Плитка со значком приложения, рисунком или цветом.
@@ -1258,7 +1528,31 @@ fn lively(icon: &str) -> Live {
 
 /// Верх кнопки кода: посередине, а под крестиком — чуть ниже.
 fn code_y(c: &Shown) -> f32 {
-    (c.h as f32 - SIDE_H - 10.0).min(c.h as f32 / 2.0 - 3.0)
+    let h = c.h as f32 - c.acts_h;
+    (h - SIDE_H - 10.0).min(h / 2.0 - 3.0)
+}
+
+/// Верх полосы кнопок от верха плашки.
+fn acts_top(c: &Shown) -> f32 {
+    c.h as f32 - c.acts_h - PAD_Y + ACT_TOP
+}
+
+/// Расставить кнопки в ряды шириной до `room`: места, занятая ширина и высота.
+fn flow(wide: &[f32], room: f32) -> (Vec<(f32, f32, f32)>, f32, f32) {
+    let (mut l, mut t, mut used) = (0.0f32, 0.0f32, 0.0f32);
+    let spots = wide
+        .iter()
+        .map(|&w| {
+            if l > 0.0 && l + w > room {
+                (l, t) = (0.0, t + ACT_H + ACT_GAP);
+            }
+            let at = (l, t, w);
+            used = used.max(l + w);
+            l += w + ACT_GAP;
+            at
+        })
+        .collect();
+    (spots, used, t + ACT_H)
 }
 
 fn badge(c: &Shown) -> String {
@@ -1270,6 +1564,10 @@ fn blank() -> Shown {
         key: String::new(),
         id: None,
         launch: Launch::default(),
+        slot: Slot::default(),
+        acts: Acts::default(),
+        spots: Vec::new(),
+        acts_h: 0.0,
         title: String::new(),
         sub: String::new(),
         sub_placeholder: false,
@@ -1392,6 +1690,7 @@ fn build(n: Note, key: String, count: u32) -> Shown {
         key,
         id: (n.id != 0).then_some(n.id),
         launch: n.launch,
+        slot: n.acts,
         title,
         sub,
         sub_placeholder: placeholder,
@@ -1423,6 +1722,7 @@ mod tests {
             updated: false,
             logo: None,
             launch: Default::default(),
+            acts: Default::default(),
         };
         let b = |id: &str, t: &str| build(note(id, t), String::new(), 1);
         let s = b("mail", "Смотри https://ya.ru/x");
@@ -1437,6 +1737,13 @@ mod tests {
             "хозяин неизвестен — ищем по имени"
         );
         assert_eq!(b("mail", "Привет").mono.map(|m| m.0).as_deref(), Some("П"));
+    }
+
+    #[test]
+    fn кнопки_встают_рядами() {
+        let (s, used, h) = flow(&[100.0, 100.0, 60.0], 220.0);
+        assert_eq!(s, [(0.0, 0.0, 100.0), (106.0, 0.0, 100.0), (0.0, 36.0, 60.0)]);
+        assert_eq!((used, h), (206.0, 66.0));
     }
 
     #[test]
