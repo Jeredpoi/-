@@ -863,7 +863,7 @@ fn snapshots() -> Result<()> {
         isle.panel.chat.fake("ask");
         film(&g, &mut isle, &dir, "chat-grow", 8, 2)?;
         isle.panel.chat.fake("rename");
-        film(&g, &mut isle, &dir, "chat-pin", 6, 3)?;
+        film(&g, &mut isle, &dir, "chat-pin", 8, 2)?;
 
         crate::settings_window::open(HWND::default());
         crate::settings_window::shoot(&dir)?;

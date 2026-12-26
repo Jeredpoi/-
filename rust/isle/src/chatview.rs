@@ -365,8 +365,8 @@ pub struct ChatView {
     ex: f32,
     /// разговор сменили — лента проявляется, 0…1
     swap: f32,
-    /// где сейчас на экране строки списка; `true` — ещё едут
-    spots: HashMap<String, f32>,
+    /// где сейчас на экране строки списка и насколько видны; `moving` — ещё едут
+    spots: HashMap<String, (f32, f32)>,
     moving: bool,
     search: Edit,
     /// новое название разговора; `naming` — какого
@@ -2096,16 +2096,20 @@ impl ChatView {
         }
     }
 
-    /// Строки списка едут на свои места; новая появляется сразу на своём.
+    /// Строки списка едут на свои места. Новая и та, которой ехать далеко, проявляются сразу на месте: иначе летели бы поверх чужих.
     fn glide(&mut self, d: f32) {
         let mut spots = HashMap::with_capacity(self.lines.len());
         let mut moving = false;
         for (l, to) in &self.lines {
             let Some(id) = self.line_id(l) else { continue };
-            let mut y = self.spots.get(id).copied().unwrap_or(*to);
+            // первый показ — всё сразу на месте
+            let none = if self.spots.is_empty() { 1.0 } else { 0.0 };
+            let old = self.spots.get(id).copied().filter(|s| (s.0 - to).abs() < 2.5 * CHAT_H);
+            let (mut y, mut a) = old.unwrap_or((*to, none));
             motion::toward(&mut y, *to, 20.0, d);
-            moving |= y != *to;
-            spots.insert(id.to_string(), y);
+            motion::toward(&mut a, 1.0, 11.0, d);
+            moving |= y != *to || a != 1.0;
+            spots.insert(id.to_string(), (y, a));
         }
         (self.spots, self.moving) = (spots, moving);
     }
@@ -2282,7 +2286,8 @@ impl ChatView {
         let row = |y: f32, c: Rgba, a: f32| k.fill_round(g, ox, t + y, SIDE - 8.0, CHAT_H - 2.0, 10.0, c, a);
         row(self.mark.0, theme::SEL_BG, a * self.mark.1);
         for (l, y) in &self.lines {
-            let y = self.line_id(l).and_then(|id| self.spots.get(id)).unwrap_or(y);
+            let (y, seen) = self.line_id(l).and_then(|id| self.spots.get(id)).copied().unwrap_or((*y, 1.0));
+            let a = a * seen * seen;
             if t + y + CHAT_H < oy + LIST_Y || t + y > oy + LIST_Y + h {
                 continue;
             }
@@ -2303,7 +2308,7 @@ impl ChatView {
             let on = matches!(hover, Some(Hit::Chat(j) | Hit::ChatX(j)) if j == i);
             let p = k.glow([ox, t + y, SIDE, CHAT_H], on && !now);
             if p > 0.0 {
-                row(*y, theme::CHIP_HOVER, a * p);
+                row(y, theme::CHIP_HOVER, a * p);
             }
             let fg = if now { theme::FG } else { theme::mix(theme::CHIP_FG, theme::FG, p) };
             let r = ox + SIDE - if on { 34.0 } else { 16.0 };
