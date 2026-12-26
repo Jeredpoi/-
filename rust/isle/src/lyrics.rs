@@ -300,10 +300,11 @@ impl Lyrics {
             (self.lines, self.credit) = (c.lines.clone(), c.credit.clone());
             return true;
         }
+        // текст прошлой песни не держим: у новой его может и не быть
+        self.lines = None;
         // тесты в сеть не ходят
         if cfg!(test) {
             self.loading = false;
-            self.lines = None;
             return true;
         }
         self.loading = true;
@@ -778,6 +779,12 @@ mod tests {
         // вторая попытка после сбоя сети назначена, найденное не пропало
         l.reply.lock().unwrap().push(("а|вторая".into(), 200.0, Err(())));
         assert!(!l.poll() && l.again.is_some() && l.lines.is_some());
+        // следующая песня без слов: чужой текст ушёл сразу, и поиск закончился, а не висит
+        l.want("а", "без слов", 300.0);
+        assert!(l.lines.is_none());
+        l.loading = true;
+        l.reply.lock().unwrap().push(("а|без слов".into(), 300.0, Ok(Song::default())));
+        assert!(l.poll() && !l.loading && l.lines.is_none());
     }
 
     #[test]

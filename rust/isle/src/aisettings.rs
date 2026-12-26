@@ -45,7 +45,7 @@ pub const SERVICES: [Service; 7] = [
         "gemini",
         "Google Gemini · бесплатно",
         "https://generativelanguage.googleapis.com/v1beta/openai",
-        "gemini-2.5-flash",
+        "gemini-3.8-flash",
         "https://aistudio.google.com/apikey",
         "Бесплатный лимит, хорошо понимает русский",
     ),

@@ -203,6 +203,9 @@ fn luma(c: Rgb) -> f32 {
 }
 
 /// Обложка → крупные цветовые пятна без резких границ. Нет обложки — розовое, синее и оранжевое пятно.
+/// Ярче этого цвета обложки почти не становятся.
+const LIGHT: f32 = 0.5;
+
 fn sample(c: Option<&Cover>) -> Sample {
     let Some(c) = c.filter(|c| c.w as usize >= N && c.h as usize >= N) else {
         let spots = [
@@ -247,7 +250,10 @@ fn sample(c: Option<&Cover>) -> Sample {
         // тёмные места чуть подтянуты к сине-серому: без чёрных провалов
         let k = (1.0 - smooth(luma(c) as f64 / 0.5)) as f32 * 0.15;
         let tint = [0.157, 0.157, 0.235];
-        std::array::from_fn(|n| mix(c[n], tint[n], k))
+        // светлые приглушены: на белой обложке белый текст пропадал
+        let l = luma(c).max(0.001);
+        let calm = if l > LIGHT { (LIGHT + (l - LIGHT) * 0.25) / l } else { 1.0 };
+        std::array::from_fn(|n| mix(c[n], tint[n], k) * calm)
     };
     (0..S * S).map(at).collect()
 }
@@ -315,5 +321,13 @@ mod tests {
         }
         assert!(!a.fading());
         assert!(a.px.iter().all(|p| p[0] > 0.6 && p[1] < 0.1 && p[2] < 0.1));
+        // на белой обложке фон серый, белые подписи поверх него читаются
+        a.set_cover(Some(&Cover {
+            w: 16,
+            h: 16,
+            bgra: vec![255; 1024],
+        }));
+        (0..60).for_each(|_| a.step(0.033, &Heard::SILENCE));
+        assert!(a.px.iter().all(|p| p[0] > 0.3 && p[0] < 0.58));
     }
 }
