@@ -1043,6 +1043,15 @@ pub fn grab(hwnd: HWND) -> Option<String> {
 
 /// Нажать Ctrl и клавишу в активном окне.
 pub fn press_ctrl(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) {
+    press(vk, true);
+}
+
+/// Нажать одну клавишу в активном окне.
+pub fn press_key(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) {
+    press(vk, false);
+}
+
+fn press(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY, ctrl: bool) {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
@@ -1057,7 +1066,8 @@ pub fn press_ctrl(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) 
         },
     };
     let seq = [key(VK_CONTROL, false), key(vk, false), key(vk, true), key(VK_CONTROL, true)];
-    unsafe { SendInput(&seq, size_of::<INPUT>() as i32) };
+    let seq = if ctrl { &seq[..] } else { &seq[1..3] };
+    unsafe { SendInput(seq, size_of::<INPUT>() as i32) };
 }
 
 /// Слушать изменения буфера: окну будут приходить WM_CLIPBOARDUPDATE.

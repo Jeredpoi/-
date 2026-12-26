@@ -1,16 +1,10 @@
 //! Инструменты «Главной» над снятым куском экрана: текст, QR-код, цвет — как `Tools` и `ScreenTools` в C#.
 //! Работают в потоке снимка, итог возвращают словами для плашки.
 
-use std::time::Duration;
-
 use crate::clip;
-use crate::media::wait;
+use crate::ocr::{Pic, Reader};
 use crate::shots::{Said, Shot};
-use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-use windows::Media::Ocr::OcrEngine;
-use windows::Storage::Streams::DataWriter;
 use windows::Win32::Foundation::HWND;
-use windows::core::Result;
 
 pub const SCAN: &str =
     "M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8.5 9h7M12 9v7";
@@ -29,19 +23,21 @@ fn said(ok: bool, icon: &'static str, title: &str, sub: impl Into<String>) -> Sa
 
 /// Текст с экрана → в буфер.
 pub fn ocr(main: HWND, shot: &Shot) -> Said {
-    let readers = readers();
-    if readers.is_empty() {
-        return said(
-            false,
-            SCAN,
-            "Нет языка для распознавания",
-            "Добавь язык в Параметры Windows → Язык, чтобы текст читался с экрана",
-        );
-    }
-    let text = match recognize(&readers, shot) {
-        Ok(t) => t,
+    let began = std::time::Instant::now();
+    let pic = Pic {
+        w: shot.w as usize,
+        h: shot.h as usize,
+        bgra: &shot.bgra,
+    };
+    // модели живут в памяти, только пока читают
+    let text = match Reader::new().and_then(|r| r.read(&pic)) {
+        Ok(t) => {
+            let (ms, lines) = (began.elapsed().as_millis(), t.lines().count());
+            crate::journal::debug("ocr", &format!("{}×{}, строк {lines}, {ms} мс", shot.w, shot.h));
+            t
+        }
         Err(e) => {
-            crate::journal::warn("ocr", &format!("не распознано ({})", e.code()));
+            crate::journal::warn("ocr", &format!("не распознано ({e})"));
             return said(false, SCAN, "Не удалось распознать текст", "Попробуй выделить область поменьше");
         }
     };
@@ -54,251 +50,6 @@ pub fn ocr(main: HWND, shot: &Shot) -> Said {
     }
     let flat = text.replace(['\r', '\n'], " ");
     said(true, SCAN, "Текст распознан", format!("Скопировано · {n} симв. · {flat}"))
-}
-
-/// Распознаватели: русский читает и латиницу, но хуже, поэтому английский — вторым мнением.
-fn readers() -> Vec<(bool, OcrEngine)> {
-    let mut out: Vec<(bool, OcrEngine)> = Vec::new();
-    let mut tags = Vec::new();
-    if let Ok(list) = OcrEngine::AvailableRecognizerLanguages() {
-        for l in &list {
-            let tag = l.LanguageTag().map(|t| t.to_string_lossy().to_lowercase()).unwrap_or_default();
-            tags.push(tag.clone());
-            let ru = tag.starts_with("ru");
-            if (ru || tag.starts_with("en"))
-                && !out.iter().any(|o| o.0 == ru)
-                && let Ok(e) = OcrEngine::TryCreateFromLanguage(&l)
-            {
-                out.push((ru, e));
-            }
-        }
-    }
-    out.sort_by_key(|o| !o.0);
-    if out.is_empty()
-        && let Ok(e) = OcrEngine::TryCreateFromUserProfileLanguages()
-    {
-        out.push((false, e));
-    }
-    crate::journal::debug("ocr", &format!("языки: {}", tags.join(", ")));
-    out
-}
-
-/// Строка текста и где она стоит, в точках снимка.
-struct Line {
-    text: String,
-    top: f64,
-    bottom: f64,
-    left: f64,
-    right: f64,
-}
-
-/// Высота слов, при которой Windows читает лучше всего.
-const WORD_H: f64 = 34.0;
-
-fn recognize(readers: &[(bool, OcrEngine)], shot: &Shot) -> Result<String> {
-    let max = OcrEngine::MaxImageDimension().unwrap_or(10_000) as f64;
-    let side = shot.w.max(shot.h) as f64;
-    // больше 14 млн точек не читаем: долго, а лучше уже не станет
-    let limit = (max / side).min((14e6 / (shot.w as f64 * shot.h as f64)).sqrt());
-    let page = clean(shot);
-    let main = &readers[0].1;
-    let k = 2f64.min(limit);
-    let (mut lines, high) = read(main, &page, k)?;
-    let mut best = k;
-    // первый проход показал, какого размера буквы, — второй читает их в удобном размере
-    let want = if high > 0.0 { (k * WORD_H / high).clamp(0.5, 6.0) } else { 4.0 }.min(limit);
-    if !(0.8..1.25).contains(&(want / k)) {
-        let (again, _) = read(main, &page, want)?;
-        if weight(&again) >= weight(&lines) {
-            (lines, best) = (again, want);
-        }
-    }
-    // пусто — пробуем исходную картинку: цветной текст мог слиться с фоном
-    if lines.is_empty() {
-        (lines, _) = read(main, shot, best)?;
-    }
-    if let (true, Some((false, en))) = (readers[0].0, readers.get(1)) {
-        let other = read(en, &page, best).map(|r| r.0).unwrap_or_default();
-        lines = agree(lines, other);
-    }
-    crate::journal::debug(
-        "ocr",
-        &format!("{}×{}, буквы {high:.0}, увеличение {best:.1}, строк {}", shot.w, shot.h, lines.len()),
-    );
-    let text: Vec<String> = lines.iter().map(|l| tidy(&l.text)).collect();
-    Ok(text.join("\r\n").trim().to_string())
-}
-
-/// Прочитать картинку, увеличенную в `k` раз: строки и обычная высота слова.
-fn read(engine: &OcrEngine, shot: &Shot, k: f64) -> Result<(Vec<Line>, f64)> {
-    let big;
-    let s = if (k - 1.0).abs() < 0.01 {
-        shot
-    } else {
-        big = scale(shot, k);
-        &big
-    };
-    let w = DataWriter::new()?;
-    w.WriteBytes(&s.bgra)?;
-    let bmp = SoftwareBitmap::CreateCopyFromBuffer(&w.DetachBuffer()?, BitmapPixelFormat::Bgra8, s.w as i32, s.h as i32)?;
-    let res = wait(&engine.RecognizeAsync(&bmp)?, Duration::from_secs(20))?;
-    let (mut lines, mut high) = (Vec::new(), Vec::new());
-    for l in res.Lines()? {
-        let mut line = Line {
-            text: l.Text()?.to_string_lossy(),
-            top: f64::MAX,
-            bottom: 0.0,
-            left: f64::MAX,
-            right: 0.0,
-        };
-        for w in l.Words()? {
-            let r = w.BoundingRect()?;
-            let (x, y, w, h) = (r.X as f64 / k, r.Y as f64 / k, r.Width as f64 / k, r.Height as f64 / k);
-            high.push(h * k);
-            line.top = line.top.min(y);
-            line.bottom = line.bottom.max(y + h);
-            line.left = line.left.min(x);
-            line.right = line.right.max(x + w);
-        }
-        lines.push(line);
-    }
-    high.sort_by(f64::total_cmp);
-    let mid = high.get(high.len() / 2).copied().unwrap_or(0.0);
-    Ok((lines, mid))
-}
-
-/// Сколько букв и цифр прочитано.
-fn weight(lines: &[Line]) -> usize {
-    lines.iter().map(|l| l.text.chars().filter(|c| c.is_alphanumeric()).count()).sum()
-}
-
-fn cyrillic(c: char) -> bool {
-    matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё')
-}
-
-/// Строку без русских букв берём у английского распознавателя.
-fn agree(ru: Vec<Line>, en: Vec<Line>) -> Vec<Line> {
-    ru.into_iter()
-        .map(|mut l| {
-            let all = l.text.chars().filter(|c| c.is_alphabetic()).count();
-            let own = l.text.chars().filter(|c| cyrillic(*c)).count();
-            if all == 0 || own * 5 > all {
-                return l;
-            }
-            let same = en.iter().find(|e| {
-                let lap = |a0: f64, a1: f64, b0: f64, b1: f64| (a1.min(b1) - a0.max(b0)) / (a1 - a0).max(b1 - b0).max(1.0);
-                lap(l.top, l.bottom, e.top, e.bottom) > 0.6 && lap(l.left, l.right, e.left, e.right) > 0.8
-            });
-            if let Some(e) = same {
-                l.text.clone_from(&e.text);
-            }
-            l
-        })
-        .collect()
-}
-
-const LOOKS: [(char, char); 21] = [
-    ('a', 'а'),
-    ('c', 'с'),
-    ('e', 'е'),
-    ('o', 'о'),
-    ('p', 'р'),
-    ('x', 'х'),
-    ('y', 'у'),
-    ('k', 'к'),
-    ('A', 'А'),
-    ('B', 'В'),
-    ('C', 'С'),
-    ('E', 'Е'),
-    ('H', 'Н'),
-    ('K', 'К'),
-    ('M', 'М'),
-    ('O', 'О'),
-    ('P', 'Р'),
-    ('T', 'Т'),
-    ('X', 'Х'),
-    ('Y', 'У'),
-    ('u', 'и'),
-];
-
-/// Буквы-двойники внутри слова: «Пpивет» с латинской «p» и «1О0» с буквой вместо нуля.
-fn tidy(line: &str) -> String {
-    let fix = |w: &str| -> String {
-        let ru = w.chars().filter(|c| cyrillic(*c)).count();
-        let en = w.chars().filter(char::is_ascii_alphabetic).count();
-        let num = w.chars().filter(char::is_ascii_digit).count();
-        let zero = |c: char| "оОoO".contains(c);
-        if num > 0 && w.chars().all(|c| !c.is_alphabetic() || zero(c)) {
-            return w.chars().map(|c| if zero(c) { '0' } else { c }).collect();
-        }
-        if ru == 0 || en == 0 || ru == en {
-            return w.into();
-        }
-        w.chars()
-            .map(|c| {
-                let twin = LOOKS.iter().find(|l| if ru > en { l.0 == c } else { l.1 == c });
-                twin.map_or(c, |l| if ru > en { l.1 } else { l.0 })
-            })
-            .collect()
-    };
-    // «Wi-Fi-роутер»: части через дефис смотрим отдельно
-    let word = |w: &str| w.split('-').map(fix).collect::<Vec<_>>().join("-");
-    line.split(' ').map(word).collect::<Vec<_>>().join(" ")
-}
-
-/// Серая картинка: тёмные буквы на светлом, контраст растянут на всю шкалу.
-fn clean(s: &Shot) -> Shot {
-    let mut g = Gray::of(s);
-    let mut n = [0usize; 256];
-    g.px.iter().for_each(|v| n[*v as usize] += 1);
-    let cut = g.px.len() / 200;
-    let edge = |mut it: Box<dyn Iterator<Item = usize>>| {
-        let mut sum = 0;
-        it.find(|&i| {
-            sum += n[i];
-            sum > cut
-        })
-        .unwrap_or(0) as f32
-    };
-    let (lo, hi) = (edge(Box::new(0..256)), edge(Box::new((0..256).rev())));
-    let t = g.split(0, 255);
-    // букв на странице меньше, чем фона: тёмного больше — значит, фон тёмный
-    let dark = g.px.iter().filter(|v| **v <= t).count() * 2 > g.px.len();
-    if hi - lo > 8.0 {
-        g.px.iter_mut().for_each(|v| {
-            let x = ((*v as f32 - lo) / (hi - lo) * 255.0).clamp(0.0, 255.0) as u8;
-            *v = if dark { 255 - x } else { x };
-        });
-    }
-    Shot {
-        w: s.w,
-        h: s.h,
-        bgra: g.px.iter().flat_map(|&v| [v, v, v, 255]).collect(),
-    }
-}
-
-/// Масштаб: вверх — плавно, вниз — среднее по соседям.
-fn scale(s: &Shot, k: f64) -> Shot {
-    let (w, h) = (((s.w as f64 * k) as u32).max(1), ((s.h as f64 * k) as u32).max(1));
-    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
-    let at = |x: u32, y: u32, c: usize| s.bgra[((y * s.w + x) * 4) as usize + c] as f32;
-    for y in 0..h {
-        let fy = ((y as f64 + 0.5) / k - 0.5).clamp(0.0, s.h as f64 - 1.0);
-        let (y0, ty) = (fy as u32, fy.fract() as f32);
-        let y1 = (y0 + 1).min(s.h - 1);
-        for x in 0..w {
-            let fx = ((x as f64 + 0.5) / k - 0.5).clamp(0.0, s.w as f64 - 1.0);
-            let (x0, tx) = (fx as u32, fx.fract() as f32);
-            let x1 = (x0 + 1).min(s.w - 1);
-            for c in 0..3 {
-                let top = at(x0, y0, c) * (1.0 - tx) + at(x1, y0, c) * tx;
-                let bot = at(x0, y1, c) * (1.0 - tx) + at(x1, y1, c) * tx;
-                bgra.push((top * (1.0 - ty) + bot * ty).round() as u8);
-            }
-            bgra.push(255);
-        }
-    }
-    Shot { w, h, bgra }
 }
 
 /// QR-код → в буфер.
@@ -497,18 +248,6 @@ pub fn color(main: HWND, shot: &Shot) -> Said {
 mod tests {
     use super::*;
 
-    #[test]
-    fn масштаб() {
-        let s = Shot {
-            w: 2,
-            h: 1,
-            bgra: vec![0, 0, 0, 255, 200, 200, 200, 255],
-        };
-        let b = scale(&s, 2.0);
-        assert_eq!((b.w, b.h), (4, 2));
-        assert_eq!([b.bgra[0], b.bgra[4], b.bgra[8], b.bgra[12]], [0, 50, 150, 200]);
-    }
-
     /// Цветной код без поля вокруг на тёмном окне: раньше не читался.
     #[test]
     fn трудный_код() {
@@ -531,20 +270,6 @@ mod tests {
         }
         let (w, h) = (side as u32, side as u32);
         assert_eq!(read_qr(&Shot { w, h, bgra }).as_deref(), Some(text));
-    }
-
-    #[test]
-    fn двойники_букв() {
-        assert_eq!(tidy("Пpивет, Wi-Fi 1О0 руб"), "Привет, Wi-Fi 100 руб");
-        assert_eq!(tidy("sоme text и ещё"), "some text и ещё");
-    }
-
-    #[test]
-    fn светлый_текст_на_тёмном() {
-        let mut bgra = vec![30u8; 20 * 20 * 4];
-        bgra[..40].fill(200);
-        let c = clean(&Shot { w: 20, h: 20, bgra });
-        assert_eq!((c.bgra[0], c.bgra[4 * 399]), (0, 255));
     }
 
     #[test]

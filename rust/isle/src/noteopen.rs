@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::journal;
 use crate::noteacts::{self, Slot, What};
-use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HMODULE, PROPERTYKEY};
+use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HMODULE, HWND, PROPERTYKEY};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
@@ -506,6 +506,37 @@ fn start(aumid: &str, app: &str) {
     }
 }
 
+/// Кликнули раньше, чем нашёлся аргумент, — чуть подождём.
+fn wait_launch(launch: &Launch) {
+    for _ in 0..15 {
+        if launch.get().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Ответить в чат Claude или ChatGPT, не показывая его окно. Не ждёт. `text` уже в буфере обмена.
+pub fn answer(aumid: String, app: String, launch: Launch, note: String, text: String, back: isize, done: impl FnOnce(crate::quiet::Sent) + Send + 'static) {
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        wait_launch(&launch);
+        // Claude и ChatGPT могут быть открыты оба — нужна программа, приславшая уведомление
+        let claude = format!("{aumid} {app}").to_lowercase().contains("claude");
+        let fits = move |exe: &str| crate::noteacts::is_ai(exe, "") && exe.contains("claude") == claude;
+        let press = || {
+            let how = press(&aumid, &app, launch.get().and_then(|l| l.as_deref()));
+            journal::info("notify", &format!("ответ в чат: {how}"));
+        };
+        done(crate::quiet::send(&fits, press, &note, &text, HWND(back as *mut _)));
+    });
+}
+
 /// Открыть уведомление приложения. Не ждёт: внешние программы бывают медленными.
 /// `done` — когда программа нажатие уже получила: убранное раньше времени уведомление Telegram забывает и чат не открывает.
 pub fn open(aumid: String, app: String, launch: Launch, done: impl FnOnce() + Send + 'static) {
@@ -517,13 +548,7 @@ pub fn open(aumid: String, app: String, launch: Launch, done: impl FnOnce() + Se
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        // кликнули раньше, чем нашёлся аргумент, — чуть подождём
-        for _ in 0..15 {
-            if launch.get().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        wait_launch(&launch);
         let how = if crate::phoneacts::from_phone("", &aumid) {
             // открыть переписку на телефоне отсюда нельзя — показываем саму «Связь с телефоном»
             start(crate::phoneacts::PHONE_LINK, "");
