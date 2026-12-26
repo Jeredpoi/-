@@ -58,7 +58,11 @@ const CW: f32 = MW - 2.0 * EDGE;
 const EX: f32 = CX + 42.0;
 const EW: f32 = CW - 42.0 - 80.0;
 const EDIT_MIN: f32 = 44.0;
-const EDIT_MAX: f32 = 116.0;
+const EDIT_MAX: f32 = 98.0;
+/// текст длиннее строки стоит над кнопками: левый край, ширина и высота ряда кнопок под ним
+const TALL_X: f32 = CX + 14.0;
+const TALL_W: f32 = CW - 28.0;
+const TALL_ROW: f32 = 34.0;
 /// кнопка в поле ввода
 const KEY: f32 = 32.0;
 /// лента: отступ сверху и между репликами
@@ -354,6 +358,8 @@ enum Line {
 
 pub struct ChatView {
     pub edit: Edit,
+    /// текст длиннее строки — стоит над кнопками
+    tall: bool,
     search: Edit,
     /// новое название разговора; `naming` — какого
     name: Edit,
@@ -440,6 +446,7 @@ impl ChatView {
         face.step(0.0, &Input::default());
         Ok(Self {
             edit: Edit::new(g, true, 13.0, EW, EDIT_MIN, (2.0, 13.0), "Спроси что угодно")?,
+            tall: false,
             search: Edit::new(g, false, 12.5, SIDE, 34.0, (12.0, 0.0), "Поиск")?,
             name: Edit::new(g, false, 12.5, SIDE - 8.0, CHAT_H - 2.0, (10.0, 0.0), "Название")?,
             naming: None,
@@ -930,7 +937,7 @@ impl ChatView {
         if self.busy {
             if self.edit.text().trim().is_empty() {
                 self.edit.set_text(text);
-                self.edit.fit(EDIT_MIN, EDIT_MAX);
+                self.fit_edit();
             } else {
                 self.say_note("ИИ ещё отвечает — отправь, когда придёт ответ");
             }
@@ -1251,7 +1258,7 @@ impl ChatView {
             return;
         }
         self.edit.wipe();
-        self.edit.fit(EDIT_MIN, EDIT_MAX);
+        self.fit_edit();
         let files = std::mem::take(&mut self.files);
         self.note = None;
         self.ask(&text.replace("\r\n", "\n").replace('\r', "\n"), files);
@@ -1284,7 +1291,7 @@ impl ChatView {
             let old = old.trim_end();
             let gap = if old.is_empty() { "" } else { " " };
             self.edit.set_text(&format!("{old}{gap}{t}"));
-            self.edit.fit(EDIT_MIN, EDIT_MAX);
+            self.fit_edit();
             self.edit.focus(true);
             self.relayout();
         } else if !why.is_empty() {
@@ -1302,8 +1309,26 @@ impl ChatView {
         (!self.sees && self.files.iter().any(|f| chatdata::is_image(f))).then_some("Модель не видит картинки — уйдёт только текст")
     }
 
+    /// Высота поля по тексту. Одна строка стоит между кнопками, длинный текст — над ними во всю ширину.
+    fn fit_edit(&mut self) {
+        // решаем всегда по узкому полю, иначе вид прыгал бы туда-сюда
+        self.edit.set_width(EW);
+        self.edit.fit(EDIT_MIN, EDIT_MAX);
+        self.tall = self.edit.height() > EDIT_MIN + 1.0;
+        if self.tall {
+            self.edit.set_width(TALL_W);
+            self.edit.fit(EDIT_MIN, EDIT_MAX);
+        }
+    }
+
+    /// Левый верхний угол поля на вкладке.
+    fn edit_at(&self) -> (f32, f32) {
+        let (x, row) = if self.tall { (TALL_X, TALL_ROW) } else { (EX, 0.0) };
+        (x, H - EDGE - row - self.edit.height())
+    }
+
     fn composer_h(&self) -> f32 {
-        let edit = if self.rec == Rec::Off { self.edit.height() } else { EDIT_MIN };
+        let edit = if self.rec == Rec::Off { H - EDGE - self.edit_at().1 } else { EDIT_MIN };
         let hint = if self.hint().is_some() { 22.0 } else { 0.0 };
         let strip = if self.files.is_empty() { 0.0 } else { CARD + 8.0 };
         edit + hint + strip
@@ -1717,7 +1742,10 @@ impl ChatView {
             Hit::RecCancel => return Act::MicCancel,
             Hit::Send if self.busy => self.stop(),
             Hit::Send => self.send(),
-            Hit::Input => self.edit.down(x - self.shift() - EX, y - (H - EDGE - self.edit.height()), shift),
+            Hit::Input => {
+                let (ex, ey) = self.edit_at();
+                self.edit.down(x - self.shift() - ex, y - ey, shift);
+            }
             Hit::FileX(i) => {
                 if i < self.files.len() {
                     self.files.remove(i);
@@ -1803,8 +1831,8 @@ impl ChatView {
             self.sel = Some((i, a, p));
             return p != b;
         }
-        let top = H - EDGE - self.edit.height();
-        self.edit.drag(x - self.shift() - EX, y - top)
+        let (ex, ey) = self.edit_at();
+        self.edit.drag(x - self.shift() - ex, y - ey)
     }
 
     pub fn up(&mut self) {
@@ -1831,7 +1859,7 @@ impl ChatView {
             Hit::Name => self.name.menu(hwnd),
             Hit::Input => {
                 self.edit.menu(hwnd);
-                self.edit.fit(EDIT_MIN, EDIT_MAX);
+                self.fit_edit();
                 self.relayout();
             }
             Hit::Search => {
@@ -1889,7 +1917,7 @@ impl ChatView {
             return false;
         }
         let r = self.edit.char(c);
-        self.edit.fit(EDIT_MIN, EDIT_MAX);
+        self.fit_edit();
         self.relayout();
         r
     }
@@ -1949,7 +1977,7 @@ impl ChatView {
                 let last = self.rows.iter().rfind(|r| r.user && !r.text.trim().is_empty()).map(|r| r.text.clone());
                 if let Some(t) = last {
                     self.edit.set_text(&t);
-                    self.edit.fit(EDIT_MIN, EDIT_MAX);
+                    self.fit_edit();
                     self.relayout();
                     return true;
                 }
@@ -1967,7 +1995,7 @@ impl ChatView {
             _ => {}
         }
         let r = self.edit.key(vk, ctrl, shift, hwnd);
-        self.edit.fit(EDIT_MIN, EDIT_MAX);
+        self.fit_edit();
         self.relayout();
         r
     }
@@ -2250,7 +2278,8 @@ impl ChatView {
         }
         self.ghost(g, k, &self.i.plus, l + 6.0, by, hover == Some(Hit::Add), a);
         self.ghost(g, k, &self.i.mic, l + CW - 76.0, by, hover == Some(Hit::Mic), a);
-        self.edit.draw_bare(g, k, ox + EX, b - self.edit.height(), a);
+        let (ex, ey) = self.edit_at();
+        self.edit.draw_bare(g, k, ox + ex, oy + ey, a);
         // отправить; пока ИИ отвечает — остановить
         let (cx, cy) = (l + CW - 22.0, by + KEY / 2.0);
         let can = self.busy || !(self.edit.buf.is_empty() && self.files.is_empty());
@@ -2633,6 +2662,7 @@ impl ChatView {
             "asked" => {
                 self.session.ai_title = true;
                 self.edit.set_text("");
+                self.fit_edit();
                 let r = self.row(true, "Напомни завтра в 9 позвонить маме".into(), vec![]);
                 self.push(r);
                 self.busy = true;
@@ -2659,7 +2689,7 @@ impl ChatView {
                 self.answered("Покажу настройки сети.".into(), vec![a]);
                 self.ask("Спасибо", vec![]);
                 self.edit.set_text("Две строки\nв поле ввода");
-                self.edit.fit(EDIT_MIN, EDIT_MAX);
+                self.fit_edit();
                 self.sees = false;
                 self.files = vec!["C:\\Documents\\отчёт за декабрь.txt".into()];
                 self.say_note("ИИ ещё отвечает — отправь, когда придёт ответ");
