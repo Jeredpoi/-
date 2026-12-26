@@ -16,8 +16,13 @@ impl App {
         if self.island.panel.chat.dragging() {
             unsafe { SetCapture(self.hwnd) };
         }
+        self.chat_act(h, act);
+    }
+
+    pub fn chat_act(&mut self, h: Hit, act: Act) {
         match act {
             Act::None => {}
+            Act::Copied => self.status("Скопировано", "", crate::textview::COPY, 1200),
             Act::Settings => crate::settings_window::open_at(self.hwnd, "ИИ"),
             Act::Attach => {
                 let n = self.with_menu(Self::attach_menu);

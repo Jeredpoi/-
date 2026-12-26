@@ -846,6 +846,7 @@ fn snapshots() -> Result<()> {
             ("ask", Some(Ch::File(0))),
             ("rec", None),
             ("find", Some(Ch::ChatX(4))),
+            ("rename", Some(Ch::Name)),
             ("folded", Some(Ch::Fold)),
             ("folded-new", None),
         ] {

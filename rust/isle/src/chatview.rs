@@ -138,6 +138,8 @@ pub enum Hit {
     Search,
     Chat(usize),
     ChatX(usize),
+    /// поле с новым названием
+    Name,
     Clear,
     /// спрятать или показать список разговоров
     Fold,
@@ -189,6 +191,8 @@ impl Hit {
 /// Что должен сделать остров.
 pub enum Act {
     None,
+    /// ушло в буфер — плашка «Скопировано»
+    Copied,
     Settings,
     Attach,
     Mic,
@@ -351,6 +355,9 @@ enum Line {
 pub struct ChatView {
     pub edit: Edit,
     search: Edit,
+    /// новое название разговора; `naming` — какого
+    name: Edit,
+    naming: Option<String>,
     settings: Settings,
     ready: bool,
     sees: bool,
@@ -434,6 +441,8 @@ impl ChatView {
         Ok(Self {
             edit: Edit::new(g, true, 13.0, EW, EDIT_MIN, (2.0, 13.0), "Спроси что угодно")?,
             search: Edit::new(g, false, 12.5, SIDE, 34.0, (12.0, 0.0), "Поиск")?,
+            name: Edit::new(g, false, 12.5, SIDE - 8.0, CHAT_H - 2.0, (10.0, 0.0), "Название")?,
+            naming: None,
             settings: Settings::default(),
             ready: false,
             sees: false,
@@ -555,6 +564,7 @@ impl ChatView {
     }
 
     pub fn toggle_list(&mut self) {
+        self.renamed(true);
         self.hidden = !self.hidden;
         if self.hidden {
             self.leave_search();
@@ -574,6 +584,7 @@ impl ChatView {
 
     /// Вкладку показали.
     pub fn shown(&mut self) {
+        self.renamed(false);
         self.leave_search();
         self.edit.focus(true);
         self.sync();
@@ -1348,11 +1359,13 @@ impl ChatView {
         self.lines.clear();
         let mut y = 0.0;
         let mut day = "";
-        for (i, c) in self.history.chats.iter().enumerate() {
+        let all = || self.history.chats.iter().enumerate();
+        for (i, c) in all().filter(|c| c.1.pinned).chain(all().filter(|c| !c.1.pinned)) {
             if !q.is_empty() && !c.matches(&q) {
                 continue;
             }
             let d = match today - c.updated.0.div_euclid(86_400) {
+                _ if c.pinned => "Закреплённые",
                 ..=0 => "Сегодня",
                 1 => "Вчера",
                 2..=7 => "На этой неделе",
@@ -1393,6 +1406,78 @@ impl ChatView {
                 self.find();
             }
         }
+    }
+
+    // ---------- правка разговора из списка ----------
+
+    fn is_named(&self, i: usize) -> bool {
+        self.naming.is_some() && self.history.chats.get(i).map(|c| &c.id) == self.naming.as_ref()
+    }
+
+    /// Поправить разговор в истории (и открытый, если это он). Время не трогаем: место в списке прежнее.
+    fn retouch(&mut self, id: &str, f: impl Fn(&mut Session)) {
+        self.history.sync();
+        if self.session.id == id {
+            f(&mut self.session);
+        }
+        if let Some(mut s) = self.history.chats.iter().find(|c| c.id == id).cloned() {
+            f(&mut s);
+            self.history.save(&s);
+        }
+        self.find();
+    }
+
+    fn rename(&mut self, id: String, title: &str) {
+        self.leave_search();
+        self.name.set_text(title);
+        self.name.buf.select_all();
+        self.edit.focus(false);
+        self.name.focus(true);
+        self.naming = Some(id);
+    }
+
+    /// Закончить с названием: `keep` — сохранить набранное.
+    fn renamed(&mut self, keep: bool) {
+        let Some(id) = self.naming.take() else { return };
+        self.name.focus(false);
+        self.edit.focus(true);
+        let t = self.name.text().trim().to_string();
+        if keep && !t.is_empty() {
+            self.retouch(&id, |s| (s.title, s.ai_title) = (t.clone(), true));
+        }
+    }
+
+    /// Правая кнопка по разговору в списке.
+    fn chat_menu(&mut self, i: usize, hwnd: HWND) -> Act {
+        self.renamed(true);
+        let Some((id, title, pinned)) = self.history.chats.get(i).map(|c| (c.id.clone(), c.title.clone(), c.pinned)) else {
+            return Act::None;
+        };
+        let no = Default::default();
+        let items = [
+            (1, if pinned { "Открепить" } else { "Закрепить" }.to_string(), no),
+            (2, "Переименовать".into(), no),
+            (3, "Копировать разговор".into(), no),
+            (4, "Удалить".into(), no),
+        ];
+        match crate::menu::popup(hwnd, &items) {
+            1 => self.retouch(&id, |s| s.pinned = !pinned),
+            2 => self.rename(id, &title),
+            3 => {
+                if let Some(c) = self.history.chats.iter().find(|c| c.id == id)
+                    && clip::copy_text(hwnd, &chatdata::transcript(&c.msgs))
+                {
+                    return Act::Copied;
+                }
+            }
+            4 => {
+                if let Some(i) = self.history.chats.iter().position(|c| c.id == id) {
+                    return self.delete(i);
+                }
+            }
+            _ => {}
+        }
+        Act::None
     }
 
     // ---------- мышь ----------
@@ -1463,11 +1548,10 @@ impl ChatView {
         let y = y - LIST_Y + self.side;
         match self.lines.iter().rfind(|l| l.1 <= y) {
             Some((Line::Chat(i), t)) if y < t + CHAT_H => {
-                if x >= SIDE - 30.0 {
-                    Hit::ChatX(*i)
-                } else {
-                    Hit::Chat(*i)
+                if self.is_named(*i) {
+                    return Hit::Name;
                 }
+                if x >= SIDE - 30.0 { Hit::ChatX(*i) } else { Hit::Chat(*i) }
             }
             _ => Hit::Pane,
         }
@@ -1594,6 +1678,13 @@ impl ChatView {
         if !matches!(h, Hit::Search | Hit::Chat(_) | Hit::ChatX(_)) {
             self.leave_search();
         }
+        if h != Hit::Name && self.naming.is_some() {
+            // название сохранилось, список мог перестроиться — этот щелчок только заканчивает правку
+            self.renamed(true);
+            if matches!(h, Hit::Chat(_) | Hit::ChatX(_)) {
+                return Act::None;
+            }
+        }
         if h != Hit::Clear {
             self.sure = false;
         }
@@ -1642,6 +1733,7 @@ impl ChatView {
                 }
             }
             Hit::ChatX(i) => return self.delete(i),
+            Hit::Name => self.name.down(x, y - self.name_y(), shift),
             Hit::Idea(i) => self.ask(IDEAS[i.min(3)].1, vec![]),
             Hit::Text(i) => {
                 let p = self.at(i, x, y);
@@ -1694,12 +1786,15 @@ impl ChatView {
     }
 
     pub fn dragging(&self) -> bool {
-        self.selecting || self.edit.dragging() || self.search.dragging()
+        self.selecting || self.edit.dragging() || self.search.dragging() || self.name.dragging()
     }
 
     pub fn drag(&mut self, x: f32, y: f32) -> bool {
         if self.seek {
             return self.search.drag(x, y - SEEK_Y);
+        }
+        if self.naming.is_some() {
+            return self.name.drag(x, y - self.name_y());
         }
         if self.selecting
             && let Some((i, a, b)) = self.sel
@@ -1716,11 +1811,24 @@ impl ChatView {
         self.selecting = false;
         self.edit.up();
         self.search.up();
+        self.name.up();
+    }
+
+    /// Верх поля с названием на вкладке.
+    fn name_y(&self) -> f32 {
+        let y = self
+            .lines
+            .iter()
+            .find(|l| matches!(l.0, Line::Chat(i) if self.is_named(i)))
+            .map_or(0.0, |l| l.1);
+        LIST_Y + y - self.side
     }
 
     /// Правая кнопка: меню поля или «Копировать» у сообщения.
-    pub fn menu(&mut self, h: Hit, hwnd: HWND) {
+    pub fn menu(&mut self, h: Hit, hwnd: HWND) -> Act {
         match h {
+            Hit::Chat(i) | Hit::ChatX(i) => return self.chat_menu(i, hwnd),
+            Hit::Name => self.name.menu(hwnd),
             Hit::Input => {
                 self.edit.menu(hwnd);
                 self.edit.fit(EDIT_MIN, EDIT_MAX);
@@ -1732,7 +1840,7 @@ impl ChatView {
             }
             Hit::Text(i) | Hit::Row(i) | Hit::Link(i, ..) => {
                 let part = self.sel.filter(|s| s.0 == i).and_then(|_| self.selected());
-                let Some(all) = self.rows.get(i).map(Self::whole) else { return };
+                let Some(all) = self.rows.get(i).map(Self::whole) else { return Act::None };
                 let name = if part.is_some() {
                     "Копировать выделенное"
                 } else {
@@ -1744,6 +1852,7 @@ impl ChatView {
             }
             _ => {}
         }
+        Act::None
     }
 
     pub fn wheel(&mut self, x: f32, y: f32, delta: i32) -> bool {
@@ -1768,6 +1877,9 @@ impl ChatView {
         if c == '\r' && std::mem::take(&mut self.enter) {
             return true;
         }
+        if self.naming.is_some() {
+            return self.name.char(c);
+        }
         if self.seek {
             let r = self.search.char(c);
             self.find();
@@ -1785,6 +1897,14 @@ impl ChatView {
     pub fn key(&mut self, vk: u16, ctrl: bool, shift: bool, hwnd: HWND) -> bool {
         let k = VIRTUAL_KEY(vk);
         self.enter = false;
+        if self.naming.is_some() {
+            if k == VK_RETURN {
+                self.enter = true;
+                self.renamed(true);
+                return true;
+            }
+            return self.name.key(vk, ctrl, shift, hwnd);
+        }
         if ctrl && k == VK_N {
             self.new_chat();
             return true;
@@ -1853,7 +1973,8 @@ impl ChatView {
     }
 
     pub fn escape(&mut self) -> bool {
-        let was = self.seek;
+        let was = self.seek || self.naming.is_some();
+        self.renamed(false);
         self.leave_search();
         was
     }
@@ -1932,7 +2053,11 @@ impl ChatView {
             self.copied = None;
             return true;
         }
-        if self.seek { self.search.tick() } else { self.edit.tick() }
+        match () {
+            _ if self.naming.is_some() => self.name.tick(),
+            _ if self.seek => self.search.tick(),
+            _ => self.edit.tick(),
+        }
     }
 
     // ---------- рисование ----------
@@ -2066,6 +2191,10 @@ impl ChatView {
                 Line::Chat(i) => *i,
             };
             let Some(c) = self.history.chats.get(i) else { continue };
+            if self.is_named(i) {
+                self.name.draw(g, k, ox, t + y, a);
+                continue;
+            }
             let now = c.id == self.session.id && !self.welcome();
             let on = matches!(hover, Some(Hit::Chat(j) | Hit::ChatX(j)) if j == i);
             if on && !now {
@@ -2552,7 +2681,15 @@ impl ChatView {
                 self.search.set_text("как");
                 self.find();
             }
+            "rename" => {
+                self.leave_search();
+                self.history.chats[3].pinned = true;
+                self.find();
+                let c = self.history.chats[1].clone();
+                self.rename(c.id, &c.title);
+            }
             "folded" => {
+                self.renamed(false);
                 self.toggle_list();
                 self.rows.clear();
                 self.sel = None;

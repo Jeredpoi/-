@@ -792,7 +792,8 @@ impl App {
             }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Chat(_))) => {
                 if let Some(panel::Target::Chat(h)) = self.panel_target() {
-                    self.with_menu(|a| a.island.panel.chat.menu(h, a.hwnd));
+                    let act = self.with_menu(|a| a.island.panel.chat.menu(h, a.hwnd));
+                    self.chat_act(h, act);
                     self.dirty = true;
                 }
             }
