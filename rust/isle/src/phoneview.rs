@@ -1020,14 +1020,22 @@ impl PhoneView {
             let view = ui::view(p.g, p.r([x0 + PAD, lt, w - 2.0 * PAD, lh]), scroll, max);
             let rw = w - 2.0 * PAD - if max > 0.0 { 10.0 } else { 0.0 };
             for i in 0..n {
-                let y = lt + i as f32 * STEP - scroll;
+                let id = if self.notes_on {
+                    let n = &self.notices[i];
+                    motion::key((&n.title, &n.body, n.at.0))
+                } else {
+                    let it = &self.items[i];
+                    motion::key((&it.path, &it.text, &it.time))
+                };
+                let (_, y, seen) = p.k.flow.at(2 + which as u64, id, (0.0, i as f32 * STEP), 2.5 * STEP);
+                let y = lt + y - scroll;
                 if y + ROW < lt || y > lt + lh {
                     continue;
                 }
                 let e = if i == 0 { motion::out(self.fresh) } else { 1.0 };
                 let row = Pen {
                     oy: p.oy - 14.0 * (1.0 - e),
-                    a: p.a * e,
+                    a: p.a * e * seen,
                     ..*p
                 };
                 if self.notes_on {

@@ -496,10 +496,21 @@ fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         })),
         ..Default::default()
     };
-    isle.panel.home.set(g, info);
+    isle.panel.home.set(g, info.clone());
     std::thread::sleep(std::time::Duration::from_secs(1));
     isle.panel.tick();
     save(g, isle, dir, "home-player")?;
+    // другой трек: обложка и подписи сменяются, «играть» перетекает в паузу; потом — обратно
+    let (mut next, first) = (info.clone(), info);
+    (next.title, next.artist, next.playing) = ("Другая песня подлиннее".into(), "Кто-то ещё".into(), true);
+    next.cover = Some(std::sync::Arc::new(media::Cover {
+        w: 300,
+        h: 300,
+        bgra: sample(300, 300).chunks(4).flat_map(|p| [p[2], p[0], p[1], 255]).collect(),
+    }));
+    isle.panel.home.set(g, next);
+    film(g, isle, dir, "track", 10, 3)?;
+    isle.panel.home.set(g, first);
     karaoke(g, isle, dir)?;
     isle.panel.home.press(home::Hit::Mixer);
     save(g, isle, dir, "home-mixer")?;
@@ -516,6 +527,12 @@ fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     let _ = isle.panel.clip.on_worker(g, &Default::default());
     isle.panel.set_hover(Some(panel::Target::Clip(cliptab::Hit::Row(1))));
     save(g, isle, dir, "clip")?;
+    // запись удалили — нижние подъезжают; скопировали снова — проявляется, остальные раздвигаются
+    let one = isle.panel.clip.history.items.remove(1);
+    film(g, isle, dir, "clip-del", 6, 2)?;
+    save(g, isle, dir, "clip-less")?;
+    isle.panel.clip.history.items.insert(1, one);
+    film(g, isle, dir, "clip-add", 6, 2)?;
     // фото вырастает из миниатюры; те же картинки — в «Недавно скопировано»
     isle.panel.set_hover(None);
     isle.panel.clip.open_viewer(2);
@@ -760,6 +777,10 @@ fn snapshots() -> Result<()> {
         isle.panel.shelf.tick();
         isle.panel.set_hover(Some(panel::Target::Shelf(crate::shelf::Hit::Tile(2))));
         save(&g, &mut isle, &dir, "shelf")?;
+        isle.panel.set_hover(None);
+        let one = isle.panel.shelf.items.remove(1);
+        film(&g, &mut isle, &dir, "shelf-del", 6, 2)?;
+        isle.panel.shelf.items.insert(1, one);
 
         // карточка VPN и тема «Закат» с градиентным акцентом
         isle.panel.select(0);
@@ -878,6 +899,10 @@ fn snapshots() -> Result<()> {
             isle.panel
                 .set_hover((list.is_empty()).then_some(panel::Target::Controls(crate::controls::Hit::Nets)));
             save(&g, &mut isle, &dir, name)?;
+            if list.is_empty() {
+                isle.panel.controls.dark = false;
+                film(&g, &mut isle, &dir, "tile", 5, 2)?;
+            }
         }
 
         // заметка: оформление, списки, галочки, поиск выключен; таймер идёт, напоминания есть
@@ -943,6 +968,9 @@ fn snapshots() -> Result<()> {
         }
         n.press(notesview::Hit::Preset(3), 0.0, 0.0, false, hwnd0);
         save(&g, &mut isle, &dir, "notes")?;
+        let one = isle.panel.notes.reminders.items.remove(0);
+        film(&g, &mut isle, &dir, "rem-del", 6, 2)?;
+        isle.panel.notes.reminders.items.insert(0, one);
         // вторая заметка и ошибки ввода
         let n = &mut isle.panel.notes;
         n.press(notesview::Hit::Add, 0.0, 0.0, false, hwnd0);

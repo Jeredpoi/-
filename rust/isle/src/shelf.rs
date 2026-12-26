@@ -14,6 +14,7 @@ use crate::gfx::{self, Gfx};
 use crate::home::cover_bitmap;
 use crate::media::Cover;
 use crate::menu::popup;
+use crate::motion;
 use crate::panel::CONTENT_W;
 use crate::spring::Spring;
 use crate::textview::{CARD_HOVER, flat, ghost};
@@ -71,6 +72,9 @@ enum Pic {
 }
 
 type Shared<T> = Arc<Mutex<T>>;
+
+/// Имя списка для плавных мест.
+const SHELF: u64 = 1;
 
 pub struct Shelf {
     pub items: Vec<String>,
@@ -419,8 +423,14 @@ impl Shelf {
         }
         for (i, p) in self.items.iter().enumerate() {
             let (tx, ty) = self.tile_xy(i);
+            let sy = self.scroll.x as f32;
+            let (tx, ty, seen) = k.flow.at(SHELF, motion::key(p), (tx, ty + sy), TILE_H + GAP + 20.0);
+            let ty = ty - sy;
             if ty + TILE_H > PAD && ty < PAD + LIST_H {
-                self.tile(g, k, i, p, ox + tx, oy + ty, hover, a);
+                let mid = (ox + tx + TILE_W / 2.0, oy + ty + TILE_H / 2.0);
+                motion::placed(g, 0.9 + 0.1 * seen, 0.0, mid, (0.0, 0.0), || {
+                    self.tile(g, k, i, p, ox + tx, oy + ty, hover, a * seen);
+                });
             }
         }
         unsafe { g.ctx.PopAxisAlignedClip() };

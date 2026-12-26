@@ -79,6 +79,8 @@ pub struct Kit {
     tapped: Cell<Option<Instant>>,
     cools: Cell<bool>,
     time: Cell<(f64, Instant)>,
+    /// плавные места строк и переключатели
+    pub flow: crate::motion::Flow,
     /// готовые раскладки подписей
     laid: RefCell<Laid>,
 }
@@ -184,6 +186,7 @@ impl Kit {
             hot: RefCell::default(),
             tapped: Cell::new(None),
             cools: Cell::new(false),
+            flow: Default::default(),
             time: Cell::new((0.0, Instant::now())),
             laid: RefCell::default(),
         })

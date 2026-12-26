@@ -155,7 +155,7 @@ pub enum Act {
     Collapse,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Sel {
     All,
     Pinned,
@@ -1766,13 +1766,23 @@ impl ClipTab {
             }
         } else {
             let view = ui::view(g, r(RX - 1.0, lt, RR + 1.0, lb), self.scroll.x as f32, self.max_scroll());
-            let mut y = lt - self.scroll.x as f32;
+            let top = lt - self.scroll.x as f32;
+            let mut at = 0.0;
+            // папка и раздел — отдельные списки: у них своё появление
+            let list = motion::key(("clip", &self.sel, self.cat));
             let mut want = Vec::new();
             let mut nth = 0;
             for l in self.lines() {
                 let h = match l {
                     Line::Head(_, h) | Line::Item(_, h) => h,
                 };
+                let id = match l {
+                    Line::Head(d, _) => motion::key(d),
+                    Line::Item(i, _) => self.history.items[i].key(),
+                };
+                let (_, y, seen) = k.flow.at(list, id, (0.0, at), 130.0);
+                let (y, a) = (top + y, a * seen);
+                at += h;
                 if y + h >= lt && y <= lb {
                     match l {
                         Line::Head(d, _) => {
@@ -1795,7 +1805,6 @@ impl ClipTab {
                         }
                     }
                 }
-                y += h;
             }
             std::mem::drop(view);
             // миниатюр, которых ещё нет, просим у фона

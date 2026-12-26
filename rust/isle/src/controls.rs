@@ -205,7 +205,7 @@ pub struct Controls {
     radio: Option<Option<bool>>,
     toggling: bool,
     names: Vec<String>,
-    dark: bool,
+    pub dark: bool,
     mic_off: bool,
     audio_at: Instant,
 
@@ -1053,11 +1053,13 @@ impl Controls {
                 (I_PULSE, false, "Задачи", "Диспетчер", sub, Hit::Task)
             }
         };
+        // плитка загорается и гаснет, а не щёлкает
+        let lit = k.flow.ease(("tile", i), on as u8 as f32);
         let bg = if hover == Some(hit) { HOVER } else { theme::CARD };
         k.fill_round(g, x, oy, w, TILE_H, 18.0, bg, a);
-        k.stroke_round(g, x, oy, w, TILE_H, 18.0, if on { ON_BORDER } else { theme::CARD_BORDER }, a);
-        k.fill_round(g, x + IN, oy + IN, DOT, DOT, 14.0, if on { theme::accent() } else { theme::PLATE }, a);
-        let ink = if on { theme::BG } else { theme::accent() };
+        k.stroke_round(g, x, oy, w, TILE_H, 18.0, theme::mix(theme::CARD_BORDER, ON_BORDER, lit), a);
+        k.fill_round(g, x + IN, oy + IN, DOT, DOT, 14.0, theme::mix(theme::PLATE, theme::accent(), lit), a);
+        let ink = theme::mix(theme::accent(), theme::BG, lit);
         self.icon(g, k, icon, x + IN + 13.0, oy + IN + 13.0, 22.0, ink, a);
         if !badge.is_empty() {
             let bw = measure(g, badge, &self.f.badge).ceil() + 20.0;

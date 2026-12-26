@@ -147,6 +147,13 @@ fn between(a: u32, b: u32, p: f32) -> u32 {
 
 /// Между двумя цветами.
 pub fn mix(a: Rgba, b: Rgba, p: f32) -> Rgba {
+    // концы — ровно эти цвета: по ним узнают акцент и плашки
+    if p <= 0.0 {
+        return a;
+    }
+    if p >= 1.0 {
+        return b;
+    }
     let m = |x: f32, y: f32| x + (y - x) * p;
     (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), m(a.3, b.3))
 }
