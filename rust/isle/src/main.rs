@@ -1250,6 +1250,7 @@ impl App {
         let note = quiet::Note {
             name: c.title.clone(),
             text: c.sub.clone(),
+            id: None,
         };
         let tell = move |m: u32, ok: bool| unsafe {
             let _ = PostMessageW(Some(HWND(me as *mut _)), m, WPARAM(ok as usize), LPARAM(0));

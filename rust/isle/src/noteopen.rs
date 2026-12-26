@@ -26,6 +26,8 @@ pub type Launch = Arc<OnceLock<Option<String>>>;
 
 type Db = *mut c_void;
 type Stmt = *mut c_void;
+/// номер, время прихода, XML, группа
+type Row = (i64, i64, String, String);
 
 /// Нужные функции SQLite из системной библиотеки.
 pub struct Sqlite {
@@ -74,11 +76,11 @@ impl Sqlite {
         }
     }
 
-    /// (номер, время прихода, XML) последних уведомлений приложения.
-    fn rows(&self, file: &str, aumid: &str) -> Option<Vec<(i64, i64, String)>> {
-        const SQL: &str = "SELECT n.Id, n.ArrivalTime, n.Payload FROM Notification n JOIN NotificationHandler h \
+    /// Последние уведомления приложения.
+    fn rows(&self, file: &str, aumid: &str) -> Option<Vec<Row>> {
+        const SQL: &str = "SELECT n.Id, n.ArrivalTime, n.Payload, n.\"Group\" FROM Notification n JOIN NotificationHandler h \
                            ON n.HandlerId = h.RecordId WHERE h.PrimaryId = ?1 ORDER BY n.ArrivalTime DESC LIMIT 40";
-        self.query(file, SQL, Some(aumid), |r| (r.int(0), r.int(1), r.text(2)))
+        self.query(file, SQL, Some(aumid), |r| (r.int(0), r.int(1), r.text(2), r.text(3)))
     }
 
     /// Строки запроса; `file` — путь или адрес `file:///…`, `arg` — значение для `?1`. Не прочиталось — None.
@@ -228,8 +230,14 @@ pub fn owner(id: u32) -> Option<String> {
     })
 }
 
-/// XML уведомления `id`, пришедшего в `created` (FILETIME): по номеру, иначе ближайшее по времени, не дальше 5 с.
-fn read_xml(id: u32, aumid: &str, created: i64) -> Option<String> {
+/// Ссылка на сессию Claude: своего аргумента у его уведомлений нет, но группа — «session-<номер сессии>».
+fn claude_link(aumid: &str, group: &str) -> Option<String> {
+    let id = crate::cloud::any_session(group).filter(|_| aumid.to_lowercase().contains("claude"))?;
+    Some(format!("{PROTOCOL}claude://claude.ai/epitaxy/{id}"))
+}
+
+/// XML и группа уведомления `id`, пришедшего в `created` (FILETIME): по номеру, иначе ближайшее по времени, не дальше 5 с.
+fn read_xml(id: u32, aumid: &str, created: i64) -> Option<(String, String)> {
     pick(with_base(id, |s, file| s.rows(file, aumid))?, id, created)
 }
 
@@ -253,19 +261,20 @@ fn with_base<T>(id: u32, read: impl FnOnce(&Sqlite, &str) -> Option<T>) -> Optio
     rows
 }
 
-fn pick(rows: Vec<(i64, i64, String)>, id: u32, created: i64) -> Option<String> {
+fn pick(rows: Vec<Row>, id: u32, created: i64) -> Option<(String, String)> {
     const NEAR: u64 = 5 * 10_000_000;
     let mut best: Option<(u64, String)> = None;
-    for (n, at, xml) in rows {
+    for (n, at, xml, group) in rows {
         if n == id as i64 {
-            return Some(xml);
+            return Some((xml, group));
         }
         let d = at.abs_diff(created);
         if d <= NEAR && best.as_ref().is_none_or(|b| d < b.0) {
             best = Some((d, xml));
         }
     }
-    best.map(|b| b.1)
+    // соседнее по времени уведомление могло прийти из другой сессии: его группе не верим
+    best.map(|b| (b.1, String::new()))
 }
 
 /// Уведомление, о котором спрашиваем базу.
@@ -289,7 +298,7 @@ pub fn find(s: Seek, to: Launch, acts: Slot, ready: impl FnOnce() + Send + 'stat
         let waits: &[u64] = if press { &[0, 250, 500, 1000, 1500] } else { &[0, 400] };
         let found = waits.iter().enumerate().find_map(|(i, ms)| {
             std::thread::sleep(Duration::from_millis(*ms));
-            read_xml(id, &aumid, created).map(|x| (i + 1, x))
+            read_xml(id, &aumid, created).map(|(x, g)| (i + 1, x, g))
         });
         let mut a = found.as_ref().map(|f| noteacts::parse(&f.1, &text)).unwrap_or_default();
         if !press {
@@ -306,13 +315,13 @@ pub fn find(s: Seek, to: Launch, acts: Slot, ready: impl FnOnce() + Send + 'stat
         journal::debug(
             "notify",
             &match &found {
-                Some((n, _)) => format!("запись в базе найдена, попытка {n}, кнопок {}, ответ {}", a.buttons.len(), a.reply.is_some()),
+                Some((n, ..)) => format!("запись в базе найдена, попытка {n}, кнопок {}, ответ {}", a.buttons.len(), a.reply.is_some()),
                 None => "записи в базе нет".into(),
             },
         );
         let some = !a.buttons.is_empty();
         let _ = acts.set(a);
-        let _ = to.set(found.and_then(|f| launch_of(&f.1)));
+        let _ = to.set(found.and_then(|f| claude_link(&aumid, &f.2).or_else(|| launch_of(&f.1))));
         if some {
             ready();
         }
@@ -521,7 +530,7 @@ pub fn answer(
     aumid: String,
     app: String,
     launch: Launch,
-    note: crate::quiet::Note,
+    mut note: crate::quiet::Note,
     text: String,
     back: isize,
     done: impl FnOnce(crate::quiet::Sent) + Send + 'static,
@@ -541,9 +550,10 @@ pub fn answer(
             if id.is_some() {
                 "ответ: облачная сессия"
             } else {
-                "ответ: номера сессии в уведомлении нет"
+                "ответ: не облачная сессия"
             },
         );
+        note.id = launch.get().and_then(|l| l.as_deref()).and_then(crate::cloud::any_session);
         match id.map_or(crate::cloud::Put::No, |id| crate::cloud::put(&id, &text)) {
             crate::cloud::Put::Yes => return done(crate::quiet::Sent::Yes),
             crate::cloud::Put::Unknown => return done(crate::quiet::Sent::Unsure),
@@ -666,12 +676,23 @@ mod tests {
 
     #[test]
     fn выбор_записи() {
-        let row = |id, at: i64, l: &str| (id, at, format!("<toast launch=\"{l}\"/>"));
+        let row = |id, at: i64, l: &str| (id, at, format!("<toast launch=\"{l}\"/>"), "session-1".to_string());
         let rows = || vec![row(1, 100, "первый"), row(2, 40_000_000, "второй")];
-        let pick = |r, id, at| pick(r, id, at).and_then(|x| launch_of(&x));
+        let pick = |r, id, at| pick(r, id, at).and_then(|x| launch_of(&x.0));
         assert_eq!(pick(rows(), 1, 0).as_deref(), Some("первый"));
         assert_eq!(pick(rows(), 9, 39_000_000).as_deref(), Some("второй"));
         assert_eq!(pick(rows(), 9, 900_000_000), None);
+        assert_eq!(super::pick(rows(), 1, 0).unwrap().1, "session-1");
+        assert_eq!(super::pick(rows(), 9, 39_000_000).unwrap().1, "", "чужая сессия");
+    }
+
+    #[test]
+    fn ссылка_на_сессию() {
+        let l = claude_link("Claude_x!Claude", "session-session_01AbCdEfGhIjKlMn").unwrap();
+        assert_eq!(protocol(&l), Some("claude://claude.ai/epitaxy/session_01AbCdEfGhIjKlMn"));
+        assert_eq!(crate::cloud::session(&l).as_deref(), Some("session_01AbCdEfGhIjKlMn"));
+        assert_eq!(claude_link("Other", "session-session_01AbCdEfGhIjKlMn"), None);
+        assert_eq!(claude_link("Claude_x!Claude", ""), None);
     }
 
     #[test]

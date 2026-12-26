@@ -1046,6 +1046,11 @@ pub fn press_ctrl(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) 
     press(vk, true);
 }
 
+/// Поставить курсор в конец поля.
+pub fn press_end() {
+    press_ctrl(windows::Win32::UI::Input::KeyboardAndMouse::VK_END);
+}
+
 /// Нажать одну клавишу в активном окне.
 pub fn press_key(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) {
     press(vk, false);
