@@ -29,6 +29,7 @@ mod claude;
 mod clip;
 mod clipimg;
 mod cliptab;
+mod cloud;
 mod controls;
 mod convert;
 mod devbat;
@@ -1295,6 +1296,7 @@ impl App {
                         quiet::Sent::Yes => tell(WM_PASTED, true),
                         quiet::Sent::Shown => {}
                         quiet::Sent::No => tell(WM_PASTED, false),
+                        quiet::Sent::Unsure => tell(WM_SAID, false),
                     }
                 });
             }

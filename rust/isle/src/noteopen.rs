@@ -534,6 +534,21 @@ pub fn answer(
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         wait_launch(&launch);
+        // облачная сессия принимает ответ напрямую — окно не нужно
+        let id = launch.get().and_then(|l| l.as_deref()).and_then(crate::cloud::session);
+        journal::info(
+            "notify",
+            if id.is_some() {
+                "ответ: облачная сессия"
+            } else {
+                "ответ: номера сессии в уведомлении нет"
+            },
+        );
+        match id.map_or(crate::cloud::Put::No, |id| crate::cloud::put(&id, &text)) {
+            crate::cloud::Put::Yes => return done(crate::quiet::Sent::Yes),
+            crate::cloud::Put::Unknown => return done(crate::quiet::Sent::Unsure),
+            crate::cloud::Put::No => {}
+        }
         // Claude и ChatGPT могут быть открыты оба — нужна программа, приславшая уведомление
         let claude = format!("{aumid} {app}").to_lowercase().contains("claude");
         let fits = move |exe: &str| crate::noteacts::is_ai(exe, "") && exe.contains("claude") == claude;
