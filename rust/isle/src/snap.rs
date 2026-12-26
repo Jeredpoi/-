@@ -387,6 +387,15 @@ fn notes(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     let s = isle.toasts.char(g, '.');
     fit(isle, s);
     save(g, isle, dir, "note-reply")?;
+    // ответ уходит: плашка на месте, потом — галочка
+    use crate::toast::Sending;
+    let s = isle.toasts.answer(g, 1, Sending::Going, "Отправляю…", Some("Да, буду! Возьми мне билет"));
+    fit(isle, s);
+    film(g, isle, dir, "note-sending", 10, 3)?;
+    let s = isle.toasts.answer(g, 1, Sending::Done, "Дошло в чат", None);
+    fit(isle, s);
+    film(g, isle, dir, "note-sent", 12, 3)?;
+    save(g, isle, dir, "note-sent")?;
     // обычное сообщение: кнопки нашлись, когда плашка уже на экране
     let late = note("Telegram", "Дима", "Скинул тебе файлы", true);
     let slot = late.acts.clone();

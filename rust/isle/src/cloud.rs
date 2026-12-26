@@ -35,6 +35,19 @@ pub fn session(launch: &str) -> Option<String> {
     })
 }
 
+/// Номер любой сессии Claude: облачной или локальной (`local_<uuid>`).
+pub fn any_session(s: &str) -> Option<String> {
+    session(s).or_else(|| {
+        s.match_indices("local_").find_map(|(at, p)| {
+            if s[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+                return None;
+            }
+            let id: String = s[at + p.len()..].chars().take_while(|c| c.is_ascii_hexdigit() || *c == '-').collect();
+            (id.len() == 36).then(|| format!("{p}{id}"))
+        })
+    })
+}
+
 /// Где Claude Code: своя установка, PATH, npm, потом тот, что скачало приложение Claude.
 fn program() -> Option<PathBuf> {
     let dir = |v: &str| std::env::var_os(v).map(PathBuf::from);
@@ -129,6 +142,10 @@ mod tests {
         assert_eq!(session("x=cse_0123456789abcd").as_deref(), Some("cse_0123456789abcd"));
         assert_eq!(session("local_session_0123456789abcd"), None);
         assert_eq!(session("session_id=5"), None);
+        let local = "local_01234567-89ab-cdef-0123-456789abcdef";
+        assert_eq!(any_session(&format!("session-{local}")).as_deref(), Some(local));
+        assert_eq!(any_session(&format!("session-{id}")).as_deref(), Some(id));
+        assert_eq!(any_session("local_0123"), None);
     }
 
     #[test]

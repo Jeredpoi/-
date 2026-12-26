@@ -168,8 +168,8 @@ enum Ev {
     Quit,
     /// Claude Code что-то спросил
     Claude,
-    /// ушёл ли программе ответ из плашки
-    Said(bool),
+    /// ушёл ли программе ответ из плашки; номер ответа
+    Said(bool, usize),
     Deactivated,
     Escape,
     Dpi(u32),
@@ -201,7 +201,8 @@ enum Ev {
     /// напечатанный символ (поиск в буфере, имя папки)
     Char(char),
     ClipImg,
-    Pasted(bool),
+    /// чем кончился ответ в чат (`PUT_…`); номер ответа, 0 — вставка не из плашки
+    Pasted(usize, usize),
     /// диктовка: есть новости
     Voice,
     /// новости чата: ответ ИИ, картинка, вложение
@@ -238,6 +239,11 @@ const WM_CHAT: u32 = WM_APP + 0x42;
 const WM_CLIPIMG: u32 = WM_APP + 0x60;
 /// вставить не вышло: окно не стало активным
 const WM_PASTED: u32 = WM_APP + 0x61;
+/// Чем кончился ответ в чат — в `WPARAM` у `WM_PASTED`.
+const PUT_NO: usize = 0;
+const PUT_YES: usize = 1;
+const PUT_SHOWN: usize = 2;
+const PUT_UNSURE: usize = 3;
 /// Ответ из плашки ушёл программе (1) или она его не приняла (0).
 const WM_SAID: u32 = WM_APP + 0x64;
 
@@ -289,7 +295,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_VPN => push(Ev::Vpn),
         claude::WM_CLAUDE => push(Ev::Claude),
         micwatch::WM_MIC => push(Ev::Mic),
-        WM_SAID => push(Ev::Said(wp.0 == 1)),
+        WM_SAID => push(Ev::Said(wp.0 == 1, lp.0 as usize)),
         settings_window::WM_EXIT => push(Ev::Quit),
         WM_VOICE => push(Ev::Voice),
         WM_CHAT => push(Ev::Chat),
@@ -303,7 +309,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
         WM_CLIPIMG => push(Ev::ClipImg),
-        WM_PASTED => push(Ev::Pasted(wp.0 == 1)),
+        WM_PASTED => push(Ev::Pasted(wp.0, lp.0 as usize)),
         WM_CHAR => {
             // эмодзи приходит двумя половинками
             let u = wp.0 as u16;
@@ -608,8 +614,8 @@ impl App {
                 self.dirty = true;
             }
             Ev::Claude => self.on_claude(),
-            Ev::Said(true) => {}
-            Ev::Said(false) => self.said("Не отправилось", "Ответ в буфере обмена: Ctrl+V", INFO, false),
+            Ev::Said(true, n) => self.answered(n, toast::Sending::Done, "Отправлено", None),
+            Ev::Said(false, n) => self.answered(n, toast::Sending::Failed, "Не отправилось", Some("Ответ в буфере обмена: Ctrl+V")),
             Ev::Escape | Ev::Deactivated => {
                 self.island.panel.notes.flush();
                 // закреплённую панель потеря фокуса не сворачивает, Esc — сворачивает (как в C#-версии)
@@ -712,8 +718,18 @@ impl App {
                 }
                 self.dirty |= self.island.state == State::Expanded && [0, panel::CLIP].contains(&self.island.panel.current);
             }
-            Ev::Pasted(true) => self.status("Ответ отправлен", "Ушёл в тот же чат", textview::COPY, 2500),
-            Ev::Pasted(false) => self.status("Скопировано", "Окно не открылось — вставь сам: Ctrl+V", textview::COPY, 3000),
+            Ev::Pasted(_, 0) => self.status("Скопировано", "Окно не открылось — вставь сам: Ctrl+V", textview::COPY, 3000),
+            Ev::Pasted(how, n) => {
+                use toast::Sending::*;
+                let (state, title, sub) = match how {
+                    PUT_YES => (Done, "Дошло в чат", None),
+                    PUT_SHOWN => (Failed, "Не отправлено", Some("Проверь поле в открытом окне. Ответ — в буфере: Ctrl+V")),
+                    // повторять вслепую нельзя: мог и дойти
+                    PUT_UNSURE => (Failed, "Не уверен, что дошло", Some("Загляни в чат, прежде чем отвечать ещё раз")),
+                    _ => (Failed, "Не отправлено", Some("Окно не открылось. Ответ — в буфере: Ctrl+V")),
+                };
+                self.answered(n, state, title, sub)
+            }
             Ev::Weather => {
                 if let Some(w) = &self.weather {
                     let (snap, found) = (w.snap(), w.take_found());
@@ -1237,6 +1253,18 @@ impl App {
         }
     }
 
+    /// Итог ответа `n`: на его же плашке, а если её закрыли — отдельной.
+    fn answered(&mut self, n: usize, state: toast::Sending, title: &str, sub: Option<&str>) {
+        let size = self.island.toasts.answer(&self.gfx, n, state, title, sub);
+        if size.is_some() {
+            self.toast_fit(size);
+            self.begin_anim();
+        } else {
+            let icon = if state == toast::Sending::Done { toast::DONE } else { INFO };
+            self.status(title, sub.unwrap_or(""), icon, 3000);
+        }
+    }
+
     /// Ответить на уведомление этим текстом.
     fn toast_say(&mut self, text: String) {
         use noteacts::Reply;
@@ -1250,19 +1278,24 @@ impl App {
         let note = quiet::Note {
             name: c.title.clone(),
             text: c.sub.clone(),
+            id: None,
         };
-        let tell = move |m: u32, ok: bool| unsafe {
-            let _ = PostMessageW(Some(HWND(me as *mut _)), m, WPARAM(ok as usize), LPARAM(0));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tell = move |m: u32, how: usize| unsafe {
+            let _ = PostMessageW(Some(HWND(me as *mut _)), m, WPARAM(how), LPARAM(n as isize));
         };
+        let shown = text.clone();
         match reply {
             Reply::Claude(ask) => {
                 let ok = ask.say(&text);
                 journal::debug("claude", if ok { "ответ из плашки" } else { "ответ опоздал" });
                 if !ok {
                     clip::copy_text(self.hwnd, &text);
-                    tell(WM_SAID, false);
                 }
                 self.focus_back();
+                // Claude ответ уже получил или уже не ждёт
+                return self.handle(Ev::Said(ok, 0));
             }
             Reply::Native(field, args) => {
                 let inputs = c.acts.filled(&field, &text);
@@ -1277,7 +1310,7 @@ impl App {
                         // набранное не теряем
                         clip::copy_text(HWND(me as *mut _), &text);
                     }
-                    tell(WM_SAID, ok);
+                    tell(WM_SAID, ok as usize);
                 });
                 self.focus_back();
             }
@@ -1289,19 +1322,25 @@ impl App {
                 let front = unsafe { GetForegroundWindow() };
                 let back = if front == self.hwnd { self.prev_fg } else { front };
                 noteopen::answer(id, name, launch, note, text, back.0 as isize, move |sent| {
-                    if let Some(f) = forget {
+                    // не вышло — уведомление остаётся у Windows: по нему ещё можно открыть чат
+                    if sent != quiet::Sent::No
+                        && let Some(f) = forget
+                    {
                         f();
                     }
                     match sent {
-                        quiet::Sent::Yes => tell(WM_PASTED, true),
-                        quiet::Sent::Shown => {}
-                        quiet::Sent::No => tell(WM_PASTED, false),
-                        quiet::Sent::Unsure => tell(WM_SAID, false),
+                        quiet::Sent::Yes => tell(WM_PASTED, PUT_YES),
+                        quiet::Sent::Shown => tell(WM_PASTED, PUT_SHOWN),
+                        quiet::Sent::No => tell(WM_PASTED, PUT_NO),
+                        quiet::Sent::Unsure => tell(WM_PASTED, PUT_UNSURE),
                     }
                 });
+                self.focus_back();
             }
         }
-        self.next_toast();
+        let size = self.island.toasts.answer(&self.gfx, n, toast::Sending::Going, "Отправляю…", Some(&shown));
+        self.toast_fit(size);
+        self.begin_anim();
     }
 
     /// Нажали кнопку программы на плашке.
@@ -1338,6 +1377,11 @@ impl App {
                             "решение опоздало"
                         },
                     );
+                    return if ok {
+                        self.answered(0, toast::Sending::Done, if yes { "Разрешено" } else { "Отказано" }, None)
+                    } else {
+                        self.answered(0, toast::Sending::Failed, "Claude уже не ждёт", Some("Ответь в его окне"))
+                    };
                 }
             }
             What::Dismiss => self.toast_forget(),

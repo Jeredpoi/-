@@ -1,18 +1,17 @@
 //! Тихий ответ в чат Claude или ChatGPT: ответить из уведомления эти программы не дают, поэтому Isle
-//! открывает их окно невидимым, пишет в тот самый чат, отправляет и возвращает всё как было.
+//! вписывает ответ в поле нужного чата и нажимает «Отправить» через «Специальные возможности» Windows.
+//! Окно на это время прозрачное и не активное: клавиатура остаётся у человека, его нажатия в чат не попадут.
 //!
-//! Enter нажимается, только если на странице найден текст уведомления и в поле стоит ровно ответ:
-//! чужой разговор и недописанный черновик не трогаются — тогда окно просто остаётся открытым.
+//! Отправляем, только если открыт тот самый разговор (по номеру сессии в адресе, а без номера —
+//! по тексту уведомления) и в поле стоит ровно ответ. В чужой разговор ничего не пишем, к черновику
+//! ответ дописывается в конец — и то и другое без отправки, окно остаётся открытым.
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM};
-use windows::Win32::Graphics::Gdi::{
-    CreateRectRgn, DeleteObject, GetWindowRgn, HRGN, NULLREGION, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RGN_ERROR, RedrawWindow, SetWindowRgn,
-};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM};
+use windows::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
 
@@ -64,49 +63,74 @@ fn small(h: HWND) -> bool {
     unsafe { IsIconic(h) }.as_bool()
 }
 
-/// Окно, от которого на экране ничего не осталось: его область пустая. Прозрачность не годится —
-/// окно Claude «слоистое» само по себе. При любом исходе прежняя область возвращается.
+/// Окно, сделанное полностью прозрачным и развёрнутое поверх остальных: свёрнутую или закрытую другими
+/// страницу программа усыпляет. Клики проходят насквозь. Пустая область окна не годится: Claude раз за разом
+/// возвращает её на место, и окно мелькает. При любом исходе прежняя прозрачность возвращается.
 struct Veil {
     h: HWND,
-    /// своя область окна, если была
-    old: Option<HRGN>,
+    /// какой прозрачность была; None — окно её не задавало
+    old: Option<(COLORREF, u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS)>,
     shown: bool,
     small: bool,
+    /// положение окна: свёрнутое помнит, что было развёрнуто на весь экран
+    place: WINDOWPLACEMENT,
     /// какое окно было над этим
     above: Option<HWND>,
 }
 
+/// Прозрачность окна, если она ему задана.
+fn alpha(h: HWND) -> Option<(COLORREF, u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS)> {
+    let (mut key, mut a, mut how) = (COLORREF(0), 255, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    unsafe { GetLayeredWindowAttributes(h, Some(&mut key), Some(&mut a), Some(&mut how)) }.ok()?;
+    Some((key, a, how))
+}
+
+/// Включить или выключить свойства окна.
+fn style(h: HWND, bits: WINDOW_EX_STYLE, on: bool) {
+    let bits = bits.0 as isize;
+    unsafe {
+        let old = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, if on { old | bits } else { old & !bits });
+    }
+}
+
 impl Veil {
     fn new(h: HWND) -> Option<Veil> {
-        unsafe {
-            let old = CreateRectRgn(0, 0, 0, 0);
-            let old = if GetWindowRgn(h, old) == RGN_ERROR {
-                let _ = DeleteObject(old.into());
-                None
-            } else {
-                Some(old)
-            };
-            let v = Veil {
-                h,
-                old,
-                shown: IsWindowVisible(h).as_bool(),
-                small: small(h),
-                above: GetWindow(h, GW_HWNDPREV).ok().filter(|p| !p.is_invalid()),
-            };
-            v.empty().then_some(v)
+        let old = alpha(h);
+        if old.is_none() {
+            if unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } & WS_EX_LAYERED.0 as isize != 0 {
+                return None; // прозрачность рисует сама программа — задать её нельзя
+            }
+            style(h, WS_EX_LAYERED, true);
         }
+        let mut place = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        let _ = unsafe { GetWindowPlacement(h, &mut place) };
+        let v = Veil {
+            h,
+            place,
+            old,
+            shown: unsafe { IsWindowVisible(h) }.as_bool(),
+            small: small(h),
+            above: unsafe { GetWindow(h, GW_HWNDPREV) }.ok().filter(|p| !p.is_invalid()),
+        };
+        if !v.empty() {
+            return None;
+        }
+        style(h, WS_EX_TRANSPARENT, true);
+        unsafe {
+            if v.small || !v.shown {
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        Some(v)
     }
 
     fn empty(&self) -> bool {
-        unsafe {
-            let none = CreateRectRgn(0, 0, 0, 0);
-            // удачно отданной областью владеет Windows
-            let ok = SetWindowRgn(self.h, Some(none), true) != 0;
-            if !ok {
-                let _ = DeleteObject(none.into());
-            }
-            ok
-        }
+        unsafe { SetLayeredWindowAttributes(self.h, COLORREF(0), 0, LWA_ALPHA) }.is_ok()
     }
 
     /// Программа могла вернуть окну обычный вид, когда разворачивала его, — прячем снова.
@@ -116,13 +140,21 @@ impl Veil {
         }
     }
 
+    /// Больше не поверх всех окон.
+    fn lower(&self) {
+        let _ = unsafe { SetWindowPos(self.h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    }
+
     /// Вернуть окно туда, где оно было до ответа.
     fn back(&self) {
+        self.lower();
         unsafe {
             if !self.shown {
                 let _ = ShowWindow(self.h, SW_HIDE);
             } else if self.small {
-                let _ = ShowWindow(self.h, SW_SHOWMINNOACTIVE);
+                let mut p = self.place;
+                p.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+                let _ = SetWindowPlacement(self.h, &p);
             } else {
                 let after = self.above.filter(|a| IsWindow(Some(*a)).as_bool()).unwrap_or(HWND_BOTTOM);
                 let _ = SetWindowPos(self.h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -135,21 +167,22 @@ impl Veil {
 
 impl Drop for Veil {
     fn drop(&mut self) {
+        style(self.h, WS_EX_TRANSPARENT, false);
         unsafe {
-            SetWindowRgn(self.h, self.old.take(), true);
+            // ноль мог остаться от прошлого раза, если Isle закрыли посреди ответа
+            let (key, a, how) = self.old.filter(|o| o.1 > 0).unwrap_or((COLORREF(0), 255, LWA_ALPHA));
+            let _ = SetLayeredWindowAttributes(self.h, key, a, how);
+            if self.old.is_none() {
+                style(self.h, WS_EX_LAYERED, false);
+            }
             let _ = RedrawWindow(Some(self.h), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
         }
     }
 }
 
-/// Область окна пустая — на экране его нет.
+/// Окно полностью прозрачное — на экране его нет.
 fn hidden(h: HWND) -> bool {
-    unsafe {
-        let r = CreateRectRgn(0, 0, 0, 0);
-        let kind = GetWindowRgn(h, r);
-        let _ = DeleteObject(r.into());
-        kind == NULLREGION
-    }
+    alpha(h).is_some_and(|a| a.1 == 0 && a.2.contains(LWA_ALPHA))
 }
 
 fn title(h: HWND) -> String {
@@ -207,6 +240,7 @@ impl Eyes {
             for p in [
                 UIA_NamePropertyId,
                 UIA_ControlTypePropertyId,
+                UIA_ClassNamePropertyId,
                 UIA_IsKeyboardFocusablePropertyId,
                 UIA_BoundingRectanglePropertyId,
             ] {
@@ -217,26 +251,77 @@ impl Eyes {
         }
     }
 
-    /// Текст окна (буквы и цифры подряд) и поле ввода — самое нижнее из полей.
-    fn look(&self, h: HWND) -> windows::core::Result<(String, Option<IUIAutomationElement>)> {
+    /// Кнопка «Отправить» у поля: из похожих по названию — ближайшая.
+    fn button(&self, h: HWND, field: &IUIAutomationElement) -> windows::core::Result<Option<IUIAutomationElement>> {
+        unsafe {
+            let at = field.CurrentBoundingRectangle()?;
+            let list = self.ui.ElementFromHandle(h)?.FindAllBuildCache(TreeScope_Descendants, &self.all, &self.cache)?;
+            let mut best = None;
+            for i in 0..list.Length()? {
+                let e = list.GetElement(i)?;
+                if e.CachedControlType()? != UIA_ButtonControlTypeId {
+                    continue;
+                }
+                let name = String::from_utf16_lossy(&e.CachedName()?).to_lowercase();
+                if name.starts_with("send") || name.starts_with("отправить") {
+                    let r = e.CachedBoundingRectangle()?;
+                    let far = (r.bottom - at.bottom).abs() + (r.right - at.right).abs();
+                    if best.as_ref().is_none_or(|b: &(i32, _)| far < b.0) {
+                        best = Some((far, e));
+                    }
+                }
+            }
+            Ok(best.map(|b| b.1))
+        }
+    }
+
+    /// Что в окне сейчас.
+    fn look(&self, h: HWND) -> windows::core::Result<Page> {
         unsafe {
             let list = self.ui.ElementFromHandle(h)?.FindAllBuildCache(TreeScope_Descendants, &self.all, &self.cache)?;
-            let (mut text, mut field, mut low) = (String::new(), None, i32::MIN);
+            let (mut text, mut id, mut low, mut lowest) = (String::new(), None, i32::MIN, None);
+            // поле чата — редактор ProseMirror; у сессий Claude Code оно ещё и названо «Prompt»
+            let (mut named, mut chat) = (Vec::new(), Vec::new());
             for i in 0..list.Length()? {
                 let e = list.GetElement(i)?;
                 let kind = e.CachedControlType()?;
                 if kind == UIA_TextControlTypeId {
                     text.push_str(&bare(&String::from_utf16_lossy(&e.CachedName()?)));
+                } else if kind == UIA_DocumentControlTypeId {
+                    id = id.or_else(|| crate::cloud::any_session(&value(&e)?));
                 } else if kind == UIA_EditControlTypeId && e.CachedIsKeyboardFocusable()?.as_bool() {
+                    if String::from_utf16_lossy(&e.CachedClassName()?).contains("ProseMirror") {
+                        if String::from_utf16_lossy(&e.CachedName()?) == "Prompt" {
+                            named.push(e.clone());
+                        }
+                        chat.push(e.clone());
+                    }
                     let bottom = e.CachedBoundingRectangle()?.bottom;
                     if bottom > low {
-                        (field, low) = (Some(e), bottom);
+                        (lowest, low) = (Some(e), bottom);
                     }
                 }
             }
-            Ok((text, field))
+            let field = one(named, one(chat, lowest));
+            Ok(Page { text, id, field })
         }
     }
+}
+
+/// Единственное из полей; ни одного — `other`. Несколько (разделённое окно) — которое из них наше, не угадываем.
+fn one<T>(mut v: Vec<T>, other: Option<T>) -> Option<T> {
+    match v.len() {
+        0 => other,
+        1 => v.pop(),
+        _ => None,
+    }
+}
+
+/// Окно программы: текст (буквы и цифры подряд), номер открытой сессии из адреса, поле ввода.
+struct Page {
+    text: String,
+    id: Option<String>,
+    field: Option<IUIAutomationElement>,
 }
 
 fn value(e: &IUIAutomationElement) -> Option<String> {
@@ -258,17 +343,29 @@ fn until<T>(ms: u64, step: u64, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     }
 }
 
+/// Подождать, не давая окну показаться: программа может вернуть ему обычный вид.
+fn nap(ms: u64, hold: &dyn Fn()) {
+    let _ = until(ms, 5, || {
+        hold();
+        None::<()>
+    });
+}
+
 /// Уведомление: название разговора и текст.
 pub struct Note {
     pub name: String,
     pub text: String,
+    /// номер сессии Claude, если известен
+    pub id: Option<String>,
 }
 
+const DRAFT: &str = "в поле черновик, ответ дописан в конец";
+
 /// Отправить `text` (он уже в буфере обмена) в чат, куда ведёт уведомление `note`.
-/// `press` открывает чат, `back` — окно, где человек работал.
+/// `press` открывает чат, `back` — окно, где человек работает.
 pub fn send(fits: &dyn Fn(&str) -> bool, press: impl FnOnce(), note: &Note, text: &str, back: HWND) -> Sent {
     let front = || unsafe { GetForegroundWindow() };
-    // чат и так перед глазами — прятать нечего
+    // программа и так перед глазами — прятать нечего
     let open = owned(front(), fits) && !small(front());
     let veils: Vec<Veil> = if open {
         Vec::new()
@@ -276,101 +373,131 @@ pub fn send(fits: &dyn Fn(&str) -> bool, press: impl FnOnce(), note: &Note, text
         windows_of(fits).into_iter().filter_map(Veil::new).collect()
     };
     let count = veils.len();
-    press();
-    let hold = || veils.iter().for_each(Veil::hold);
-    let out = |h: &HWND| owned(*h, fits) && !small(*h);
-    let Some(h) = until(5000, 15, || {
-        hold();
-        Some(front()).filter(out)
-    }) else {
-        crate::journal::debug("quiet", &format!("окно не вышло вперёд (спрятано {count})"));
+    // свёрнутая программа бывает активной сама — тогда клавиатуру отдаём рабочему столу
+    let home = Some(back)
+        .filter(|b| unsafe { IsWindow(Some(*b)) }.as_bool() && !small(*b) && !owned(*b, fits))
+        .unwrap_or_else(|| unsafe { GetShellWindow() });
+    let hold = || {
+        veils.iter().for_each(Veil::hold);
+        // программа, открывая чат, выходит вперёд — сразу возвращаем человека туда, где он был
+        if count > 0 && owned(front(), fits) {
+            let _ = unsafe { SetForegroundWindow(home) };
+        }
+    };
+    let mut press = Some(press);
+    let mut h = if open { Some(front()) } else { veils.first().map(|v| v.h) };
+    if h.is_none() {
+        // программа закрыта: запустится сама, прятать её поздно
+        press.take().into_iter().for_each(|p| p());
+        h = until(8000, 50, || windows_of(fits).into_iter().find(|h| !small(*h)));
+    }
+    let Some(h) = h else {
+        crate::journal::info("quiet", "окна программы нет");
         return Sent::No;
     };
-    let why = match write(h, note, text, &hold) {
+    let why = match write(h, note, text, &hold, press) {
         Ok(()) => {
-            unsafe {
-                if !open && IsWindow(Some(back)).as_bool() && !small(back) {
-                    let _ = SetForegroundWindow(back);
-                }
-            }
             veils.iter().for_each(Veil::back);
             crate::journal::info("quiet", &format!("ответ отправлен, спрятано окон {count}"));
             return Sent::Yes;
         }
         Err(e) => e,
     };
+    veils.iter().for_each(Veil::lower);
+    drop(veils);
+    let _ = unsafe { SetForegroundWindow(h) };
+    if why == DRAFT {
+        append(h);
+    }
     crate::journal::info("quiet", &format!("сам не отправил: {why}; окно открыто"));
     Sent::Shown
 }
 
-/// Написать и отправить; ошибка — на чём остановились.
-fn write(h: HWND, note: &Note, text: &str, hold: &dyn Fn()) -> Result<(), &'static str> {
-    let front = || unsafe { GetForegroundWindow() } == h;
-    let paste = |e: &'static str| {
-        // как раньше: вставить, а отправит человек
+/// Дописать ответ из буфера в конец черновика; окно уже на виду.
+fn append(h: HWND) {
+    let field = Eyes::new().and_then(|e| e.look(h)).ok().and_then(|p| p.field);
+    let Some(f) = field else { return };
+    let _ = unsafe { f.SetFocus() };
+    if until(1000, 40, || unsafe { f.CurrentHasKeyboardFocus() }.ok().filter(|b| b.as_bool())).is_some() && unsafe { GetForegroundWindow() } == h {
+        crate::clip::press_end();
         crate::clip::paste_into(h.0 as isize);
-        Err(e)
-    };
-    let Ok(eyes) = Eyes::new() else {
-        return paste("нет доступа к окну");
-    };
-    // программа ещё переключает разговоры: верим странице, только если текст виден дважды подряд
-    for _ in 0..25 {
-        hold();
-        std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Написать и отправить; ошибка — на чём остановились. `press` нужен, только если открыт другой разговор.
+fn write(h: HWND, note: &Note, text: &str, hold: &dyn Fn(), mut press: Option<impl FnOnce()>) -> Result<(), &'static str> {
+    let Ok(eyes) = Eyes::new() else {
+        return Err("нет доступа к окну");
+    };
     let (mut seen, mut tries, mut size) = (0, 0, 0);
-    let (mut by_text, mut by_name, mut has) = (false, false, false);
+    let (mut by_id, mut by_text, mut by_name, mut has) = (false, false, false, false);
     let began = Instant::now();
-    let field = until(8000, 250, || {
-        hold();
+    // программа ещё переключает разговоры: верим странице, только если видим его дважды подряд
+    let field = until(8000, 0, || {
+        nap(250, hold);
         tries += 1;
-        let (page, field) = eyes.look(h).ok()?;
+        let Page { text: page, id, field } = eyes.look(h).ok()?;
         (by_text, by_name) = (same_chat(&page, &note.text), same_name(&title(h), &note.name));
+        by_id = note.id.is_some() && id == note.id;
         (size, has) = (page.chars().count(), field.is_some());
-        seen = if by_text || by_name { seen + 1 } else { 0 };
+        // номер известен — верим только ему: похожие тексты бывают в разных сессиях
+        let ours = if note.id.is_some() { by_id } else { by_text || by_name };
+        seen = if ours { seen + 1 } else { 0 };
+        // окно только что проснулось: первому взгляду не верим
+        if !ours
+            && tries >= 2
+            && let Some(p) = press.take()
+        {
+            p();
+        }
         field.filter(|_| seen >= 2)
     });
     crate::journal::info(
         "quiet",
         &format!(
-            "чат: проходов {tries}, {} мс, букв {size}, по тексту {by_text}, по названию {by_name}, поле {has}",
+            "чат: проходов {tries}, {} мс, букв {size}, по номеру {by_id}, по тексту {by_text}, по названию {by_name}, поле {has}",
             began.elapsed().as_millis()
         ),
     );
     let Some(field) = field else {
-        return paste("нужный чат не найден");
+        return Err("нужный чат не найден");
     };
+    // пустым считаем только то, что прочиталось пустым
+    if value(&field).is_none_or(|v| !v.is_empty()) {
+        return Err(DRAFT);
+    }
     let want = tight(text);
-    unsafe {
-        let _ = field.SetFocus();
+    let put = unsafe { field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }.and_then(|v| unsafe { v.SetValue(&text.into()) });
+    if put.is_err() {
+        return Err("поле не приняло ответ");
     }
-    if !front() || until(1000, 40, || unsafe { field.CurrentHasKeyboardFocus() }.ok().filter(|b| b.as_bool())).is_none() {
-        return paste("поле ввода не взялось");
+    let stands = || value(&field).filter(|v| *v == want);
+    // кнопка появляется, когда в поле есть текст
+    let button = until(2000, 0, || {
+        nap(100, hold);
+        stands()?;
+        eyes.button(h, &field)
+            .ok()
+            .flatten()
+            .filter(|b| unsafe { b.CurrentIsEnabled() }.is_ok_and(|e| e.as_bool()))
+    });
+    let Some(button) = button else {
+        return Err("нет кнопки «Отправить» или в поле не только ответ");
+    };
+    let click = unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) };
+    if stands().is_none() || click.and_then(|c| unsafe { c.Invoke() }).is_err() {
+        return Err("кнопка «Отправить» не нажалась");
     }
-    if !crate::clip::paste_into(h.0 as isize) {
-        return Err("окно ушло назад");
-    }
-    if until(1500, 60, || value(&field).filter(|v| *v == want)).is_none() {
-        let v = value(&field);
-        let (n, inside) = v.map_or((0, false), |v| (v.chars().count(), v.contains(&want)));
-        crate::journal::info("quiet", &format!("поле: букв {n}, в ответе {}, ответ внутри {inside}", want.chars().count()));
-        return Err("в поле не только ответ");
-    }
-    if !front() {
-        return Err("окно ушло назад");
-    }
-    crate::clip::press_key(VK_RETURN);
-    match until(2000, 60, || Some(value(&field).unwrap_or_default()).filter(|v| *v != want)) {
-        Some(_) => Ok(()),
-        None => Err("Enter не отправил"),
-    }
+    let gone = until(3000, 0, || {
+        nap(60, hold);
+        Some(value(&field).unwrap_or_default()).filter(|v| *v != want)
+    });
+    gone.map(|_| ()).ok_or("ответ остался в поле")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Foundation::COLORREF;
 
     #[test]
     fn тот_ли_чат() {
@@ -403,7 +530,8 @@ mod tests {
             &page,
             r#"<!doctype html><meta charset=utf-8><title>wait</title><p>Проверки зелёные. Выпускаю <b>новую версию</b> для всех?</p>
             <div id=t contenteditable role=textbox aria-multiline=true style="position:fixed;bottom:20px;width:300px;height:40px;border:1px solid"></div>
-            <script>t.onkeydown=e=>{if(e.key=='Enter'){e.preventDefault();document.title='got '+t.innerText.trim();t.innerText=''}}</script>"#,
+            <button id=s aria-label=Send style="position:fixed;bottom:20px;left:340px">→</button>
+            <script>s.onclick=e=>{document.title='got '+t.innerText.trim();t.innerText=''}</script>"#,
         )
         .unwrap();
         let edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
@@ -433,6 +561,7 @@ mod tests {
         let note = |text: &str| Note {
             name: "Другое название".into(),
             text: text.into(),
+            id: None,
         };
         // всё это время следим, не показалось ли окно
         let (at, stop) = (h.0 as isize, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
@@ -452,13 +581,7 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let (seen, all) = watch.join().unwrap();
         println!("окно видно {seen} раз из {all}");
-        let bare_region = || unsafe {
-            let r = CreateRectRgn(0, 0, 0, 0);
-            let kind = GetWindowRgn(h, r);
-            let _ = DeleteObject(r.into());
-            kind == RGN_ERROR
-        };
-        let (got, whole, folded) = (title(h), bare_region(), small(h));
+        let (got, whole, folded) = (title(h), alpha(h).is_some_and(|a| a.1 == 255), small(h));
         // чужой разговор: текст вставлен, но не отправлен
         let other = send(&fits, press, &note("Удалить все снимки из папки?"), "нет", back);
         let after = title(h);
@@ -469,7 +592,7 @@ mod tests {
         }
         assert_eq!(sent, Sent::Yes);
         assert!(got.contains("got да, давай"), "заголовок: {got}");
-        assert!(whole, "окно осталось с пустой областью");
+        assert!(whole, "окно осталось прозрачным");
         assert_eq!(seen, 0, "окно мелькнуло");
         assert!(folded, "свёрнутое окно должно свернуться обратно");
         assert_eq!(other, Sent::Shown);
