@@ -858,9 +858,10 @@ fn snapshots() -> Result<()> {
         // движение: рамка ввода растёт под файл и вторую строку, строки списка расходятся
         isle.panel.chat.fake("recent");
         isle.panel.chat.fake("talk");
+        isle.panel.chat.toggle_list();
         save(&g, &mut isle, &dir, "chat-moves")?;
         isle.panel.chat.fake("ask");
-        film(&g, &mut isle, &dir, "chat-grow", 6, 3)?;
+        film(&g, &mut isle, &dir, "chat-grow", 8, 2)?;
         isle.panel.chat.fake("rename");
         film(&g, &mut isle, &dir, "chat-pin", 6, 3)?;
 

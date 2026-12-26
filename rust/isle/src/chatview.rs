@@ -1364,7 +1364,8 @@ impl ChatView {
     }
 
     fn ex_to(&self) -> f32 {
-        if self.tall { TALL_X } else { EX }
+        // к левому краю текст идёт, когда рамка уже почти выросла: раньше там ещё стоит «+»
+        if self.tall && self.composer_to() - self.comp < 20.0 { TALL_X } else { EX }
     }
 
     fn file_w(f: &str) -> f32 {
@@ -2355,10 +2356,16 @@ impl ChatView {
     /// Вложения, текст и кнопки поля ввода.
     fn draw_inside(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
         let (l, b) = (ox + CX, oy + H - EDGE);
+        // карточки не заходят на ряд кнопок, пока рамка не выросла
+        let low = b - EDIT_MIN + 4.0;
+        unsafe {
+            g.ctx.PushAxisAlignedClip(&gfx::rect(l, oy, l + CW, low), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
         let cy = oy + self.cards_y();
         for (i, (f, (cx, w))) in self.files.iter().zip(self.cards()).enumerate() {
             self.draw_card(g, k, i, f, ox + cx, cy, w, hover, a);
         }
+        unsafe { g.ctx.PopAxisAlignedClip() };
         let by = b - EDIT_MIN + 6.0;
         if self.rec != Rec::Off {
             return self.draw_rec(g, k, l, by, hover, a);
