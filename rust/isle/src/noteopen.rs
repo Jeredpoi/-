@@ -517,7 +517,15 @@ fn wait_launch(launch: &Launch) {
 }
 
 /// Ответить в чат Claude или ChatGPT, не показывая его окно. Не ждёт. `text` уже в буфере обмена.
-pub fn answer(aumid: String, app: String, launch: Launch, note: String, text: String, back: isize, done: impl FnOnce(crate::quiet::Sent) + Send + 'static) {
+pub fn answer(
+    aumid: String,
+    app: String,
+    launch: Launch,
+    note: crate::quiet::Note,
+    text: String,
+    back: isize,
+    done: impl FnOnce(crate::quiet::Sent) + Send + 'static,
+) {
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }

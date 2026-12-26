@@ -6,8 +6,10 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM};
-use windows::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
+use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateRectRgn, DeleteObject, GetWindowRgn, HRGN, NULLREGION, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RGN_ERROR, RedrawWindow, SetWindowRgn,
+};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
@@ -55,10 +57,17 @@ fn owned(h: HWND, fits: &dyn Fn(&str) -> bool) -> bool {
     crate::audio::exe_of(pid).is_some_and(|e| fits(&e.rsplit('\\').next().unwrap_or_default().to_lowercase()))
 }
 
-/// Окно, сделанное невидимым; при любом исходе видимость возвращается.
+/// Свёрнутое окно Windows часто оставляет активным, хотя его никто не видит.
+fn small(h: HWND) -> bool {
+    unsafe { IsIconic(h) }.as_bool()
+}
+
+/// Окно, от которого на экране ничего не осталось: его область пустая. Прозрачность не годится —
+/// окно Claude «слоистое» само по себе. При любом исходе прежняя область возвращается.
 struct Veil {
     h: HWND,
-    style: isize,
+    /// своя область окна, если была
+    old: Option<HRGN>,
     shown: bool,
     small: bool,
     /// какое окно было над этим
@@ -68,24 +77,40 @@ struct Veil {
 impl Veil {
     fn new(h: HWND) -> Option<Veil> {
         unsafe {
-            let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            if style & WS_EX_LAYERED.0 as isize != 0 {
-                return None; // программа сама управляет прозрачностью
-            }
+            let old = CreateRectRgn(0, 0, 0, 0);
+            let old = if GetWindowRgn(h, old) == RGN_ERROR {
+                let _ = DeleteObject(old.into());
+                None
+            } else {
+                Some(old)
+            };
             let v = Veil {
                 h,
-                style,
+                old,
                 shown: IsWindowVisible(h).as_bool(),
-                small: IsIconic(h).as_bool(),
+                small: small(h),
                 above: GetWindow(h, GW_HWNDPREV).ok().filter(|p| !p.is_invalid()),
             };
-            SetWindowLongPtrW(h, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
-            if SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA).is_err() {
-                SetWindowLongPtrW(h, GWL_EXSTYLE, style);
-                std::mem::forget(v);
-                return None;
+            v.empty().then_some(v)
+        }
+    }
+
+    fn empty(&self) -> bool {
+        unsafe {
+            let none = CreateRectRgn(0, 0, 0, 0);
+            // удачно отданной областью владеет Windows
+            let ok = SetWindowRgn(self.h, Some(none), true) != 0;
+            if !ok {
+                let _ = DeleteObject(none.into());
             }
-            Some(v)
+            ok
+        }
+    }
+
+    /// Программа могла вернуть окну обычный вид, когда разворачивала его, — прячем снова.
+    fn hold(&self) {
+        if !hidden(self.h) {
+            self.empty();
         }
     }
 
@@ -109,11 +134,26 @@ impl Veil {
 impl Drop for Veil {
     fn drop(&mut self) {
         unsafe {
-            let _ = SetLayeredWindowAttributes(self.h, COLORREF(0), 255, LWA_ALPHA);
-            SetWindowLongPtrW(self.h, GWL_EXSTYLE, self.style);
+            SetWindowRgn(self.h, self.old.take(), true);
             let _ = RedrawWindow(Some(self.h), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
         }
     }
+}
+
+/// Область окна пустая — на экране его нет.
+fn hidden(h: HWND) -> bool {
+    unsafe {
+        let r = CreateRectRgn(0, 0, 0, 0);
+        let kind = GetWindowRgn(h, r);
+        let _ = DeleteObject(r.into());
+        kind == NULLREGION
+    }
+}
+
+fn title(h: HWND) -> String {
+    let mut b = [0u16; 512];
+    let n = unsafe { GetWindowTextW(h, &mut b) } as usize;
+    String::from_utf16_lossy(&b[..n])
 }
 
 /// Только буквы и цифры, маленькие: разметка и переносы сравнению не мешают.
@@ -130,6 +170,19 @@ fn same_chat(page: &str, note: &str) -> bool {
     }
     let mut pieces = note.chunks(PIECE).filter(|c| c.len() == PIECE.min(note.len()));
     pieces.any(|c| page.contains(&c.iter().collect::<String>()))
+}
+
+/// Заголовок окна начинается с названия разговора из уведомления: длинное сообщение на страницу попадает не целиком.
+fn same_name(window: &str, name: &str) -> bool {
+    // длинное название плашка обрезает: тогда хватает начала
+    let cut = name.ends_with('…');
+    let name = bare(name);
+    let common = ["claude", "claudecode", "chatgpt", "newchat", "newsession", "новыйчат", "новаясессия"];
+    // заголовок «Название - Claude»: сверяем название целиком, а не начало чужого, подлиннее
+    let window = window.rsplit_once(" - ").map_or(window, |w| w.0);
+    name.chars().count() >= 6
+        && !common.contains(&name.as_str())
+        && (bare(window) == name || cut && name.chars().count() >= 30 && bare(window).starts_with(&name))
 }
 
 /// Без пробелов и переносов: так сравнивается то, что стоит в поле.
@@ -203,12 +256,18 @@ fn until<T>(ms: u64, step: u64, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     }
 }
 
+/// Уведомление: название разговора и текст.
+pub struct Note {
+    pub name: String,
+    pub text: String,
+}
+
 /// Отправить `text` (он уже в буфере обмена) в чат, куда ведёт уведомление `note`.
 /// `press` открывает чат, `back` — окно, где человек работал.
-pub fn send(fits: &dyn Fn(&str) -> bool, press: impl FnOnce(), note: &str, text: &str, back: HWND) -> Sent {
+pub fn send(fits: &dyn Fn(&str) -> bool, press: impl FnOnce(), note: &Note, text: &str, back: HWND) -> Sent {
     let front = || unsafe { GetForegroundWindow() };
     // чат и так перед глазами — прятать нечего
-    let open = owned(front(), fits);
+    let open = owned(front(), fits) && !small(front());
     let veils: Vec<Veil> = if open {
         Vec::new()
     } else {
@@ -216,14 +275,19 @@ pub fn send(fits: &dyn Fn(&str) -> bool, press: impl FnOnce(), note: &str, text:
     };
     let count = veils.len();
     press();
-    let Some(h) = until(5000, 30, || Some(front()).filter(|h| owned(*h, fits))) else {
+    let hold = || veils.iter().for_each(Veil::hold);
+    let out = |h: &HWND| owned(*h, fits) && !small(*h);
+    let Some(h) = until(5000, 15, || {
+        hold();
+        Some(front()).filter(out)
+    }) else {
         crate::journal::debug("quiet", &format!("окно не вышло вперёд (спрятано {count})"));
         return Sent::No;
     };
-    let why = match write(h, note, text) {
+    let why = match write(h, note, text, &hold) {
         Ok(()) => {
             unsafe {
-                if !open && IsWindow(Some(back)).as_bool() {
+                if !open && IsWindow(Some(back)).as_bool() && !small(back) {
                     let _ = SetForegroundWindow(back);
                 }
             }
@@ -238,7 +302,7 @@ pub fn send(fits: &dyn Fn(&str) -> bool, press: impl FnOnce(), note: &str, text:
 }
 
 /// Написать и отправить; ошибка — на чём остановились.
-fn write(h: HWND, note: &str, text: &str) -> Result<(), &'static str> {
+fn write(h: HWND, note: &Note, text: &str, hold: &dyn Fn()) -> Result<(), &'static str> {
     let front = || unsafe { GetForegroundWindow() } == h;
     let paste = |e: &'static str| {
         // как раньше: вставить, а отправит человек
@@ -249,13 +313,29 @@ fn write(h: HWND, note: &str, text: &str) -> Result<(), &'static str> {
         return paste("нет доступа к окну");
     };
     // программа ещё переключает разговоры: верим странице, только если текст виден дважды подряд
-    std::thread::sleep(Duration::from_millis(500));
-    let mut seen = 0;
-    let field = until(6000, 250, || {
+    for _ in 0..25 {
+        hold();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (mut seen, mut tries, mut size) = (0, 0, 0);
+    let (mut by_text, mut by_name, mut has) = (false, false, false);
+    let began = Instant::now();
+    let field = until(8000, 250, || {
+        hold();
+        tries += 1;
         let (page, field) = eyes.look(h).ok()?;
-        seen = if same_chat(&page, note) { seen + 1 } else { 0 };
+        (by_text, by_name) = (same_chat(&page, &note.text), same_name(&title(h), &note.name));
+        (size, has) = (page.chars().count(), field.is_some());
+        seen = if by_text || by_name { seen + 1 } else { 0 };
         field.filter(|_| seen >= 2)
     });
+    crate::journal::info(
+        "quiet",
+        &format!(
+            "чат: проходов {tries}, {} мс, букв {size}, по тексту {by_text}, по названию {by_name}, поле {has}",
+            began.elapsed().as_millis()
+        ),
+    );
     let Some(field) = field else {
         return paste("нужный чат не найден");
     };
@@ -270,6 +350,9 @@ fn write(h: HWND, note: &str, text: &str) -> Result<(), &'static str> {
         return Err("окно ушло назад");
     }
     if until(1500, 60, || value(&field).filter(|v| *v == want)).is_none() {
+        let v = value(&field);
+        let (n, inside) = v.map_or((0, false), |v| (v.chars().count(), v.contains(&want)));
+        crate::journal::info("quiet", &format!("поле: букв {n}, в ответе {}, ответ внутри {inside}", want.chars().count()));
         return Err("в поле не только ответ");
     }
     if !front() {
@@ -285,6 +368,7 @@ fn write(h: HWND, note: &str, text: &str) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::COLORREF;
 
     #[test]
     fn тот_ли_чат() {
@@ -296,6 +380,9 @@ mod tests {
         ));
         assert!(!same_chat(&page, "Удалить старые снимки из папки?"));
         assert!(!same_chat(&page, "ок"), "слишком коротко, чтобы узнать чат");
+        assert!(same_name("Правки острова - Claude", "Правки острова"));
+        assert!(!same_name("Правки острова и снега - Claude", "Правки острова"), "похожее название — другой чат");
+        assert!(!same_name("New chat - Claude", "New chat"), "таких разговоров много");
         assert_eq!(tight(" да,\r\n конечно\u{200b}"), "да,конечно");
     }
 
@@ -325,14 +412,13 @@ mod tests {
             .spawn()
             .unwrap();
         let fits = |e: &str| e == "msedge.exe";
-        let title = |h: HWND| {
-            let mut b = [0u16; 100];
-            let n = unsafe { GetWindowTextW(h, &mut b) } as usize;
-            String::from_utf16_lossy(&b[..n])
-        };
         let h = until(20_000, 200, || windows_of(&fits).into_iter().find(|h| title(*h).contains("wait"))).expect("окно Edge");
         std::thread::sleep(Duration::from_secs(2));
         unsafe {
+            // как у Claude: окно «слоистое», а свёрнутым остаётся активным
+            SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_LAYERED.0 as isize);
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+            let _ = SetForegroundWindow(h);
             let _ = ShowWindow(h, SW_MINIMIZE);
         }
         std::thread::sleep(Duration::from_secs(1));
@@ -342,10 +428,37 @@ mod tests {
             let _ = SetForegroundWindow(h);
         };
         let back = unsafe { GetForegroundWindow() };
-        let sent = send(&fits, press, "Выпускаю новую версию для всех?", "да, давай", back);
-        let (got, style, small) = (title(h), unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) }, unsafe { IsIconic(h) }.as_bool());
+        let note = |text: &str| Note {
+            name: "Другое название".into(),
+            text: text.into(),
+        };
+        // всё это время следим, не показалось ли окно
+        let (at, stop) = (h.0 as isize, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let end = stop.clone();
+        let watch = std::thread::spawn(move || {
+            let (h, mut seen, mut all) = (HWND(at as *mut _), 0, 0);
+            while !end.load(std::sync::atomic::Ordering::Relaxed) {
+                all += 1;
+                if !small(h) && !hidden(h) && !small(h) {
+                    seen += 1;
+                }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            (seen, all)
+        });
+        let sent = send(&fits, press, &note("Выпускаю новую версию для всех?"), "да, давай", back);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (seen, all) = watch.join().unwrap();
+        println!("окно видно {seen} раз из {all}");
+        let bare_region = || unsafe {
+            let r = CreateRectRgn(0, 0, 0, 0);
+            let kind = GetWindowRgn(h, r);
+            let _ = DeleteObject(r.into());
+            kind == RGN_ERROR
+        };
+        let (got, whole, folded) = (title(h), bare_region(), small(h));
         // чужой разговор: текст вставлен, но не отправлен
-        let other = send(&fits, press, "Удалить все снимки из папки?", "нет", back);
+        let other = send(&fits, press, &note("Удалить все снимки из папки?"), "нет", back);
         let after = title(h);
         let _ = run.kill();
         let _ = run.wait();
@@ -354,8 +467,9 @@ mod tests {
         }
         assert_eq!(sent, Sent::Yes);
         assert!(got.contains("got да, давай"), "заголовок: {got}");
-        assert_eq!(style & WS_EX_LAYERED.0 as isize, 0, "окно осталось прозрачным");
-        assert!(small, "свёрнутое окно должно свернуться обратно");
+        assert!(whole, "окно осталось с пустой областью");
+        assert_eq!(seen, 0, "окно мелькнуло");
+        assert!(folded, "свёрнутое окно должно свернуться обратно");
         assert_eq!(other, Sent::Shown);
         assert!(after.contains("got да, давай"), "в чужой чат ушло: {after}");
     }
