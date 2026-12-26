@@ -59,7 +59,10 @@ pub fn save(g: &Gfx, isle: &mut Island, dir: &Path, name: &str) -> Result<()> {
 /// Движение по кадрам: `n` снимков через `gap` кадров (60 в секунду).
 pub fn film(g: &Gfx, isle: &mut Island, dir: &Path, name: &str, n: usize, gap: usize) -> Result<()> {
     for i in 0..n {
-        shoot(g, isle, dir, &format!("film-{name}-{i:02}"))?;
+        crate::motion::LIVE.set(true);
+        let done = shoot(g, isle, dir, &format!("film-{name}-{i:02}"));
+        crate::motion::LIVE.set(false);
+        done?;
         for _ in 0..gap {
             isle.step(1.0 / 60.0);
             isle.live(1.0 / 60.0);
