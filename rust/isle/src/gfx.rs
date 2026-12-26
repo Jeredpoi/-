@@ -2,7 +2,7 @@
 //! рисование через Direct2D, текст через DirectWrite. Окно без собственного битмапа
 //! (WS_EX_NOREDIRECTIONBITMAP): прозрачность и плавность даёт сама композиция Windows.
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -28,7 +28,14 @@ pub struct Gfx {
     pub white: f32,
     /// яркость того, на чём рисуем (sRGB, 0…1): под неё пересчитывается прозрачность, см. `alpha_on`
     pub ground: std::cell::Cell<f32>,
+    /// где что-то нарисовано в последних кадрах (точки экрана): за этими границами кадр прозрачный
+    spots: std::cell::Cell<[Spot; 3]>,
+    /// рисовали не весь кадр — столько и показать
+    part: std::cell::Cell<Option<Spot>>,
 }
+
+/// Кусок кадра в точках экрана: слева, сверху, справа, снизу.
+type Spot = [i32; 4];
 
 thread_local! {
     /// видеоустройство одно на все окна потока: у каждого своего уходили бы лишние десятки мегабайт
@@ -148,7 +155,10 @@ impl Gfx {
                 height,
                 white: 1.0,
                 ground: std::cell::Cell::new(DARK),
+                spots: Default::default(),
+                part: Default::default(),
             };
+            g.whole();
             g.bind(dpi)?;
             Ok(g)
         }
@@ -182,12 +192,58 @@ impl Gfx {
         }
         self.width = width;
         self.height = height;
+        self.whole();
         self.bind(dpi)
+    }
+
+    /// В буферах неизвестно что — следующие кадры рисуются целиком.
+    pub fn whole(&self) {
+        self.spots.set([[0, 0, self.width as i32, self.height as i32]; 3]);
+        self.part.set(None);
+    }
+
+    /// Весь рисунок этого кадра помещается в `r` (DIP). Возвращает, какой кусок перерисовать: он же и то, что осталось
+    /// от прошлых кадров. Остальное окно прозрачное и не трогается — чёлка обходится в разы дешевле, чем весь кадр.
+    pub fn only(&self, r: D2D_RECT_F) -> D2D_RECT_F {
+        let (mut dpi, mut dpi_y) = (96.0, 96.0);
+        unsafe { self.ctx.GetDpi(&mut dpi, &mut dpi_y) };
+        let k = dpi / 96.0;
+        let (w, h) = (self.width as i32, self.height as i32);
+        let l = ((r.left * k).floor() as i32).clamp(0, w - 1);
+        let t = ((r.top * k).floor() as i32).clamp(0, h - 1);
+        let now = [
+            l,
+            t,
+            ((r.right * k).ceil() as i32).clamp(l + 1, w),
+            ((r.bottom * k).ceil() as i32).clamp(t + 1, h),
+        ];
+        let old = self.spots.get();
+        // кадр ложится в буфер позапрошлого; третий — про запас
+        let all = old.iter().fold(now, |a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+        self.spots.set([now, old[0], old[1]]);
+        self.part.set(Some(all));
+        rect(all[0] as f32 / k, all[1] as f32 / k, all[2] as f32 / k, all[3] as f32 / k)
     }
 
     /// Показать кадр. Ждёт следующего обновления экрана — так кадры идут ровно в такт монитору.
     pub fn present(&self) -> Result<()> {
-        unsafe { self.swap.Present(1, DXGI_PRESENT(0)).ok() }
+        let mut part = self.part.take().map(|[left, top, right, bottom]| RECT { left, top, right, bottom });
+        let r = match &mut part {
+            Some(r) => {
+                let p = DXGI_PRESENT_PARAMETERS {
+                    DirtyRectsCount: 1,
+                    pDirtyRects: r,
+                    ..Default::default()
+                };
+                unsafe { self.swap.Present1(1, DXGI_PRESENT(0), &p) }
+            }
+            None => unsafe { self.swap.Present(1, DXGI_PRESENT(0)) },
+        };
+        // экран погашен или закрыт — кадр мог не сменить буфер
+        if r.0 != 0 {
+            self.whole();
+        }
+        r.ok()
     }
 
     pub fn text_format(&self, size: f32, weight: DWRITE_FONT_WEIGHT) -> Result<IDWriteTextFormat> {

@@ -1,6 +1,6 @@
 //! Чат глазами острова: выполнить команды из ответа ИИ, выбрать файл, диктовка в поле ввода.
 
-use crate::chatview::{Act, Hit, News};
+use crate::chatview::{Act, HIDDEN, Hit, News};
 use crate::toast::{Action, Status};
 use crate::voice::Say;
 use crate::{App, aiacts, homeacts, journal, panel, theme};
@@ -16,8 +16,13 @@ impl App {
         if self.island.panel.chat.dragging() {
             unsafe { SetCapture(self.hwnd) };
         }
+        self.chat_act(h, act);
+    }
+
+    pub fn chat_act(&mut self, h: Hit, act: Act) {
         match act {
             Act::None => {}
+            Act::Copied => self.status("Скопировано", "", crate::textview::COPY, 1200),
             Act::Settings => crate::settings_window::open_at(self.hwnd, "ИИ"),
             Act::Attach => {
                 let n = self.with_menu(Self::attach_menu);
@@ -31,6 +36,7 @@ impl App {
                     self.island.panel.chat.resolved(i, done);
                 }
             }
+            Act::Open(url) => crate::shell_open(&url, None),
             Act::Removed(s) => self.show_status(Status {
                 title: "Разговор удалён".into(),
                 sub: "Нажми, чтобы вернуть".into(),
@@ -41,7 +47,16 @@ impl App {
                 important: true,
             }),
         }
+        self.keep_chat_list();
         self.dirty = true;
+    }
+
+    /// Список разговоров спрятали или вернули — запомнить.
+    pub fn keep_chat_list(&mut self) {
+        let hidden = self.island.panel.chat.hidden;
+        if hidden != crate::ai::flag(&self.settings, HIDDEN, false) {
+            self.put_setting(HIDDEN, hidden.into());
+        }
     }
 
     fn attach_menu(&mut self) -> u32 {
@@ -149,7 +164,7 @@ impl App {
                     if self.island.state != crate::island::State::Expanded {
                         match ask.first() {
                             Some(a) => self.chat_note("ИИ ждёт подтверждения", &a.label()),
-                            None => self.chat_note("ИИ ответил", &text),
+                            None => self.chat_note("ИИ ответил", &crate::chatmd::plain(&text)),
                         }
                     }
                     self.island.panel.chat.answered(text, ask);

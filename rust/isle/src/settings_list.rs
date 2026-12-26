@@ -5,7 +5,7 @@ use crate::aisettings::{Pick, Press};
 use crate::{hotkeys, panel};
 
 const SLIDERS: &str = "M4.5 7h8.5M17 7h2.5M4.5 17h2.5M11 17h8.5M15 4.5v5M9 14.5v5";
-const CONTRAST: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 3.5v17M12 8h4.5M12 12h6.5M12 16h4.5";
+const CONTRAST: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 3.5v17M13.4 4v16M14.8 4.5v15M16.2 5v14M17.6 6.2v11.6M19 8v8";
 const WAVE: &str = "M4 10v4M8 7v10M12 4.5v15M16 8v8M20 10.5v3";
 const BELL: &str = "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4";
 const CLIPBOARD: &str = "M9 3.5h6a1 1 0 0 1 1 1V6H8V4.5a1 1 0 0 1 1-1zM8 5H6.5A1.5 1.5 0 0 0 5 6.5v12A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-12A1.5 1.5 0 0 0 17.5 5H16M9 11h6M9 15h4";

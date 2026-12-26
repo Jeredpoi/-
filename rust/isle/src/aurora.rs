@@ -16,6 +16,9 @@ use windows::core::Result;
 
 const W: usize = 96;
 const H: usize = 48;
+/// клеток в сетке шума
+const NX: usize = 24;
+const NY: usize = 16;
 /// сторона образца обложки
 const S: usize = 24;
 /// сначала остаётся столько крупных пятен
@@ -34,6 +37,8 @@ pub struct Aurora {
     beat: f64,
     since: f64,
     px: Vec<Rgb>,
+    /// насколько точка далека от середины, 0…1
+    far: Vec<f64>,
     fresh: Cell<bool>,
     bmp: RefCell<Option<ID2D1Bitmap1>>,
 }
@@ -50,6 +55,12 @@ impl Aurora {
             beat: 0.0,
             since: 0.0,
             px: vec![[0.0; 3]; W * H],
+            far: (0..W * H)
+                .map(|i| {
+                    let (u, v) = (((i % W) as f64 + 0.5) / W as f64, ((i / W) as f64 + 0.5) / H as f64);
+                    smooth((u - 0.5).hypot(v - 0.5) / 0.7)
+                })
+                .collect(),
             fresh: Cell::new(true),
             bmp: RefCell::new(None),
         };
@@ -104,13 +115,21 @@ impl Aurora {
     fn render(&mut self, warp: f64) {
         let src = self.now();
         let t = self.t * 0.05;
+        // крупные медленные пятна и детали помельче
+        let shift = |u: f64, v: f64| {
+            let a = noise(u * 0.35 + t, v * 0.35 + t * 0.7) * 0.65 + noise(u * 0.9 + t * 1.2 + 100.0, v * 0.9 - t) * 0.35;
+            let b = noise(u * 0.35 - t * 0.8 + 50.0, v * 0.35 + t * 0.5 + 50.0) * 0.65 + noise(u * 0.9 - t, v * 0.9 + t * 1.1 + 100.0) * 0.35;
+            (a, b)
+        };
+        // шум меняется плавно: считаем его в узлах редкой сетки, между ними — прямые. Раз в десять дешевле, на глаз то же
+        let net: Vec<(f64, f64)> = (0..(NX + 1) * (NY + 1))
+            .map(|i| shift((i % (NX + 1)) as f64 / NX as f64, (i / (NX + 1)) as f64 / NY as f64))
+            .collect();
         for (i, p) in self.px.iter_mut().enumerate() {
             let (u, v) = (((i % W) as f64 + 0.5) / W as f64, ((i / W) as f64 + 0.5) / H as f64);
             // к середине искажение сильнее
-            let k = (1.0 - smooth((u - 0.5).hypot(v - 0.5) / 0.7)) * warp;
-            // крупные медленные пятна и детали помельче
-            let a = noise(u * 0.35 + t, v * 0.35 + t * 0.7) * 0.65 + noise(u * 0.9 + t * 1.2 + 100.0, v * 0.9 - t) * 0.35;
-            let b = noise(u * 0.35 - t * 0.8 + 50.0, v * 0.35 + t * 0.5 + 50.0) * 0.65 + noise(u * 0.9 - t, v * 0.9 + t * 1.1 + 100.0) * 0.35;
+            let k = (1.0 - self.far[i]) * warp;
+            let (a, b) = between(&net, u, v);
             let c = pick(&src, (u + a * k).clamp(0.0, 1.0), (v + b * k).clamp(0.0, 1.0));
             // насыщеннее и чуть темнее — под белый текст
             let l = luma(c);
@@ -120,7 +139,8 @@ impl Aurora {
     }
 
     /// Готовый кадр на видеокарте.
-    pub fn bitmap(&self, g: &Gfx) -> Result<ID2D1Bitmap1> {
+    /// `dim` — во сколько раз темнее самих цветов: под белым текстом. У одного фона всегда одинаковое.
+    pub fn bitmap(&self, g: &Gfx, dim: f32) -> Result<ID2D1Bitmap1> {
         let mut slot = self.bmp.borrow_mut();
         if let Some(b) = slot.as_ref().filter(|_| !self.fresh.get()) {
             return Ok(b.clone());
@@ -130,7 +150,7 @@ impl Aurora {
             .px
             .iter()
             .map(|p| {
-                let [r, gr, b] = p.map(|x| half(hdr::linear(x) * g.white));
+                let [r, gr, b] = p.map(|x| half(hdr::linear(x) * g.white * dim));
                 [r, gr, b, one]
             })
             .collect();
@@ -161,6 +181,16 @@ impl Aurora {
         *slot = Some(b.clone());
         Ok(b)
     }
+}
+
+/// Сдвиг в точке между узлами сетки.
+fn between(net: &[(f64, f64)], u: f64, v: f64) -> (f64, f64) {
+    let (x, y) = (u * NX as f64, v * NY as f64);
+    let (i, j) = ((x as usize).min(NX - 1), (y as usize).min(NY - 1));
+    let (fx, fy) = (x - i as f64, y - j as f64);
+    let at = |i: usize, j: usize| net[j * (NX + 1) + i];
+    let mix = |a: (f64, f64), b: (f64, f64), k: f64| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
+    mix(mix(at(i, j), at(i + 1, j), fx), mix(at(i, j + 1), at(i + 1, j + 1), fx), fy)
 }
 
 fn smooth(x: f64) -> f64 {

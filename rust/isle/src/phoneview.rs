@@ -81,7 +81,7 @@ const ICONS: [&str; 17] = [
     LINK,
     "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 11v5M12 8h.01",
     "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.5v2.5H14zM17.5 17.5H20V20h-2.5zM7 7h.01M17 7h.01M7 17h.01",
-    "M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9M4.5 4.5V9H9",
+    "M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4.5V9H15",
     "M5 4.5h14A1.5 1.5 0 0 1 20.5 6v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18V6A1.5 1.5 0 0 1 5 4.5zM3.5 16l5-5 4 4 2.5-2.5 5.5 5.5M15.5 8.5h.01",
     "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4",
     "M7 7.5l10 9-5 4v-17l5 4-10 9",
@@ -213,6 +213,7 @@ pub struct PhoneView {
     /// картинки: None — читается или не читается
     pics: RefCell<HashMap<String, Option<ID2D1Bitmap1>>>,
     logos: RefCell<HashMap<usize, ID2D1Bitmap1>>,
+    badges: crate::badge::Badges,
     /// что где нарисовано в последнем кадре: по этому и попадают мышью
     zones: RefCell<Vec<(Hit, [f32; 4])>>,
     widths: RefCell<HashMap<String, f32>>,
@@ -319,6 +320,7 @@ impl PhoneView {
             worker: None,
             pics: Default::default(),
             logos: Default::default(),
+            badges: crate::badge::Badges::new(g)?,
             zones: Default::default(),
             widths: Default::default(),
             icons: ICONS.iter().map(|i| ui::geo(g, i)).collect::<Result<_>>()?,
@@ -1014,11 +1016,8 @@ impl PhoneView {
             self.empty(p, x0, w, lt, lh);
         } else {
             let scroll = self.scroll[which].x as f32;
-            unsafe {
-                p.g.ctx
-                    .PushAxisAlignedClip(&p.r([x0 + PAD, lt, w - 2.0 * PAD, lh]), D2D1_ANTIALIAS_MODE_ALIASED);
-            }
             let max = self.max_scroll(which);
+            let view = ui::view(p.g, p.r([x0 + PAD, lt, w - 2.0 * PAD, lh]), scroll, max);
             let rw = w - 2.0 * PAD - if max > 0.0 { 10.0 } else { 0.0 };
             for i in 0..n {
                 let y = lt + i as f32 * STEP - scroll;
@@ -1037,7 +1036,7 @@ impl PhoneView {
                     self.row(&row, i, x0 + PAD, y, rw, (lt, lh));
                 }
             }
-            unsafe { p.g.ctx.PopAxisAlignedClip() };
+            drop(view);
             if max > 0.0 {
                 edit::bar(p.g, p.k, p.ox + x0 + w - PAD - 4.0, p.oy + lt, lh, scroll, max, p.a);
             }
@@ -1128,8 +1127,13 @@ impl PhoneView {
             tx = x + 76.0;
         } else {
             p.k.fill_round(p.g, p.ox + x + 10.0, p.oy + y + 12.0, 32.0, 32.0, 8.0, theme::PLATE, p.a);
-            let ic = if it.text.is_some() { Ic::Text } else { Ic::File };
-            p.icon(ic, x + 18.5, y + 20.5, 15.0, theme::MUTED);
+            if it.text.is_some() {
+                p.icon(Ic::Text, x + 18.5, y + 20.5, 15.0, theme::MUTED);
+            } else {
+                // как на Полке: лист с расширением
+                let name = it.name.as_deref().unwrap_or(path);
+                self.badges.draw(p.g, p.k, name, p.ox + x + 14.0, p.oy + y + 16.0, 24.0, p.a);
+            }
         }
         let mut right = x + w - 10.0;
         if it.path.is_some() {

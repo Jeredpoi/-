@@ -49,7 +49,7 @@ const ICONS: [&str; 22] = [
     "M4.5 4.5h15A1.5 1.5 0 0 1 21 6v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 15V6a1.5 1.5 0 0 1 1.5-1.5zM9 20h6M12 16.5V20", // Monitor
     "M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8.5 9h7M12 9v7", // Scan
     "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.5v2.5H14zM17.5 17.5H20V20h-2.5zM7 7h.01M17 7h.01M7 17h.01",                   // Qr
-    "M16.5 3.5a2.1 2.1 0 0 1 3 3L17 9l-3-3zM14 6l4 4M13.5 7.5L5 16v3h3l8.5-8.5",                                                // Pipette
+    "M14.5 6.5l3-3a2.1 2.1 0 0 1 3 3l-3 3M12.5 5.5l6 6M14 8.5L5.5 17v1.5H7l8.5-8.5M5.5 18.5L4 20",                              // Pipette
     "M9 19.5h10.5M5 13.5l8-8a1.5 1.5 0 0 1 2.1 0l3.4 3.4a1.5 1.5 0 0 1 0 2.1L11 19.5H9l-4-4a1.4 1.4 0 0 1 0-2zM9 9.5l5 5",      // Eraser
     "M4.5 6.5h9A1.5 1.5 0 0 1 15 8v8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 3 16V8a1.5 1.5 0 0 1 1.5-1.5zM15 10.5l6-3.5v10l-6-3.5", // Record
     "M4.5 4.5h15A1.5 1.5 0 0 1 21 6v12a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V6a1.5 1.5 0 0 1 1.5-1.5zM7 9.5l2.5 2.5L7 14.5M12 15h5", // Terminal
@@ -261,7 +261,6 @@ struct Fmts {
     head: IDWriteTextFormat,
     item: IDWriteTextFormat,
     ago: IDWriteTextFormat,
-    t11: IDWriteTextFormat,
     muted: IDWriteTextFormat,
     semi12: IDWriteTextFormat,
     vol: IDWriteTextFormat,
@@ -347,7 +346,6 @@ impl Home {
             head: ui::one_line(g, 10.0, sb, lead)?,
             item: ui::one_line(g, 13.0, n, lead)?,
             ago: ui::one_line(g, 11.0, n, trail)?,
-            t11: ui::one_line(g, 11.0, n, center)?,
             muted: wrap(12.0, n, lead, DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?,
             semi12: ui::one_line(g, 12.0, sb, lead)?,
             vol: ui::one_line(g, 12.0, n, trail)?,
@@ -1350,7 +1348,7 @@ impl Home {
     /// Фон карточки по виду плеера: живой или обложка, сильно размытая, и лёгкая тень сверху.
     fn backdrop(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, alpha: f32) -> Result<()> {
         if self.player == Player::Glow {
-            return self.glow(g, k, ox, oy, alpha);
+            return self.glow(g, ox, oy, alpha);
         }
         let Some((b, _)) = self.cover.as_ref().filter(|_| self.player != Player::Compact) else {
             return Ok(());
@@ -1417,9 +1415,9 @@ impl Home {
         Ok(())
     }
 
-    /// Живой фон: маленький кадр, плавно растянутый на карточку, и лёгкая тень под белый текст.
-    fn glow(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, alpha: f32) -> Result<()> {
-        let b = self.aurora.bitmap(g)?;
+    /// Живой фон: маленький кадр, плавно растянутый на карточку сразу затемнённый под белый текст.
+    fn glow(&self, g: &Gfx, ox: f32, oy: f32, alpha: f32) -> Result<()> {
+        let b = self.aurora.bitmap(g, 0.72)?;
         let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
             extendModeX: D2D1_EXTEND_MODE_CLAMP,
             extendModeY: D2D1_EXTEND_MODE_CLAMP,
@@ -1443,7 +1441,6 @@ impl Home {
             });
             br.SetOpacity(alpha);
             g.ctx.FillRoundedRectangle(&card, &br);
-            g.ctx.FillRoundedRectangle(&card, k.color(g, BLACK, alpha * 0.28));
         }
         Ok(())
     }
@@ -1724,10 +1721,8 @@ impl Home {
             if hover == Some(Hit::Recent(i as u8)) {
                 k.fill_round(g, l, rt, INNER_W, RECENT_ROW, 10.0, CARD_HOVER, alpha);
             }
-            k.fill_round(g, l + 8.0, rt + 6.0, 28.0, 28.0, 8.0, theme::PLATE, alpha);
-            let pic = clip.thumb(g, it, gfx::rect(l + 8.0, rt + 6.0, l + 36.0, rt + 34.0), 8.0, alpha);
-            if !pic && it.kind() != Kind::Image {
-                k.text(g, "T", &self.f.t11, gfx::rect(l + 8.0, rt + 6.0, l + 36.0, rt + 34.0), theme::MUTED, alpha);
+            if !clip.thumb(g, it, gfx::rect(l + 8.0, rt + 6.0, l + 36.0, rt + 34.0), 8.0, alpha) {
+                clip.glyph(g, k, it, l + 8.0, rt + 6.0, alpha);
             }
             let ago = ago(it.time());
             let aw = measure(&self.dwrite, &ago, &self.f.ago);

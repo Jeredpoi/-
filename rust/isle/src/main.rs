@@ -23,6 +23,7 @@ mod capture;
 mod character;
 mod chatacts;
 mod chatdata;
+mod chatmd;
 mod chatview;
 mod claude;
 mod clip;
@@ -256,6 +257,10 @@ const CLOCK: &str = "M12 7.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M12 11v3l2 1.5
 const DOWNLOAD: &str = "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14";
 
 const TIMER_CLOCK: usize = 1;
+/// Как часто смотреть, где курсор, мс: рядом с островом, вдалеке и когда мышь давно лежит.
+const HIT_FAST: u32 = 33;
+const HIT_FAR: u32 = 60;
+const HIT_REST: u32 = 150;
 const TIMER_HIT: usize = 2;
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -384,6 +389,12 @@ struct App {
     phone_used: Instant,
     power: keys::Power,
     last_tick_draw: Instant,
+    /// когда спрашивали то, что меняется редко
+    slow_at: Instant,
+    /// где мышь стояла, с каких пор и как часто её сейчас опрашивают
+    mouse_was: (i32, i32),
+    mouse_at: Instant,
+    hit_ms: u32,
     /// открыто меню или окно выбора файла
     modal: bool,
     agenda: agenda::Agenda,
@@ -483,6 +494,7 @@ impl App {
                     self.toast_click();
                 } else if self.island.state == State::Expanded {
                     let t = self.panel_target();
+                    self.island.panel.tapped();
                     self.press(t);
                 } else {
                     self.handle(Ev::Click);
@@ -720,6 +732,7 @@ impl App {
             }
             Ev::Key(k) => {
                 if self.island.state == State::Expanded && self.island.panel.key(k) {
+                    self.keep_chat_list();
                     self.dirty = true;
                 }
             }
@@ -780,7 +793,8 @@ impl App {
             }
             Ev::Right if self.island.state == State::Expanded && matches!(self.panel_target(), Some(panel::Target::Chat(_))) => {
                 if let Some(panel::Target::Chat(h)) = self.panel_target() {
-                    self.with_menu(|a| a.island.panel.chat.menu(h, a.hwnd));
+                    let act = self.with_menu(|a| a.island.panel.chat.menu(h, a.hwnd));
+                    self.chat_act(h, act);
                     self.dirty = true;
                 }
             }
@@ -876,8 +890,13 @@ impl App {
             }
             Ev::Tick => {
                 welcome::tick(self.hwnd, &self.settings.hotkey);
-                // Windows иногда двигает окна уже после сообщения о смене разрешения
-                self.place();
+                // то, что меняется редко, спрашиваем у Windows дважды в секунду, а не каждый тик
+                if self.slow_at.elapsed().as_millis() >= 500 {
+                    self.slow_at = Instant::now();
+                    // Windows иногда двигает окна уже после сообщения о смене разрешения
+                    self.place();
+                    self.winter_tick();
+                }
                 self.alarms();
                 self.agenda_tick();
                 self.rec_chip();
@@ -887,7 +906,6 @@ impl App {
                     self.show_status(s);
                 }
                 self.phone_tick();
-                self.winter_tick();
                 // поверх полноэкранной игры пропущенное напоминание не висит — вернётся после неё
                 self.island.toasts.quiet = self.island.hidden;
                 self.island.toasts.let_go();
@@ -934,6 +952,7 @@ impl App {
                     self.dirty |= self.island.state == State::Collapsed;
                 }
                 self.update_hit();
+                self.pace_hit();
             }
             Ev::Display => {
                 // включили или выключили HDR, сдвинули яркость SDR, переставили мониторы
@@ -1010,13 +1029,20 @@ impl App {
             .iter()
             .any(|k| s.rest.get(*k) != self.settings.rest.get(*k));
         let vpn = s.vpn_status != self.settings.vpn_status;
+        let pill = ["Character", "BuddyOutfit", "MusicPill", "ShowClock", "ClockSeconds", "Use24h"]
+            .iter()
+            .any(|k| s.rest.get(*k) != self.settings.rest.get(*k));
         self.settings = s;
         launcher::apply(&self.settings);
+        if !self.island.animating() {
+            self.last = Instant::now();
+        }
+        if pill {
+            self.island.refresh_pill();
+        }
         self.look_apply();
         self.winter_tick();
-        if sized(self.hwnd, self.real_dpi, &self.settings) != self.dpi {
-            self.handle(Ev::Dpi(self.real_dpi));
-        }
+        self.resize_island();
         if place && let Some(w) = &self.weather {
             w.send(weather::Cmd::Refresh);
         }
@@ -1033,11 +1059,23 @@ impl App {
         let Some((key, v)) = settings_window::live() else { return };
         self.settings.rest.insert(key.into(), (v as f64 / 100.0).into());
         if key == "IslandOpacity" {
-            self.island.opacity = v as f32 / 100.0;
-        } else if sized(self.hwnd, self.real_dpi, &self.settings) != self.dpi {
-            self.handle(Ev::Dpi(self.real_dpi));
+            self.island.opacity_to = v as f32 / 100.0;
+        } else {
+            self.resize_island();
         }
         self.dirty = true;
+    }
+
+    /// Размер из настроек: окно сразу нового размера, а остров плавно дорастает до него с прежнего.
+    fn resize_island(&mut self) {
+        let old = self.dpi;
+        if sized(self.hwnd, self.real_dpi, &self.settings) == old {
+            return;
+        }
+        self.handle(Ev::Dpi(self.real_dpi));
+        let z = self.island.zoom * old as f32 / self.dpi as f32;
+        self.island.zoom = z.clamp(0.3, 3.0);
+        self.last = Instant::now();
     }
 
     /// Вид и вкладки из настроек.
@@ -1059,8 +1097,8 @@ impl App {
         let s = &self.settings;
         let on = |k: &str| ai::flag(s, k, true);
         self.island.look.tint_on = on("CoverTint");
-        theme::apply(&ai::text(s, "AccentHex", "#ECECF1"), ai::text(s, "Theme", "dark") == "sunset");
-        self.island.opacity = s.rest.get("IslandOpacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 1.0) as f32;
+        theme::turn(&ai::text(s, "AccentHex", "#ECECF1"), ai::text(s, "Theme", "dark") == "sunset");
+        self.island.opacity_to = s.rest.get("IslandOpacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 1.0) as f32;
         self.island.panel.set_tabs(s);
         self.island.winter.apply(s);
         self.island.rim.dance = on("EdgeDance");
@@ -2450,6 +2488,31 @@ impl App {
         }
     }
 
+    /// Мышь далеко от чёлки или давно лежит — опрашиваем её реже: процессор спит дольше, а разницы не видно.
+    fn pace_hit(&mut self) {
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        if (p.x, p.y) != self.mouse_was {
+            (self.mouse_was, self.mouse_at) = ((p.x, p.y), Instant::now());
+        }
+        let s = scale(self.dpi);
+        let (dx, dy) = ((p.x - self.origin.0) as f64 / s, (p.y - self.origin.1) as f64 / s);
+        let calm = self.island.state == State::Collapsed && !self.island.grown && !self.island.drop_hint && !self.modal;
+        let ms = if !calm || self.island.hit(dx, dy, 220.0) || (self.island.away() && dy < 220.0) {
+            HIT_FAST
+        } else if self.mouse_at.elapsed().as_secs() >= 3 {
+            HIT_REST
+        } else {
+            HIT_FAR
+        };
+        if ms != self.hit_ms {
+            self.hit_ms = ms;
+            unsafe { SetTimer(Some(self.hwnd), TIMER_HIT, ms, None) };
+        }
+    }
+
     /// Мышь: сквозные клики вне острова, «вытягивание» чёлки под курсором, раскрытие толчком в верхний край.
     fn update_hit(&mut self) {
         // курсор над меню — это не «ушёл с острова»
@@ -2834,6 +2897,10 @@ fn run() -> Result<()> {
             phone_used: Instant::now(),
             power: Default::default(),
             last_tick_draw: Instant::now(),
+            slow_at: Instant::now(),
+            mouse_was: (0, 0),
+            mouse_at: Instant::now(),
+            hit_ms: HIT_FAST,
             modal: false,
             agenda: agenda::Agenda::new(),
             weather_told: None,
@@ -2863,10 +2930,13 @@ fn run() -> Result<()> {
         dragdrop::accept(hwnd);
         app.island.panel.clip.attach(hwnd, WM_CLIPIMG);
         app.look_apply();
+        // при запуске переходить не от чего
+        app.island.opacity = app.island.opacity_to;
+        theme::apply(&ai::text(&app.settings, "AccentHex", "#ECECF1"), theme::sunset());
         app.island.panel.weather.set_cities(weather::cities(&app.settings.rest));
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(Some(hwnd), TIMER_CLOCK, 1000, None);
-        SetTimer(Some(hwnd), TIMER_HIT, 33, None); // пока клики идут сквозь окно, мышь над островом видна только опросом
+        SetTimer(Some(hwnd), TIMER_HIT, HIT_FAST, None); // пока клики идут сквозь окно, мышь над островом видна только опросом
 
         app.sync_banners();
         welcome::boot();

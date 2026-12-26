@@ -15,7 +15,7 @@ use windows::core::Result;
 pub const SCAN: &str =
     "M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8.5 9h7M12 9v7";
 const QR: &str = "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.5v2.5H14zM17.5 17.5H20V20h-2.5zM7 7h.01M17 7h.01M7 17h.01";
-const PIPETTE: &str = "M16.5 3.5a2.1 2.1 0 0 1 3 3L17 9l-3-3zM14 6l4 4M13.5 7.5L5 16v3h3l8.5-8.5";
+const PIPETTE: &str = "M14.5 6.5l3-3a2.1 2.1 0 0 1 3 3l-3 3M12.5 5.5l6 6M14 8.5L5.5 17v1.5H7l8.5-8.5M5.5 18.5L4 20";
 
 fn said(ok: bool, icon: &'static str, title: &str, sub: impl Into<String>) -> Said {
     Said {

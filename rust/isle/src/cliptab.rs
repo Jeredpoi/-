@@ -30,7 +30,7 @@ use windows_numerics::Matrix3x2;
 
 // иконки — `Icons` C#-версии, порядок как в `Ic`
 const ICONS: [&str; 18] = [
-    "M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9M4.5 4.5V9H9M12 8v4l2.5 1.5",
+    "M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5M12 7.5V12l3 2",
     "M9 4h6l-1 5 3 3v1.5H7V12l3-3zM12 13.5V20",
     "M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2h8A1.5 1.5 0 0 1 20.5 9v9a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z",
     "M12 5v14M5 12h14",
@@ -43,7 +43,7 @@ const ICONS: [&str; 18] = [
     "M5 4.5h14A1.5 1.5 0 0 1 20.5 6v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18V6A1.5 1.5 0 0 1 5 4.5zM3.5 16l5-5 4 4 2.5-2.5 5.5 5.5M15.5 8.5h.01",
     "M5 4.5h14A1.5 1.5 0 0 1 20.5 6v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18V6A1.5 1.5 0 0 1 5 4.5zM7.5 4.5v15M16.5 4.5v15M3.5 9h4M3.5 15h4M16.5 9h4M16.5 15h4",
     "M6.5 3.5h7l4 4v12a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1zM13.5 3.5v4h4",
-    "M16.5 3.5a2.1 2.1 0 0 1 3 3L17 9l-3-3zM14 6l4 4M13.5 7.5L5 16v3h3l8.5-8.5",
+    "M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.9-.8 1.9-1.7c0-1.3-1-1.6-1-2.7c0-.9.8-1.6 1.8-1.6H17a3.5 3.5 0 0 0 3.5-3.5C20.5 6.7 16.7 3.5 12 3.5zM7.8 12h.01M9.3 8h.01M13.8 7.3h.01",
     "M14 4.5h5.5V10M19.5 4.5L11 13M17 14v4.5a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1H10",
     "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14",
     "M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15M9.5 12h5M12 9.5v5",
@@ -64,7 +64,7 @@ enum Ic {
     Image,
     Film,
     File,
-    Pipette,
+    Palette,
     External,
     Download,
     Crop,
@@ -112,7 +112,7 @@ const TYPES: [(Cat, &str, Ic); 7] = [
     (Cat::Video, "Видео", Ic::Film),
     (Cat::Files, "Файлы", Ic::File),
     (Cat::Code, "Код", Ic::Code),
-    (Cat::Color, "Цвета", Ic::Pipette),
+    (Cat::Color, "Цвета", Ic::Palette),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1765,7 +1765,7 @@ impl ClipTab {
                 k.text(g, b, &self.f_12, r(x + 14.0, cy + 34.0, x + w, cy + 64.0), theme::FG, a);
             }
         } else {
-            unsafe { g.ctx.PushAxisAlignedClip(&r(RX - 1.0, lt, RR + 1.0, lb), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            let view = ui::view(g, r(RX - 1.0, lt, RR + 1.0, lb), self.scroll.x as f32, self.max_scroll());
             let mut y = lt - self.scroll.x as f32;
             let mut want = Vec::new();
             let mut nth = 0;
@@ -1797,7 +1797,7 @@ impl ClipTab {
                 }
                 y += h;
             }
-            unsafe { g.ctx.PopAxisAlignedClip() };
+            std::mem::drop(view);
             // миниатюр, которых ещё нет, просим у фона
             for (key, p) in want {
                 self.ask(key, p);
@@ -1897,6 +1897,38 @@ impl ClipTab {
         }
     }
 
+    /// Плитка 28×28 с тем, что в записи: цвет, ссылка, код, файл, текст.
+    pub fn glyph(&self, g: &Gfx, k: &Kit, it: &Item, lx: f32, ly: f32, a: f32) {
+        k.fill_round(g, lx, ly, 28.0, 28.0, 8.0, theme::PLATE, a);
+        match (it.kind(), swatch(it.text())) {
+            (Kind::Color, Some(c)) => {
+                k.fill_round(g, lx, ly, 28.0, 28.0, 8.0, c, a);
+                k.stroke_round(g, lx, ly, 28.0, 28.0, 8.0, SWATCH_BORDER, a);
+            }
+            (Kind::Text | Kind::Email | Kind::Phone, _) => {
+                let l = match it.kind() {
+                    Kind::Email => "@",
+                    Kind::Phone => "☏",
+                    _ => "T",
+                };
+                k.text(g, l, &self.f_letter, gfx::rect(lx, ly, lx + 28.0, ly + 28.0), theme::MUTED, a);
+            }
+            (kind, _) => {
+                let ic = match (kind, it.cat()) {
+                    (Kind::Link, _) => Ic::Link,
+                    (Kind::Code, _) => Ic::Code,
+                    (Kind::Color, _) => Ic::Palette,
+                    (Kind::Image, _) => Ic::Image,
+                    (Kind::Files, Cat::Video) => Ic::Film,
+                    (Kind::Files, Cat::Image) => Ic::Image,
+                    (Kind::Files, _) => Ic::File,
+                    _ => Ic::Text,
+                };
+                k.icon(g, self.icon(ic), lx + 6.5, ly + 6.5, 15.0, 1.75, theme::MUTED, a);
+            }
+        }
+    }
+
     /// Одна запись. Возвращает миниатюру, которую надо загрузить.
     fn row(&self, g: &Gfx, k: &Kit, i: usize, ox: f32, y: f32, h: f32, hover: Option<Hit>, a: f32) -> Option<(String, std::path::PathBuf)> {
         let it = &self.history.items[i];
@@ -1921,33 +1953,7 @@ impl ClipTab {
             }
             text_x = lx + 56.0 + 12.0;
         } else {
-            k.fill_round(g, lx, ly, 28.0, 28.0, 8.0, theme::PLATE, a);
-            match (it.kind(), swatch(it.text())) {
-                (Kind::Color, Some(c)) => {
-                    k.fill_round(g, lx, ly, 28.0, 28.0, 8.0, c, a);
-                    k.stroke_round(g, lx, ly, 28.0, 28.0, 8.0, SWATCH_BORDER, a);
-                }
-                (Kind::Text | Kind::Email | Kind::Phone, _) => {
-                    let l = match it.kind() {
-                        Kind::Email => "@",
-                        Kind::Phone => "☏",
-                        _ => "T",
-                    };
-                    k.text(g, l, &self.f_letter, gfx::rect(lx, ly, lx + 28.0, ly + 28.0), theme::MUTED, a);
-                }
-                (kind, _) => {
-                    let ic = match (kind, it.cat()) {
-                        (Kind::Link, _) => Ic::Link,
-                        (Kind::Code, _) => Ic::Code,
-                        (Kind::Color, _) => Ic::Pipette,
-                        (Kind::Files, Cat::Video) => Ic::Film,
-                        (Kind::Files, Cat::Image) => Ic::Image,
-                        (Kind::Files, _) => Ic::File,
-                        _ => Ic::Text,
-                    };
-                    k.icon(g, self.icon(ic), lx + 6.5, ly + 6.5, 15.0, 1.75, theme::MUTED, a);
-                }
-            }
+            self.glyph(g, k, it, lx, ly, a);
             text_x = lx + 28.0 + 12.0;
         }
         let right = if over { RR - 12.0 - 28.0 * 4.0 - 8.0 } else { RR - 12.0 - 8.0 };

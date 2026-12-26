@@ -1,4 +1,4 @@
-//! Вкладка «Чат» — как `ChatView.xaml` C#-версии: лента с Клоди, поле ввода с вложениями и диктовкой, история над кружком.
+//! Вкладка «Чат»: слева разговоры, справа — сам разговор и поле ввода в одной карточке. Ответы ИИ — с разметкой (`chatmd.rs`).
 //! Действия, которым нужен весь остров (запуск программ, микрофон, выбор файла), — в `chatacts.rs`.
 
 use std::cell::RefCell;
@@ -11,6 +11,7 @@ use crate::ai;
 use crate::aiacts::Action;
 use crate::character::{Character, Input, Mood};
 use crate::chatdata::{self, History, Msg, Session};
+use crate::chatmd::{self, Block, Kind, Mark};
 use crate::clip::{self, Got};
 use crate::clipimg::{self, Out, Worker};
 use crate::edit::{self, Edit, Field};
@@ -29,60 +30,126 @@ use crate::theme::{self, Rgba, hex};
 use crate::ui::{self, Kit};
 use crate::voice::SharedWave;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::Result;
+use windows::core::{PCWSTR, Result, w};
 
 const H: f32 = 400.0;
-const ROW: f32 = 44.0;
-const GAP: f32 = 10.0;
-/// поле ввода: левый край и ширина
-const CX: f32 = ROW + GAP;
-const CW: f32 = CONTENT_W - 2.0 * CX;
-const EX: f32 = CX + 37.0;
-const EW: f32 = CW - 74.0;
-const EDIT_MAX: f32 = 110.0;
-/// поля панели с лентой
+/// слева — разговоры
+const SIDE: f32 = 190.0;
+const NEW_H: f32 = 38.0;
+const SEEK_Y: f32 = 46.0;
+const LIST_Y: f32 = 88.0;
+const FOOT: f32 = 30.0;
+const CHAT_H: f32 = 32.0;
+const DAY_H: f32 = 24.0;
+/// справа — разговор: левый край и ширина карточки
+const MX: f32 = SIDE + 12.0;
+const MW: f32 = CONTENT_W - MX;
+/// строка с названием разговора
+const HEAD: f32 = 42.0;
+/// поле ввода: отступ от краёв карточки, левый край и ширина
+const EDGE: f32 = 12.0;
+const CX: f32 = MX + EDGE;
+const CW: f32 = MW - 2.0 * EDGE;
+const EX: f32 = CX + 42.0;
+const EW: f32 = CW - 42.0 - 80.0;
+const EDIT_MIN: f32 = 44.0;
+const EDIT_MAX: f32 = 98.0;
+/// текст длиннее строки стоит над кнопками: левый край, ширина и высота ряда кнопок под ним
+const TALL_X: f32 = CX + 14.0;
+const TALL_W: f32 = CW - 28.0;
+const TALL_ROW: f32 = 34.0;
+/// кнопка в поле ввода
+const KEY: f32 = 32.0;
+/// лента: отступ сверху и между репликами
 const PAD: f32 = 14.0;
-const BUBBLE_W: f32 = 680.0;
-const BUBBLE_X: f32 = 12.0;
+const NEXT: f32 = 12.0;
+/// вопрос: наибольшая ширина текста, поля пузыря, правый край
+const ASK_W: f32 = 430.0;
+const BUBBLE_X: f32 = 14.0;
 const BUBBLE_Y: f32 = 9.0;
-const AVATAR: f32 = 34.0;
+const ASK_R: f32 = CONTENT_W - 26.0;
+/// ответ: Клоди слева, текст без пузыря
+const FACE_X: f32 = MX + 18.0;
+const SAY_X: f32 = FACE_X + 40.0;
+const SAY_W: f32 = CONTENT_W - 34.0 - SAY_X;
+/// строчка с кнопками под ответом
+const TOOLS: f32 = 30.0;
+/// карточка с просьбой подтвердить или с ошибкой
+const BOX: f32 = 14.0;
+/// код: шапка с языком и поля
+const CODE_TOP: f32 = 28.0;
+const CODE_PAD: f32 = 12.0;
 const PIC_W: f32 = 180.0;
 const PIC_H: f32 = 120.0;
 /// карточка вложения
 const CARD: f32 = 56.0;
 const FILE_W: f32 = 170.0;
-/// история
-const MENU_W: f32 = 330.0;
-const MENU_ROW: f32 = 42.0;
-const MENU_HEAD: f32 = 8.0 + 34.0 + 6.0 + 34.0 + 4.0;
-const MENU_FOOT: f32 = 36.0;
 const MAX_FILES: usize = 8;
+
+/// Настройка: список разговоров спрятан.
+pub const HIDDEN: &str = "ChatListHidden";
+
+/// шрифт кода есть в любой Windows
+const MONO: PCWSTR = w!("Consolas");
 
 const PANE: Rgba = hex(0x0B0B0D, 1.0);
 const PANE_BORDER: Rgba = hex(0xFFFFFF, 0x0D as f32 / 255.0);
 const DANGER: Rgba = theme::status::ERROR;
 const INK: Rgba = hex(0x08080A, 1.0);
 
-const HISTORY: &str = "M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9M4.5 4.5V9H9M12 8v4l2.5 1.5";
 const SEND: &str = "M12 19V5M6 11l6-6 6 6";
 const FILE: &str = "M6.5 3.5h7l4 4v12a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1zM13.5 3.5v4h4";
 const PLUS: &str = "M12 5v14M5 12h14";
 const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
 
-const IDEAS: [&str; 3] = [
-    "Объясни простыми словами, как работает VPN",
-    "Помоги написать вежливое письмо о переносе встречи",
-    "Придумай пять идей, чем заняться в выходные",
+const COPY: &str = "M9 9h10v10a1 1 0 0 1-1 1H10a1 1 0 0 1-1-1zM5 15V5a1 1 0 0 1 1-1h9";
+const AGAIN: &str = "M4.5 12a7.5 7.5 0 0 1 13-5l2 2M19.5 4.5V9H15M19.5 12a7.5 7.5 0 0 1-13 5l-2-2M4.5 19.5V15H9";
+const LIST: &str = "M5 5h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM9.5 5v14";
+const DOWN: &str = "M12 5v14M6 13l6 6 6-6";
+
+/// С чего начать: что умеет, вопрос целиком, значок.
+const IDEAS: [(&str, &str, &str); 4] = [
+    (
+        "Напомнить",
+        "Напомни через час сделать перерыв",
+        "M6 16V11a6 6 0 1 1 12 0v5l1.5 2H4.5zM10.5 21h3",
+    ),
+    (
+        "Разобраться",
+        "Объясни просто, как работает VPN",
+        "M9 18h6M10.5 21h3M9 15.2a6 6 0 1 1 6 0V18H9z",
+    ),
+    ("Написать", "Напиши письмо о переносе встречи", "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"),
+    (
+        "Придумать",
+        "Придумай пять идей на выходные",
+        "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6",
+    ),
 ];
+const IDEA: (f32, f32) = (296.0, 54.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
+    /// просто фон
     Pane,
-    Badge,
+    // разговоры слева
+    New,
+    Search,
+    Chat(usize),
+    ChatX(usize),
+    /// поле с новым названием
+    Name,
+    Clear,
+    /// спрятать или показать список разговоров
+    Fold,
+    // шапка
+    Model,
+    // поле ввода
     Add,
     Input,
     Mic,
@@ -92,24 +159,26 @@ pub enum Hit {
     FileX(usize),
     RecCancel,
     RecDone,
+    // пустой разговор
     Buddy,
     Connect,
-    Recent(usize),
-    RecentX(usize),
     Idea(usize),
-    /// текст сообщения
+    // лента
+    /// строка ответа рядом с текстом: видны кнопки под ним
+    Row(usize),
     Text(usize),
+    /// ссылка: реплика, кусок, номер в куске
+    Link(usize, usize, usize),
+    Copy(usize),
+    /// «Копировать» у кода: реплика и кусок
+    Code(usize, usize),
+    Again,
     Run(usize),
     Skip(usize),
     /// вопрос, на который пришла ошибка, — ещё раз
     Retry,
-    // история
-    Menu,
-    Search,
-    New,
-    Chat(usize),
-    ChatX(usize),
-    Clear,
+    /// в конец ленты
+    Down,
 }
 
 impl Hit {
@@ -119,18 +188,22 @@ impl Hit {
 
     /// Просто фон — курсор обычный.
     pub fn is_blank(self) -> bool {
-        matches!(self, Hit::Pane | Hit::Menu | Hit::File(_))
+        matches!(self, Hit::Pane | Hit::File(_) | Hit::Row(_))
     }
 }
 
 /// Что должен сделать остров.
 pub enum Act {
     None,
+    /// ушло в буфер — плашка «Скопировано»
+    Copied,
     Settings,
     Attach,
     Mic,
     MicCancel,
     Run(Action),
+    /// открыть ссылку из ответа
+    Open(String),
     /// разговор удалён — плашка «вернуть»
     Removed(Box<Session>),
 }
@@ -149,22 +222,82 @@ pub enum News {
 
 const RETRY_W: f32 = 104.0;
 
+/// Где на экране буквы `a..b` раскладки.
+fn rects(l: &IDWriteTextLayout, a: usize, b: usize) -> Vec<D2D_RECT_F> {
+    let (a, n) = (a as u32, (b - a) as u32);
+    let mut count = 0;
+    unsafe {
+        let _ = l.HitTestTextRange(a, n, 0.0, 0.0, None, &mut count);
+        let mut m = vec![DWRITE_HIT_TEST_METRICS::default(); count as usize];
+        if l.HitTestTextRange(a, n, 0.0, 0.0, Some(&mut m), &mut count).is_err() {
+            return Vec::new();
+        }
+        m.iter().map(|m| gfx::rect(m.left, m.top, m.left + m.width, m.top + m.height)).collect()
+    }
+}
+
+/// Кусок реплики, готовый к показу. Место — от угла текста реплики.
+struct Piece {
+    b: Block,
+    lay: Option<IDWriteTextLayout>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    /// с какой единицы UTF-16 начинается в тексте реплики
+    start: usize,
+    len: usize,
+    /// подложки кода внутри строки и места ссылок — от начала раскладки
+    chips: Vec<D2D_RECT_F>,
+    links: Vec<(Vec<D2D_RECT_F>, String)>,
+}
+
+impl Piece {
+    /// Где начинается сама раскладка текста.
+    fn text(&self) -> (f32, f32) {
+        if self.b.kind == Kind::Code {
+            (self.x + CODE_PAD, self.y + CODE_TOP + 8.0)
+        } else {
+            (self.x, self.y)
+        }
+    }
+}
+
 struct Row {
     user: bool,
     text: String,
     files: Vec<String>,
     /// ждёт «Выполнить»
     ask: Option<Action>,
-    /// ИИ ещё думает
-    wait: bool,
-    layout: Option<IDWriteTextLayout>,
+    /// ИИ ещё думает — с какого времени
+    wait: Option<Instant>,
+    /// вместо ответа — ошибка
+    bad: bool,
+    pieces: Vec<Piece>,
     tw: f32,
     th: f32,
-    /// верх пузыря, его размер
+    /// верх реплики, её размер
     y: f32,
     w: f32,
     h: f32,
-    born: f32,
+    /// сколько секунд реплика на экране: появляется куском за куском
+    age: f32,
+}
+
+impl Row {
+    /// За сколько секунд реплика появляется целиком.
+    fn life(&self) -> f32 {
+        0.34 + 0.07 * (self.pieces.len().saturating_sub(1)).min(14) as f32
+    }
+
+    fn done(&self) -> bool {
+        self.age >= self.life()
+    }
+
+    /// Проявление куска номер `n`, 0…1.
+    fn come(&self, n: usize) -> f32 {
+        motion::out(motion::span(self.age, 0.07 * n.min(14) as f32, 0.34))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -189,18 +322,20 @@ struct Fonts {
     title: IDWriteTextFormat,
     muted: IDWriteTextFormat,
     small: IDWriteTextFormat,
-    head: IDWriteTextFormat,
+    day: IDWriteTextFormat,
     btn: IDWriteTextFormat,
     left: IDWriteTextFormat,
     bold: IDWriteTextFormat,
     tiny: IDWriteTextFormat,
-    letter: IDWriteTextFormat,
-    dot: IDWriteTextFormat,
+    /// номер пункта — вплотную к тексту
+    sign: IDWriteTextFormat,
+    right: IDWriteTextFormat,
     text: IDWriteTextFormat,
+    head: IDWriteTextFormat,
+    code: IDWriteTextFormat,
 }
 
 struct Icons {
-    history: ID2D1PathGeometry,
     send: ID2D1PathGeometry,
     file: ID2D1PathGeometry,
     plus: ID2D1PathGeometry,
@@ -208,11 +343,35 @@ struct Icons {
     close: ID2D1PathGeometry,
     mic: ID2D1PathGeometry,
     drop: ID2D1PathGeometry,
+    copy: ID2D1PathGeometry,
+    again: ID2D1PathGeometry,
+    down: ID2D1PathGeometry,
+    list: ID2D1PathGeometry,
+    ideas: Vec<ID2D1PathGeometry>,
+}
+
+/// Строка списка разговоров: день или сам разговор.
+enum Line {
+    Day(&'static str),
+    Chat(usize),
 }
 
 pub struct ChatView {
     pub edit: Edit,
+    /// текст длиннее строки — стоит над кнопками
+    tall: bool,
+    /// поле ввода на экране: высота, левый край текста — догоняют нужные
+    comp: f32,
+    ex: f32,
+    /// разговор сменили — лента проявляется, 0…1
+    swap: f32,
+    /// где сейчас на экране строки списка и насколько видны; `moving` — ещё едут
+    spots: HashMap<String, (f32, f32)>,
+    moving: bool,
     search: Edit,
+    /// новое название разговора; `naming` — какого
+    name: Edit,
+    naming: Option<String>,
     settings: Settings,
     ready: bool,
     sees: bool,
@@ -239,10 +398,26 @@ pub struct ChatView {
     click: (usize, Instant),
     scroll: f32,
     goal: f32,
-    menu: bool,
-    menu_t: f32,
-    menu_scroll: f32,
-    found: Vec<usize>,
+    /// печатают в поиске по разговорам
+    seek: bool,
+    side: f32,
+    side_goal: f32,
+    /// список слева: строка и её верх
+    lines: Vec<(Line, f32)>,
+    lines_h: f32,
+    /// подложка открытого разговора: где она и насколько видна
+    mark: (f32, f32),
+    /// что скопировали: реплика, кусок (код) и когда — на кнопке галочка
+    copied: Option<(usize, Option<usize>, Instant)>,
+    /// список разговоров спрятан, и насколько он уже уехал
+    pub hidden: bool,
+    fold: f32,
+    /// ширина плашки с моделью
+    chip_w: f32,
+    /// кнопка «вниз»: насколько видна
+    down: f32,
+    /// цвет ссылок в раскладке; прозрачность — своя у каждого кадра
+    ink: ID2D1SolidColorBrush,
     /// файлы держат над вкладкой
     pub over: bool,
     /// что Клоди знает о погоде и времени
@@ -265,14 +440,29 @@ impl ChatView {
     pub fn new(g: &Gfx) -> Result<Self> {
         let (left, mid) = (DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_CENTER);
         let (norm, semi) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        let text = g.text_format(13.0, norm)?;
-        unsafe { text.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)? };
+        // строки ленты стоят просторнее обычного: длинный ответ легче читать
+        let body = |size: f32, weight, step: f32| -> Result<IDWriteTextFormat> {
+            let f = g.text_format(size, weight)?;
+            unsafe {
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
+                f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, step, step * 0.78)?;
+            }
+            Ok(f)
+        };
         let (tx, rx) = channel();
         let mut face = Character::new(3);
         face.step(0.0, &Input::default());
         Ok(Self {
-            edit: Edit::new(g, true, 13.0, EW, 42.0, (2.0, 12.0), "Напиши сообщение")?,
-            search: Edit::new(g, false, 13.0, MENU_W - 16.0, 34.0, (10.0, 0.0), "Поиск по разговорам")?,
+            edit: Edit::new(g, true, 13.0, EW, EDIT_MIN, (2.0, 13.0), "Спроси что угодно")?,
+            tall: false,
+            comp: EDIT_MIN,
+            ex: EX,
+            swap: 1.0,
+            spots: HashMap::new(),
+            moving: true,
+            search: Edit::new(g, false, 12.5, SIDE, 34.0, (12.0, 0.0), "Поиск")?,
+            name: Edit::new(g, false, 12.5, SIDE - 8.0, CHAT_H - 2.0, (10.0, 0.0), "Название")?,
+            naming: None,
             settings: Settings::default(),
             ready: false,
             sees: false,
@@ -294,10 +484,18 @@ impl ChatView {
             click: (usize::MAX, Instant::now()),
             scroll: 0.0,
             goal: 0.0,
-            menu: false,
-            menu_t: 0.0,
-            menu_scroll: 0.0,
-            found: Vec::new(),
+            seek: false,
+            side: 0.0,
+            side_goal: 0.0,
+            lines: Vec::new(),
+            lines_h: 0.0,
+            mark: (0.0, 0.0),
+            copied: None,
+            hidden: false,
+            fold: 0.0,
+            chip_w: 0.0,
+            down: 0.0,
+            ink: unsafe { g.ctx.CreateSolidColorBrush(&g.srgb(1.0, 1.0, 1.0, 1.0), None)? },
             over: false,
             world: Input::default(),
             buddy: RefCell::new(Character::new(5)),
@@ -311,20 +509,25 @@ impl ChatView {
             pics: HashMap::new(),
             dwrite: g.dwrite.clone(),
             f: Fonts {
-                title: ui::one_line(g, 15.0, semi, mid)?,
-                muted: ui::one_line(g, 12.0, norm, mid)?,
+                title: ui::one_line(g, 20.0, semi, mid)?,
+                muted: ui::one_line(g, 12.5, norm, mid)?,
                 small: ui::one_line(g, 11.0, norm, left)?,
-                head: ui::one_line(g, 10.0, semi, mid)?,
+                day: ui::one_line(g, 10.5, semi, left)?,
                 btn: ui::one_line(g, 12.5, semi, mid)?,
                 left: ui::one_line(g, 12.5, norm, left)?,
-                bold: ui::one_line(g, 12.5, semi, left)?,
+                bold: ui::one_line(g, 13.0, semi, left)?,
                 tiny: ui::one_line(g, 10.5, norm, left)?,
-                letter: ui::one_line(g, 15.0, semi, mid)?,
-                dot: ui::one_line(g, 11.0, semi, mid)?,
-                text,
+                sign: ui::one_line(g, 13.0, norm, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+                right: ui::one_line(g, 11.0, norm, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+                text: body(13.5, norm, 20.0)?,
+                head: body(15.5, semi, 23.0)?,
+                code: unsafe {
+                    let f = body(12.0, norm, 17.0)?;
+                    f.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
+                    f
+                },
             },
             i: Icons {
-                history: ui::geo(g, HISTORY)?,
                 send: ui::geo(g, SEND)?,
                 file: ui::geo(g, FILE)?,
                 plus: ui::geo(g, PLUS)?,
@@ -332,6 +535,11 @@ impl ChatView {
                 close: ui::geo(g, CLOSE)?,
                 mic: ui::geo(g, crate::voiceacts::MIC)?,
                 drop: ui::geo(g, crate::DOWNLOAD)?,
+                copy: ui::geo(g, COPY)?,
+                again: ui::geo(g, AGAIN)?,
+                down: ui::geo(g, DOWN)?,
+                list: ui::geo(g, LIST)?,
+                ideas: IDEAS.iter().map(|i| ui::geo(g, i.2)).collect::<Result<_>>()?,
             },
         })
     }
@@ -342,6 +550,7 @@ impl ChatView {
             msg,
             worker: Worker::start(hwnd, msg),
         });
+        self.fit_chip();
     }
 
     /// Настройки ИИ сменились.
@@ -350,16 +559,55 @@ impl ChatView {
         self.ready = ai::ready(s);
         self.sees = ai::vision(s);
         self.line = if self.ready {
-            format!("{} · {} · помнит весь разговор · Shift+Enter — новая строка", ai::service(s), ai::model(s))
+            // «meta-llama/llama-4-scout» — хватит и последней части
+            let m = ai::model(s);
+            format!("{} · {}", ai::service(s), m.rsplit('/').next().unwrap_or(&m))
         } else {
-            "ИИ пока не подключён (Groq — бесплатно)".into()
+            "ИИ не подключён".into()
         };
+        self.fit_chip();
+        let hidden = ai::flag(s, HIDDEN, false);
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            self.fold = hidden as u8 as f32;
+        }
+    }
+
+    /// Левый край карточки с разговором.
+    fn left(&self) -> f32 {
+        MX * (1.0 - self.fold)
+    }
+
+    /// На сколько сдвинуты лента и поле: они всегда посередине карточки. Ширина у них прежняя — строки не прыгают.
+    fn shift(&self) -> f32 {
+        -MX / 2.0 * self.fold
+    }
+
+    pub fn toggle_list(&mut self) {
+        self.renamed(true);
+        self.hidden = !self.hidden;
+        if self.hidden {
+            self.leave_search();
+        }
+    }
+
+    fn fit_chip(&mut self) {
+        let wide: Vec<u16> = self.line.encode_utf16().collect();
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            if let Ok(l) = self.dwrite.CreateTextLayout(&wide, &self.f.small, 1e4, 24.0) {
+                let _ = l.GetMetrics(&mut m);
+            }
+        }
+        self.chip_w = (m.width.ceil() + 34.0).min(260.0);
     }
 
     /// Вкладку показали.
     pub fn shown(&mut self) {
+        self.renamed(false);
+        self.leave_search();
         self.edit.focus(true);
-        self.close_menu();
+        (self.comp, self.ex) = (self.composer_to(), self.ex_to());
         self.sync();
         let key = format!("{} {}", ai::service(&self.settings), ai::model(&self.settings));
         if self.ready && self.asked != key && self.link.is_some() {
@@ -423,43 +671,142 @@ impl ChatView {
 
     // ---------- лента ----------
 
-    fn row(&self, user: bool, text: String, files: Vec<String>) -> Row {
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let max = BUBBLE_W - 2.0 * BUBBLE_X;
-        let layout = unsafe { self.dwrite.CreateTextLayout(&wide, &self.f.text, max, 1e6) }.ok();
+    /// Кусок текста, разложенный по строкам шириной не больше `max`.
+    fn piece(&self, b: Block, x: f32, max: f32) -> Piece {
+        let f = match b.kind {
+            Kind::Head => &self.f.head,
+            Kind::Code => &self.f.code,
+            _ => &self.f.text,
+        };
+        let wide: Vec<u16> = b.text.encode_utf16().collect();
+        let (mut chips, mut links) = (Vec::new(), Vec::new());
         let mut m = DWRITE_TEXT_METRICS::default();
-        if let Some(l) = &layout {
+        let room = if b.kind == Kind::Code { max - 2.0 * CODE_PAD } else { max };
+        let lay = unsafe { self.dwrite.CreateTextLayout(&wide, f, room, 1e6) }.ok();
+        if let Some(l) = &lay {
             unsafe {
+                for s in &b.spans {
+                    let r = DWRITE_TEXT_RANGE {
+                        startPosition: s.a as u32,
+                        length: (s.b - s.a) as u32,
+                    };
+                    let _ = match &s.mark {
+                        Mark::Bold => l.SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, r),
+                        Mark::Italic => l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, r),
+                        Mark::Strike => l.SetStrikethrough(true, r),
+                        Mark::Code => l.SetFontFamilyName(MONO, r).and_then(|_| l.SetFontSize(12.5, r)),
+                        Mark::Link(_) => l.SetUnderline(true, r).and_then(|_| l.SetDrawingEffect(&self.ink, r)),
+                    };
+                }
+                if b.kind == Kind::Code {
+                    let all = DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: wide.len() as u32,
+                    };
+                    let _ = l.SetFontFamilyName(MONO, all);
+                }
                 let _ = l.GetMetrics(&mut m);
             }
+            for s in &b.spans {
+                match &s.mark {
+                    Mark::Code => chips.extend(rects(l, s.a, s.b)),
+                    Mark::Link(u) => links.push((rects(l, s.a, s.b), u.clone())),
+                    _ => {}
+                }
+            }
         }
-        for p in files.iter().filter(|p| chatdata::is_image(p)) {
+        let (w, h) = match b.kind {
+            Kind::Code => (max, m.height.ceil() + CODE_TOP + 18.0),
+            Kind::Rule => (max, 1.0),
+            _ => (m.widthIncludingTrailingWhitespace.min(max).ceil(), m.height.ceil()),
+        };
+        Piece {
+            len: wide.len(),
+            b,
+            lay,
+            x,
+            y: 0.0,
+            w,
+            h,
+            start: 0,
+            chips,
+            links,
+        }
+    }
+
+    fn row(&self, user: bool, text: String, files: Vec<String>) -> Row {
+        let bad = !user && chatdata::service_error(&text);
+        let blocks = if user || bad { vec![Block::plain(&text)] } else { chatmd::parse(&text) };
+        let mut r = Row {
+            user,
+            text,
+            files,
+            ask: None,
+            wait: None,
+            bad,
+            pieces: Vec::new(),
+            tw: 0.0,
+            th: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            age: 0.0,
+        };
+        self.lay_out(&mut r, blocks);
+        for p in r.files.iter().filter(|p| chatdata::is_image(p)) {
             if !self.pics.contains_key(p)
                 && let Some(l) = &self.link
             {
                 l.worker.load(p.clone(), PathBuf::from(p), 720, 480, false);
             }
         }
-        Row {
-            user,
-            text,
-            files,
-            ask: None,
-            wait: false,
-            layout,
-            tw: m.widthIncludingTrailingWhitespace.min(max).ceil(),
-            th: m.height.ceil(),
-            y: 0.0,
-            w: 0.0,
-            h: 0.0,
-            born: 0.0,
+        r
+    }
+
+    /// Куски реплики — сверху вниз.
+    fn lay_out(&self, r: &mut Row, blocks: Vec<Block>) {
+        let max = if r.user {
+            ASK_W
+        } else if r.bad || r.ask.is_some() {
+            SAY_W - 2.0 * BOX
+        } else {
+            SAY_W
+        };
+        let (mut y, mut start) = (0.0, 0);
+        let mut last: Option<Kind> = None;
+        for b in blocks {
+            let x = match b.kind {
+                Kind::Item => 20.0 + b.level as f32 * 18.0,
+                Kind::Quote => 14.0,
+                Kind::Done | Kind::Fail => 26.0,
+                _ => 0.0,
+            };
+            let kind = b.kind;
+            let mut p = self.piece(b, x, max - x);
+            y += match (last, kind) {
+                (None, _) => 0.0,
+                (Some(Kind::Item), Kind::Item) => 4.0,
+                (Some(Kind::Quote), Kind::Quote) => 0.0,
+                (Some(Kind::Done | Kind::Fail), Kind::Done | Kind::Fail) => 6.0,
+                (Some(Kind::Head), _) => 5.0,
+                (_, Kind::Head) => 14.0,
+                (_, Kind::Rule) | (Some(Kind::Rule), _) => 12.0,
+                _ => 9.0,
+            };
+            (p.y, p.start) = (y, start);
+            y += p.h;
+            start += p.len + 1;
+            r.tw = r.tw.max(x + p.w);
+            last = Some(kind);
+            r.pieces.push(p);
         }
+        r.th = y;
     }
 
     fn push(&mut self, r: Row) {
         self.rows.push(r);
         self.relayout();
-        self.goal = self.max_scroll();
+        self.follow();
     }
 
     /// Размеры картинок в пузыре: (x, ширина, высота).
@@ -477,7 +824,7 @@ impl ChatView {
                 Some(None) => continue,
                 None => (CARD, CARD),
             };
-            if x + w > BUBBLE_W - 2.0 * BUBBLE_X {
+            if x + w > ASK_W {
                 break;
             }
             out.push((p.clone(), x, w, h));
@@ -490,70 +837,111 @@ impl ChatView {
         let mut y = 0.0;
         for i in 0..self.rows.len() {
             let r = &self.rows[i];
-            let pics = self.pics_of(r);
-            let ph = pics.iter().map(|p| p.3).fold(0.0, f32::max);
-            let pw = pics.last().map_or(0.0, |p| p.1 + p.2);
-            let mut h = r.th;
-            let mut w = r.tw.max(pw);
-            if r.wait {
-                (w, h) = (26.0, 17.0);
+            let (w, h) = if r.user {
+                let pics = self.pics_of(r);
+                let ph = pics.iter().map(|p| p.3).fold(0.0, f32::max);
+                let pw = pics.last().map_or(0.0, |p| p.1 + p.2);
+                let th = if r.text.is_empty() { 0.0 } else { r.th };
+                let gap = if ph > 0.0 && th > 0.0 { 6.0 } else { 0.0 };
+                (r.tw.max(pw) + 2.0 * BUBBLE_X, ph + gap + th + 2.0 * BUBBLE_Y)
+            } else if r.wait.is_some() {
+                (SAY_W, 22.0)
             } else if r.ask.is_some() {
-                h += 8.0 + 30.0;
-                w = w.max(190.0);
-            } else if self.can_retry(i) {
-                h += 8.0 + 30.0;
-                w = w.max(RETRY_W);
-            } else if r.text.is_empty() {
-                h = 0.0;
-            }
-            if ph > 0.0 {
-                h += ph + if h > 0.0 { 6.0 } else { 0.0 };
-            }
+                (SAY_W, BOX + 24.0 + r.th + 12.0 + 30.0 + BOX)
+            } else if r.bad {
+                let btn = if self.can_retry(i) { 10.0 + 30.0 } else { 0.0 };
+                (SAY_W, r.th + btn + 2.0 * BOX)
+            } else {
+                (SAY_W, r.th + TOOLS)
+            };
+            // под кнопками ответа и так просторно
+            let gap = if !r.user && r.ask.is_none() && !r.bad { 6.0 } else { NEXT };
             let r = &mut self.rows[i];
-            (r.y, r.w, r.h) = (y, w + 2.0 * BUBBLE_X, h + 2.0 * BUBBLE_Y);
-            y += r.h + 8.0;
+            (r.y, r.w, r.h) = (y, w, h);
+            y += h + gap;
         }
         self.goal = self.goal.min(self.max_scroll());
     }
 
-    fn pane_h(&self) -> f32 {
-        H - GAP - self.composer_h()
+    /// Лента: верх и высота видимой части.
+    fn view(&self) -> (f32, f32) {
+        (HEAD, H - EDGE - self.composer_h() - 6.0 - HEAD)
     }
 
     fn max_scroll(&self) -> f32 {
         let all = self.rows.last().map_or(0.0, |r| r.y + r.h);
-        (all - (self.pane_h() - 2.0 * PAD)).max(0.0)
+        (all - (self.view().1 - 2.0 * PAD)).max(0.0)
     }
 
-    /// Левый верхний угол пузыря в координатах вкладки.
+    /// Куда листать, когда появилось новое: в конец, но так, чтобы начало длинного ответа осталось на виду вместе с вопросом.
+    fn follow(&mut self) {
+        let top = self.rows.iter().rfind(|r| r.user).map_or(0.0, |r| r.y);
+        self.goal = self.max_scroll().min(top);
+    }
+
+    /// Левый верхний угол реплики в координатах вкладки.
     fn bubble(&self, r: &Row) -> (f32, f32) {
-        let x = if r.user { CONTENT_W - PAD - 10.0 - r.w } else { PAD + AVATAR };
-        (x, PAD + r.y - self.scroll)
+        let x = if r.user { ASK_R - r.w } else { SAY_X };
+        (x, HEAD + PAD + r.y - self.scroll)
     }
 
-    /// Верх текста внутри пузыря: над ним могут быть картинки.
-    fn text_top(&self, r: &Row) -> f32 {
-        let ph = self.pics_of(r).iter().map(|p| p.3).fold(0.0, f32::max);
-        BUBBLE_Y + if ph > 0.0 { ph + 6.0 } else { 0.0 }
+    /// Где внутри реплики начинается текст.
+    fn text_at(&self, r: &Row) -> (f32, f32) {
+        if r.user {
+            let ph = self.pics_of(r).iter().map(|p| p.3).fold(0.0, f32::max);
+            return (BUBBLE_X, BUBBLE_Y + if ph > 0.0 { ph + 6.0 } else { 0.0 });
+        }
+        match () {
+            _ if r.ask.is_some() => (BOX, BOX + 24.0),
+            _ if r.bad => (BOX, BOX),
+            _ => (0.0, 0.0),
+        }
     }
 
+    /// Точка вкладки → место от начала текста реплики.
+    fn inside(&self, r: &Row, x: f32, y: f32) -> (f32, f32) {
+        let ((bx, by), (tx, ty)) = (self.bubble(r), self.text_at(r));
+        (x - bx - tx, y - by - ty)
+    }
+
+    /// Какая буква реплики под точкой.
     fn at(&self, i: usize, x: f32, y: f32) -> usize {
         let r = &self.rows[i];
-        let (bx, by) = self.bubble(r);
-        let Some(l) = &r.layout else { return 0 };
+        let (x, y) = self.inside(r, x - self.shift(), y);
+        // между кусками — ближайший сверху
+        let Some(p) = r.pieces.iter().rfind(|p| p.y <= y).or(r.pieces.first()) else {
+            return 0;
+        };
+        let Some(l) = &p.lay else { return p.start };
+        let (tx, ty) = p.text();
         let (mut trail, mut inside) = (Default::default(), Default::default());
         let mut m = DWRITE_HIT_TEST_METRICS::default();
         unsafe {
-            let _ = l.HitTestPoint(x - bx - BUBBLE_X, y - by - self.text_top(r), &mut trail, &mut inside, &mut m);
+            let _ = l.HitTestPoint(x - tx, y - ty, &mut trail, &mut inside, &mut m);
         }
-        (m.textPosition + if trail.as_bool() { m.length } else { 0 }) as usize
+        p.start + (m.textPosition + if trail.as_bool() { m.length } else { 0 }) as usize
+    }
+
+    /// Текст реплики, как он виден: место буквы в нём — то же, что в выделении.
+    fn seen(r: &Row) -> Vec<u16> {
+        let mut out = Vec::new();
+        for p in &r.pieces {
+            out.resize(p.start, b'\n' as u16);
+            out.extend(p.b.text.encode_utf16());
+        }
+        out
     }
 
     fn selected(&self) -> Option<String> {
         let (i, a, b) = self.sel?;
-        let wide: Vec<u16> = self.rows.get(i)?.text.encode_utf16().collect();
+        let wide = Self::seen(self.rows.get(i)?);
         let (a, b) = (a.min(b), a.max(b).min(wide.len()));
         (a < b).then(|| String::from_utf16_lossy(&wide[a..b]))
+    }
+
+    /// Реплика целиком — без значков разметки.
+    fn whole(r: &Row) -> String {
+        if r.user { r.text.clone() } else { chatmd::plain(&r.text) }
     }
 
     // ---------- разговор ----------
@@ -563,7 +951,7 @@ impl ChatView {
         if self.busy {
             if self.edit.text().trim().is_empty() {
                 self.edit.set_text(text);
-                self.edit.fit(42.0, EDIT_MAX);
+                self.fit_edit();
             } else {
                 self.say_note("ИИ ещё отвечает — отправь, когда придёт ответ");
             }
@@ -585,11 +973,11 @@ impl ChatView {
     /// Последним в ленте — ответ с ошибкой: его можно попросить заново.
     fn can_retry(&self, i: usize) -> bool {
         let r = &self.rows[i];
-        i + 1 == self.rows.len() && !self.busy && !r.user && !r.wait && r.ask.is_none() && chatdata::service_error(&r.text) && self.rows.iter().any(|r| r.user)
+        i + 1 == self.rows.len() && !self.busy && r.bad && self.rows.iter().any(|r| r.user)
     }
 
     fn retry(&mut self) {
-        if self.rows.is_empty() || !self.can_retry(self.rows.len() - 1) {
+        if self.busy || !self.rows.iter().any(|r| r.user) {
             return;
         }
         while self.rows.last().is_some_and(|r| !r.user) {
@@ -599,13 +987,33 @@ impl ChatView {
         self.dispatch();
     }
 
+    /// Последний ответ можно попросить заново — если по нему остров ничего не сделал: иначе напоминание поставилось бы дважды.
+    fn can_again(&self, i: usize) -> bool {
+        let r = &self.rows[i];
+        let acted = r.pieces.iter().any(|p| matches!(p.b.kind, Kind::Done | Kind::Fail));
+        i + 1 == self.rows.len() && !self.busy && !r.user && !r.bad && r.ask.is_none() && !acted && self.rows.iter().any(|r| r.user)
+    }
+
+    /// Не ждать ответа.
+    fn stop(&mut self) {
+        if !self.busy {
+            return;
+        }
+        self.busy = false;
+        self.turn += 1;
+        self.rows.retain(|r| r.wait.is_none());
+        let r = self.row(false, chatdata::STOPPED.into(), vec![]);
+        self.push(r);
+        self.save();
+    }
+
     /// Разговор из ленты — сервису; в ленте появляется «думает».
     fn dispatch(&mut self) {
         self.busy = true;
         self.turn += 1;
         let list = chatdata::wire(&self.msgs());
         let mut wait = self.row(false, String::new(), vec![]);
-        wait.wait = true;
+        wait.wait = Some(Instant::now());
         self.push(wait);
         let (s, turn) = (self.settings.clone(), self.turn);
         self.spawn(move |say| {
@@ -621,7 +1029,7 @@ impl ChatView {
     /// Ответ пришёл: `text` — уже с отчётами о сделанном, `ask` — что ждёт подтверждения.
     pub fn answered(&mut self, text: String, ask: Vec<Action>) {
         self.busy = false;
-        self.rows.retain(|r| !r.wait);
+        self.rows.retain(|r| r.wait.is_none());
         let first = self.rows.iter().filter(|r| r.user).count() == 1;
         let question = self.rows.iter().find(|r| r.user).map(|r| r.text.clone()).unwrap_or_default();
         let failed = chatdata::service_error(&text);
@@ -689,8 +1097,10 @@ impl ChatView {
 
     fn push_asks(&mut self, ask: Vec<Action>) {
         for a in ask {
-            let mut r = self.row(false, format!("Нужно подтверждение: {}", a.label()), vec![]);
-            r.ask = Some(a);
+            let mut r = self.row(false, String::new(), vec![]);
+            r.ask = Some(a.clone());
+            r.text = format!("Нужно подтверждение: {}", a.label());
+            self.lay_out(&mut r, vec![Block::plain(&a.label())]);
             self.push(r);
         }
     }
@@ -699,6 +1109,14 @@ impl ChatView {
         if self.session.id == id && !self.rows.is_empty() {
             (self.session.title, self.session.ai_title) = (title, true);
             self.save();
+            return;
+        }
+        // уже открыли другой разговор — название всё равно пригодится в списке
+        self.history.sync();
+        if let Some(mut s) = self.history.chats.iter().find(|c| c.id == id).cloned() {
+            (s.title, s.ai_title) = (title, true);
+            self.history.save(&s);
+            self.find();
         }
     }
 
@@ -720,7 +1138,7 @@ impl ChatView {
         };
         self.rows
             .iter()
-            .filter(|r| !r.wait)
+            .filter(|r| r.wait.is_none())
             .map(|r| Msg {
                 user: r.user,
                 text: text(r),
@@ -753,10 +1171,13 @@ impl ChatView {
         self.rows.clear();
         for m in s.msgs.clone() {
             let mut r = self.row(m.user, m.text, m.files);
-            r.born = 1.0;
+            r.age = r.life();
             self.rows.push(r);
         }
         self.session = s;
+        self.swap = 0.0;
+        self.copied = None;
+        self.find();
         self.relayout();
         self.goal = self.max_scroll();
         self.scroll = self.goal;
@@ -774,7 +1195,7 @@ impl ChatView {
     fn new_chat(&mut self) {
         self.save();
         self.reset(Session::new());
-        self.close_menu();
+        self.leave_search();
     }
 
     fn delete(&mut self, i: usize) -> Act {
@@ -852,7 +1273,7 @@ impl ChatView {
             return;
         }
         self.edit.wipe();
-        self.edit.fit(42.0, EDIT_MAX);
+        self.fit_edit();
         let files = std::mem::take(&mut self.files);
         self.note = None;
         self.ask(&text.replace("\r\n", "\n").replace('\r', "\n"), files);
@@ -885,7 +1306,7 @@ impl ChatView {
             let old = old.trim_end();
             let gap = if old.is_empty() { "" } else { " " };
             self.edit.set_text(&format!("{old}{gap}{t}"));
-            self.edit.fit(42.0, EDIT_MAX);
+            self.fit_edit();
             self.edit.focus(true);
             self.relayout();
         } else if !why.is_empty() {
@@ -903,11 +1324,48 @@ impl ChatView {
         (!self.sees && self.files.iter().any(|f| chatdata::is_image(f))).then_some("Модель не видит картинки — уйдёт только текст")
     }
 
-    fn composer_h(&self) -> f32 {
-        let edit = if self.rec == Rec::Off { self.edit.height() } else { 42.0 };
+    /// Высота поля по тексту. Одна строка стоит между кнопками, длинный текст — над ними во всю ширину.
+    fn fit_edit(&mut self) {
+        // решаем всегда по узкому полю, иначе вид прыгал бы туда-сюда
+        self.edit.set_width(EW);
+        self.edit.fit(EDIT_MIN, EDIT_MAX);
+        self.tall = self.edit.height() > EDIT_MIN + 1.0;
+        if self.tall {
+            self.edit.set_width(TALL_W);
+            self.edit.fit(EDIT_MIN, EDIT_MAX);
+        }
+    }
+
+    /// Левый верхний угол поля на вкладке.
+    fn edit_at(&self) -> (f32, f32) {
+        // верх держится за верх рамки: пока она растёт, текст едет вместе с ней
+        (self.ex, H - EDGE - self.comp + self.above())
+    }
+
+    /// Высота подсказки и вложений над текстом.
+    fn above(&self) -> f32 {
         let hint = if self.hint().is_some() { 22.0 } else { 0.0 };
         let strip = if self.files.is_empty() { 0.0 } else { CARD + 8.0 };
-        edit + 2.0 + hint + strip
+        hint + strip
+    }
+
+    /// Высота рамки ввода на экране.
+    fn composer_h(&self) -> f32 {
+        self.comp
+    }
+
+    /// Какой ей надо быть.
+    fn composer_to(&self) -> f32 {
+        let edit = match self.rec {
+            Rec::Off => self.edit.height() + if self.tall { TALL_ROW } else { 0.0 },
+            _ => EDIT_MIN,
+        };
+        edit + self.above()
+    }
+
+    fn ex_to(&self) -> f32 {
+        // к левому краю текст идёт, когда рамка уже почти выросла: раньше там ещё стоит «+»
+        if self.tall && self.composer_to() - self.comp < 20.0 { TALL_X } else { EX }
     }
 
     fn file_w(f: &str) -> f32 {
@@ -931,64 +1389,155 @@ impl ChatView {
         self.rows.is_empty()
     }
 
-    fn recent(&self) -> usize {
-        self.history.chats.len().min(3)
-    }
-
-    /// Приветствие: верх блока, верх строк с недавними разговорами или подсказками.
+    /// Приветствие: верх Клоди и верх карточек под ним.
     fn welcome_y(&self) -> (f32, f32) {
-        let list = if self.recent() > 0 {
-            28.0 + self.recent() as f32 * 30.0
-        } else {
-            8.0 + 3.0 * 36.0
-        };
-        let connect = if self.ready { 0.0 } else { 38.0 };
-        let h = 54.0 + 16.0 + 20.0 + 4.0 + 18.0 + connect + 8.0 + list;
-        let top = ((self.pane_h() - h) / 2.0).max(6.0);
-        (top, top + h - list)
+        let low = if self.ready { 2.0 * IDEA.1 + 8.0 } else { 36.0 };
+        let h = 54.0 + 14.0 + 28.0 + 22.0 + 20.0 + low;
+        let top = ((H - EDGE - self.composer_h() - h) / 2.0).max(8.0);
+        (top, top + h - low)
     }
 
-    /// Строка недавнего разговора: левый край и ширина (без ✕).
-    const RECENT: (f32, f32) = (CONTENT_W / 2.0 - 190.0, 356.0);
-    const IDEA: (f32, f32) = (CONTENT_W / 2.0 - 190.0, 380.0);
-
-    fn menu_rect(&self) -> (f32, f32) {
-        let foot = if self.history.chats.is_empty() { 8.0 } else { MENU_FOOT };
-        let h = MENU_HEAD + self.menu_list_h() + foot;
-        (H - ROW - 8.0 - h, h)
+    /// Карточка-подсказка: левый верхний угол.
+    fn idea_at(i: usize, top: f32) -> (f32, f32) {
+        let l = MX + MW / 2.0 - IDEA.0 - 4.0;
+        (l + (i % 2) as f32 * (IDEA.0 + 8.0), top + (i / 2) as f32 * (IDEA.1 + 8.0))
     }
 
-    fn menu_list_h(&self) -> f32 {
-        (self.found.len().max(1) as f32 * MENU_ROW).min(H - ROW - 12.0 - MENU_HEAD - MENU_FOOT)
+    fn list_h(&self) -> f32 {
+        H - LIST_Y - if self.history.chats.is_empty() { 0.0 } else { FOOT }
     }
 
-    fn menu_max(&self) -> f32 {
-        (self.found.len() as f32 * MENU_ROW - self.menu_list_h()).max(0.0)
+    fn side_max(&self) -> f32 {
+        (self.lines_h - self.list_h()).max(0.0)
     }
 
+    /// Список слева: что подходит под поиск, по дням.
     fn find(&mut self) {
         let q = self.search.text().trim().to_lowercase();
-        self.found = (0..self.history.chats.len())
-            .filter(|&i| q.is_empty() || self.history.chats[i].matches(&q))
-            .collect();
-        self.menu_scroll = self.menu_scroll.min(self.menu_max());
+        let today = crate::caldata::now().0.div_euclid(86_400);
+        self.lines.clear();
+        let mut y = 0.0;
+        let mut day = "";
+        let all = || self.history.chats.iter().enumerate();
+        for (i, c) in all().filter(|c| c.1.pinned).chain(all().filter(|c| !c.1.pinned)) {
+            if !q.is_empty() && !c.matches(&q) {
+                continue;
+            }
+            let d = match today - c.updated.0.div_euclid(86_400) {
+                _ if c.pinned => "Закреплённые",
+                ..=0 => "Сегодня",
+                1 => "Вчера",
+                2..=7 => "На этой неделе",
+                8..=31 => "В этом месяце",
+                _ => "Раньше",
+            };
+            if d != day {
+                day = d;
+                self.lines.push((Line::Day(d), y));
+                y += DAY_H;
+            }
+            self.lines.push((Line::Chat(i), y));
+            y += CHAT_H;
+        }
+        self.lines_h = y;
+        self.moving = true;
+        self.side_goal = self.side_goal.min(self.side_max());
     }
 
-    fn open_menu(&mut self) {
-        self.search.wipe();
-        self.sync();
-        self.menu = true;
-        self.sure = false;
-        self.menu_scroll = 0.0;
+    /// Верх открытого разговора в списке.
+    fn mark_to(&self) -> Option<f32> {
+        let now = |l: &Line| matches!(l, Line::Chat(i) if self.history.chats.get(*i).is_some_and(|c| c.id == self.session.id));
+        self.lines.iter().find(|l| now(&l.0)).map(|l| l.1).filter(|_| !self.welcome())
+    }
+
+    fn enter_search(&mut self) {
+        self.hidden = false;
+        self.seek = true;
         self.edit.focus(false);
         self.search.focus(true);
     }
 
-    fn close_menu(&mut self) {
-        if std::mem::take(&mut self.menu) {
+    fn leave_search(&mut self) {
+        if std::mem::take(&mut self.seek) {
             self.search.focus(false);
             self.edit.focus(true);
+            if !self.search.buf.is_empty() {
+                self.search.wipe();
+                self.find();
+            }
         }
+    }
+
+    // ---------- правка разговора из списка ----------
+
+    fn is_named(&self, i: usize) -> bool {
+        self.naming.is_some() && self.history.chats.get(i).map(|c| &c.id) == self.naming.as_ref()
+    }
+
+    /// Поправить разговор в истории (и открытый, если это он). Время не трогаем: место в списке прежнее.
+    fn retouch(&mut self, id: &str, f: impl Fn(&mut Session)) {
+        self.history.sync();
+        if self.session.id == id {
+            f(&mut self.session);
+        }
+        if let Some(mut s) = self.history.chats.iter().find(|c| c.id == id).cloned() {
+            f(&mut s);
+            self.history.save(&s);
+        }
+        self.find();
+    }
+
+    fn rename(&mut self, id: String, title: &str) {
+        self.leave_search();
+        self.name.set_text(title);
+        self.name.buf.select_all();
+        self.edit.focus(false);
+        self.name.focus(true);
+        self.naming = Some(id);
+    }
+
+    /// Закончить с названием: `keep` — сохранить набранное.
+    fn renamed(&mut self, keep: bool) {
+        let Some(id) = self.naming.take() else { return };
+        self.name.focus(false);
+        self.edit.focus(true);
+        let t = self.name.text().trim().to_string();
+        if keep && !t.is_empty() {
+            self.retouch(&id, |s| (s.title, s.ai_title) = (t.clone(), true));
+        }
+    }
+
+    /// Правая кнопка по разговору в списке.
+    fn chat_menu(&mut self, i: usize, hwnd: HWND) -> Act {
+        self.renamed(true);
+        let Some((id, title, pinned)) = self.history.chats.get(i).map(|c| (c.id.clone(), c.title.clone(), c.pinned)) else {
+            return Act::None;
+        };
+        let no = Default::default();
+        let items = [
+            (1, if pinned { "Открепить" } else { "Закрепить" }.to_string(), no),
+            (2, "Переименовать".into(), no),
+            (3, "Копировать разговор".into(), no),
+            (4, "Удалить".into(), no),
+        ];
+        match crate::menu::popup(hwnd, &items) {
+            1 => self.retouch(&id, |s| s.pinned = !pinned),
+            2 => self.rename(id, &title),
+            3 => {
+                if let Some(c) = self.history.chats.iter().find(|c| c.id == id)
+                    && clip::copy_text(hwnd, &chatdata::transcript(&c.msgs))
+                {
+                    return Act::Copied;
+                }
+            }
+            4 => {
+                if let Some(i) = self.history.chats.iter().position(|c| c.id == id) {
+                    return self.delete(i);
+                }
+            }
+            _ => {}
+        }
+        Act::None
     }
 
     // ---------- мышь ----------
@@ -997,34 +1546,26 @@ impl ChatView {
         if !(0.0..CONTENT_W).contains(&x) || !(0.0..H).contains(&y) {
             return None;
         }
-        if self.menu {
-            let (t, h) = self.menu_rect();
-            if x < MENU_W && (t..t + h).contains(&y) {
-                return Some(self.menu_hit(x, y - t));
-            }
+        if !self.hidden && x < SIDE {
+            return Some(self.side_hit(x, y));
+        }
+        if x < self.left() {
+            return Some(Hit::Pane);
         }
         let ch = self.composer_h();
-        let top = H - ch;
-        if y < top - GAP {
+        if y < H - EDGE - ch {
             return Some(self.pane_hit(x, y));
         }
-        if y < top {
+        let x = x - self.shift();
+        if y >= H - EDGE || !(CX..CX + CW).contains(&x) {
             return Some(Hit::Pane);
         }
-        if x < ROW {
-            return Some(if y >= H - ROW { Hit::Badge } else { Hit::Pane });
-        }
-        if x >= CONTENT_W - ROW {
-            return Some(if y >= H - ROW { Hit::Send } else { Hit::Pane });
-        }
-        if !(CX..CX + CW).contains(&x) {
-            return Some(Hit::Pane);
-        }
-        let low = y >= H - 38.0;
+        let low = y >= H - EDGE - EDIT_MIN;
+        let (first, last) = ((CX..CX + 42.0).contains(&x), x >= CX + CW - 42.0);
         if self.rec != Rec::Off {
-            return Some(match x - CX {
-                d if low && d < 37.0 => Hit::RecCancel,
-                d if low && d >= CW - 37.0 => Hit::RecDone,
+            return Some(match () {
+                _ if low && first => Hit::RecCancel,
+                _ if low && last => Hit::RecDone,
                 _ => Hit::Pane,
             });
         }
@@ -1036,94 +1577,156 @@ impl ChatView {
                 if x >= l + w - 15.0 && y < cy + 15.0 { Hit::FileX(i) } else { Hit::File(i) }
             }));
         }
-        Some(match x - CX {
-            d if low && d < 37.0 => Hit::Add,
-            d if low && d >= CW - 37.0 => Hit::Mic,
+        Some(match () {
+            _ if low && first => Hit::Add,
+            _ if low && last => Hit::Send,
+            _ if low && x >= CX + CW - 78.0 => Hit::Mic,
             _ => Hit::Input,
         })
     }
 
     fn cards_y(&self) -> f32 {
-        H - self.composer_h() + 8.0 + if self.hint().is_some() { 22.0 } else { 0.0 }
+        H - EDGE - self.composer_h() + 8.0 + if self.hint().is_some() { 22.0 } else { 0.0 }
     }
 
-    fn menu_hit(&self, x: f32, y: f32) -> Hit {
-        match y {
-            y if (8.0..42.0).contains(&y) => Hit::Search,
-            y if (48.0..82.0).contains(&y) => Hit::New,
-            y if y >= MENU_HEAD && y < MENU_HEAD + self.menu_list_h() => {
-                let i = ((y - MENU_HEAD + self.menu_scroll) / MENU_ROW) as usize;
-                match self.found.get(i) {
-                    Some(&c) if (MENU_W - 44.0..MENU_W - 12.0).contains(&x) => Hit::ChatX(c),
-                    Some(&c) => Hit::Chat(c),
-                    None => Hit::Menu,
-                }
+    fn side_hit(&self, x: f32, y: f32) -> Hit {
+        if y < NEW_H {
+            if x >= SIDE - NEW_H {
+                return Hit::Fold;
             }
-            y if y >= MENU_HEAD + self.menu_list_h() && !self.history.chats.is_empty() && x < 150.0 => Hit::Clear,
-            _ => Hit::Menu,
+            return if x < SIDE - NEW_H - 6.0 { Hit::New } else { Hit::Pane };
+        }
+        if (SEEK_Y..SEEK_Y + 34.0).contains(&y) {
+            return Hit::Search;
+        }
+        if y >= H - FOOT && !self.history.chats.is_empty() {
+            return Hit::Clear;
+        }
+        if y < LIST_Y || y >= LIST_Y + self.list_h() {
+            return Hit::Pane;
+        }
+        let y = y - LIST_Y + self.side;
+        match self.lines.iter().rfind(|l| l.1 <= y) {
+            Some((Line::Chat(i), t)) if y < t + CHAT_H => {
+                if self.is_named(*i) {
+                    return Hit::Name;
+                }
+                if x >= SIDE - 30.0 { Hit::ChatX(*i) } else { Hit::Chat(*i) }
+            }
+            _ => Hit::Pane,
         }
     }
 
     fn pane_hit(&self, x: f32, y: f32) -> Hit {
+        if y < HEAD && x >= CONTENT_W - 14.0 - self.chip_w && x < CONTENT_W - 14.0 && (9.0..33.0).contains(&y) {
+            return Hit::Model;
+        }
+        if self.hidden && y < HEAD {
+            let d = x - self.left() - 8.0;
+            return match () {
+                _ if (0.0..30.0).contains(&d) => Hit::Fold,
+                _ if (32.0..62.0).contains(&d) => Hit::New,
+                _ => Hit::Pane,
+            };
+        }
+        let x = x - self.shift();
         if self.welcome() {
-            let (t, list) = self.welcome_y();
-            let dx = (x - CONTENT_W / 2.0).abs();
+            let (t, low) = self.welcome_y();
+            let dx = (x - MX - MW / 2.0).abs();
             if (t..t + 54.0).contains(&y) && dx < 39.0 {
                 return Hit::Buddy;
             }
-            if !self.ready && (t + 118.0..t + 148.0).contains(&y) && dx < 70.0 {
-                return Hit::Connect;
-            }
-            if self.recent() > 0 {
-                let dy = y - list - 28.0;
-                let i = (dy / 30.0) as usize;
-                let (l, w) = Self::RECENT;
-                return match x - l {
-                    d if dy < 0.0 || i >= self.recent() || d < 0.0 => Hit::Pane,
-                    d if d < w => Hit::Recent(i),
-                    d if d < w + 26.0 => Hit::RecentX(i),
-                    _ => Hit::Pane,
-                };
-            }
-            let dy = y - list - 8.0;
-            let ok = dy >= 0.0 && dy % 36.0 < 30.0 && dy < 108.0 && dx < Self::IDEA.1 / 2.0;
-            return if ok { Hit::Idea((dy / 36.0) as usize) } else { Hit::Pane };
-        }
-        for (i, r) in self.rows.iter().enumerate() {
-            let (bx, by) = self.bubble(r);
-            if r.wait || !(bx..bx + r.w).contains(&x) || !(by..by + r.h).contains(&y) {
-                continue;
-            }
-            if r.ask.is_some() && y >= by + r.h - BUBBLE_Y - 30.0 {
-                return match x - bx - BUBBLE_X {
-                    d if (0.0..96.0).contains(&d) => Hit::Run(i),
-                    d if (104.0..184.0).contains(&d) => Hit::Skip(i),
-                    _ => Hit::Pane,
-                };
-            }
-            if self.can_retry(i) && y >= by + r.h - BUBBLE_Y - 30.0 {
-                return if (0.0..RETRY_W).contains(&(x - bx - BUBBLE_X)) {
-                    Hit::Retry
+            if !self.ready {
+                return if (low..low + 34.0).contains(&y) && dx < 80.0 {
+                    Hit::Connect
                 } else {
                     Hit::Pane
                 };
             }
-            return if y >= by + self.text_top(r) - 2.0 { Hit::Text(i) } else { Hit::Pane };
+            let on = (0..IDEAS.len()).find(|&i| {
+                let (l, t) = Self::idea_at(i, low);
+                (l..l + IDEA.0).contains(&x) && (t..t + IDEA.1).contains(&y)
+            });
+            return on.map_or(Hit::Pane, Hit::Idea);
+        }
+        let (vt, vh) = self.view();
+        if !(vt..vt + vh).contains(&y) {
+            return Hit::Pane;
+        }
+        if self.down > 0.5 && (x - MX - MW / 2.0).hypot(y - (vt + vh - 22.0)) < 16.0 {
+            return Hit::Down;
+        }
+        for (i, r) in self.rows.iter().enumerate() {
+            let (bx, by) = self.bubble(r);
+            if r.wait.is_some() || !(bx..bx + r.w).contains(&x) || !(by..by + r.h).contains(&y) {
+                continue;
+            }
+            let foot = by + r.h - BOX - 30.0;
+            if r.ask.is_some() && y >= foot {
+                return match x - bx - BOX {
+                    d if (0.0..100.0).contains(&d) => Hit::Run(i),
+                    d if (108.0..188.0).contains(&d) => Hit::Skip(i),
+                    _ => Hit::Pane,
+                };
+            }
+            if self.can_retry(i) && y >= foot {
+                let on = (0.0..RETRY_W).contains(&(x - bx - BOX));
+                return if on { Hit::Retry } else { Hit::Pane };
+            }
+            if r.user || r.bad || r.ask.is_some() {
+                return if y >= by + self.text_at(r).1 - 2.0 { Hit::Text(i) } else { Hit::Pane };
+            }
+            if y >= by + r.th {
+                return match x - bx + 6.0 {
+                    d if d < 28.0 => Hit::Copy(i),
+                    d if d < 56.0 && self.can_again(i) => Hit::Again,
+                    _ => Hit::Row(i),
+                };
+            }
+            let (ix, iy) = self.inside(r, x, y);
+            for (n, p) in r.pieces.iter().enumerate() {
+                if iy < p.y || iy >= p.y + p.h {
+                    continue;
+                }
+                if p.b.kind == Kind::Code && iy < p.y + CODE_TOP {
+                    return if ix >= p.x + p.w - 96.0 { Hit::Code(i, n) } else { Hit::Row(i) };
+                }
+                let (tx, ty) = p.text();
+                let on = |r: &D2D_RECT_F| (r.left..r.right).contains(&(ix - tx)) && (r.top..r.bottom).contains(&(iy - ty));
+                if let Some(l) = p.links.iter().position(|l| l.0.iter().any(on)) {
+                    return Hit::Link(i, n, l);
+                }
+            }
+            return Hit::Text(i);
         }
         Hit::Pane
     }
 
     pub fn tip(&self, h: Hit) -> String {
         match h {
-            Hit::Badge if self.menu => "",
-            Hit::Badge => "Разговоры · Ctrl+N — новый",
+            Hit::New => "Новый разговор (Ctrl+N)",
+            Hit::Fold if self.hidden => "Показать разговоры (Ctrl+B)",
+            Hit::Fold => "Скрыть разговоры (Ctrl+B)",
+            Hit::Model if self.ready => "Сменить сервис или модель",
+            Hit::Model => "Открыть настройки ИИ",
+            Hit::Copy(_) => "Копировать ответ",
+            Hit::Again => "Ответить заново",
+            Hit::Down => "В конец разговора",
+            Hit::Link(i, n, l) => {
+                let link = self.rows.get(i).and_then(|r| r.pieces.get(n)).and_then(|p| p.links.get(l));
+                return link.map(|l| l.1.clone()).unwrap_or_default();
+            }
+            Hit::Chat(i) => {
+                return self.history.chats.get(i).map(|c| format!("{} · {}", c.title, c.when())).unwrap_or_default();
+            }
             Hit::Add => "Прикрепить файл или картинку (или перетащи сюда, или Ctrl+V)",
             Hit::Mic => "Надиктовать голосом",
-            Hit::Send => "Отправить (Enter)",
+            Hit::Send if self.busy => "Остановить",
+            Hit::Send => "Отправить (Enter) · Shift+Enter — новая строка",
             Hit::RecCancel => "Отменить запись (Esc)",
             Hit::RecDone if self.recording() => "Готово — вставить текст",
             Hit::Connect => "Открыть настройки ИИ — Groq бесплатный",
-            Hit::RecentX(_) | Hit::ChatX(_) => "Удалить этот разговор",
+            Hit::ChatX(_) => "Удалить этот разговор",
             Hit::FileX(_) => "Убрать",
             Hit::File(i) => return self.files.get(i).map(|f| chatdata::name_of(f).to_string()).unwrap_or_default(),
             _ => "",
@@ -1132,24 +1735,52 @@ impl ChatView {
     }
 
     pub fn press(&mut self, h: Hit, x: f32, y: f32, shift: bool) -> Act {
-        let inside = matches!(h, Hit::Menu | Hit::Search | Hit::New | Hit::Chat(_) | Hit::ChatX(_) | Hit::Clear);
-        if self.menu && !inside {
-            self.close_menu();
-            return Act::None;
+        if !matches!(h, Hit::Search | Hit::Chat(_) | Hit::ChatX(_)) {
+            self.leave_search();
+        }
+        if h != Hit::Name && self.naming.is_some() {
+            // название сохранилось, список мог перестроиться — этот щелчок только заканчивает правку
+            self.renamed(true);
+            if matches!(h, Hit::Chat(_) | Hit::ChatX(_)) {
+                return Act::None;
+            }
+        }
+        if h != Hit::Clear {
+            self.sure = false;
         }
         if !matches!(h, Hit::Text(_)) {
             self.sel = None;
         }
         match h {
-            Hit::Pane | Hit::Menu | Hit::File(_) => {}
-            Hit::Badge => self.open_menu(),
+            Hit::Pane | Hit::File(_) | Hit::Row(_) => {}
+            Hit::Model => return Act::Settings,
+            Hit::Fold => self.toggle_list(),
+            Hit::Down => self.goal = self.max_scroll(),
+            Hit::Copy(i) => {
+                if let Some(t) = self.rows.get(i).map(Self::whole) {
+                    self.copy(&t, i, None);
+                }
+            }
+            Hit::Code(i, n) => {
+                if let Some(t) = self.rows.get(i).and_then(|r| r.pieces.get(n)).map(|p| p.b.text.clone()) {
+                    self.copy(&t, i, Some(n));
+                }
+            }
+            Hit::Link(i, n, l) => {
+                let link = self.rows.get(i).and_then(|r| r.pieces.get(n)).and_then(|p| p.links.get(l));
+                return link.map_or(Act::None, |l| Act::Open(l.1.clone()));
+            }
             Hit::Add => return Act::Attach,
             Hit::Mic => return Act::Mic,
             Hit::RecDone if self.recording() => return Act::Mic,
             Hit::RecDone => {}
             Hit::RecCancel => return Act::MicCancel,
+            Hit::Send if self.busy => self.stop(),
             Hit::Send => self.send(),
-            Hit::Input => self.edit.down(x - EX, y - (H - 1.0 - self.edit.height()), shift),
+            Hit::Input => {
+                let (ex, ey) = self.edit_at();
+                self.edit.down(x - self.shift() - ex, y - ey, shift);
+            }
             Hit::FileX(i) => {
                 if i < self.files.len() {
                     self.files.remove(i);
@@ -1158,14 +1789,15 @@ impl ChatView {
             }
             Hit::Buddy => self.buddy.borrow_mut().poke(),
             Hit::Connect => return Act::Settings,
-            Hit::Recent(i) | Hit::Chat(i) => {
-                self.close_menu();
+            Hit::Chat(i) => {
+                self.leave_search();
                 if let Some(c) = self.history.chats.get(i).cloned() {
                     self.open(c);
                 }
             }
-            Hit::RecentX(i) | Hit::ChatX(i) => return self.delete(i),
-            Hit::Idea(i) => self.ask(IDEAS[i.min(2)], vec![]),
+            Hit::ChatX(i) => return self.delete(i),
+            Hit::Name => self.name.down(x, y - self.name_y(), shift),
+            Hit::Idea(i) => self.ask(IDEAS[i.min(3)].1, vec![]),
             Hit::Text(i) => {
                 let p = self.at(i, x, y);
                 let double = self.click.0 == i && self.click.1.elapsed().as_millis() < unsafe { GetDoubleClickTime() } as u128;
@@ -1174,7 +1806,7 @@ impl ChatView {
                 self.selecting = !word;
                 self.sel = Some(match self.sel {
                     _ if word => {
-                        let wide: Vec<u16> = self.rows[i].text.encode_utf16().collect();
+                        let wide = Self::seen(&self.rows[i]);
                         let (a, b) = textbuf::word_at(&wide, p.min(wide.len()));
                         (i, a, b)
                     }
@@ -1187,21 +1819,21 @@ impl ChatView {
                     return Act::Run(a);
                 }
             }
-            Hit::Retry => self.retry(),
+            Hit::Retry | Hit::Again => self.retry(),
             Hit::Skip(i) => {
                 if let Some(a) = self.rows.get(i).and_then(|r| r.ask.clone()) {
                     self.resolved(i, format!("Отменено: {}", a.label()));
                 }
             }
             Hit::Search => {
-                let t = self.menu_rect().0;
-                self.search.down(x - 8.0, y - t - 8.0, shift);
+                self.enter_search();
+                self.search.down(x, y - SEEK_Y, shift);
             }
             Hit::New => self.new_chat(),
             Hit::Clear if !std::mem::replace(&mut self.sure, true) => {}
             Hit::Clear => {
                 self.history.clear();
-                self.close_menu();
+                self.sure = false;
                 self.reset(Session::new());
                 self.find();
             }
@@ -1209,14 +1841,23 @@ impl ChatView {
         Act::None
     }
 
+    fn copy(&mut self, text: &str, i: usize, n: Option<usize>) {
+        let Some(hwnd) = self.link.as_ref().map(|l| l.hwnd) else { return };
+        if clip::copy_text(hwnd, text) {
+            self.copied = Some((i, n, Instant::now()));
+        }
+    }
+
     pub fn dragging(&self) -> bool {
-        self.selecting || self.edit.dragging() || self.search.dragging()
+        self.selecting || self.edit.dragging() || self.search.dragging() || self.name.dragging()
     }
 
     pub fn drag(&mut self, x: f32, y: f32) -> bool {
-        if self.menu {
-            let t = self.menu_rect().0;
-            return self.search.drag(x - 8.0, y - t - 8.0);
+        if self.seek {
+            return self.search.drag(x, y - SEEK_Y);
+        }
+        if self.naming.is_some() {
+            return self.name.drag(x, y - self.name_y());
         }
         if self.selecting
             && let Some((i, a, b)) = self.sel
@@ -1225,31 +1866,44 @@ impl ChatView {
             self.sel = Some((i, a, p));
             return p != b;
         }
-        let top = H - 1.0 - self.edit.height();
-        self.edit.drag(x - EX, y - top)
+        let (ex, ey) = self.edit_at();
+        self.edit.drag(x - self.shift() - ex, y - ey)
     }
 
     pub fn up(&mut self) {
         self.selecting = false;
         self.edit.up();
         self.search.up();
+        self.name.up();
+    }
+
+    /// Верх поля с названием на вкладке.
+    fn name_y(&self) -> f32 {
+        let y = self
+            .lines
+            .iter()
+            .find(|l| matches!(l.0, Line::Chat(i) if self.is_named(i)))
+            .map_or(0.0, |l| l.1);
+        LIST_Y + y - self.side
     }
 
     /// Правая кнопка: меню поля или «Копировать» у сообщения.
-    pub fn menu(&mut self, h: Hit, hwnd: HWND) {
+    pub fn menu(&mut self, h: Hit, hwnd: HWND) -> Act {
         match h {
+            Hit::Chat(i) | Hit::ChatX(i) => return self.chat_menu(i, hwnd),
+            Hit::Name => self.name.menu(hwnd),
             Hit::Input => {
                 self.edit.menu(hwnd);
-                self.edit.fit(42.0, EDIT_MAX);
+                self.fit_edit();
                 self.relayout();
             }
             Hit::Search => {
                 self.search.menu(hwnd);
                 self.find();
             }
-            Hit::Text(i) => {
+            Hit::Text(i) | Hit::Row(i) | Hit::Link(i, ..) => {
                 let part = self.sel.filter(|s| s.0 == i).and_then(|_| self.selected());
-                let Some(all) = self.rows.get(i).map(|r| r.text.clone()) else { return };
+                let Some(all) = self.rows.get(i).map(Self::whole) else { return Act::None };
                 let name = if part.is_some() {
                     "Копировать выделенное"
                 } else {
@@ -1261,15 +1915,17 @@ impl ChatView {
             }
             _ => {}
         }
+        Act::None
     }
 
-    pub fn wheel(&mut self, x: f32, _y: f32, delta: i32) -> bool {
+    pub fn wheel(&mut self, x: f32, y: f32, delta: i32) -> bool {
         let d = delta as f32 * 0.6;
-        if self.menu && x < MENU_W {
-            self.menu_scroll = (self.menu_scroll - d).clamp(0.0, self.menu_max());
-            return true;
+        if !self.hidden && x < SIDE {
+            let old = self.side_goal;
+            self.side_goal = (old - d).clamp(0.0, self.side_max());
+            return self.side_goal != old;
         }
-        if _y >= H - self.composer_h() {
+        if y >= H - EDGE - self.composer_h() {
             return self.edit.wheel(delta);
         }
         let old = self.goal;
@@ -1284,7 +1940,10 @@ impl ChatView {
         if c == '\r' && std::mem::take(&mut self.enter) {
             return true;
         }
-        if self.menu {
+        if self.naming.is_some() {
+            return self.name.char(c);
+        }
+        if self.seek {
             let r = self.search.char(c);
             self.find();
             return r;
@@ -1293,7 +1952,7 @@ impl ChatView {
             return false;
         }
         let r = self.edit.char(c);
-        self.edit.fit(42.0, EDIT_MAX);
+        self.fit_edit();
         self.relayout();
         r
     }
@@ -1301,15 +1960,32 @@ impl ChatView {
     pub fn key(&mut self, vk: u16, ctrl: bool, shift: bool, hwnd: HWND) -> bool {
         let k = VIRTUAL_KEY(vk);
         self.enter = false;
+        if self.naming.is_some() {
+            if k == VK_RETURN {
+                self.enter = true;
+                self.renamed(true);
+                return true;
+            }
+            return self.name.key(vk, ctrl, shift, hwnd);
+        }
         if ctrl && k == VK_N {
             self.new_chat();
             return true;
         }
-        if self.menu {
+        if ctrl && k == VK_B {
+            self.toggle_list();
+            return true;
+        }
+        if ctrl && k == VK_F {
+            self.enter_search();
+            return true;
+        }
+        if self.seek {
             if k == VK_RETURN {
                 self.enter = true;
-                if let Some(c) = self.found.first().and_then(|&i| self.history.chats.get(i)).cloned() {
-                    self.close_menu();
+                let first = self.lines.iter().find_map(|l| if let Line::Chat(i) = l.0 { Some(i) } else { None });
+                if let Some(c) = first.and_then(|i| self.history.chats.get(i)).cloned() {
+                    self.leave_search();
                     self.open(c);
                 }
                 return true;
@@ -1336,7 +2012,7 @@ impl ChatView {
                 let last = self.rows.iter().rfind(|r| r.user && !r.text.trim().is_empty()).map(|r| r.text.clone());
                 if let Some(t) = last {
                     self.edit.set_text(&t);
-                    self.edit.fit(42.0, EDIT_MAX);
+                    self.fit_edit();
                     self.relayout();
                     return true;
                 }
@@ -1354,29 +2030,94 @@ impl ChatView {
             _ => {}
         }
         let r = self.edit.key(vk, ctrl, shift, hwnd);
-        self.edit.fit(42.0, EDIT_MAX);
+        self.fit_edit();
         self.relayout();
         r
     }
 
     pub fn escape(&mut self) -> bool {
-        let was = self.menu;
-        self.close_menu();
+        let was = self.seek || self.naming.is_some();
+        self.renamed(false);
+        self.leave_search();
         was
     }
 
     // ---------- движение ----------
 
     pub fn animating(&self) -> bool {
-        self.scroll != self.goal || self.menu_t != self.menu as u8 as f32 || self.rows.iter().any(|r| r.born < 1.0)
+        self.scroll != self.goal
+            || self.side != self.side_goal
+            || self.fold != self.hidden as u8 as f32
+            || self.down != self.down_to()
+            || self.mark != self.mark_goal()
+            || self.comp != self.composer_to()
+            || self.ex != self.ex_to()
+            || self.swap < 1.0
+            || self.moving
+            || self.rows.iter().any(|r| !r.done())
+    }
+
+    /// Кнопка «вниз» видна, когда до конца ленты далеко.
+    fn down_to(&self) -> f32 {
+        (!self.welcome() && self.max_scroll() - self.goal > 90.0) as u8 as f32
+    }
+
+    fn mark_goal(&self) -> (f32, f32) {
+        self.mark_to().map_or((self.mark.0, 0.0), |y| (y, 1.0))
     }
 
     pub fn step(&mut self, dt: f64) {
         let d = dt as f32;
         motion::toward(&mut self.scroll, self.goal, 16.0, d);
-        motion::toward(&mut self.menu_t, self.menu as u8 as f32, 18.0, d);
+        motion::toward(&mut self.side, self.side_goal, 18.0, d);
+        motion::toward(&mut self.fold, self.hidden as u8 as f32, 15.0, d);
+        let to = self.down_to();
+        motion::toward(&mut self.down, to, 16.0, d);
+        let (y, a) = self.mark_goal();
+        // подложка появляется сразу на месте, а между разговорами переезжает
+        if self.mark.1 < 0.02 {
+            self.mark.0 = y;
+        }
+        motion::toward(&mut self.mark.0, y, 20.0, d);
+        motion::toward(&mut self.mark.1, a, 16.0, d);
         for r in &mut self.rows {
-            r.born = (r.born + d / 0.26).min(1.0);
+            r.age = (r.age + d).min(r.life());
+        }
+        self.swap = (self.swap + d / 0.26).min(1.0);
+        // рамка ввода подросла — конец разговора остаётся на виду
+        let end = self.goal >= self.max_scroll() - 0.5;
+        let (comp, ex) = (self.composer_to(), self.ex_to());
+        if motion::toward(&mut self.comp, comp, 24.0, d) && end {
+            self.goal = self.max_scroll();
+        }
+        motion::toward(&mut self.ex, ex, 24.0, d);
+        if self.moving {
+            self.glide(d);
+        }
+    }
+
+    /// Строки списка едут на свои места. Новая и та, которой ехать далеко, проявляются сразу на месте: иначе летели бы поверх чужих.
+    fn glide(&mut self, d: f32) {
+        let mut spots = HashMap::with_capacity(self.lines.len());
+        let mut moving = false;
+        for (l, to) in &self.lines {
+            let Some(id) = self.line_id(l) else { continue };
+            // первый показ — всё сразу на месте
+            let none = if self.spots.is_empty() { 1.0 } else { 0.0 };
+            let old = self.spots.get(id).copied().filter(|s| (s.0 - to).abs() < 2.5 * CHAT_H);
+            let (mut y, mut a) = old.unwrap_or((*to, none));
+            motion::toward(&mut y, *to, 20.0, d);
+            motion::toward(&mut a, 1.0, 11.0, d);
+            moving |= y != *to || a != 1.0;
+            spots.insert(id.to_string(), (y, a));
+        }
+        (self.spots, self.moving) = (spots, moving);
+    }
+
+    fn line_id(&self, l: &Line) -> Option<&str> {
+        match l {
+            Line::Day(d) => Some(d),
+            Line::Chat(i) => self.history.chats.get(*i).map(|c| c.id.as_str()),
         }
     }
 
@@ -1411,88 +2152,199 @@ impl ChatView {
             self.relayout();
             return true;
         }
-        if self.menu { self.search.tick() } else { self.edit.tick() }
+        if self.copied.is_some_and(|c| c.2.elapsed().as_millis() >= 1400) {
+            self.copied = None;
+            return true;
+        }
+        match () {
+            _ if self.naming.is_some() => self.name.tick(),
+            _ if self.seek => self.search.tick(),
+            _ => self.edit.tick(),
+        }
     }
 
     // ---------- рисование ----------
 
     pub fn draw(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
-        let ph = self.pane_h();
-        k.fill_round(g, ox, oy, CONTENT_W, ph, 16.0, PANE, a);
-        k.stroke_round(g, ox, oy, CONTENT_W, ph, 16.0, PANE_BORDER, a);
-        unsafe {
-            g.ctx
-                .PushAxisAlignedClip(&gfx::rect(ox, oy + 1.0, ox + CONTENT_W, oy + ph - 1.0), D2D1_ANTIALIAS_MODE_ALIASED);
+        let (l, mw) = (ox + self.left(), CONTENT_W - self.left());
+        if self.fold < 0.99 {
+            // список уезжает влево под карточку
+            unsafe {
+                g.ctx
+                    .PushAxisAlignedClip(&gfx::rect(ox - 1.0, oy - 1.0, l, oy + H + 1.0), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+            self.draw_side(g, k, ox - 40.0 * self.fold, oy, hover, a * (1.0 - self.fold));
+            unsafe { g.ctx.PopAxisAlignedClip() };
         }
+        let cx0 = ox + self.shift();
+        k.fill_round(g, l, oy, mw, H, 18.0, PANE, a);
+        k.stroke_round(g, l, oy, mw, H, 18.0, PANE_BORDER, a);
+        // другой разговор проявляется, чуть поднимаясь
+        let p = motion::out(self.swap);
+        let (body, a0) = (oy + 12.0 * (1.0 - p), a * p);
         if self.welcome() {
-            self.draw_welcome(g, k, ox, oy, hover, a);
+            self.draw_welcome(g, k, cx0, body, hover, a0);
         } else {
+            let (vt, vh) = self.view();
+            let view = ui::view(g, gfx::rect(l + 1.0, oy + vt, l + mw - 1.0, oy + vt + vh), self.scroll, self.max_scroll());
             for (i, r) in self.rows.iter().enumerate() {
                 let y = self.bubble(r).1;
-                if y < ph && y + r.h > 0.0 {
-                    self.draw_row(g, k, i, r, ox, oy, hover, a);
+                if y < vt + vh && y + r.h > vt {
+                    self.draw_row(g, k, i, r, cx0, body, hover, a0);
                 }
             }
+            drop(view);
+            // лента уходит под шапку — их разделяет тонкая черта
+            let under = (self.scroll / 12.0).clamp(0.0, 1.0);
+            k.fill_round(g, l + 1.0, oy + vt - 1.0, mw - 2.0, 1.0, 0.0, theme::CARD_BORDER, a * under);
             let max = self.max_scroll();
             if max > 0.0 {
-                edit::bar(g, k, ox + CONTENT_W - 11.0, oy + PAD, ph - 2.0 * PAD, self.scroll.min(max), max, a);
+                edit::bar(g, k, l + mw - 10.0, oy + vt + 4.0, vh - 8.0, self.scroll.min(max), max, a);
+            }
+            let r = gfx::rect(l + 20.0 + 56.0 * self.fold, oy, l + mw - 30.0 - self.chip_w, oy + HEAD);
+            k.text(g, &self.session.title, &self.f.bold, r, theme::FG, a);
+            if self.down > 0.01 {
+                let (cx, cy) = (l + mw / 2.0, oy + vt + vh - 22.0 + (1.0 - self.down) * 8.0);
+                let on = hover == Some(Hit::Down);
+                k.circle(g, cx, cy, 16.0, if on { hex(0x3A3A44, 1.0) } else { theme::SEL_BG }, a * self.down);
+                k.stroke_round(g, cx - 16.0, cy - 16.0, 32.0, 32.0, 16.0, theme::CARD_BORDER, a * self.down);
+                k.icon(g, &self.i.down, cx - 7.0, cy - 7.0, 14.0, 1.9, theme::FG, a * self.down);
             }
         }
-        unsafe { g.ctx.PopAxisAlignedClip() };
-        if self.over {
-            k.fill_round(g, ox + 4.0, oy + 4.0, CONTENT_W - 8.0, ph - 8.0, 14.0, hex(0x18181C, 0.94), a);
-            k.stroke_round(g, ox + 4.0, oy + 4.0, CONTENT_W - 8.0, ph - 8.0, 14.0, theme::accent(), a);
-            let m = oy + ph / 2.0;
-            k.icon(g, &self.i.drop, ox + CONTENT_W / 2.0 - 14.0, m - 32.0, 28.0, 1.75, theme::FG, a);
-            let r = gfx::rect(ox, m + 6.0, ox + CONTENT_W, m + 26.0);
-            k.text(g, "Отпусти, чтобы прикрепить", &self.f.btn, r, theme::FG, a);
+        self.draw_chip(g, k, ox, oy, hover, a);
+        if self.fold > 0.01 {
+            // список спрятан — его кнопки переезжают в шапку
+            let a = a * self.fold;
+            for (n, (icon, h)) in [(&self.i.list, Hit::Fold), (&self.i.plus, Hit::New)].into_iter().enumerate() {
+                self.knob(g, k, icon, (l + 8.0 + n as f32 * 32.0, oy + 6.0), hover == Some(h), a);
+            }
         }
-        self.draw_composer(g, k, ox, oy, hover, a);
-        self.draw_badge(g, k, ox, oy, hover, a);
-        if self.menu_t > 0.01 {
-            let t = motion::both(self.menu_t);
-            self.draw_menu(g, k, ox, oy + (1.0 - t) * 8.0, hover, a * t);
+        self.draw_composer(g, k, cx0, oy, hover, a);
+        if self.over {
+            let (t, h) = (oy + 6.0, H - 12.0);
+            k.fill_round(g, l + 6.0, t, mw - 12.0, h, 14.0, hex(0x18181C, 0.95), a);
+            k.stroke_round(g, l + 6.0, t, mw - 12.0, h, 14.0, theme::accent(), a);
+            let m = oy + H / 2.0;
+            k.icon(g, &self.i.drop, l + mw / 2.0 - 14.0, m - 32.0, 28.0, 1.75, theme::FG, a);
+            let r = gfx::rect(l, m + 6.0, l + mw, m + 26.0);
+            k.text(g, "Отпусти, чтобы прикрепить", &self.f.btn, r, theme::FG, a);
         }
     }
 
-    fn draw_badge(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
-        let (cx, cy, r) = (ox + ROW / 2.0, oy + H - ROW / 2.0, ROW / 2.0);
-        let bg = if self.menu {
-            theme::SEL_BG
-        } else if hover == Some(Hit::Badge) {
-            CARD_HOVER
-        } else {
-            theme::CARD
-        };
-        k.circle(g, cx, cy, r, bg, a);
-        k.stroke_round(g, cx - r, cy - r, ROW, ROW, r, theme::CARD_BORDER, a);
-        match self.session.letter().filter(|_| !self.welcome()) {
-            Some(l) => k.text(g, &l, &self.f.letter, gfx::rect(cx - r, cy - r, cx + r, cy + r), theme::accent(), a),
-            None => k.icon(g, &self.i.history, cx - 8.0, cy - 8.0, 16.0, 1.75, theme::MUTED, a),
+    /// Какой сервис и модель отвечают.
+    fn draw_chip(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
+        if self.chip_w <= 0.0 {
+            return;
         }
-        // отправить
-        let cx = ox + CONTENT_W - r;
-        let can = !self.busy && self.rec == Rec::Off && !(self.edit.buf.is_empty() && self.files.is_empty());
-        let on = hover == Some(Hit::Send) && can;
-        k.circle(
+        let (w, r) = (self.chip_w, ox + CONTENT_W - 14.0);
+        let (l, t) = (r - w, oy + 9.0);
+        let on = hover == Some(Hit::Model);
+        k.fill_round(g, l, t, w, 24.0, 12.0, if on { theme::CHIP_HOVER } else { theme::CHIP_BG }, a);
+        let dot = if self.ready { theme::status::SUCCESS } else { theme::status::WARNING };
+        k.circle(g, l + 13.0, t + 12.0, 3.0, dot, a);
+        let c = if on { theme::FG } else { theme::MUTED };
+        k.text(g, &self.line, &self.f.small, gfx::rect(l + 22.0, t, r - 8.0, t + 24.0), c, a);
+    }
+
+    /// Кнопка-значок 30×30.
+    fn knob(&self, g: &Gfx, k: &Kit, icon: &ID2D1PathGeometry, (x, y): (f32, f32), hover: bool, a: f32) {
+        let p = k.glow([x, y, 30.0, 31.0], hover);
+        if p > 0.0 {
+            k.fill_round(g, x, y, 30.0, 30.0, 10.0, theme::CHIP_HOVER, a * p);
+        }
+        k.icon(g, icon, x + 7.0, y + 7.0, 16.0, 1.75, theme::mix(theme::MUTED, theme::FG, p), a);
+    }
+
+    fn draw_side(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
+        let on = hover == Some(Hit::New);
+        let w = SIDE - NEW_H - 6.0;
+        k.fill_round(g, ox, oy, w, NEW_H, 12.0, if on { CARD_HOVER } else { theme::CARD }, a);
+        k.stroke_round(g, ox, oy, w, NEW_H, 12.0, theme::CARD_BORDER, a);
+        self.knob(g, k, &self.i.list, (ox + SIDE - 34.0, oy + 4.0), hover == Some(Hit::Fold), a);
+        k.icon(g, &self.i.plus, ox + 12.0, oy + 12.0, 14.0, 2.0, theme::accent(), a);
+        k.text(
             g,
-            cx,
-            cy,
-            r,
-            if on { hex(0xFFFFFF, 1.0) } else { theme::accent() },
-            a * if can { 1.0 } else { 0.35 },
+            "Новый разговор",
+            &self.f.left,
+            gfx::rect(ox + 34.0, oy, ox + w - 4.0, oy + NEW_H),
+            theme::FG,
+            a,
         );
-        k.icon(g, &self.i.send, cx - 8.0, cy - 8.0, 16.0, 2.0, INK, a);
+        self.search.draw(g, k, ox, oy + SEEK_Y, a);
+        let (t, h) = (oy + LIST_Y, self.list_h());
+        if self.lines.is_empty() {
+            let s = if self.history.chats.is_empty() {
+                "Здесь будут разговоры"
+            } else {
+                "Ничего не нашлось"
+            };
+            let r = gfx::rect(ox + 12.0, t, ox + SIDE, t + 24.0);
+            return k.text(g, s, &self.f.small, r, theme::MUTED, a);
+        }
+        let view = ui::view(g, gfx::rect(ox, t, ox + SIDE, t + h), self.side, self.side_max());
+        let t = t - self.side;
+        let row = |y: f32, c: Rgba, a: f32| k.fill_round(g, ox, t + y, SIDE - 8.0, CHAT_H - 2.0, 10.0, c, a);
+        row(self.mark.0, theme::SEL_BG, a * self.mark.1);
+        // новая строка до первого шага движения ещё не видна
+        let fresh = if self.spots.is_empty() { 1.0 } else { 0.0 };
+        for (l, y) in &self.lines {
+            let (y, seen) = self.line_id(l).and_then(|id| self.spots.get(id)).copied().unwrap_or((*y, fresh));
+            let a = a * seen * seen;
+            if t + y + CHAT_H < oy + LIST_Y || t + y > oy + LIST_Y + h {
+                continue;
+            }
+            let i = match l {
+                Line::Day(d) => {
+                    let r = gfx::rect(ox + 12.0, t + y, ox + SIDE, t + y + DAY_H);
+                    k.text(g, d, &self.f.day, r, theme::MUTED, a * 0.8);
+                    continue;
+                }
+                Line::Chat(i) => *i,
+            };
+            let Some(c) = self.history.chats.get(i) else { continue };
+            if self.is_named(i) {
+                self.name.draw(g, k, ox, t + y, a);
+                continue;
+            }
+            let now = c.id == self.session.id && !self.welcome();
+            let on = matches!(hover, Some(Hit::Chat(j) | Hit::ChatX(j)) if j == i);
+            let p = k.glow([ox, t + y, SIDE, CHAT_H], on && !now);
+            if p > 0.0 {
+                row(y, theme::CHIP_HOVER, a * p);
+            }
+            let fg = if now { theme::FG } else { theme::mix(theme::CHIP_FG, theme::FG, p) };
+            let r = ox + SIDE - if on { 34.0 } else { 16.0 };
+            k.text(g, &c.title, &self.f.left, gfx::rect(ox + 12.0, t + y, r, t + y + CHAT_H - 2.0), fg, a);
+            if on {
+                let c = if hover == Some(Hit::ChatX(i)) { theme::FG } else { theme::MUTED };
+                k.icon(g, &self.i.close, ox + SIDE - 27.0, t + y + 9.0, 12.0, 1.75, c, a);
+            }
+        }
+        drop(view);
+        let max = self.side_max();
+        if max > 0.0 {
+            edit::bar(g, k, ox + SIDE - 5.0, oy + LIST_Y, h, self.side.min(max), max, a);
+        }
+        if !self.history.chats.is_empty() {
+            let c = if hover == Some(Hit::Clear) || self.sure { DANGER } else { theme::MUTED };
+            let s = if self.sure {
+                "Точно стереть всё?"
+            } else {
+                "Очистить историю"
+            };
+            k.text(g, s, &self.f.small, gfx::rect(ox + 12.0, oy + H - FOOT + 4.0, ox + SIDE, oy + H), c, a);
+        }
     }
 
     fn draw_composer(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
         let h = self.composer_h();
-        let (l, t) = (ox + CX, oy + H - h);
-        k.fill_round(g, l, t, CW, h, 22.0, theme::CARD, a);
+        let (l, b) = (ox + CX, oy + H - EDGE);
+        let t = b - h;
+        k.fill_round(g, l, t, CW, h, 22.0, theme::CHIP_BG, a);
         let border = if self.recording() {
             (DANGER.0, DANGER.1, DANGER.2, 0.4)
-        } else if self.edit.focused && !self.menu {
-            hex(0xFFFFFF, 0.13)
+        } else if self.edit.focused {
+            hex(0xFFFFFF, 0.16)
         } else {
             theme::CARD_BORDER
         };
@@ -1500,30 +2352,60 @@ impl ChatView {
         if let Some(s) = self.hint() {
             k.text(g, s, &self.f.small, gfx::rect(l + 16.0, t + 6.0, l + CW - 16.0, t + 24.0), theme::MUTED, a);
         }
+        // рамка ещё растёт — всё, что внутри, за её край не выходит
+        unsafe {
+            g.ctx.PushAxisAlignedClip(&gfx::rect(l, t, l + CW, b), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        self.draw_inside(g, k, ox, oy, hover, a);
+        unsafe { g.ctx.PopAxisAlignedClip() };
+    }
+
+    /// Вложения, текст и кнопки поля ввода.
+    fn draw_inside(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
+        let (l, b) = (ox + CX, oy + H - EDGE);
+        // карточки не заходят на ряд кнопок, пока рамка не выросла
+        let low = b - EDIT_MIN + 4.0;
+        unsafe {
+            g.ctx.PushAxisAlignedClip(&gfx::rect(l, oy, l + CW, low), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
         let cy = oy + self.cards_y();
         for (i, (f, (cx, w))) in self.files.iter().zip(self.cards()).enumerate() {
             self.draw_card(g, k, i, f, ox + cx, cy, w, hover, a);
         }
-        let by = oy + H - 37.0;
+        unsafe { g.ctx.PopAxisAlignedClip() };
+        let by = b - EDIT_MIN + 6.0;
         if self.rec != Rec::Off {
             return self.draw_rec(g, k, l, by, hover, a);
         }
-        self.ghost(g, k, &self.i.plus, l + 5.0, by, hover == Some(Hit::Add), a);
-        self.ghost(g, k, &self.i.mic, l + CW - 37.0, by, hover == Some(Hit::Mic), a);
-        self.edit.draw_bare(g, k, ox + EX, oy + H - 1.0 - self.edit.height(), a);
+        self.ghost(g, k, &self.i.plus, l + 6.0, by, hover == Some(Hit::Add), a);
+        self.ghost(g, k, &self.i.mic, l + CW - 76.0, by, hover == Some(Hit::Mic), a);
+        let (ex, ey) = self.edit_at();
+        self.edit.draw_bare(g, k, ox + ex, oy + ey, a);
+        // отправить; пока ИИ отвечает — остановить
+        let (cx, cy) = (l + CW - 22.0, by + KEY / 2.0);
+        let can = self.busy || !(self.edit.buf.is_empty() && self.files.is_empty());
+        let on = hover == Some(Hit::Send) && can;
+        let c = if on { hex(0xFFFFFF, 1.0) } else { theme::accent() };
+        k.circle(g, cx, cy, KEY / 2.0, if can { c } else { theme::SEL_BG }, a);
+        if self.busy {
+            k.fill_round(g, cx - 5.0, cy - 5.0, 10.0, 10.0, 2.5, INK, a);
+        } else {
+            k.icon(g, &self.i.send, cx - 8.0, cy - 8.0, 16.0, 2.0, if can { INK } else { theme::MUTED }, a);
+        }
     }
 
     fn ghost(&self, g: &Gfx, k: &Kit, icon: &ID2D1PathGeometry, x: f32, y: f32, hover: bool, a: f32) {
-        if hover {
-            k.circle(g, x + 16.0, y + 16.0, 16.0, theme::SEL_BG, a);
+        let p = k.glow([x, y, KEY, KEY], hover);
+        if p > 0.0 {
+            k.circle(g, x + 16.0, y + 16.0, 16.0, theme::SEL_BG, a * p);
         }
-        let c = if hover { theme::FG } else { theme::CHIP_FG };
+        let c = theme::mix(theme::CHIP_FG, theme::FG, p);
         k.icon(g, icon, x + 8.0, y + 8.0, 16.0, 1.75, c, a);
     }
 
     /// Запись вместо поля: ✕, красная точка, время, волна, ✓.
     fn draw_rec(&self, g: &Gfx, k: &Kit, l: f32, by: f32, hover: Option<Hit>, a: f32) {
-        self.ghost(g, k, &self.i.close, l + 5.0, by, hover == Some(Hit::RecCancel), a);
+        self.ghost(g, k, &self.i.close, l + 6.0, by, hover == Some(Hit::RecCancel), a);
         let my = by + 16.0;
         let Rec::On(t0) = self.rec else {
             let r = gfx::rect(l + 48.0, by, l + CW - 48.0, by + 32.0);
@@ -1531,9 +2413,9 @@ impl ChatView {
         };
         let secs = t0.elapsed();
         let pulse = 0.675 + 0.325 * (secs.as_secs_f32() * 7.0).cos();
-        k.circle(g, l + 49.0, my, 4.0, DANGER, a * pulse);
+        k.circle(g, l + 50.0, my, 4.0, DANGER, a * pulse);
         let time = crate::timer::format(secs.as_secs());
-        k.text(g, &time, &self.f.left, gfx::rect(l + 61.0, by, l + 110.0, by + 32.0), theme::MUTED, a);
+        k.text(g, &time, &self.f.left, gfx::rect(l + 62.0, by, l + 110.0, by + 32.0), theme::MUTED, a);
         if let Ok(w) = self.wave.lock() {
             let x = l + 108.0;
             for (bx, bw, bh, o) in w.bars(CW - 108.0 - 50.0, 26.0) {
@@ -1542,12 +2424,12 @@ impl ChatView {
         }
         let on = hover == Some(Hit::RecDone);
         let c = if on { hex(0xFFFFFF, 1.0) } else { theme::accent() };
-        k.circle(g, l + CW - 21.0, my, 16.0, c, a);
-        k.icon(g, &self.i.check, l + CW - 28.0, my - 7.0, 14.0, 2.2, INK, a);
+        k.circle(g, l + CW - 22.0, my, 16.0, c, a);
+        k.icon(g, &self.i.check, l + CW - 29.0, my - 7.0, 14.0, 2.2, INK, a);
     }
 
     fn draw_card(&self, g: &Gfx, k: &Kit, i: usize, f: &str, x: f32, y: f32, w: f32, hover: Option<Hit>, a: f32) {
-        k.fill_round(g, x, y, w, CARD, 10.0, theme::CHIP_BG, a);
+        k.fill_round(g, x, y, w, CARD, 12.0, theme::SEL_BG, a);
         if chatdata::is_image(f) {
             self.draw_pic(g, f, gfx::rect(x, y, x + w, y + CARD), true, a * if self.sees { 1.0 } else { 0.45 });
         } else {
@@ -1575,7 +2457,7 @@ impl ChatView {
     }
 
     /// Картинка со скруглёнными углами; `fill` — заполнить рамку, лишнее обрезать.
-    fn draw_pic(&self, g: &Gfx, key: &str, r: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, fill: bool, a: f32) {
+    fn draw_pic(&self, g: &Gfx, key: &str, r: D2D_RECT_F, fill: bool, a: f32) {
         let Some(Some(p)) = self.pics.get(key) else { return };
         let mut slot = p.bitmap.borrow_mut();
         if slot.is_none() {
@@ -1617,186 +2499,211 @@ impl ChatView {
     }
 
     fn draw_row(&self, g: &Gfx, k: &Kit, i: usize, r: &Row, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
-        let born = motion::out(r.born);
-        let a = a * born;
+        let first = r.come(0);
         let (bx, by) = self.bubble(r);
-        let (x, y) = (ox + bx, oy + by + (1.0 - born) * 10.0);
-        let bg = if r.user { theme::CHIP_HOVER } else { theme::CARD };
-        k.fill_round(g, x, y, r.w, r.h, 14.0, bg, a);
-        if r.ask.is_some() {
-            k.stroke_round(g, x, y, r.w, r.h, 14.0, DANGER, a);
+        let (x, y) = (ox + bx, oy + by);
+        if r.user {
+            let (a, y) = (a * first, y + (1.0 - first) * 12.0);
+            k.fill_round(g, x, y, r.w, r.h, 17.0, theme::SEL_BG, a);
+            for (p, px, w, h) in self.pics_of(r) {
+                let (l, t) = (x + BUBBLE_X + px, y + BUBBLE_Y);
+                self.draw_pic(g, &p, gfx::rect(l, t, l + w, t + h), false, a);
+            }
+            let (tx, ty) = self.text_at(r);
+            return self.draw_pieces(g, k, i, r, (x + tx, y + ty), hover, a);
         }
-        if !r.user {
-            let c = if r.wait { &self.thinker } else { &self.face };
-            self.clawd(g, k, c, ox + PAD, y + 6.0, 2.0, a);
+        // Клоди — у первой реплики подряд
+        if i == 0 || self.rows[i - 1].user {
+            let c = if r.wait.is_some() { &self.thinker } else { &self.face };
+            self.clawd(g, k, c, ox + FACE_X, y + 1.0, 2.0, a * first);
         }
-        if r.wait {
+        if let Some(t0) = r.wait {
+            let s = if t0.elapsed().as_secs() >= 8 { "Ещё думаю" } else { "Думаю" };
+            let glow = 0.75 + 0.25 * (self.t as f32 * 3.0).sin();
+            k.text(g, s, &self.f.left, gfx::rect(x, y, x + 90.0, y + 20.0), theme::MUTED, a * first * glow);
+            let l = x + if t0.elapsed().as_secs() >= 8 { 74.0 } else { 48.0 };
             for n in 0..3 {
                 let p = (self.t as f32 * 5.0 - n as f32 * 0.8).sin() * 0.5 + 0.5;
-                let c = theme::MUTED;
-                k.circle(g, x + BUBBLE_X + 4.0 + n as f32 * 9.0, y + r.h / 2.0 - p * 2.5, 2.6, c, a * (0.4 + 0.6 * p));
+                let (cx, cy) = (l + n as f32 * 7.0, y + 12.5 - p * 2.5);
+                k.circle(g, cx, cy, 1.9, theme::MUTED, a * first * (0.4 + 0.6 * p));
             }
             return;
         }
-        for (p, px, w, h) in self.pics_of(r) {
-            let (l, t) = (x + BUBBLE_X + px, y + BUBBLE_Y);
-            self.draw_pic(g, &p, gfx::rect(l, t, l + w, t + h), false, a);
+        let boxed = r.bad || r.ask.is_some();
+        if boxed {
+            let a = a * first;
+            let c = if r.bad { DANGER } else { theme::status::WARNING };
+            k.fill_round(g, x, y, r.w, r.h, 14.0, theme::CARD, a);
+            k.stroke_round(g, x, y, r.w, r.h, 14.0, (c.0, c.1, c.2, 0.45), a);
         }
-        let (tx, ty) = (x + BUBBLE_X, y + self.text_top(r));
-        if let Some(l) = &r.layout {
+        let (tx, ty) = self.text_at(r);
+        self.draw_pieces(g, k, i, r, (x + tx, y + ty), hover, a);
+        let foot = y + r.h - BOX - 30.0;
+        if r.ask.is_some() {
+            let a = a * first;
+            let head = gfx::rect(x + BOX, y + BOX - 2.0, x + r.w - BOX, y + BOX + 18.0);
+            k.text(g, "Выполнить на компьютере?", &self.f.bold, head, theme::FG, a);
+            let c = if hover == Some(Hit::Run(i)) { hex(0xFFFFFF, 1.0) } else { theme::accent() };
+            k.fill_round(g, x + BOX, foot, 100.0, 30.0, 12.0, c, a);
+            let r = gfx::rect(x + BOX, foot, x + BOX + 100.0, foot + 30.0);
+            k.text(g, "Выполнить", &self.f.btn, r, INK, a);
+            textview::flat(g, k, "Отмена", &self.f.btn, x + BOX + 108.0, foot, 80.0, 30.0, hover == Some(Hit::Skip(i)), a);
+        } else if self.can_retry(i) {
+            textview::flat(
+                g,
+                k,
+                "Повторить",
+                &self.f.btn,
+                x + BOX,
+                foot,
+                RETRY_W,
+                30.0,
+                hover == Some(Hit::Retry),
+                a * first,
+            );
+        } else if !boxed {
+            // кнопки под последним ответом видны всегда, под остальными — под курсором
+            let here = match hover {
+                Some(Hit::Row(j) | Hit::Text(j) | Hit::Copy(j) | Hit::Code(j, _) | Hit::Link(j, ..)) => j == i,
+                Some(Hit::Again) => i + 1 == self.rows.len(),
+                _ => false,
+            };
+            if !here && i + 1 != self.rows.len() {
+                return;
+            }
+            let a = a * r.come(r.pieces.len());
+            let t = y + r.th + 3.0;
+            let key = |n: f32, icon: &ID2D1PathGeometry, on: bool| {
+                let l = x - 6.0 + n * 28.0;
+                if on {
+                    k.fill_round(g, l, t, 26.0, 24.0, 8.0, theme::CHIP_HOVER, a);
+                }
+                k.icon(g, icon, l + 6.0, t + 5.0, 14.0, 1.75, if on { theme::FG } else { theme::MUTED }, a);
+            };
+            let ok = self.copied.is_some_and(|c| (c.0, c.1) == (i, None));
+            key(0.0, if ok { &self.i.check } else { &self.i.copy }, hover == Some(Hit::Copy(i)));
+            if self.can_again(i) {
+                key(1.0, &self.i.again, hover == Some(Hit::Again));
+            }
+        }
+    }
+
+    /// Текст реплики: абзацы, списки, код. (x, y) — место первого куска.
+    fn draw_pieces(&self, g: &Gfx, k: &Kit, i: usize, r: &Row, (x, y): (f32, f32), hover: Option<Hit>, a: f32) {
+        let link = theme::accent();
+        for (n, p) in r.pieces.iter().enumerate() {
+            let t = if r.user { 1.0 } else { r.come(n) };
+            let (a, y) = (a * t, y + (1.0 - t) * 8.0);
+            // длинный ответ: чего не видно, то не рисуем
+            if a <= 0.01 || y + p.y > g.height as f32 || y + p.y + p.h < 0.0 {
+                continue;
+            }
+            let (l, top) = (x + p.x, y + p.y);
+            match p.b.kind {
+                Kind::Item => {
+                    let s = gfx::rect(l - 30.0, top, l - 7.0, top + 20.0);
+                    if p.b.sign == "•" {
+                        k.circle(g, l - 11.0, top + 10.5, 2.4, theme::CHIP_FG, a);
+                    } else {
+                        k.text(g, &p.b.sign, &self.f.sign, s, theme::CHIP_FG, a);
+                    }
+                }
+                Kind::Quote => k.fill_round(g, l - 14.0, top, 3.0, p.h, 1.5, theme::TRACK, a),
+                Kind::Done | Kind::Fail => {
+                    let ok = p.b.kind == Kind::Done;
+                    let c = if ok { theme::status::SUCCESS } else { DANGER };
+                    k.circle(g, l - 17.0, top + 10.0, 9.0, (c.0, c.1, c.2, 0.18), a);
+                    let icon = if ok { &self.i.check } else { &self.i.close };
+                    k.icon(g, icon, l - 22.0, top + 5.0, 10.0, 2.0, c, a);
+                }
+                Kind::Rule => k.fill_round(g, l, top, p.w, 1.0, 0.0, theme::CARD_BORDER, a),
+                Kind::Code => {
+                    k.fill_round(g, l, top, p.w, p.h, 12.0, theme::CARD, a);
+                    k.stroke_round(g, l, top, p.w, p.h, 12.0, theme::CARD_BORDER, a);
+                    let sign = if p.b.sign.is_empty() { "код" } else { &p.b.sign };
+                    let r = gfx::rect(l + CODE_PAD, top + 1.0, l + 200.0, top + CODE_TOP);
+                    k.text(g, sign, &self.f.small, r, theme::MUTED, a);
+                    let on = hover == Some(Hit::Code(i, n));
+                    let ok = self.copied.is_some_and(|c| (c.0, c.1) == (i, Some(n)));
+                    let r = gfx::rect(l + p.w - 110.0, top + 1.0, l + p.w - CODE_PAD, top + CODE_TOP);
+                    let c = if on { theme::FG } else { theme::MUTED };
+                    k.text(g, if ok { "Скопировано" } else { "Копировать" }, &self.f.right, r, c, a);
+                    k.fill_round(g, l + 1.0, top + CODE_TOP, p.w - 2.0, 1.0, 0.0, theme::CARD_BORDER, a);
+                }
+                _ => {}
+            }
+            let Some(lay) = &p.lay else { continue };
+            let (dx, dy) = p.text();
+            let (tx, ty) = (x + dx, y + dy);
+            for c in &p.chips {
+                k.fill_round(
+                    g,
+                    tx + c.left - 1.5,
+                    ty + c.top + 1.0,
+                    c.right - c.left + 3.0,
+                    c.bottom - c.top - 2.0,
+                    5.0,
+                    theme::SEL_BG,
+                    a,
+                );
+            }
             if let Some((j, s, e)) = self.sel
                 && j == i
-                && s != e
             {
-                edit::highlight(g, k, l, s.min(e), s.max(e), tx, ty, a);
+                let (s, e) = (s.min(e).max(p.start) - p.start, s.max(e).min(p.start + p.len).saturating_sub(p.start));
+                if s < e {
+                    edit::highlight(g, k, lay, s, e, tx, ty, a);
+                }
             }
+            let fg = if p.b.kind == Kind::Quote { theme::CHIP_FG } else { theme::FG };
             unsafe {
+                self.ink.SetColor(&g.srgb(link.0, link.1, link.2, a));
                 // цветные смайлики
                 let opt = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
-                g.ctx.DrawTextLayout(gfx::pt(tx, ty), l, k.color(g, theme::FG, a), opt);
+                g.ctx.DrawTextLayout(gfx::pt(tx, ty), lay, k.color(g, fg, a), opt);
             }
-        }
-        if self.can_retry(i) {
-            let t = y + r.h - BUBBLE_Y - 30.0;
-            textview::flat(g, k, "Повторить", &self.f.btn, tx, t, RETRY_W, 30.0, hover == Some(Hit::Retry), a);
-        }
-        if r.ask.is_some() {
-            let t = y + r.h - BUBBLE_Y - 30.0;
-            let c = if hover == Some(Hit::Run(i)) { hex(0xFFFFFF, 1.0) } else { theme::accent() };
-            k.fill_round(g, tx, t, 96.0, 30.0, 12.0, c, a);
-            k.text(g, "Выполнить", &self.f.btn, gfx::rect(tx, t, tx + 96.0, t + 30.0), INK, a);
-            textview::flat(g, k, "Отмена", &self.f.btn, tx + 104.0, t, 80.0, 30.0, hover == Some(Hit::Skip(i)), a);
         }
     }
 
     fn draw_welcome(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
-        let (t, list) = self.welcome_y();
-        let (t, list) = (oy + t, oy + list);
-        let mid = ox + CONTENT_W / 2.0;
-        self.clawd(g, k, &self.buddy.borrow(), mid - 39.0, t, 6.0, a);
-        let line = |y: f32, h: f32| gfx::rect(ox + 20.0, y, ox + CONTENT_W - 20.0, y + h);
-        k.text(g, "Спроси что угодно", &self.f.title, line(t + 70.0, 20.0), theme::FG, a);
-        k.text(g, &self.line, &self.f.muted, line(t + 94.0, 18.0), theme::MUTED, a);
-        if !self.ready {
-            let bg = if hover == Some(Hit::Connect) { CARD_HOVER } else { theme::PLATE };
-            k.fill_round(g, mid - 70.0, t + 118.0, 140.0, 30.0, 12.0, bg, a);
-            k.stroke_round(g, mid - 70.0, t + 118.0, 140.0, 30.0, 12.0, theme::CARD_BORDER, a);
-            k.text(g, "Подключить ИИ", &self.f.btn, line(t + 118.0, 30.0), theme::accent(), a);
-        }
-        if self.recent() == 0 {
-            let (l, w) = Self::IDEA;
-            for (i, s) in IDEAS.iter().enumerate() {
-                let y = list + 8.0 + i as f32 * 36.0;
-                textview::flat(g, k, s, &self.f.muted, ox + l, y, w, 30.0, hover == Some(Hit::Idea(i)), a);
-            }
-            return;
-        }
-        k.text(g, "НЕДАВНИЕ РАЗГОВОРЫ", &self.f.head, line(list + 8.0, 14.0), theme::MUTED, a);
-        let (l, w) = Self::RECENT;
-        for (i, c) in self.history.chats.iter().take(3).enumerate() {
-            let y = list + 28.0 + i as f32 * 30.0;
-            let on = matches!(hover, Some(Hit::Recent(j) | Hit::RecentX(j)) if j == i);
-            if on {
-                k.fill_round(g, ox + l, y, w + 26.0, 28.0, 10.0, theme::CHIP_BG, a);
-            }
-            let fg = if hover == Some(Hit::Recent(i)) { theme::FG } else { theme::CHIP_FG };
-            k.text(g, &c.title, &self.f.left, gfx::rect(ox + l + 12.0, y, ox + l + w - 84.0, y + 28.0), fg, a);
-            k.text(
-                g,
-                &c.when(),
-                &self.f.small,
-                gfx::rect(ox + l + w - 74.0, y, ox + l + w, y + 28.0),
-                theme::MUTED,
-                a,
-            );
-            if on {
-                let c = if hover == Some(Hit::RecentX(i)) { theme::FG } else { theme::MUTED };
-                k.icon(g, &self.i.close, ox + l + w + 6.0, y + 8.0, 12.0, 1.75, c, a);
-            }
-        }
-    }
-
-    fn draw_menu(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
-        let (t, h) = self.menu_rect();
+        let (t, low) = self.welcome_y();
         let t = oy + t;
-        // мягкая тень вместо размытия: несколько полупрозрачных слоёв
-        for i in 1..5 {
-            let d = i as f32 * 3.0;
-            k.fill_round(g, ox - d, t - d + 3.0, MENU_W + 2.0 * d, h + 2.0 * d, 14.0 + d, theme::BG, a * 0.16);
+        let mid = ox + MX + MW / 2.0;
+        self.clawd(g, k, &self.buddy.borrow(), mid - 39.0, t, 6.0, a);
+        let line = |y: f32, h: f32| gfx::rect(ox + MX + 20.0, y, ox + CONTENT_W - 20.0, y + h);
+        let (hi, sub) = if self.ready {
+            (
+                match crate::caldata::now().hm().0 {
+                    5..12 => "Доброе утро!",
+                    12..18 => "Добрый день!",
+                    18..23 => "Добрый вечер!",
+                    _ => "Не спится?",
+                },
+                "О чём поговорим? Можно ещё файл или картинку",
+            )
+        } else {
+            ("Здесь живёт ИИ", "Подключи Groq — это бесплатно и занимает минуту")
+        };
+        k.text(g, hi, &self.f.title, line(t + 68.0, 28.0), theme::FG, a);
+        k.text(g, sub, &self.f.muted, line(t + 98.0, 18.0), theme::MUTED, a);
+        if !self.ready {
+            let y = oy + low;
+            let c = if hover == Some(Hit::Connect) { hex(0xFFFFFF, 1.0) } else { theme::accent() };
+            k.fill_round(g, mid - 80.0, y, 160.0, 34.0, 14.0, c, a);
+            return k.text(g, "Подключить ИИ", &self.f.btn, line(y, 34.0), INK, a);
         }
-        k.fill_round(g, ox, t, MENU_W, h, 14.0, hex(0x17171B, 1.0), a);
-        k.stroke_round(g, ox, t, MENU_W, h, 14.0, theme::CARD_BORDER, a);
-        self.search.draw(g, k, ox + 8.0, t + 8.0, a);
-        if hover == Some(Hit::New) {
-            k.fill_round(g, ox + 8.0, t + 48.0, MENU_W - 16.0, 34.0, 10.0, theme::CHIP_HOVER, a);
-        }
-        k.icon(g, &self.i.plus, ox + 17.0, t + 58.0, 14.0, 1.9, theme::accent(), a);
-        k.text(
-            g,
-            "Новый разговор",
-            &self.f.bold,
-            gfx::rect(ox + 42.0, t + 48.0, ox + 220.0, t + 82.0),
-            theme::FG,
-            a,
-        );
-        k.text(
-            g,
-            "Ctrl+N",
-            &self.f.small,
-            gfx::rect(ox + MENU_W - 56.0, t + 48.0, ox + MENU_W - 12.0, t + 82.0),
-            theme::MUTED,
-            a,
-        );
-        let (lt, lh) = (t + MENU_HEAD, self.menu_list_h());
-        if self.found.is_empty() {
-            let s = if self.history.chats.is_empty() {
-                "Пока нет сохранённых разговоров"
-            } else {
-                "Ничего не нашлось"
-            };
-            k.text(g, s, &self.f.left, gfx::rect(ox + 18.0, lt, ox + MENU_W - 12.0, lt + lh), theme::MUTED, a);
-        }
-        unsafe {
-            g.ctx.PushAxisAlignedClip(&gfx::rect(ox, lt, ox + MENU_W, lt + lh), D2D1_ANTIALIAS_MODE_ALIASED);
-        }
-        for (n, &i) in self.found.iter().enumerate() {
-            let y = lt + n as f32 * MENU_ROW - self.menu_scroll;
-            if y + MENU_ROW < lt || y > lt + lh {
-                continue;
-            }
-            let c = &self.history.chats[i];
-            let now = c.id == self.session.id && !self.welcome();
-            let on = matches!(hover, Some(Hit::Chat(j) | Hit::ChatX(j)) if j == i);
-            if now || on {
-                let bg = if now { theme::SEL_BG } else { theme::CHIP_HOVER };
-                k.fill_round(g, ox + 8.0, y, MENU_W - 16.0, 40.0, 10.0, bg, a);
-            }
-            let (cx, cy) = (ox + 28.0, y + 20.0);
-            k.circle(g, cx, cy, 12.0, if now { theme::CHIP_BG } else { theme::SEL_BG }, a);
-            let l = c.letter().unwrap_or("•".into());
-            k.text(g, &l, &self.f.dot, gfx::rect(cx - 12.0, cy - 12.0, cx + 12.0, cy + 12.0), theme::FG, a);
-            let r = |t: f32, b: f32| gfx::rect(ox + 50.0, y + t, ox + MENU_W - 46.0, y + b);
-            k.text(g, &c.title, if now { &self.f.bold } else { &self.f.left }, r(4.0, 22.0), theme::FG, a);
-            k.text(g, &c.when(), &self.f.tiny, r(21.0, 36.0), theme::MUTED, a);
-            if on {
-                let c = if hover == Some(Hit::ChatX(i)) { theme::FG } else { theme::MUTED };
-                k.icon(g, &self.i.close, ox + MENU_W - 34.0, y + 14.0, 12.0, 1.75, c, a);
-            }
-        }
-        unsafe { g.ctx.PopAxisAlignedClip() };
-        let max = self.menu_max();
-        if max > 0.0 {
-            edit::bar(g, k, ox + MENU_W - 7.0, lt, lh, self.menu_scroll, max, a);
-        }
-        if !self.history.chats.is_empty() {
-            let c = if hover == Some(Hit::Clear) || self.sure { DANGER } else { theme::MUTED };
-            let y = lt + lh;
-            let t = if self.sure {
-                "Точно стереть всё?"
-            } else {
-                "Очистить историю"
-            };
-            k.text(g, t, &self.f.left, gfx::rect(ox + 18.0, y, ox + 170.0, y + MENU_FOOT), c, a);
+        for (i, (name, ask, _)) in IDEAS.iter().enumerate() {
+            let (l, y) = Self::idea_at(i, low);
+            let (l, y) = (ox + l, oy + y);
+            let on = hover == Some(Hit::Idea(i));
+            k.fill_round(g, l, y, IDEA.0, IDEA.1, 14.0, if on { CARD_HOVER } else { theme::CARD }, a);
+            k.stroke_round(g, l, y, IDEA.0, IDEA.1, 14.0, theme::CARD_BORDER, a);
+            k.fill_round(g, l + 11.0, y + 11.0, 32.0, 32.0, 10.0, theme::SEL_BG, a);
+            let c = if on { theme::accent() } else { theme::CHIP_FG };
+            k.icon(g, &self.i.ideas[i], l + 18.0, y + 18.0, 18.0, 1.7, c, a);
+            let r = |t: f32| gfx::rect(l + 54.0, y + t, l + IDEA.0 - 12.0, y + t + 18.0);
+            k.text(g, name, &self.f.bold, r(9.0), theme::FG, a);
+            k.text(g, ask, &self.f.small, r(27.0), theme::MUTED, a);
         }
     }
 
@@ -1806,18 +2713,22 @@ impl ChatView {
     pub fn fake(&mut self, what: &str) {
         let mk = |t: &str, d: i64| Session {
             title: t.into(),
-            updated: crate::caldata::Dt(1_781_000_000 - d * 86_400),
+            updated: crate::caldata::Dt(crate::caldata::now().0 - d * 86_400),
             ..Session::new()
         };
         match what {
             "recent" => {
                 self.ready = true;
-                self.line = "Groq · llama-3.3-70b-versatile · помнит весь разговор · Shift+Enter — новая строка".into();
+                self.line = "Groq · llama-3.3-70b-versatile".into();
+                self.fit_chip();
                 self.history.chats = vec![
                     mk("Столицы стран Европы", 0),
                     mk("Рецепт блинов на кефире", 1),
                     mk("Как выбрать монитор", 3),
                     mk("Письмо о переносе встречи", 5),
+                    mk("Чем заняться в выходные", 12),
+                    mk("Как работает VPN", 13),
+                    mk("Подарок сестре", 40),
                 ];
                 self.find();
             }
@@ -1826,32 +2737,44 @@ impl ChatView {
                 for (u, t) in [
                     (true, "Столица Италии?"),
                     (false, "Рим."),
-                    (
-                        true,
-                        "А Германия? И расскажи, что там стоит посмотреть за один день, если я люблю музеи и спокойные прогулки без спешки",
-                    ),
+                    (true, "А Германия? И что посмотреть за один день, если я люблю музеи и спокойные прогулки?"),
                     (
                         false,
-                        "Берлин.\n\nУтром — Музейный остров: Пергамский и Новый музей стоят рядом. Днём — парк Тиргартен, до него полчаса пешком по Унтер-ден-Линден. Вечером — набережная Шпрее.\n\n✓ Напомню завтра в 09:00",
+                        "Столица — **Берлин**. На день хватит трёх мест:\n\n- **Музейный остров** — Пергамский и Новый музей стоят рядом\n- **Тиргартен** — парк, до него полчаса пешком по *Унтер-ден-Линден*\n- **Набережная Шпрее** — вечером\n\nБилеты лучше взять заранее на [сайте музеев](https://www.smb.museum).\n\n✓ Напомню завтра в 09:00",
                     ),
                 ] {
                     let r = self.row(u, t.into(), vec![]);
                     self.push(r);
                 }
-                self.sel = Some((3, 9, 60));
+                self.sel = Some((3, 47, 90));
+            }
+            "code" => {
+                for (u, t) in [
+                    (true, "Как посмотреть, какая программа заняла порт 3000?"),
+                    (
+                        false,
+                        "Открой PowerShell и набери:\n\n```powershell\n$p = Get-NetTCPConnection -LocalPort 3000\nGet-Process -Id $p.OwningProcess\n```\n\n1. Первая строка находит соединение на порту `3000`.\n2. Вторая показывает программу.\n\n> Закрыть её можно командой `Stop-Process`.",
+                    ),
+                ] {
+                    let r = self.row(u, t.into(), vec![]);
+                    self.push(r);
+                }
             }
             // для видео: вопрос ушёл, ИИ думает — без сети
             "asked" => {
                 self.session.ai_title = true;
                 self.edit.set_text("");
+                self.fit_edit();
                 let r = self.row(true, "Напомни завтра в 9 позвонить маме".into(), vec![]);
                 self.push(r);
                 self.busy = true;
                 let mut wait = self.row(false, String::new(), vec![]);
-                wait.wait = true;
+                wait.wait = Some(Instant::now());
                 self.push(wait);
             }
             "retry" => {
+                self.rows.clear();
+                self.sel = None;
                 for (u, t) in [(true, "Сколько будет лететь посылка из Алматы?"), (false, "Ошибка сети: Нет связи")]
                 {
                     let r = self.row(u, t.into(), vec![]);
@@ -1868,7 +2791,7 @@ impl ChatView {
                 self.answered("Покажу настройки сети.".into(), vec![a]);
                 self.ask("Спасибо", vec![]);
                 self.edit.set_text("Две строки\nв поле ввода");
-                self.edit.fit(42.0, EDIT_MAX);
+                self.fit_edit();
                 self.sees = false;
                 self.files = vec!["C:\\Documents\\отчёт за декабрь.txt".into()];
                 self.say_note("ИИ ещё отвечает — отправь, когда придёт ответ");
@@ -1884,12 +2807,27 @@ impl ChatView {
                     w.step(0.02 + 0.2 * (i as f32 * 0.4).sin().abs() * (i as f32 * 0.07).cos().abs(), 0.05);
                 }
             }
-            "menu" => {
+            "find" => {
                 self.rec = Rec::Off;
-                self.open_menu();
-                self.history.chats.retain(|c| c.title != "Спасибо");
+                self.enter_search();
+                self.search.set_text("как");
                 self.find();
             }
+            "rename" => {
+                self.leave_search();
+                self.history.chats[3].pinned = true;
+                self.find();
+                let c = self.history.chats[1].clone();
+                self.rename(c.id, &c.title);
+            }
+            "folded" => {
+                self.renamed(false);
+                self.toggle_list();
+                self.rows.clear();
+                self.sel = None;
+                self.fake("code");
+            }
+            "folded-new" => self.rows.clear(),
             _ => {}
         }
     }

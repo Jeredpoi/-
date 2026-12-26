@@ -1095,11 +1095,16 @@ impl Pill {
             fps = max;
         }
         if fps > 0.0 {
-            // кадр держится целое число обновлений экрана — движение ровное и на 144 Гц
-            let n = (self.hz / fps).round().max(1.0);
-            return Some(n / self.hz);
+            return Some(self.even(fps));
         }
         (self.buddy == Buddy::Eyes && self.row == Row::Idle).then(|| (self.blink_at - self.t).max(0.05))
+    }
+
+    /// Секунд между кадрами при `fps` кадрах в секунду, но не чаще настройки. Кадр держится целое число
+    /// обновлений экрана — движение ровное и на 144 Гц.
+    pub fn even(&self, fps: f64) -> f64 {
+        let n = (self.hz / fps.min(self.max_fps).max(1.0)).round().max(1.0);
+        n / self.hz
     }
 
     // ---------- место ----------
@@ -1212,6 +1217,10 @@ impl Pill {
     }
 
     /// Подсказка под чёлкой: `cx` — её середина, `b` — нижний край.
+    pub fn tip_shown(&self) -> bool {
+        self.tip_on && self.tip().is_some()
+    }
+
     pub fn draw_tip(&self, g: &Gfx, k: &Kit, cx: f32, b: f32, alpha: f32) {
         let Some(s) = self.tip().filter(|_| self.tip_on) else { return };
         let w = self.measure(s, &self.tip_fmt).ceil() + 22.0;

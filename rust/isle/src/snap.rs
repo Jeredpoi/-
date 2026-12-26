@@ -21,6 +21,8 @@ pub const DPI: f32 = 120.0; // 125 %, как у пользователя
 thread_local! {
     /// вместо ровного фона — обои: для роликов
     pub static WALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// за этими границами (точки экрана) кадр обязан быть пустым
+    static BARE: std::cell::Cell<Option<[f32; 4]>> = const { std::cell::Cell::new(None) };
 }
 
 /// Обои: тёмный переход из синего в фиолетовый со светлым пятном сверху. BGR, линейный свет.
@@ -68,7 +70,12 @@ pub fn film(g: &Gfx, isle: &mut Island, dir: &Path, name: &str, n: usize, gap: u
 
 /// Кадр как есть.
 fn shoot(g: &Gfx, isle: &mut Island, dir: &Path, name: &str) -> Result<()> {
-    picture(g, dir, name, |g| isle.draw(g))
+    // за границами куска, который остров обещал перерисовать, должно быть пусто: иначе на экране остался бы мусор
+    let r = isle.spot();
+    BARE.set(Some([r.left, r.top, r.right, r.bottom].map(|v| v * DPI / 96.0)));
+    let done = picture(g, dir, name, |g| isle.draw(g));
+    BARE.set(None);
+    done
 }
 
 /// Всё, что нарисует `draw`, — в PNG.
@@ -89,6 +96,7 @@ pub fn picture(g: &Gfx, dir: &Path, name: &str, draw: impl FnOnce(&Gfx) -> Resul
     unsafe {
         let old = g.ctx.GetTarget()?;
         let frame = g.ctx.CreateBitmap(size, None, 0, &make(D2D1_BITMAP_OPTIONS_TARGET))?;
+        g.whole();
         g.ctx.SetTarget(&frame);
         let drawn = draw(g);
         g.ctx.SetTarget(&old);
@@ -103,6 +111,11 @@ pub fn picture(g: &Gfx, dir: &Path, name: &str, draw: impl FnOnce(&Gfx) -> Resul
             let row = std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize).cast::<u16>(), w as usize * 4);
             for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
                 let a = half(p[3]);
+                if let Some([l, t, r, b]) = BARE.get() {
+                    let (x, y) = (x as f32, y as f32);
+                    let inside = x >= l - 1.0 && x < r + 1.0 && y >= t - 1.0 && y < b + 1.0;
+                    assert!(inside || a == 0.0, "{name}: рисунок за границами куска, точка {x}×{y}");
+                }
                 let desk = if WALL.get() { wall(x as f32 / w as f32, y as f32 / h as f32) } else { desk };
                 for (i, d) in [p[2], p[1], p[0]].into_iter().zip(desk) {
                     bgra.push((srgb(half(i) + d * (1.0 - a)) * 255.0).round() as u8);
@@ -826,17 +839,31 @@ fn snapshots() -> Result<()> {
         save(&g, &mut isle, &dir, "chat-empty")?;
         use crate::chatview::Hit as Ch;
         for (what, hover) in [
-            ("recent", Some(Ch::Recent(1))),
-            ("talk", Some(Ch::Add)),
+            ("recent", Some(Ch::Idea(1))),
+            ("talk", Some(Ch::Chat(2))),
+            ("code", Some(Ch::Copy(1))),
             ("retry", Some(Ch::Retry)),
             ("ask", Some(Ch::File(0))),
             ("rec", None),
-            ("menu", Some(Ch::Chat(2))),
+            ("find", Some(Ch::ChatX(4))),
+            ("rename", Some(Ch::Name)),
+            ("folded", Some(Ch::Fold)),
+            ("folded-new", None),
         ] {
             isle.panel.chat.fake(what);
             isle.panel.set_hover(hover.map(panel::Target::Chat));
             save(&g, &mut isle, &dir, &format!("chat-{what}"))?;
         }
+
+        // движение: рамка ввода растёт под файл и вторую строку, строки списка расходятся
+        isle.panel.chat.fake("recent");
+        isle.panel.chat.fake("talk");
+        isle.panel.chat.toggle_list();
+        save(&g, &mut isle, &dir, "chat-moves")?;
+        isle.panel.chat.fake("ask");
+        film(&g, &mut isle, &dir, "chat-grow", 8, 2)?;
+        isle.panel.chat.fake("rename");
+        film(&g, &mut isle, &dir, "chat-pin", 8, 2)?;
 
         crate::settings_window::open(HWND::default());
         crate::settings_window::shoot(&dir)?;
@@ -1074,6 +1101,7 @@ fn speed(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
         bottom: 1,
     };
     unsafe { g.ctx.SetTarget(&frame) };
+    g.whole();
     for mode in ["glow", "fill"] {
         isle.panel.home.set_player(mode);
         for (what, bits) in [
@@ -1083,7 +1111,7 @@ fn speed(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
             ("без зимы", 4),
             ("без панели", 8),
             ("без масштаба", 1),
-            ("тень целиком", 16),
+            ("кадр целиком", 16),
             ("без текста песни", 32),
             ("без плеера", 64),
             ("без фона плеера", 128),
@@ -1118,6 +1146,39 @@ fn speed(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
                 ms.len()
             );
         }
+    }
+    // покой: чёлка с Клоди и часами, перерисовывается только её кусок или всё окно, как раньше
+    isle.collapse();
+    for _ in 0..240 {
+        isle.step(1.0 / 60.0);
+    }
+    for (what, bits) in [("разогрев", 0), ("чёлка", 0), ("чёлка, всё окно", 16)] {
+        SKIP.store(bits, Relaxed);
+        g.whole();
+        let (mut all, mut cpu) = (0.0, 0.0);
+        for _ in 0..120 {
+            isle.live(1.0 / 60.0);
+            let t = std::time::Instant::now();
+            isle.draw(g)?;
+            cpu += t.elapsed().as_secs_f64() * 1000.0;
+            unsafe {
+                dot.CopyFromBitmap(None, &frame, Some(&one))?;
+                dot.Map(D2D1_MAP_OPTIONS_READ)?;
+                dot.Unmap()?;
+            }
+            all += t.elapsed().as_secs_f64() * 1000.0;
+        }
+        out += &format!("покой {what:16} подготовка {:6.2} мс, в среднем {:6.2} мс\n", cpu / 120.0, all / 120.0);
+    }
+    // размер в настройках сменили только что: чёлка ещё крупнее нового
+    isle.zoom = 1.3;
+    g.whole();
+    shoot(g, isle, dir, "zoom")?;
+    isle.zoom = 1.0;
+    // следующие снимки — снова с раскрытой панелью
+    isle.expand();
+    for _ in 0..240 {
+        isle.step(1.0 / 60.0);
     }
     SKIP.store(0, Relaxed);
     isle.panel.home.set_player("glow");

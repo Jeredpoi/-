@@ -416,6 +416,12 @@ pub fn sort_lines(s: &str, cmp: impl FnMut(&&str, &&str) -> std::cmp::Ordering) 
     v.join("\n")
 }
 
+/// Убрать пустые строки.
+pub fn drop_blank(s: &str) -> String {
+    let s = s.replace('\r', "");
+    s.split('\n').filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 pub fn unique_lines(s: &str) -> String {
     let s = s.replace('\r', "");
     let mut seen = std::collections::HashSet::new();
@@ -514,6 +520,7 @@ mod tests {
         assert_eq!(reverse("аб👨‍👩‍👧é🇷🇺🇰🇿"), "🇰🇿🇷🇺é👨‍👩‍👧ба");
         assert_eq!(sort_lines("б\r\nа\nв", |a, b| a.cmp(b)), "а\nб\nв");
         assert_eq!(unique_lines("а\nб\nа"), "а\nб");
+        assert_eq!(drop_blank("а\r\n\r\n  \nб\n"), "а\nб");
         assert_eq!(stats(""), "0 симв. · 0 без пробелов · 0 слов · 0 стр.");
         assert_eq!(stats("кто-то o'k\n1"), "12 симв. · 10 без пробелов · 3 слова · 2 стр.");
         assert_eq!(plural(11, "а", "б", "в"), "в");

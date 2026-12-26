@@ -64,10 +64,10 @@ const COMBO_FG: Rgba = hex(0xECECF1, 1.0);
 const ICONS: [&str; COUNT] = [
     "M3.5 9.5a12 12 0 0 1 17 0M6.5 12.8a7.5 7.5 0 0 1 11 0M9.5 16a3 3 0 0 1 5 0M12 19.5h.01",
     "M7 7.5l10 9-5 4v-17l5 4-10 9",
-    "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 3.5v17M12 8h4.5M12 12h6.5M12 16h4.5",
-    "M4 10v4M8 7v10M12 4.5v15M16 8v8M20 10.5v3",
+    "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 3.5v17M13.4 4v16M14.8 4.5v15M16.2 5v14M17.6 6.2v11.6M19 8v8",
+    "M3 12.5h4l2.5-7 4.5 13 2.5-6H21",
     "M9 5.5l6.5 6.5-6.5 6.5",
-    "M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9M4.5 4.5V9H9",
+    "M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4.5V9H15",
     "M6.5 10.5h11A1.5 1.5 0 0 1 19 12v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 18.5V12a1.5 1.5 0 0 1 1.5-1.5zM8 10.5V8a4 4 0 0 1 8 0v2.5M12 14.5v2",
     "M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z",
     "M12 3.5V11M7 6.2a7.5 7.5 0 1 0 10 0",
@@ -94,7 +94,7 @@ const ICONS: [&str; COUNT] = [
 const I_WIFI: usize = 0;
 const I_BLUETOOTH: usize = 1;
 const I_CONTRAST: usize = 2;
-const I_WAVE: usize = 3;
+const I_PULSE: usize = 3;
 const I_CHEVRIGHT: usize = 4;
 const I_RESTART: usize = 5;
 const I_LOCK: usize = 6;
@@ -1050,7 +1050,7 @@ impl Controls {
             }
             _ => {
                 let sub = if self.load.seq == 0 { "задач" } else { load.as_str() };
-                (I_WAVE, false, "Задачи", "Диспетчер", sub, Hit::Task)
+                (I_PULSE, false, "Задачи", "Диспетчер", sub, Hit::Task)
             }
         };
         let bg = if hover == Some(hit) { HOVER } else { theme::CARD };
@@ -1231,9 +1231,7 @@ impl Controls {
             self.chip(g, k, t, (l + 4.0, oy + LIST_T + 36.0, 160.0), true, hover == Some(Hit::BtOn), a);
         }
         let (top, bottom) = (oy + LIST_T, oy + self.list_b());
-        unsafe {
-            g.ctx.PushAxisAlignedClip(&gfx::rect(l, top, r, bottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        }
+        let view = ui::view(g, gfx::rect(l, top, r, bottom), self.slid, self.max_scroll());
         for i in 0..self.count() {
             let y = top - self.slid + self.row_y(i);
             if y > bottom || y + ROW_H + 70.0 < top {
@@ -1249,7 +1247,7 @@ impl Controls {
                 self.draw_net(g, k, i, l, y, r, hover, o);
             }
         }
-        unsafe { g.ctx.PopAxisAlignedClip() };
+        drop(view);
         let max = self.max_scroll();
         if max > 0.0 {
             edit::bar(g, k, r + 4.0, top, bottom - top, self.slid, max, a);

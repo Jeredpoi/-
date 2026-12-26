@@ -1123,7 +1123,7 @@ impl Calendar {
         k.text(g, &head.to_uppercase(), &self.f.cap, tr, theme::MUTED, a);
 
         let clip = gfx::rect(ox + VIEW_L - 2.0, oy + VIEW_T, ox + VIEW_R, oy + VIEW_B);
-        unsafe { g.ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        let view = ui::view(g, clip, self.scroll.x as f32, self.max_scroll());
         let sy = self.scroll.x as f32;
         let base = oy + VIEW_T - sy;
         let x0 = ox + VIEW_L;
@@ -1160,7 +1160,7 @@ impl Calendar {
             let ny = base + y + now.hours() as f32 * HOUR;
             k.fill_round(g, x0 + 40.0, ny, (VIEW_W - 44.0).max(50.0), 2.0, 1.0, NOW_LINE, a);
         }
-        unsafe { g.ctx.PopAxisAlignedClip() };
+        drop(view);
 
         // тонкая полоса прокрутки, когда список длиннее окна
         let max = self.max_scroll();

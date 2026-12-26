@@ -31,6 +31,8 @@ pub struct Session {
     pub title: String,
     /// название придумал ИИ — первым сообщением его больше не перезаписываем
     pub ai_title: bool,
+    /// закреплён: стоит в списке первым и не вытесняется новыми
+    pub pinned: bool,
     pub updated: Dt,
     pub msgs: Vec<Msg>,
 }
@@ -49,6 +51,7 @@ struct JSession {
     id: Option<String>,
     title: Option<String>,
     ai_title: bool,
+    pinned: bool,
     updated: Option<String>,
     messages: Option<Vec<JMsg>>,
 }
@@ -65,14 +68,10 @@ impl Session {
             id: crate::clipimg::new_id(),
             title: "Разговор".into(),
             ai_title: false,
+            pinned: false,
             updated: caldata::now(),
             msgs: Vec::new(),
         }
-    }
-
-    pub fn letter(&self) -> Option<String> {
-        let c = self.title.chars().find(|c| c.is_alphanumeric())?;
-        Some(c.to_uppercase().collect())
     }
 
     /// «21.12 14:05».
@@ -103,6 +102,7 @@ impl History {
                 id: j.id.unwrap_or_else(crate::clipimg::new_id),
                 title: j.title.unwrap_or_default(),
                 ai_title: j.ai_title,
+                pinned: j.pinned,
                 updated: j.updated.as_deref().and_then(caldata::parse_json_dt).unwrap_or_else(caldata::now),
                 msgs: j
                     .messages
@@ -137,6 +137,7 @@ impl History {
                 id: Some(c.id.clone()),
                 title: Some(c.title.clone()),
                 ai_title: c.ai_title,
+                pinned: c.pinned,
                 updated: Some(caldata::to_json_dt(c.updated)),
                 messages: Some(
                     c.msgs
@@ -159,7 +160,7 @@ impl History {
         self.chats.retain(|c| c.id != s.id);
         self.chats.push(s.clone());
         self.chats.sort_by_key(|c| std::cmp::Reverse(c.updated));
-        self.chats.truncate(KEEP);
+        trim(&mut self.chats);
         self.write();
     }
 
@@ -177,6 +178,21 @@ impl History {
     }
 }
 
+/// Лишние старые разговоры уходят, закреплённые остаются.
+fn trim(chats: &mut Vec<Session>) {
+    let mut n = 0;
+    chats.retain(|c| {
+        n += !c.pinned as usize;
+        c.pinned || n <= KEEP
+    });
+}
+
+/// Разговор обычным текстом — для буфера.
+pub fn transcript(msgs: &[Msg]) -> String {
+    let one = |m: &Msg| format!("{}:\n{}", if m.user { "Я" } else { "ИИ" }, m.text.trim());
+    msgs.iter().filter(|m| !m.text.trim().is_empty()).map(one).collect::<Vec<_>>().join("\n\n")
+}
+
 /// Название из первой реплики, пока ИИ не придумал своё.
 pub fn title_of(msgs: &[Msg]) -> String {
     let first = msgs.iter().find(|m| m.user).map(|m| m.text.replace(['\n', '\r'], " ")).unwrap_or_default();
@@ -188,9 +204,12 @@ pub fn title_of(msgs: &[Msg]) -> String {
     }
 }
 
+/// Ответ остановили кнопкой.
+pub const STOPPED: &str = "Остановлено";
+
 /// Ошибки сервиса и подсказки Isle — не реплики ИИ, в разговор их не отправляем.
 pub fn service_error(t: &str) -> bool {
-    t.starts_with("Ошибка сети:") || t.starts_with("Ошибка:") || t.starts_with("Нужен API-ключ") || t == "(пустой ответ)"
+    t.starts_with("Ошибка сети:") || t.starts_with("Ошибка:") || t.starts_with("Нужен API-ключ") || t == "(пустой ответ)" || t == STOPPED
 }
 
 /// Реплики должны чередоваться и начинаться с пользователя, иначе Claude отвечает ошибкой 400.
@@ -348,6 +367,25 @@ mod tests {
             text: t.into(),
             files: vec![],
         }
+    }
+
+    #[test]
+    fn закреплённые_не_вытесняются() {
+        let mut v: Vec<Session> = (0..KEEP + 3).map(|_| Session::new()).collect();
+        v[KEEP + 2].pinned = true;
+        trim(&mut v);
+        assert_eq!(v.len(), KEEP + 1);
+        assert!(v[KEEP].pinned);
+    }
+
+    #[test]
+    fn разговор_текстом() {
+        let m = |user, t: &str| Msg {
+            user,
+            text: t.into(),
+            files: vec![],
+        };
+        assert_eq!(transcript(&[m(true, "Привет "), m(false, ""), m(false, "Да")]), "Я:\nПривет\n\nИИ:\nДа");
     }
 
     #[test]

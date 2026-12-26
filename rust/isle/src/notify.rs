@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::journal;
 use crate::media::{Cover, load_image};
@@ -125,6 +125,9 @@ fn logo(n: &UserNotification) -> Option<Cover> {
     load_image(&r.cast().ok()?, LOGO_PX).ok()
 }
 
+/// Уведомление столько не менялось — смотрим на него реже.
+const SETTLED: Duration = Duration::from_secs(120);
+
 fn run(rx: &Receiver<Cmd>, queue: &Mutex<VecDeque<Note>>, hwnd: isize, msg: u32) -> Result<()> {
     let listener = UserNotificationListener::Current()?;
     let access = listener.RequestAccessAsync()?.join()?;
@@ -136,10 +139,11 @@ fn run(rx: &Receiver<Cmd>, queue: &Mutex<VecDeque<Note>>, hwnd: isize, msg: u32)
         }
     }
     // что уже лежит в центре уведомлений до запуска — не показываем
-    let mut seen: HashMap<u32, String> = HashMap::new();
+    // у каждого — текст и когда он в последний раз менялся
+    let mut seen: HashMap<u32, (String, Instant)> = HashMap::new();
     for n in listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()? {
         if let Ok(id) = n.Id() {
-            seen.insert(id, texts(&n).join("\n"));
+            seen.insert(id, (texts(&n).join("\n"), Instant::now()));
         }
     }
     journal::info("notify", &format!("работает, уже в центре уведомлений: {}", seen.len()));
@@ -147,7 +151,9 @@ fn run(rx: &Receiver<Cmd>, queue: &Mutex<VecDeque<Note>>, hwnd: isize, msg: u32)
     // убрать у Windows можно только после поиска аргумента: вместе с уведомлением пропадёт и запись в базе
     let mut leaving: Vec<(u32, Launch)> = Vec::new();
     let mut logos: HashMap<String, Arc<Cover>> = HashMap::new();
+    let mut round = 0u32;
     loop {
+        round = round.wrapping_add(1);
         let wait = Duration::from_millis(if ONLY_IN_ISLAND.load(Ordering::Relaxed) { 400 } else { 1500 });
         match rx.recv_timeout(wait) {
             Ok(Cmd::Remove(id, launch)) => {
@@ -181,14 +187,18 @@ fn run(rx: &Receiver<Cmd>, queue: &Mutex<VecDeque<Note>>, hwnd: isize, msg: u32)
         for n in list {
             let Ok(id) = n.Id() else { continue };
             active.push(id);
+            // свежие сверяем каждый раз, а давно лежащие меняются редко: перечитывать весь центр уведомлений незачем
+            if !round.is_multiple_of(6) && seen.get(&id).is_some_and(|s| s.1.elapsed() > SETTLED) {
+                continue;
+            }
             let t = texts(&n);
             let fp = t.join("\n");
             let updated = match seen.get(&id) {
-                Some(prev) if *prev == fp => continue,
+                Some(prev) if prev.0 == fp => continue,
                 Some(_) => true,
                 None => false,
             };
-            seen.insert(id, fp);
+            seen.insert(id, (fp, Instant::now()));
             let info = n.AppInfo().ok();
             let mut app_id = info
                 .as_ref()

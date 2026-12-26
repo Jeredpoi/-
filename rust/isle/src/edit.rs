@@ -218,6 +218,14 @@ impl Edit {
         }
     }
 
+    /// Другая ширина поля: строки переносятся заново.
+    pub fn set_width(&mut self, w: f32) {
+        if w != self.w {
+            self.w = w;
+            *self.layout.borrow_mut() = None;
+        }
+    }
+
     pub fn height(&self) -> f32 {
         self.h
     }

@@ -224,6 +224,19 @@ struct Fonts {
     line: IDWriteTextFormat,
 }
 
+/// Картинка острова в «Виде»: всё, что в ней меняется, меняется плавно.
+#[derive(Default, Clone, PartialEq)]
+struct View {
+    size: f32,
+    black: f32,
+    /// полоса вкладок: ширина и для каждой вкладки — место от середины и насколько видна
+    wide: f32,
+    tabs: [(f32, f32); panel::TABS.len()],
+    /// кто живёт в чёлке и насколько проявился
+    who: String,
+    face: f32,
+}
+
 struct Win {
     hwnd: HWND,
     owner: HWND,
@@ -258,6 +271,15 @@ struct Win {
     autostart: bool,
     /// плавное положение переключателей и выбранных вариантов открытой страницы
     knobs: Vec<f32>,
+    /// насколько строка доступна: зависимые гаснут плавно
+    lit: Vec<f32>,
+    /// вкладки поменялись местами: на сколько строка ещё не доехала
+    slip: Vec<f32>,
+    /// насколько выбран каждый наряд
+    worn: Vec<f32>,
+    view: View,
+    /// каким акцентом рисовали в последний раз
+    shade: theme::Paint,
     /// появление страницы и место подсветки раздела
     page: f32,
     nav: f32,
@@ -452,6 +474,11 @@ fn create(owner: HWND) -> Result<()> {
             data: fresh(),
             autostart: autostart_on(),
             knobs: Vec::new(),
+            lit: Vec::new(),
+            slip: Vec::new(),
+            worn: Vec::new(),
+            view: View::default(),
+            shade: theme::shade(),
             page: 1.0,
             nav: 0.0,
             last: Instant::now(),
@@ -1124,12 +1151,94 @@ impl Win {
             Kind::Autostart => on(self.autostart),
             Kind::Game(n) => on(self.games.get(*n).is_some_and(|g| g.enabled)),
             Kind::Seg { key, def, opts, .. } => chosen(&self.data, key, def, opts) as f32,
+            Kind::Slide(key, min, max) => self.value(key, *min, *max) as f32,
+            Kind::Accent => {
+                let now = self.accent();
+                ACCENTS.iter().position(|a| a.0.eq_ignore_ascii_case(now)).map_or(-1.0, |n| n as f32)
+            }
             _ => 0.0,
         }
     }
 
+    /// Проценты ползунка: пока его тянут — ещё не записанные.
+    fn value(&self, key: &str, min: i32, max: i32) -> i32 {
+        match self.slide {
+            Some((s, v)) if s == key => v,
+            _ => percent(&self.data, key, min, max),
+        }
+    }
+
+    fn worn_to(&self, n: usize) -> f32 {
+        (str_of(&self.data, "BuddyOutfit", "auto") == OUTFITS[n].0) as u8 as f32
+    }
+
+    /// Каким картинке острова пора стать.
+    fn view_to(&self) -> View {
+        let mut v = View {
+            size: 0.8 + (self.value("Scale", 70, 200) as f32 / 100.0 - 0.7) * 0.32,
+            black: self.value("IslandOpacity", 50, 100) as f32 / 100.0,
+            who: str_of(&self.data, "Character", "pixel").into(),
+            face: 1.0,
+            ..View::default()
+        };
+        let on: Vec<usize> = panel::tab_order(&self.data).into_iter().filter(|&t| self.tab_on(t)).collect();
+        let home = 34.0 + measure(&self.gfx, panel::TABS[0].title, &self.fonts.key) + 10.0;
+        v.wide = home + on.len().saturating_sub(1) as f32 * 34.0 + 12.0;
+        let mut x = 6.0 - v.wide / 2.0;
+        for i in on {
+            v.tabs[i] = (x, 1.0);
+            x += if i == 0 { home } else { 34.0 };
+        }
+        v
+    }
+
     fn settle(&mut self) {
         self.knobs = (0..self.rows().len()).map(|i| self.goal(i)).collect();
+        self.lit = self.rows().iter().map(|r| self.enabled(r) as u8 as f32).collect();
+        self.slip = vec![0.0; self.rows().len()];
+        self.worn = (0..OUTFITS.len()).map(|n| self.worn_to(n)).collect();
+        self.view = self.view_to();
+    }
+
+    /// Всё, что меняют настройки на открытой странице, — на шаг ближе к цели.
+    fn ease(&mut self, dt: f32) -> bool {
+        theme::tick();
+        let shade = theme::shade();
+        let mut moved = std::mem::replace(&mut self.shade, shade) != shade;
+        for i in 0..self.knobs.len().min(self.rows().len()) {
+            let (to, lit) = (self.goal(i), self.enabled(&self.rows()[i]) as u8 as f32);
+            // ползунок под рукой идёт за курсором почти без отставания
+            let speed = if self.slide.is_some() { 45.0 } else { 20.0 };
+            moved |= motion::toward(&mut self.knobs[i], to, speed, dt);
+            moved |= motion::toward(&mut self.lit[i], lit, 14.0, dt);
+            moved |= motion::toward(&mut self.slip[i], 0.0, 18.0, dt);
+        }
+        for n in 0..self.worn.len() {
+            let to = self.worn_to(n);
+            moved |= motion::toward(&mut self.worn[n], to, 18.0, dt);
+        }
+        if self.rows().iter().any(|r| matches!(r.kind, Kind::Preview | Kind::Buddy)) {
+            let to = self.view_to();
+            let v = &mut self.view;
+            if v.who != to.who {
+                (v.who, v.face) = (to.who, 0.0);
+            }
+            moved |= motion::toward(&mut v.face, 1.0, 11.0, dt);
+            moved |= motion::toward(&mut v.size, to.size, 18.0, dt);
+            moved |= motion::toward(&mut v.black, to.black, 18.0, dt);
+            moved |= motion::toward(&mut v.wide, to.wide, 16.0, dt);
+            for (t, to) in v.tabs.iter_mut().zip(to.tabs) {
+                // скрытая гаснет там, где стояла, а новая проявляется сразу на своём месте
+                if to.1 > 0.0 && t.1 < 0.02 {
+                    t.0 = to.0;
+                }
+                if to.1 > 0.0 {
+                    moved |= motion::toward(&mut t.0, to.0, 16.0, dt);
+                }
+                moved |= motion::toward(&mut t.1, to.1, 16.0, dt);
+            }
+        }
+        moved
     }
 
     /// Шаг движения. `true` — кадр нарисован, нужен следующий.
@@ -1138,10 +1247,7 @@ impl Win {
         self.last = Instant::now();
         // значки приходят из другого потока — пока список открыт, ждём их
         let mut moved = self.pics.news() || matches!(&self.menu, Some(Menu { ask: Ask::Running(_), .. }));
-        for i in 0..self.knobs.len().min(self.rows().len()) {
-            let to = self.goal(i);
-            moved |= motion::toward(&mut self.knobs[i], to, 20.0, dt);
-        }
+        moved |= self.ease(dt);
         if let Some(n) = self.shown().iter().position(|&s| s == self.current) {
             let to = self.nav_y(n);
             moved |= motion::toward(&mut self.nav, to, 24.0, dt);
@@ -1614,6 +1720,12 @@ impl Win {
             m.insert("TabOrder".into(), json!(ids));
         });
         self.settle();
+        // строки меняются местами на глазах
+        let at = |n: usize| self.rows().iter().position(|r| matches!(r.kind, Kind::Tab(m) if m == n));
+        if let (Some(i), Some(j)) = (at(a), at(b)) {
+            let d = self.height(i);
+            (self.slip[i], self.slip[j]) = (d, -d);
+        }
         journal::debug("settings", "порядок вкладок изменён");
     }
 
@@ -1963,6 +2075,7 @@ impl Win {
         for p in &places {
             let y = top(p);
             if y < H && y + p.h > TOP {
+                let y = y + self.slip.get(p.i).copied().unwrap_or(0.0);
                 self.draw_row(g, p.i, y, p.h, a);
             }
         }
@@ -2032,7 +2145,7 @@ impl Win {
         if hover.is_some() && self.whole(r) {
             k.fill_round(g, CX + 4.0, y + 4.0, CR - CX - 8.0, h - 8.0, 9.0, theme::hex(0xFFFFFF, 0.03), a);
         }
-        let a = if self.enabled(r) { a } else { a * 0.45 };
+        let a = a * (0.45 + 0.55 * self.lit.get(i).copied().unwrap_or(1.0));
         let icon = match r.kind {
             Kind::Tab(n) => panel::TABS[panel::tab_order(&self.data)[n]].icon,
             _ => r.icon,
@@ -2085,21 +2198,24 @@ impl Win {
                 let home = panel::tab_order(&self.data)[*n] == 0;
                 self.switch(g, knob, y + h / 2.0, if home { a * 0.45 } else { a });
             }
-            Kind::Seg { key, def, opts, .. } => self.draw_seg(g, &parts, opts, chosen(&self.data, key, def, opts), knob, hover, y, a),
+            Kind::Seg { opts, .. } => self.draw_seg(g, &parts, opts, knob, hover, y, a),
             Kind::Slide(key, min, max) => {
                 let q = parts[0];
-                let v = match self.slide {
-                    Some((s, v)) if s == *key => v,
-                    _ => percent(&self.data, key, *min, *max),
-                };
+                let v = self.value(key, *min, *max);
                 let (cy, l, w) = (y + h / 2.0, q.1 + 8.0, q.3 - 16.0);
-                let x = l + w * (v - min) as f32 / (max - min) as f32;
+                let x = l + w * ((knob - *min as f32) / (max - min) as f32).clamp(0.0, 1.0);
                 k.fill_round(g, l, cy - 2.0, w, 4.0, 2.0, theme::TRACK, a);
                 k.fill_round(g, l, cy - 2.0, (x - l).max(4.0), 4.0, 2.0, theme::accent(), a);
                 let big = hover == Some(Part::Slider) || self.slide.is_some_and(|s| s.0 == *key);
                 k.circle(g, x, cy, if big { 8.5 } else { 7.5 }, theme::accent(), a);
                 let t = format!("{v}\u{a0}%");
                 k.text(g, &t, &f.num, gfx::rect(CR - PAD - 46.0, y, CR - PAD, y + h), theme::FG, a);
+            }
+            Kind::Accent if knob >= 0.0 && !parts.is_empty() => {
+                // кольцо переезжает к выбранному цвету
+                let s = DOT + 8.0;
+                let (cx, cy) = (parts[0].1 + DOT_STEP * (knob + 0.5), y + parts[0].2 + DOT_STEP / 2.0);
+                k.stroke_round(g, cx - s / 2.0, cy - s / 2.0, s, s, s / 2.0, theme::FG, a);
             }
             _ => {}
         }
@@ -2156,12 +2272,9 @@ impl Win {
                     k.text(g, p.map_or("", Press::label), &f.key, gfx::rect(x + 6.0, py, x + w - 6.0, py + ph), c, a);
                 }
                 (Part::Opt(n), Kind::Outfits) => {
-                    let on = str_of(&self.data, "BuddyOutfit", "auto") == OUTFITS[n].0;
-                    let (bg, c) = match (on, hov) {
-                        (true, _) => (theme::accent(), BLACK),
-                        (_, true) => (SEG_SEL, theme::FG),
-                        _ => (SEG, DIM),
-                    };
+                    let on = self.worn.get(n).copied().unwrap_or(0.0);
+                    let (bg, c) = if hov { (SEG_SEL, theme::FG) } else { (SEG, DIM) };
+                    let (bg, c) = (theme::mix(bg, theme::accent(), on), theme::mix(c, BLACK, on));
                     k.fill_round(g, x, py, w, ph, ph / 2.0, bg, a);
                     k.text(g, OUTFITS[n].1, &f.key, gfx::rect(x + 2.0, py, x + w - 2.0, py + ph), c, a);
                 }
@@ -2196,10 +2309,6 @@ impl Win {
                 radiusY: r,
             };
             unsafe { g.ctx.FillEllipse(&e, &b) };
-        }
-        if on {
-            let s = DOT + 8.0;
-            self.kit.stroke_round(g, cx - s / 2.0, cy - s / 2.0, s, s, s / 2.0, theme::FG, a);
         }
     }
 
@@ -2278,7 +2387,7 @@ impl Win {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_seg(&self, g: &Gfx, parts: &[(Part, f32, f32, f32, f32)], opts: &[(&str, &str)], now: usize, knob: f32, hover: Option<Part>, y: f32, a: f32) {
+    fn draw_seg(&self, g: &Gfx, parts: &[(Part, f32, f32, f32, f32)], opts: &[(&str, &str)], knob: f32, hover: Option<Part>, y: f32, a: f32) {
         let k = &self.kit;
         let (first, last) = (parts[0], parts[parts.len() - 1]);
         let py = y + first.2;
@@ -2289,7 +2398,8 @@ impl Win {
         let mix = |a: f32, b: f32| a + (b - a) * t;
         k.fill_round(g, mix(p.1, q.1), py, mix(p.3, q.3), 28.0, 8.0, SEG_SEL, a);
         for (n, (part, o)) in parts.iter().zip(opts).enumerate() {
-            let c = if n == now || hover == Some(part.0) { theme::FG } else { DIM };
+            let near = (1.0 - (knob - n as f32).abs()).max(0.0);
+            let c = if hover == Some(part.0) { theme::FG } else { theme::mix(DIM, theme::FG, near) };
             k.text(g, o.1, &self.fonts.key, gfx::rect(part.1, py, part.1 + part.3, py + 28.0), c, a);
         }
     }
@@ -2352,12 +2462,8 @@ impl Win {
     fn draw_preview(&self, g: &Gfx, y: f32, a: f32) {
         let (k, f) = (&self.kit, &self.fonts);
         let cx = (CX + CR) / 2.0;
-        let part = |key, min, max| match self.slide {
-            Some((s, v)) if s == key => v,
-            _ => percent(&self.data, key, min, max),
-        };
-        let size = 0.8 + (part("Scale", 70, 200) as f32 / 100.0 - 0.7) * 0.32;
-        let black = part("IslandOpacity", 50, 100) as f32 / 100.0;
+        let v = &self.view;
+        let (size, black) = (v.size, v.black);
         unsafe {
             g.ctx
                 .PushAxisAlignedClip(&gfx::rect(CX, y + 1.0, CR, y + PREVIEW_H), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -2368,9 +2474,9 @@ impl Win {
             k.fill_round(g, l, y - 16.0, w, h + 16.0, 14.0, BLACK, a * black);
             k.stroke_round(g, l, y - 16.0, w, h + 16.0, 14.0, theme::OUTLINE, a);
             match str_of(&self.data, "Character", "pixel") {
-                "eyes" => self.eyes(g, l + 30.0, y + 18.0, 1.0, a),
+                "eyes" => self.eyes(g, l + 30.0, y + 18.0, 0.6 + 0.4 * v.face, a * v.face),
                 "none" => {}
-                _ => self.clawd_at(g, l + 30.0, y + 30.0, 2.0, a),
+                _ => self.clawd_at(g, l + 30.0, y + 30.0, 1.2 + 0.8 * v.face, a * v.face),
             }
             let (hh, mm) = crate::caldata::now().hm();
             let time = if bool_of(&self.data, "Use24h", true) {
@@ -2383,23 +2489,19 @@ impl Win {
                 k.fill_round(g, l + 122.0 + n as f32 * 5.5, y + 18.0 - bar / 2.0, 3.0, *bar, 1.5, theme::accent(), a);
             }
         });
-        let tabs: Vec<usize> = panel::tab_order(&self.data).into_iter().filter(|&t| self.tab_on(t)).collect();
-        let label = measure(g, panel::TABS[0].title, &f.key);
-        let home = 34.0 + label + 10.0;
-        let w = home + (tabs.len() - 1) as f32 * 34.0 + 12.0;
-        let (mut x, t) = (cx - w / 2.0, y + 74.0);
-        k.fill_round(g, x, t, w, 42.0, 21.0, BLACK, a * black);
-        k.stroke_round(g, x, t, w, 42.0, 21.0, theme::OUTLINE, a);
-        x += 6.0;
-        for i in tabs {
-            let cell = if i == 0 { home } else { 34.0 };
+        let (w, t) = (v.wide, y + 74.0);
+        k.fill_round(g, cx - w / 2.0, t, w, 42.0, 21.0, BLACK, a * black);
+        k.stroke_round(g, cx - w / 2.0, t, w, 42.0, 21.0, theme::OUTLINE, a);
+        for (i, &(x, seen)) in v.tabs.iter().enumerate().filter(|t| t.1.1 > 0.01) {
+            let x = cx + x;
             if i == 0 {
+                let cell = 34.0 + measure(g, panel::TABS[0].title, &f.key) + 10.0;
                 k.fill_round(g, x, t + 5.0, cell, 32.0, 16.0, theme::TAB_INDICATOR, a);
                 k.text(g, panel::TABS[0].title, &f.key, gfx::rect(x + 29.0, t, x + cell - 5.0, t + 42.0), theme::FG, a);
             }
             let c = if i == 0 { theme::FG } else { theme::MUTED };
-            self.icon(g, panel::TABS[i].icon, x + 9.0, t + 13.0, 16.0, c, a);
-            x += cell;
+            let d = 16.0 * (0.5 + 0.5 * seen);
+            self.icon(g, panel::TABS[i].icon, x + 17.0 - d / 2.0, t + 21.0 - d / 2.0, d, c, a * seen);
         }
         unsafe { g.ctx.PopAxisAlignedClip() };
     }
@@ -2430,12 +2532,13 @@ impl Win {
     fn draw_buddy(&self, g: &Gfx, y: f32, a: f32) {
         let cx = (CX + CR) / 2.0;
         match str_of(&self.data, "Character", "pixel") {
-            "eyes" => self.eyes(g, cx, y + BUDDY_H / 2.0, 3.0, a),
+            "eyes" => self.eyes(g, cx, y + BUDDY_H / 2.0, 2.4 + 0.6 * self.view.face, a * self.view.face),
             "none" => {
                 let r = gfx::rect(CX, y, CR, y + BUDDY_H);
-                self.kit.text(g, "В чёлке только часы и музыка", &self.fonts.key, r, theme::MUTED, a);
+                self.kit
+                    .text(g, "В чёлке только часы и музыка", &self.fonts.key, r, theme::MUTED, a * self.view.face);
             }
-            _ => self.clawd_at(g, cx, y + BUDDY_H - 26.0, 7.0, a),
+            _ => self.clawd_at(g, cx, y + BUDDY_H - 26.0, 5.6 + 1.4 * self.view.face, a * self.view.face),
         }
     }
 }
@@ -2496,6 +2599,23 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
                 (w.scroll, w.scroll_to) = (max, max);
                 shot(w, &format!("{name}-end"))?;
             }
+        }
+        // настройки сменили только что: всё на полпути
+        w.go(2);
+        shot(w, "look-still")?;
+        for (k, v) in [
+            ("AccentHex", json!("#F472B6")),
+            ("Scale", json!(1.4)),
+            ("HiddenTabs", json!(["chat", "clipboard"])),
+        ] {
+            w.data.insert(k.into(), v);
+        }
+        for i in 0..4 {
+            w.ease(0.02);
+            crate::snap::picture(&w.gfx, dir, &format!("settings-look-way{i}"), |g| w.frame(g))?;
+        }
+        for k in ["AccentHex", "Scale", "HiddenTabs"] {
+            w.data.remove(k);
         }
         for outfit in ["Wizard", "Winter"] {
             w.go(3);

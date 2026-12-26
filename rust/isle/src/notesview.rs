@@ -894,10 +894,7 @@ impl NotesView {
             k.text(g, s, &self.f_hint, gfx::rect(x, top, x + RW, top + h), theme::MUTED, a);
         }
         let today = caldata::today();
-        unsafe {
-            g.ctx
-                .PushAxisAlignedClip(&gfx::rect(x - 1.0, top, x + RW + 1.0, top + h), D2D1_ANTIALIAS_MODE_ALIASED);
-        }
+        let view = ui::view(g, gfx::rect(x - 1.0, top, x + RW + 1.0, top + h), self.rem_scroll, self.rem_max());
         for (i, r) in self.reminders.items.iter().enumerate() {
             let iy = top + i as f32 * ITEM_STEP - self.rem_scroll;
             if iy + ITEM_H < top || iy > top + h {
@@ -913,7 +910,7 @@ impl NotesView {
             let (dx, dy) = (x + RW - 38.0, iy + (ITEM_H - BTN) / 2.0);
             ghost(g, k, &self.i_close, dx, dy, 11.0, hover == Some(Hit::RemDelete(i)), a);
         }
-        unsafe { g.ctx.PopAxisAlignedClip() };
+        drop(view);
         let max = self.rem_max();
         if max > 0.0 {
             edit::bar(g, k, x + RW + 4.0, top, h, self.rem_scroll, max, a);
