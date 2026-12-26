@@ -782,18 +782,22 @@ impl NotesView {
             g.ctx
                 .PushAxisAlignedClip(&gfx::rect(ox, oy, ox + TABS_W, oy + EDIT_Y), D2D1_ANTIALIAS_MODE_ALIASED);
         }
+        let chips = motion::key("note chips");
         for (i, name, x, w) in self.tabs.borrow().iter() {
-            let x = ox + x - self.tabs_scroll;
+            let id = self.store.notes.get(*i).map_or(0, |n| motion::key(&n.id));
+            let (x, _, seen) = k.flow.at(chips, id, (*x, 0.0), 400.0);
+            let (x, a) = (ox + x - self.tabs_scroll, a * seen);
             let on = *i == self.cur;
-            let bg = if on {
-                theme::SEL_BG
+            let lit = k.flow.ease(("note on", id), on as u8 as f32);
+            let bg = if lit > 0.0 {
+                theme::mix(theme::CHIP_BG, theme::SEL_BG, lit)
             } else if hover == Some(Hit::Note(*i)) {
                 theme::CHIP_HOVER
             } else {
                 theme::CHIP_BG
             };
             k.fill_round(g, x, ry, *w, BTN, 13.0, bg, a);
-            let fg = if on { theme::accent() } else { theme::CHIP_FG };
+            let fg = theme::mix(theme::CHIP_FG, theme::accent(), lit);
             k.text(g, name, &self.f_chip, gfx::rect(x, ry, x + w, ry + BTN), fg, a);
         }
         unsafe { g.ctx.PopAxisAlignedClip() };
@@ -895,8 +899,10 @@ impl NotesView {
         }
         let today = caldata::today();
         let view = ui::view(g, gfx::rect(x - 1.0, top, x + RW + 1.0, top + h), self.rem_scroll, self.rem_max());
+        let list = motion::key("reminders");
         for (i, r) in self.reminders.items.iter().enumerate() {
-            let iy = top + i as f32 * ITEM_STEP - self.rem_scroll;
+            let (_, iy, seen) = k.flow.at(list, motion::key(&r.id), (0.0, i as f32 * ITEM_STEP), 130.0);
+            let (iy, a) = (top + iy - self.rem_scroll, a * seen);
             if iy + ITEM_H < top || iy > top + h {
                 continue;
             }

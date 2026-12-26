@@ -278,6 +278,11 @@ pub struct Home {
     edge: ID2D1LinearGradientBrush,
     cover_src: Option<Arc<Cover>>,
     cover: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
+    /// прежняя обложка и прежние подписи, пока их сменяют новые; доли пути 0…1
+    old_cover: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
+    cover_t: f32,
+    old_names: [String; 3],
+    names_t: f32,
     aurora: Aurora,
     player: Player,
     lyrics: Lyrics,
@@ -395,6 +400,10 @@ impl Home {
             edge,
             cover_src: None,
             cover: None,
+            old_cover: None,
+            cover_t: 1.0,
+            old_names: Default::default(),
+            names_t: 1.0,
             aurora: Aurora::new(),
             player: Player::Glow,
             lyrics: Lyrics::default(),
@@ -442,10 +451,16 @@ impl Home {
         } else if self.paused_since.is_none() {
             self.paused_since = Some(Instant::now());
         }
-        self.info = info;
+        let was = std::mem::replace(&mut self.info, info);
+        if (&was.title, &was.artist) != (&self.info.title, &self.info.artist) && !was.title.is_empty() {
+            self.old_names = [was.title, was.artist, was.source];
+            self.names_t = 0.0;
+        }
         if !same {
+            let old = self.cover.take();
             self.aurora.set_cover(self.cover_src.as_deref());
             self.rebuild(g);
+            (self.old_cover, self.cover_t) = (old, 0.0);
         }
         self.shown_idle = self.idle();
         if self.nothing() {
@@ -461,7 +476,7 @@ impl Home {
 
     /// Пересобрать обложку под текущую яркость белого (после смены HDR/яркости SDR).
     pub fn rebuild(&mut self, g: &Gfx) {
-        self.cover = None;
+        (self.cover, self.old_cover, self.cover_t) = (None, None, 1.0);
         self.aurora.rebuild();
         self.icons_sys.rebuild();
         let Some(c) = self.cover_src.clone() else { return };
@@ -832,7 +847,7 @@ impl Home {
     }
 
     pub fn animating(&self) -> bool {
-        self.anim || self.card_t < 1.0 || self.card != self.card_now()
+        self.anim || self.names_t < 1.0 || self.cover_t < 1.0 || self.card_t < 1.0 || self.card != self.card_now()
     }
 
     /// Что в левой карточке: плеер, недавнее, микшер.
@@ -843,6 +858,11 @@ impl Home {
     /// Шаг анимации текста: прозрачность, масштаб, проигрыши, прокрутка пружиной.
     pub fn step(&mut self, dt: f64) {
         self.card_t = (self.card_t + dt as f32 / 0.24).min(1.0);
+        self.names_t = (self.names_t + dt as f32 / 0.34).min(1.0);
+        self.cover_t = (self.cover_t + dt as f32 / 0.42).min(1.0);
+        if self.cover_t >= 1.0 {
+            self.old_cover = None;
+        }
         let now = self.card_now();
         if std::mem::replace(&mut self.card, now) != now {
             self.card_t = 0.0;
@@ -1245,7 +1265,10 @@ impl Home {
             radiusY: 14.0,
         };
         unsafe { g.ctx.FillRoundedRectangle(&rr, k.color(g, theme::PLATE, alpha)) };
-        match &self.cover {
+        // новая обложка проявляется поверх прежней, чуть подрастая
+        let p = motion::out(self.cover_t);
+        let mid = (cl + side / 2.0, ct + side / 2.0);
+        let picture = |c: &Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>, alpha: f32| match c {
             Some((b, br)) => unsafe {
                 // как UniformToFill: короткая сторона во всю обложку, лишнее обрезается по центру
                 let sz = b.GetSize();
@@ -1262,28 +1285,38 @@ impl Home {
                 br.SetOpacity(alpha);
                 g.ctx.FillRoundedRectangle(&rr, br);
             },
-            None => self.icon(g, k, I_WAVE, cl + side / 2.0 - 13.0, ct + side / 2.0 - 13.0, 26.0, 1.75, theme::MUTED, alpha),
+            None => self.icon(g, k, I_WAVE, mid.0 - 13.0, mid.1 - 13.0, 26.0, 1.75, theme::MUTED, alpha),
+        };
+        if p < 1.0 {
+            // под непрозрачной новой прежняя не гаснет, иначе на середине просвечивала бы плашка
+            let fade = if self.cover.is_some() && self.old_cover.is_some() { 1.0 } else { 1.0 - p };
+            picture(&self.old_cover, alpha * fade);
         }
+        motion::placed(g, 0.9 + 0.1 * p, 0.0, mid, (0.0, 0.0), || picture(&self.cover, alpha * p));
         // компактный — подписи справа от обложки, остальные — под ней
-        let (l, r, mut y, fonts) = if small {
+        let (l, r, y, fonts) = if small {
             let l = cl + side + 14.0;
             (l, ox + IN + cw, ct + 9.0, (&self.f.lyr_head, &self.f.body12, &self.f.head))
         } else {
             let tw = cw.min(330.0) / 2.0;
             (cx - tw, cx + tw, ct + side + 10.0, (&self.f.title, &self.f.artist, &self.f.source))
         };
-        k.text(g, &i.title, fonts.0, gfx::rect(l, y, r, y + 15.0 * LH), theme::FG, alpha);
-        y += 15.0 * LH + 2.0;
-        k.text(g, &i.artist, fonts.1, gfx::rect(l, y, r, y + 12.0 * LH), rgb(0xFFFFFF, 0.78), alpha);
-        y += 12.0 * LH + 3.0;
-        k.text(
-            g,
-            &i.source.to_uppercase(),
-            fonts.2,
-            gfx::rect(l, y, r, y + 9.0 * LH),
-            rgb(0xFFFFFF, 0.6),
-            alpha,
-        );
+        let names = |[title, artist, source]: [&str; 3], dx: f32, alpha: f32| {
+            let (l, r, mut y) = (l + dx, r + dx, y);
+            k.text(g, title, fonts.0, gfx::rect(l, y, r, y + 15.0 * LH), theme::FG, alpha);
+            y += 15.0 * LH + 2.0;
+            k.text(g, artist, fonts.1, gfx::rect(l, y, r, y + 12.0 * LH), rgb(0xFFFFFF, 0.78), alpha);
+            y += 12.0 * LH + 3.0;
+            let r = gfx::rect(l, y, r, y + 9.0 * LH);
+            k.text(g, &source.to_uppercase(), fonts.2, r, rgb(0xFFFFFF, 0.6), alpha);
+        };
+        // прежние подписи уходят влево, новые приходят справа
+        let gone = motion::span(self.names_t, 0.0, 0.45);
+        if gone < 1.0 {
+            names(self.old_names.each_ref().map(String::as_str), -14.0 * gone, alpha * (1.0 - gone));
+        }
+        let come = motion::out(motion::span(self.names_t, 0.3, 0.7));
+        names([&i.title, &i.artist, &i.source], 14.0 * (1.0 - come), alpha * come);
         unsafe { g.ctx.PopAxisAlignedClip() };
 
         // прогресс: тонкая полоска 4, без ручки
@@ -1316,9 +1349,10 @@ impl Home {
                         Hit::Shuffle => (i.shuffle == Some(true), i.shuffle.is_some()),
                         _ => (matches!(i.repeat, Some(Repeat::All | Repeat::One)), i.repeat.is_some()),
                     };
-                    if on {
-                        k.fill_round(g, bx - 15.0, by - 15.0, 30.0, 30.0, 10.0, theme::accent(), alpha * 0.14);
-                        k.circle(g, bx, by + 12.0, 2.0, theme::accent(), alpha);
+                    let lit = k.flow.ease(("mode", h == Hit::Shuffle), on as u8 as f32);
+                    if lit > 0.0 {
+                        k.fill_round(g, bx - 15.0, by - 15.0, 30.0, 30.0, 10.0, theme::accent(), alpha * 0.14 * lit);
+                        k.circle(g, bx, by + 12.0, 2.0 * lit, theme::accent(), alpha * lit);
                     }
                     let (fg, a) = if on {
                         (theme::accent(), 1.0)
@@ -1341,8 +1375,15 @@ impl Home {
         // «играть / пауза» — светлый круг 42; при наведении всё содержимое 88 %
         let pa = alpha * if hover == Some(Hit::Play) { 0.88 } else { 1.0 };
         k.circle(g, cx, by, 21.0, theme::FG, pa);
-        let ic = if i.playing { I_PAUSE } else { I_PLAY };
-        self.icon(g, k, ic, cx - 8.0, by - 8.0, 16.0, 2.4, BLACK, pa);
+        // значки перетекают один в другой
+        let p = k.flow.ease("play", i.playing as u8 as f32);
+        for (ic, p) in [(I_PAUSE, p), (I_PLAY, 1.0 - p)] {
+            if p > 0.01 {
+                motion::placed(g, 0.6 + 0.4 * p, 0.0, (cx, by), (0.0, 0.0), || {
+                    self.icon(g, k, ic, cx - 8.0, by - 8.0, 16.0, 2.4, BLACK, pa * p);
+                });
+            }
+        }
     }
 
     /// Фон карточки по виду плеера: живой или обложка, сильно размытая, и лёгкая тень сверху.
@@ -1380,7 +1421,7 @@ impl Home {
                 geometricMask: ManuallyDrop::new(Some(mask.cast()?)),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2::identity(),
-                opacity: alpha,
+                opacity: alpha * motion::out(self.cover_t),
                 opacityBrush: ManuallyDrop::new(None),
                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
             };
@@ -1716,8 +1757,10 @@ impl Home {
             k.text(g, "Настроить музыку", &self.f.semi12, tr, theme::accent(), alpha);
             return;
         }
+        let recent = motion::key("recent");
         for (i, it) in items.iter().enumerate() {
-            let rt = oy + RECENT_T + i as f32 * RECENT_ROW;
+            let (_, y, seen) = k.flow.at(recent, it.key(), (0.0, i as f32 * RECENT_ROW), 2.5 * RECENT_ROW);
+            let (rt, alpha) = (oy + RECENT_T + y, alpha * seen);
             if hover == Some(Hit::Recent(i as u8)) {
                 k.fill_round(g, l, rt, INNER_W, RECENT_ROW, 10.0, CARD_HOVER, alpha);
             }
@@ -1913,8 +1956,10 @@ impl Home {
             }
             fill_r = pl - 10.0;
         }
+        let short = motion::key("shortcuts");
         for (i, p) in self.shortcuts.iter().enumerate() {
-            let l = ox + 57.0 + i as f32 * SHORT_STEP;
+            let (x, _, seen) = k.flow.at(short, motion::key(p), (i as f32 * SHORT_STEP, 0.0), 2.5 * SHORT_STEP);
+            let (l, alpha) = (ox + 57.0 + x, alpha * seen);
             if l + 38.0 > fill_r {
                 break;
             }

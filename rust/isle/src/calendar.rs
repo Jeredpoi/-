@@ -1127,8 +1127,18 @@ impl Calendar {
         let sy = self.scroll.x as f32;
         let base = oy + VIEW_T - sy;
         let x0 = ox + VIEW_L;
+        // другой день и другой вид — другой список: в нём всё сразу на местах
+        let list = motion::key(("events", self.mode as u8, day_long(self.day)));
         for (i, it) in self.items.iter().enumerate() {
             let (t, h) = it.span();
+            let mut a = a;
+            let mut base = base;
+            if let Item::Card { occ, .. } = it {
+                let id = motion::key((self.store.events.get(occ.ev).map(|e| &e.title), occ.start.0, occ.end.0));
+                let (_, y, seen) = k.flow.at(list, id, (0.0, t), 260.0);
+                base += y - t;
+                a *= seen;
+            }
             if t + h < sy - 20.0 || t > sy + (VIEW_B - VIEW_T) + 20.0 {
                 continue;
             }

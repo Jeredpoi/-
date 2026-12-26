@@ -408,6 +408,7 @@ impl Panel {
 
     /// Остров раскрыли: открытая вкладка перечитывает своё.
     pub fn opened(&mut self) {
+        self.kit.flow.forget();
         self.clip.opened();
         if self.current == CHAT {
             self.chat.shown();
@@ -428,6 +429,7 @@ impl Panel {
             || self.tip_t != self.tip_on as u8 as f32
             || self.hover_at.elapsed().as_millis() < ui::HOVER_MS
             || self.kit.tapping()
+            || self.kit.flow.moving()
             || self.stir.is_some_and(|(_, at)| at.elapsed().as_secs_f32() < tiny::TIME + 0.05)
             || self.current == NOTES && self.notes.animating()
             || self.calendar.animating()
@@ -440,6 +442,7 @@ impl Panel {
     }
 
     pub fn step(&mut self, dt: f64) {
+        self.kit.flow.step(dt as f32);
         self.ind_x.step(dt);
         self.ind_w.step(dt);
         self.tab_t = (self.tab_t + dt as f32).min(TAB_TIME);
@@ -692,6 +695,7 @@ impl Panel {
         if alpha <= 0.01 {
             return;
         }
+        self.kit.flow.frame();
         let (x0, y0) = (ox + PAD_L, oy + PAD_T);
         // бегущая подсветка выбранной вкладки
         self.kit

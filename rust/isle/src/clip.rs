@@ -61,7 +61,7 @@ impl Kind {
 }
 
 /// Фильтр по типу во вкладке — как `ClipCategory` в C#.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Cat {
     Text,
     Link,
@@ -156,6 +156,11 @@ impl Item {
     fn same(&self, o: &Item) -> bool {
         let own = |k: &&String| !matches!(k.as_str(), "Time" | "Pinned" | "Folder");
         self.0.keys().chain(o.0.keys()).filter(own).all(|k| self.0.get(k) == o.0.get(k))
+    }
+    /// Чем запись отличается от других — для движения списка; время не считается: повторно скопированная — та же.
+    pub fn key(&self) -> u64 {
+        let t = self.text().as_bytes();
+        crate::motion::key((t.len(), &t[..t.len().min(200)], self.image_file(), self.0.get("Files").map(Value::to_string)))
     }
     fn touch(&mut self) {
         self.0.insert("Time".into(), Value::String(stamp(caldata::now())));
