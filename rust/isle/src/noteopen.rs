@@ -517,7 +517,15 @@ fn wait_launch(launch: &Launch) {
 }
 
 /// Ответить в чат Claude или ChatGPT, не показывая его окно. Не ждёт. `text` уже в буфере обмена.
-pub fn answer(aumid: String, app: String, launch: Launch, note: String, text: String, back: isize, done: impl FnOnce(crate::quiet::Sent) + Send + 'static) {
+pub fn answer(
+    aumid: String,
+    app: String,
+    launch: Launch,
+    note: crate::quiet::Note,
+    text: String,
+    back: isize,
+    done: impl FnOnce(crate::quiet::Sent) + Send + 'static,
+) {
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
@@ -526,6 +534,21 @@ pub fn answer(aumid: String, app: String, launch: Launch, note: String, text: St
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         wait_launch(&launch);
+        // облачная сессия принимает ответ напрямую — окно не нужно
+        let id = launch.get().and_then(|l| l.as_deref()).and_then(crate::cloud::session);
+        journal::info(
+            "notify",
+            if id.is_some() {
+                "ответ: облачная сессия"
+            } else {
+                "ответ: номера сессии в уведомлении нет"
+            },
+        );
+        match id.map_or(crate::cloud::Put::No, |id| crate::cloud::put(&id, &text)) {
+            crate::cloud::Put::Yes => return done(crate::quiet::Sent::Yes),
+            crate::cloud::Put::Unknown => return done(crate::quiet::Sent::Unsure),
+            crate::cloud::Put::No => {}
+        }
         // Claude и ChatGPT могут быть открыты оба — нужна программа, приславшая уведомление
         let claude = format!("{aumid} {app}").to_lowercase().contains("claude");
         let fits = move |exe: &str| crate::noteacts::is_ai(exe, "") && exe.contains("claude") == claude;

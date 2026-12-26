@@ -29,6 +29,7 @@ mod claude;
 mod clip;
 mod clipimg;
 mod cliptab;
+mod cloud;
 mod controls;
 mod convert;
 mod devbat;
@@ -1245,7 +1246,11 @@ impl App {
             toast::Action::App(id, app) => Some((id.clone(), app.clone())),
             _ => None,
         };
-        let (launch, me, note) = (c.launch.clone(), self.hwnd.0 as isize, c.sub.clone());
+        let (launch, me) = (c.launch.clone(), self.hwnd.0 as isize);
+        let note = quiet::Note {
+            name: c.title.clone(),
+            text: c.sub.clone(),
+        };
         let tell = move |m: u32, ok: bool| unsafe {
             let _ = PostMessageW(Some(HWND(me as *mut _)), m, WPARAM(ok as usize), LPARAM(0));
         };
@@ -1278,6 +1283,7 @@ impl App {
             }
             Reply::Paste => {
                 let Some((id, name)) = app else { return };
+                clip::ignore(1000); // ответ — не копия, в истории «Буфера» ему не место
                 clip::copy_text(self.hwnd, &text);
                 let forget = self.notify.as_ref().zip(c.id.take()).map(|(n, id)| n.later(id, launch.clone()));
                 let front = unsafe { GetForegroundWindow() };
@@ -1290,6 +1296,7 @@ impl App {
                         quiet::Sent::Yes => tell(WM_PASTED, true),
                         quiet::Sent::Shown => {}
                         quiet::Sent::No => tell(WM_PASTED, false),
+                        quiet::Sent::Unsure => tell(WM_SAID, false),
                     }
                 });
             }
