@@ -513,6 +513,16 @@ fn home_and_clip(g: &Gfx, isle: &mut Island, dir: &Path) -> Result<()> {
     }));
     isle.panel.home.set(g, next);
     film(g, isle, dir, "track", 10, 3)?;
+    // белая обложка: подписи и кнопки должны читаться
+    let mut white = first.clone();
+    (white.title, white.playing) = ("Белая обложка".into(), true);
+    white.cover = Some(std::sync::Arc::new(media::Cover {
+        w: 300,
+        h: 300,
+        bgra: vec![255; 300 * 300 * 4],
+    }));
+    isle.panel.home.set(g, white);
+    save(g, isle, dir, "home-white")?;
     isle.panel.home.set(g, first);
     karaoke(g, isle, dir)?;
     isle.panel.home.press(home::Hit::Mixer);

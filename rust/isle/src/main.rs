@@ -70,6 +70,7 @@ mod noteopen;
 mod notesview;
 mod notify;
 mod obs;
+mod ocr;
 mod oled;
 mod panel;
 mod phoneacts;
@@ -78,6 +79,7 @@ mod phonetls;
 mod phoneview;
 mod pill;
 mod qr;
+mod quiet;
 mod recacts;
 mod recorder;
 mod recpick;
@@ -198,7 +200,7 @@ enum Ev {
     /// напечатанный символ (поиск в буфере, имя папки)
     Char(char),
     ClipImg,
-    PasteFail,
+    Pasted(bool),
     /// диктовка: есть новости
     Voice,
     /// новости чата: ответ ИИ, картинка, вложение
@@ -234,7 +236,7 @@ const WM_CHAT: u32 = WM_APP + 0x42;
 /// фоновый поток картинок буфера закончил работу
 const WM_CLIPIMG: u32 = WM_APP + 0x60;
 /// вставить не вышло: окно не стало активным
-const WM_PASTE_FAIL: u32 = WM_APP + 0x61;
+const WM_PASTED: u32 = WM_APP + 0x61;
 /// Ответ из плашки ушёл программе (1) или она его не приняла (0).
 const WM_SAID: u32 = WM_APP + 0x64;
 
@@ -300,7 +302,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_MBUTTONUP => push(Ev::Middle),
         WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
         WM_CLIPIMG => push(Ev::ClipImg),
-        WM_PASTE_FAIL => push(Ev::PasteFail),
+        WM_PASTED => push(Ev::Pasted(wp.0 == 1)),
         WM_CHAR => {
             // эмодзи приходит двумя половинками
             let u = wp.0 as u16;
@@ -709,7 +711,8 @@ impl App {
                 }
                 self.dirty |= self.island.state == State::Expanded && [0, panel::CLIP].contains(&self.island.panel.current);
             }
-            Ev::PasteFail => self.status("Скопировано", "Окно не открылось — вставь сам: Ctrl+V", textview::COPY, 3000),
+            Ev::Pasted(true) => self.status("Ответ отправлен", "Ушёл в тот же чат", textview::COPY, 2500),
+            Ev::Pasted(false) => self.status("Скопировано", "Окно не открылось — вставь сам: Ctrl+V", textview::COPY, 3000),
             Ev::Weather => {
                 if let Some(w) = &self.weather {
                     let (snap, found) = (w.snap(), w.take_found());
@@ -1242,7 +1245,7 @@ impl App {
             toast::Action::App(id, app) => Some((id.clone(), app.clone())),
             _ => None,
         };
-        let (launch, me) = (c.launch.clone(), self.hwnd.0 as isize);
+        let (launch, me, note) = (c.launch.clone(), self.hwnd.0 as isize, c.sub.clone());
         let tell = move |m: u32, ok: bool| unsafe {
             let _ = PostMessageW(Some(HWND(me as *mut _)), m, WPARAM(ok as usize), LPARAM(0));
         };
@@ -1277,12 +1280,16 @@ impl App {
                 let Some((id, name)) = app else { return };
                 clip::copy_text(self.hwnd, &text);
                 let forget = self.notify.as_ref().zip(c.id.take()).map(|(n, id)| n.later(id, launch.clone()));
-                noteopen::open(id, name, launch, move || {
+                let front = unsafe { GetForegroundWindow() };
+                let back = if front == self.hwnd { self.prev_fg } else { front };
+                noteopen::answer(id, name, launch, note, text, back.0 as isize, move |sent| {
                     if let Some(f) = forget {
                         f();
                     }
-                    if !noteacts::ai_front().is_some_and(clip::paste_into) {
-                        tell(WM_PASTE_FAIL, false);
+                    match sent {
+                        quiet::Sent::Yes => tell(WM_PASTED, true),
+                        quiet::Sent::Shown => {}
+                        quiet::Sent::No => tell(WM_PASTED, false),
                     }
                 });
             }
@@ -2407,7 +2414,7 @@ impl App {
         std::thread::spawn(move || {
             if !clip::paste_into(target) {
                 unsafe {
-                    let _ = PostMessageW(Some(HWND(me as *mut _)), WM_PASTE_FAIL, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(HWND(me as *mut _)), WM_PASTED, WPARAM(0), LPARAM(0));
                 }
             }
         });

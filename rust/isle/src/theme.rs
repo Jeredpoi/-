@@ -24,8 +24,6 @@ pub const CARD_BORDER: Rgba = hex(0xFFFFFF, 0x12 as f32 / 255.0);
 pub const PLATE: Rgba = hex(0x202026, 1.0);
 /// дорожка ползунков
 pub const TRACK: Rgba = hex(0x2A2A32, 1.0); // на единицу не как SEL_BG: стекло их различает
-/// время у полосы прогресса
-pub const TIME: Rgba = hex(0xB4B4BF, 1.0);
 pub const FG: Rgba = hex(0xEDEDF2, 1.0);
 pub const MUTED: Rgba = hex(0x8A8A96, 1.0);
 /// бегущая подсветка выбранной вкладки

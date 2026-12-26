@@ -64,7 +64,7 @@ impl Button {
 pub enum Reply {
     /// полю программы: его имя и аргумент её кнопки «Отправить»
     Native(String, String),
-    /// открыть чат и вставить в него текст: своего поля ответа программа не даёт
+    /// написать в чат, не показывая его окно (`quiet.rs`): своего поля ответа программа не даёт
     Paste,
     /// ждущему Claude Code
     Claude(Arc<Ask>),
@@ -324,17 +324,6 @@ pub fn paste_only(text: &str) -> Acts {
         reply: Some(Reply::Paste),
         inputs: Vec::new(),
     }
-}
-
-/// Впереди окно Claude или ChatGPT — тогда вставляем; возвращает его.
-pub fn ai_front() -> Option<isize> {
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    let h = unsafe { GetForegroundWindow() };
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-    let exe = crate::audio::exe_of(pid)?;
-    let name = exe.rsplit('\\').next()?.to_lowercase();
-    is_ai(&name, "").then_some(h.0 as isize)
 }
 
 #[cfg(test)]

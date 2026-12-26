@@ -149,7 +149,7 @@ pub struct Shown {
     /// сколько места заняли кнопки или поле ответа
     acts_h: f32,
     pub title: String,
-    sub: String,
+    pub sub: String,
     sub_placeholder: bool,
     /// последние сообщения того же отправителя и показаны ли они списком
     past: Vec<String>,

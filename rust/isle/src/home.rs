@@ -1328,8 +1328,8 @@ impl Home {
             k.fill_round(g, l, ty - 2.0, (r - l) * frac, 4.0, 2.0, theme::accent(), alpha);
         }
         let t = gfx::rect(l, oy + TIME_T, r, oy + TIME_T + 10.0 * LH);
-        k.text(g, &clock(pos), &self.f.time_l, t, theme::TIME, alpha);
-        k.text(g, &clock(i.dur), &self.f.time_r, t, theme::TIME, alpha);
+        k.text(g, &clock(pos), &self.f.time_l, t, rgb(0xFFFFFF, 0.75), alpha);
+        k.text(g, &clock(i.dur), &self.f.time_r, t, rgb(0xFFFFFF, 0.75), alpha);
 
         // кнопки
         let by = oy + BTN_Y;
@@ -1357,9 +1357,9 @@ impl Home {
                     let (fg, a) = if on {
                         (theme::accent(), 1.0)
                     } else if supported {
-                        (theme::MUTED, 0.6)
+                        (theme::FG, 0.5)
                     } else {
-                        (theme::MUTED, 0.35)
+                        (theme::FG, 0.25)
                     };
                     let ic = if h == Hit::Shuffle { I_SHUFFLE } else { I_REPEAT };
                     self.icon(g, k, ic, bx - 8.0, by - 8.0, 16.0, 2.0, fg, alpha * a);
@@ -1622,7 +1622,7 @@ impl Home {
         let (vx, vt) = (ox + LYR_X, oy + LYR_T);
         if self.lyrics.loading && self.items.is_empty() {
             let r = gfx::rect(vx, vt, vx + LYR_W, vt + LYR_VIEW_H);
-            k.text(g, "Ищу текст песни…", &self.f.lyr_status, r, theme::MUTED, alpha);
+            k.text(g, "Ищу текст песни…", &self.f.lyr_status, r, rgb(0xFFFFFF, 0.6), alpha);
             return;
         }
         if self.items.is_empty() {

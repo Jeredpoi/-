@@ -1,0 +1,3 @@
+Модели чтения текста: PP-OCRv5 (mobile_det и eslav mobile_rec), © PaddlePaddle Authors, Apache License 2.0
+https://github.com/PaddlePaddle/PaddleOCR · https://www.apache.org/licenses/LICENSE-2.0
+Веса переведены в f16 скриптом pack.py.

@@ -35,6 +35,9 @@ jobs:
         env:
           ISLE_SNAPS: ${{ github.workspace }}/snaps
         run: cargo test --profile quick snapshots -- --ignored
+      - name: Тихий ответ в чужое окно
+        timeout-minutes: 4
+        run: cargo test --profile quick quiet_ -- --ignored --nocapture
       - uses: actions/upload-artifact@v4
         if: always()
         with:
