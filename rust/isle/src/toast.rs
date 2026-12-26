@@ -293,6 +293,16 @@ const GROW: f32 = 0.46;
 /// ширина кнопки ссылки
 const LINK_W: f32 = 116.0;
 
+/// ответ из плашки: дальше в ключе — его номер
+const ANSWER: &str = "answer|";
+/// Чем кончилась отправка ответа.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sending {
+    Going,
+    Done,
+    Failed,
+}
+
 const VOICE: &str = "voice";
 /// скачивание обновления
 const LOAD: &str = "update";
@@ -862,6 +872,8 @@ impl Toasts {
                 return true;
             }
             Some(VOICE) => return true,
+            // итог ответа важнее раскладки, а «Отправляю…» из очереди вернулось бы уже неправдой
+            Some(k) if k.starts_with(ANSWER) => return true,
             // пропущенное напоминание вернёт в очередь `next`
             Some(_) => self.queue.extend(self.cur.clone().filter(|c| !c.missed)),
             None => {}
@@ -1122,7 +1134,7 @@ impl Toasts {
         let hurry = self.queue.len() >= 3;
         self.until = self.cur.as_ref().map(|c| {
             Instant::now()
-                + if hurry && c.alarm.is_none() && !c.asked() {
+                + if hurry && c.alarm.is_none() && !c.asked() && !c.key.starts_with(ANSWER) {
                     c.dur.min(Duration::from_secs(3))
                 } else {
                     c.dur
@@ -1135,7 +1147,7 @@ impl Toasts {
     pub fn hold(&mut self, g: &Gfx, on: bool) -> Option<(f64, f64)> {
         self.over = on;
         // звонок гаснет только сам или по клику
-        if self.cur.is_none() || self.ringing() || self.listening() {
+        if self.cur.is_none() || self.ringing() || self.listening() || self.answering() {
             return None;
         }
         if on {
@@ -1234,13 +1246,56 @@ impl Toasts {
         }
     }
 
+    /// Ответ `n` отправляется: плашка остаётся на месте с его текстом, а потом говорит, чем кончилось.
+    /// `n` = 0 — итог известен сразу, без «Отправляю…».
+    /// None — её уже закрыли: про итог скажет обычная плашка.
+    pub fn answer(&mut self, g: &Gfx, n: usize, state: Sending, title: &str, sub: Option<&str>) -> Option<(f64, f64)> {
+        let key = format!("{ANSWER}{n}");
+        let cur = self.cur.as_ref()?;
+        let same = cur.key == key;
+        if state != Sending::Going && n != 0 && !same {
+            return None;
+        }
+        let (icon, color, secs) = match state {
+            // дольше минуты ни один путь не ждёт
+            Sending::Going => (UP, theme::FG, 60),
+            Sending::Done => (CHECK, theme::status::SUCCESS, 3),
+            Sending::Failed => (crate::INFO, theme::status::ERROR, 6),
+        };
+        let mut s = Shown {
+            key,
+            title: title.into(),
+            sub: sub.map_or_else(|| cur.sub.clone(), String::from),
+            glyph: ui::geo(g, icon).ok().map(|i| (i, color)),
+            live: lively(icon),
+            ring: (state == Sending::Going).then_some(0.0),
+            dur: Duration::from_secs(secs),
+            ..blank()
+        };
+        self.measure(g, &mut s, false);
+        if state == Sending::Going {
+            self.arc = 0.0;
+        }
+        let size = (s.w, s.h);
+        // сообщение сперва гаснет, а итог сменяет «Отправляю…» на месте
+        self.change(Some(s), same);
+        // курсор остался на месте кнопки — итог всё равно погаснет сам
+        self.restart();
+        Some(size)
+    }
+
+    /// На экране — отправка ответа или её итог.
+    fn answering(&self) -> bool {
+        self.cur.as_ref().is_some_and(|c| c.key.starts_with(ANSWER))
+    }
+
     /// Время текущей вышло?
     pub fn expired(&self) -> bool {
         if self.missed() && !self.quiet && self.queue.iter().all(|q| q.missed) {
             return false;
         }
         // долгое скачивание не держит за собой чужие уведомления
-        let loads = self.cur.as_ref().is_some_and(|c| c.ring.is_some() && c.at.elapsed() > Duration::from_secs(8));
+        let loads = self.cur.as_ref().is_some_and(|c| c.key == LOAD && c.at.elapsed() > Duration::from_secs(8));
         if loads && self.until.is_some() && !self.queue.is_empty() {
             return true;
         }
@@ -1635,6 +1690,12 @@ impl Toasts {
             let dy = 1.2 * (secs * 3.9).sin();
             return k.icon(g, geo, cx - 7.5, cy - 7.5 + dy, 15.0, 1.8, *col, alpha);
         }
+        if let Some((geo, col)) = c.glyph.as_ref().filter(|_| c.key.starts_with(ANSWER)) {
+            // ответ ушёл или нет: кольцо замыкается, внутри рисуется значок
+            let part = 0.28 + 0.72 * motion::out(span(t, 0.0, 0.35));
+            k.ring(g, tl + TILE / 2.0, tt + TILE / 2.0, TILE / 2.0 - 1.5, 2.5, part, theme::CHIP_BG, *col, alpha);
+            return tiny::icon(k, g, geo, c.live, t, tl + TILE / 2.0 - 8.0, tt + TILE / 2.0 - 8.0, 16.0, 2.0, *col, alpha);
+        }
         k.fill_round(
             g,
             tl,
@@ -1976,6 +2037,59 @@ mod tests {
             "хозяин неизвестен — ищем по имени"
         );
         assert_eq!(b("mail", "Привет").mono.map(|m| m.0).as_deref(), Some("П"));
+    }
+
+    #[test]
+    #[ignore = "нужна видеокарта"]
+    fn snapshots_ответ_остаётся_на_плашке_до_итога() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        // окно невидимое: нужно только для холста
+        let h = unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW,
+                windows::core::w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                400,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let g = Gfx::new(h.unwrap(), 400, 200, 96.0).unwrap();
+        let mut t = Toasts::new(&g).unwrap();
+        let status = |title: &str, ms| Status {
+            title: title.into(),
+            sub: String::new(),
+            icon: CHECK,
+            accent: theme::FG,
+            action: Action::None,
+            ms,
+            important: true,
+        };
+        t.status(&g, status("вопрос", 5000));
+        t.next(&g);
+        for i in 0..3 {
+            t.status(&g, status(&format!("ждёт {i}"), 5000));
+        }
+        assert!(t.answer(&g, 7, Sending::Going, "Отправляю…", Some("да")).is_some());
+        // чужие уведомления и раскладка отправку не вытесняют
+        t.cur.as_mut().unwrap().at -= Duration::from_secs(20);
+        assert!(t.until.unwrap() > Instant::now() + Duration::from_secs(50) && !t.expired());
+        assert!(t.brief(&g, status("EN", 900)));
+        assert_eq!(t.cur.as_ref().unwrap().title, "Отправляю…");
+        // итог другого ответа — не сюда
+        assert!(t.answer(&g, 6, Sending::Done, "Дошло", None).is_none());
+        assert!(t.answer(&g, 7, Sending::Done, "Дошло", None).is_some());
+        let c = t.cur.as_ref().unwrap();
+        assert_eq!((c.title.as_str(), c.sub.as_str()), ("Дошло", "да"));
+        // плашку закрыли — итог скажет обычная
+        t.next(&g);
+        assert!(t.answer(&g, 7, Sending::Failed, "Нет", None).is_none());
     }
 
     #[test]
