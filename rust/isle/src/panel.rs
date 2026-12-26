@@ -240,6 +240,7 @@ impl Panel {
             label_w.push(m.widthIncludingTrailingWhitespace.ceil());
         }
         let kit = Kit::new(g)?;
+        kit.cooling();
         let home = Home::new(g)?;
         let weather = WeatherView::new(g)?;
         let calendar = Calendar::new(g)?;
@@ -425,7 +426,8 @@ impl Panel {
             || self.wide.iter().enumerate().any(|(i, w)| *w != (i == self.current) as u8 as f32)
             || self.vpn_t != (self.hover == Some(Target::Vpn)) as u8 as f32
             || self.tip_t != self.tip_on as u8 as f32
-            || self.hover_at.elapsed().as_millis() < 150
+            || self.hover_at.elapsed().as_millis() < ui::HOVER_MS
+            || self.kit.tapping()
             || self.stir.is_some_and(|(_, at)| at.elapsed().as_secs_f32() < tiny::TIME + 0.05)
             || self.current == NOTES && self.notes.animating()
             || self.calendar.animating()
@@ -532,6 +534,13 @@ impl Panel {
         self.chat.up();
         self.controls.up();
         self.notes.up()
+    }
+
+    /// По элементу под курсором щёлкнули.
+    pub fn tapped(&self) {
+        if self.hover.is_some() {
+            self.kit.tap();
+        }
     }
 
     /// Курсор мыши перешёл на другой элемент (или ушёл).
@@ -692,16 +701,11 @@ impl Panel {
             let (tx, tw) = self.tab_rect(i);
             let sel = i == self.current;
             let hov = self.hover == Some(Target::Tab(i));
-            if hov && !sel {
-                self.kit.fill_round(g, x0 + tx, y0, tw, ROW_H, 16.0, theme::TAB_HOVER, alpha);
+            let hot = self.kit.glow([x0 + tx, y0, TAB_ICON, ROW_H], hov && !sel);
+            if hot > 0.0 {
+                self.kit.fill_round(g, x0 + tx, y0, tw, ROW_H, 16.0, theme::TAB_HOVER, alpha * hot);
             }
-            let mid = |a: f32, b: f32| a + (b - a) * self.wide[i];
-            let fg = if hov {
-                theme::FG
-            } else {
-                let (m, f) = (theme::MUTED, theme::FG);
-                (mid(m.0, f.0), mid(m.1, f.1), mid(m.2, f.2), mid(m.3, f.3))
-            };
+            let fg = theme::mix(theme::MUTED, theme::FG, self.wide[i].max(hot));
             let ix = x0 + tx + TAB_PAD;
             let live = match i {
                 0 | CALENDAR | CHAT => Live::Hop,

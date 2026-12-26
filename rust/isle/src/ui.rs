@@ -3,11 +3,11 @@
 use crate::gfx::{self, Gfx};
 use crate::svgpath;
 use crate::theme::{self, Rgba};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::ManuallyDrop;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -75,8 +75,10 @@ pub struct Kit {
     stroke: ID2D1StrokeStyle1,
     /// градиент акцента: концы, белый SDR и кисть
     accent: RefCell<Option<(Ends, ID2D1LinearGradientBrush)>>,
-    /// подсвеченные плашки: место, с какого момента и когда рисовали в последний раз
     hot: RefCell<Vec<Hot>>,
+    tapped: Cell<Option<Instant>>,
+    cools: Cell<bool>,
+    time: Cell<(f64, Instant)>,
     /// готовые раскладки подписей
     laid: RefCell<Laid>,
 }
@@ -101,7 +103,60 @@ struct Line {
 /// Больше стольких подписей не запоминаем: давно не нужные выбрасываются.
 const LAID_MAX: usize = 400;
 
-type Hot = ([f32; 4], Instant, Instant);
+/// Подсвеченная плашка: разгорается под курсором и остывает, когда он ушёл.
+struct Hot {
+    at: [f32; 4],
+    /// с чего и когда начала разгораться
+    from: f32,
+    since: f64,
+    /// когда курсор был над ней в последний раз и какой яркости она достигла
+    lit: f64,
+    level: f32,
+}
+
+const WARM: f32 = 0.13;
+const COOL: f32 = 0.2;
+/// Столько после последнего кадра с курсором плашка ещё считается под ним: между кадрами проходит время.
+const HOLD: f32 = 0.03;
+/// Вспышка нажатия.
+const TAP: f32 = 0.24;
+/// Сколько держать кадры после того, как курсор перешёл на другой элемент.
+pub const HOVER_MS: u128 = 260;
+
+impl Hot {
+    fn new(at: [f32; 4], now: f64) -> Self {
+        Self {
+            at,
+            from: 0.0,
+            since: now,
+            lit: now,
+            level: 0.0,
+        }
+    }
+
+    /// Место то же: строка могла чуть сдвинуться, но размер у неё прежний.
+    fn same(&self, at: [f32; 4]) -> bool {
+        self.at[2..] == at[2..] && (self.at[0] - at[0]).abs() < 14.0 && (self.at[1] - at[1]).abs() < 14.0
+    }
+
+    /// Яркость без курсора.
+    fn cool(&self, now: f64) -> f32 {
+        let t = (now - self.lit) as f32 - HOLD;
+        self.level * (1.0 - crate::motion::both((t / COOL).clamp(0.0, 1.0)))
+    }
+
+    /// Яркость под курсором.
+    fn warm(&mut self, at: [f32; 4], now: f64) -> f32 {
+        if (now - self.lit) as f32 > HOLD {
+            // вернулись, пока остывала, — продолжаем с той же яркости
+            (self.from, self.since) = (self.cool(now), now);
+        }
+        let p = crate::motion::out(((now - self.since) as f32 / WARM).min(1.0));
+        self.level = self.from + (1.0 - self.from) * p;
+        (self.at, self.lit) = (at, now);
+        self.level
+    }
+}
 
 type Ends = (u32, u32, u32);
 
@@ -127,6 +182,9 @@ impl Kit {
             stroke,
             accent: RefCell::new(None),
             hot: RefCell::default(),
+            tapped: Cell::new(None),
+            cools: Cell::new(false),
+            time: Cell::new((0.0, Instant::now())),
             laid: RefCell::default(),
         })
     }
@@ -137,33 +195,75 @@ impl Kit {
         &self.brush
     }
 
-    /// Подсветка под курсором разгорается, а не вспыхивает. Своё место узнаём по размеру: строка могла чуть сдвинуться.
+    /// Часы подсветки, с. Пока окно не перерисовывают, они стоят: иначе строка, над которой курсор давно замер, мигала бы на каждом кадре.
+    fn clock(&self) -> f64 {
+        let (mut t, last) = self.time.get();
+        let now = Instant::now();
+        t += now.duration_since(last).as_secs_f64().min(0.02);
+        self.time.set((t, now));
+        t
+    }
+
+    /// Подсветка ещё и плавно гаснет. Только для окон, которые рисуют кадры и после ухода курсора.
+    pub fn cooling(&self) {
+        self.cools.set(true);
+    }
+
+    /// Яркость подсветки 0…1 для места `at`: разгорается, пока `on`, и мягко гаснет после.
+    pub fn glow(&self, at: [f32; 4], on: bool) -> f32 {
+        if cfg!(test) {
+            return on as u8 as f32;
+        }
+        let now = self.clock();
+        let mut hot = self.hot.borrow_mut();
+        if !on && (hot.is_empty() || !self.cools.get()) {
+            return 0.0;
+        }
+        hot.retain(|h| now - h.lit < (HOLD + COOL) as f64);
+        match hot.iter_mut().find(|h| h.same(at)) {
+            Some(h) if on => h.warm(at, now),
+            Some(h) => h.cool(now),
+            None if on => {
+                hot.push(Hot::new(at, now));
+                0.0
+            }
+            None => 0.0,
+        }
+    }
+
+    /// Нажали: плашка под курсором коротко вспыхнет.
+    pub fn tap(&self) {
+        self.tapped.set(Some(Instant::now()));
+    }
+
+    /// Ещё вспыхивает.
+    pub fn tapping(&self) -> bool {
+        self.tapped.get().is_some_and(|t| t.elapsed().as_secs_f32() < TAP)
+    }
+
+    /// Обычный цвет плашки и цвет под курсором переходят друг в друга.
     fn warm(&self, at: [f32; 4], c: Rgba) -> Rgba {
-        let from = match c {
-            theme::CARD_HOVER => theme::CARD,
-            theme::CHIP_HOVER => theme::CHIP_BG,
+        let (from, to, on) = match c {
+            theme::CARD_HOVER => (theme::CARD, c, true),
+            theme::CHIP_HOVER => (theme::CHIP_BG, c, true),
+            theme::CARD => (c, theme::CARD_HOVER, false),
+            theme::CHIP_BG => (c, theme::CHIP_HOVER, false),
             _ => return c,
         };
         if cfg!(test) {
             return c;
         }
-        let now = Instant::now();
-        let mut hot = self.hot.borrow_mut();
-        hot.retain(|h| now.duration_since(h.2) < Duration::from_millis(300));
-        let same = |h: &Hot| h.0[2..] == at[2..] && (h.0[0] - at[0]).abs() < 14.0 && (h.0[1] - at[1]).abs() < 14.0;
-        let since = match hot.iter_mut().find(|h| same(h)) {
-            Some(h) => {
-                (h.0, h.2) = (at, now);
-                h.1
-            }
-            None => {
-                hot.push((at, now, now));
-                now
-            }
-        };
-        let p = crate::motion::out((now.duration_since(since).as_secs_f32() / 0.13).min(1.0));
-        let mix = |a: f32, b: f32| a + (b - a) * p;
-        (mix(from.0, c.0), mix(from.1, c.1), mix(from.2, c.2), 1.0)
+        let p = self.glow(at, on);
+        if p <= 0.0 {
+            return from;
+        }
+        let tap = self
+            .tapped
+            .get()
+            .filter(|_| on)
+            .map_or(0.0, |t| 1.0 - (t.elapsed().as_secs_f32() / TAP).min(1.0));
+        let mix = |a: f32, b: f32| (a + (b - a) * p + 0.07 * tap * tap).min(1.0);
+        (mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2), 1.0)
     }
 
     /// Градиент акцента вдоль длинной стороны прямоугольника. Акцент одноцветный — `None`.
@@ -358,4 +458,25 @@ pub fn one_line(g: &Gfx, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TE
         f.SetTrimming(&t, &sign)?;
     }
     Ok(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn подсветка_гаснет_плавно_и_разгорается_с_того_же_места() {
+        let at = [0.0, 0.0, 100.0, 30.0];
+        let ms = |n: u64| 5.0 + n as f64 / 1000.0;
+        let mut h = Hot::new(at, ms(0));
+        let up: Vec<f32> = (0..=20).map(|i| h.warm(at, ms(i * 8))).collect();
+        assert!(up.windows(2).all(|w| w[1] >= w[0]) && up[20] == 1.0, "{up:?}");
+        // первый кадр без курсора ещё яркий, дальше только темнее
+        let down: Vec<f32> = (1..=30).map(|i| h.cool(ms(160 + i * 8))).collect();
+        assert!(down[0] == 1.0 && down.windows(2).all(|w| w[1] <= w[0]) && down[29] == 0.0, "{down:?}");
+        let half = h.cool(ms(290));
+        assert!(half > 0.1 && half < 0.9);
+        assert!((h.warm(at, ms(290)) - half).abs() < 0.01);
+        assert!(h.same([5.0, 9.0, 100.0, 30.0]) && !h.same([0.0, 32.0, 100.0, 30.0]));
+    }
 }

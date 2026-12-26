@@ -855,6 +855,15 @@ fn snapshots() -> Result<()> {
             save(&g, &mut isle, &dir, &format!("chat-{what}"))?;
         }
 
+        // движение: рамка ввода растёт под файл и вторую строку, строки списка расходятся
+        isle.panel.chat.fake("recent");
+        isle.panel.chat.fake("talk");
+        save(&g, &mut isle, &dir, "chat-moves")?;
+        isle.panel.chat.fake("ask");
+        film(&g, &mut isle, &dir, "chat-grow", 6, 3)?;
+        isle.panel.chat.fake("rename");
+        film(&g, &mut isle, &dir, "chat-pin", 6, 3)?;
+
         crate::settings_window::open(HWND::default());
         crate::settings_window::shoot(&dir)?;
         crate::welcome::shoot(&dir)?;

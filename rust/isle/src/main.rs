@@ -494,6 +494,7 @@ impl App {
                     self.toast_click();
                 } else if self.island.state == State::Expanded {
                     let t = self.panel_target();
+                    self.island.panel.tapped();
                     self.press(t);
                 } else {
                     self.handle(Ev::Click);

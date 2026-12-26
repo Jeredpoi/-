@@ -296,8 +296,9 @@ pub fn flat(g: &Gfx, k: &Kit, text: &str, f: &IDWriteTextFormat, x: f32, y: f32,
 
 /// Кнопка `Ghost`: только значок, подложка — при наведении.
 pub fn ghost(g: &Gfx, k: &Kit, icon: &ID2D1PathGeometry, x: f32, y: f32, size: f32, hover: bool, a: f32) {
-    if hover {
-        k.fill_round(g, x, y, GHOST, GHOST, 12.0, CARD_HOVER, a);
+    let p = k.glow([x, y, GHOST, GHOST + 1.0], hover);
+    if p > 0.0 {
+        k.fill_round(g, x, y, GHOST, GHOST, 12.0, CARD_HOVER, a * p);
     }
     let o = (GHOST - size) / 2.0;
     k.icon(g, icon, x + o, y + o, size, 1.75, theme::FG, a);
