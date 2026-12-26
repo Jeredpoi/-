@@ -2285,8 +2285,10 @@ impl ChatView {
         let t = t - self.side;
         let row = |y: f32, c: Rgba, a: f32| k.fill_round(g, ox, t + y, SIDE - 8.0, CHAT_H - 2.0, 10.0, c, a);
         row(self.mark.0, theme::SEL_BG, a * self.mark.1);
+        // новая строка до первого шага движения ещё не видна
+        let fresh = if self.spots.is_empty() { 1.0 } else { 0.0 };
         for (l, y) in &self.lines {
-            let (y, seen) = self.line_id(l).and_then(|id| self.spots.get(id)).copied().unwrap_or((*y, 1.0));
+            let (y, seen) = self.line_id(l).and_then(|id| self.spots.get(id)).copied().unwrap_or((*y, fresh));
             let a = a * seen * seen;
             if t + y + CHAT_H < oy + LIST_Y || t + y > oy + LIST_Y + h {
                 continue;
