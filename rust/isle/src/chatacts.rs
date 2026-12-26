@@ -1,6 +1,6 @@
 //! Чат глазами острова: выполнить команды из ответа ИИ, выбрать файл, диктовка в поле ввода.
 
-use crate::chatview::{Act, Hit, News};
+use crate::chatview::{Act, HIDDEN, Hit, News};
 use crate::toast::{Action, Status};
 use crate::voice::Say;
 use crate::{App, aiacts, homeacts, journal, panel, theme};
@@ -42,7 +42,16 @@ impl App {
                 important: true,
             }),
         }
+        self.keep_chat_list();
         self.dirty = true;
+    }
+
+    /// Список разговоров спрятали или вернули — запомнить.
+    pub fn keep_chat_list(&mut self) {
+        let hidden = self.island.panel.chat.hidden;
+        if hidden != crate::ai::flag(&self.settings, HIDDEN, false) {
+            self.put_setting(HIDDEN, hidden.into());
+        }
     }
 
     fn attach_menu(&mut self) -> u32 {

@@ -846,6 +846,8 @@ fn snapshots() -> Result<()> {
             ("ask", Some(Ch::File(0))),
             ("rec", None),
             ("find", Some(Ch::ChatX(4))),
+            ("folded", Some(Ch::Fold)),
+            ("folded-new", None),
         ] {
             isle.panel.chat.fake(what);
             isle.panel.set_hover(hover.map(panel::Target::Chat));

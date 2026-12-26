@@ -731,6 +731,7 @@ impl App {
             }
             Ev::Key(k) => {
                 if self.island.state == State::Expanded && self.island.panel.key(k) {
+                    self.keep_chat_list();
                     self.dirty = true;
                 }
             }

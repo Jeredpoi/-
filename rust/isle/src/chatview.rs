@@ -87,6 +87,9 @@ const CARD: f32 = 56.0;
 const FILE_W: f32 = 170.0;
 const MAX_FILES: usize = 8;
 
+/// Настройка: список разговоров спрятан.
+pub const HIDDEN: &str = "ChatListHidden";
+
 /// шрифт кода есть в любой Windows
 const MONO: PCWSTR = w!("Consolas");
 
@@ -102,6 +105,7 @@ const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
 
 const COPY: &str = "M9 9h10v10a1 1 0 0 1-1 1H10a1 1 0 0 1-1-1zM5 15V5a1 1 0 0 1 1-1h9";
 const AGAIN: &str = "M4.5 12a7.5 7.5 0 0 1 13-5l2 2M19.5 4.5V9H15M19.5 12a7.5 7.5 0 0 1-13 5l-2-2M4.5 19.5V15H9";
+const LIST: &str = "M5 5h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM9.5 5v14";
 const DOWN: &str = "M12 5v14M6 13l6 6 6-6";
 
 /// С чего начать: что умеет, вопрос целиком, значок.
@@ -135,6 +139,8 @@ pub enum Hit {
     Chat(usize),
     ChatX(usize),
     Clear,
+    /// спрятать или показать список разговоров
+    Fold,
     // шапка
     Model,
     // поле ввода
@@ -332,6 +338,7 @@ struct Icons {
     copy: ID2D1PathGeometry,
     again: ID2D1PathGeometry,
     down: ID2D1PathGeometry,
+    list: ID2D1PathGeometry,
     ideas: Vec<ID2D1PathGeometry>,
 }
 
@@ -381,6 +388,9 @@ pub struct ChatView {
     mark: (f32, f32),
     /// что скопировали: реплика, кусок (код) и когда — на кнопке галочка
     copied: Option<(usize, Option<usize>, Instant)>,
+    /// список разговоров спрятан, и насколько он уже уехал
+    pub hidden: bool,
+    fold: f32,
     /// ширина плашки с моделью
     chip_w: f32,
     /// кнопка «вниз»: насколько видна
@@ -452,6 +462,8 @@ impl ChatView {
             lines_h: 0.0,
             mark: (0.0, 0.0),
             copied: None,
+            hidden: false,
+            fold: 0.0,
             chip_w: 0.0,
             down: 0.0,
             ink: unsafe { g.ctx.CreateSolidColorBrush(&g.srgb(1.0, 1.0, 1.0, 1.0), None)? },
@@ -497,6 +509,7 @@ impl ChatView {
                 copy: ui::geo(g, COPY)?,
                 again: ui::geo(g, AGAIN)?,
                 down: ui::geo(g, DOWN)?,
+                list: ui::geo(g, LIST)?,
                 ideas: IDEAS.iter().map(|i| ui::geo(g, i.2)).collect::<Result<_>>()?,
             },
         })
@@ -524,6 +537,28 @@ impl ChatView {
             "ИИ не подключён".into()
         };
         self.fit_chip();
+        let hidden = ai::flag(s, HIDDEN, false);
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            self.fold = hidden as u8 as f32;
+        }
+    }
+
+    /// Левый край карточки с разговором.
+    fn left(&self) -> f32 {
+        MX * (1.0 - self.fold)
+    }
+
+    /// На сколько сдвинуты лента и поле: они всегда посередине карточки. Ширина у них прежняя — строки не прыгают.
+    fn shift(&self) -> f32 {
+        -MX / 2.0 * self.fold
+    }
+
+    pub fn toggle_list(&mut self) {
+        self.hidden = !self.hidden;
+        if self.hidden {
+            self.leave_search();
+        }
     }
 
     fn fit_chip(&mut self) {
@@ -840,7 +875,7 @@ impl ChatView {
     /// Какая буква реплики под точкой.
     fn at(&self, i: usize, x: f32, y: f32) -> usize {
         let r = &self.rows[i];
-        let (x, y) = self.inside(r, x, y);
+        let (x, y) = self.inside(r, x - self.shift(), y);
         // между кусками — ближайший сверху
         let Some(p) = r.pieces.iter().rfind(|p| p.y <= y).or(r.pieces.first()) else {
             return 0;
@@ -1343,6 +1378,7 @@ impl ChatView {
     }
 
     fn enter_search(&mut self) {
+        self.hidden = false;
         self.seek = true;
         self.edit.focus(false);
         self.search.focus(true);
@@ -1365,13 +1401,17 @@ impl ChatView {
         if !(0.0..CONTENT_W).contains(&x) || !(0.0..H).contains(&y) {
             return None;
         }
-        if x < SIDE {
+        if !self.hidden && x < SIDE {
             return Some(self.side_hit(x, y));
+        }
+        if x < self.left() {
+            return Some(Hit::Pane);
         }
         let ch = self.composer_h();
         if y < H - EDGE - ch {
             return Some(self.pane_hit(x, y));
         }
+        let x = x - self.shift();
         if y >= H - EDGE || !(CX..CX + CW).contains(&x) {
             return Some(Hit::Pane);
         }
@@ -1406,7 +1446,10 @@ impl ChatView {
 
     fn side_hit(&self, x: f32, y: f32) -> Hit {
         if y < NEW_H {
-            return Hit::New;
+            if x >= SIDE - NEW_H {
+                return Hit::Fold;
+            }
+            return if x < SIDE - NEW_H - 6.0 { Hit::New } else { Hit::Pane };
         }
         if (SEEK_Y..SEEK_Y + 34.0).contains(&y) {
             return Hit::Search;
@@ -1434,6 +1477,15 @@ impl ChatView {
         if y < HEAD && x >= CONTENT_W - 14.0 - self.chip_w && x < CONTENT_W - 14.0 && (9.0..33.0).contains(&y) {
             return Hit::Model;
         }
+        if self.hidden && y < HEAD {
+            let d = x - self.left() - 8.0;
+            return match () {
+                _ if (0.0..30.0).contains(&d) => Hit::Fold,
+                _ if (32.0..62.0).contains(&d) => Hit::New,
+                _ => Hit::Pane,
+            };
+        }
+        let x = x - self.shift();
         if self.welcome() {
             let (t, low) = self.welcome_y();
             let dx = (x - MX - MW / 2.0).abs();
@@ -1509,6 +1561,8 @@ impl ChatView {
     pub fn tip(&self, h: Hit) -> String {
         match h {
             Hit::New => "Новый разговор (Ctrl+N)",
+            Hit::Fold if self.hidden => "Показать разговоры (Ctrl+B)",
+            Hit::Fold => "Скрыть разговоры (Ctrl+B)",
             Hit::Model if self.ready => "Сменить сервис или модель",
             Hit::Model => "Открыть настройки ИИ",
             Hit::Copy(_) => "Копировать ответ",
@@ -1549,6 +1603,7 @@ impl ChatView {
         match h {
             Hit::Pane | Hit::File(_) | Hit::Row(_) => {}
             Hit::Model => return Act::Settings,
+            Hit::Fold => self.toggle_list(),
             Hit::Down => self.goal = self.max_scroll(),
             Hit::Copy(i) => {
                 if let Some(t) = self.rows.get(i).map(Self::whole) {
@@ -1571,7 +1626,7 @@ impl ChatView {
             Hit::RecCancel => return Act::MicCancel,
             Hit::Send if self.busy => self.stop(),
             Hit::Send => self.send(),
-            Hit::Input => self.edit.down(x - EX, y - (H - EDGE - self.edit.height()), shift),
+            Hit::Input => self.edit.down(x - self.shift() - EX, y - (H - EDGE - self.edit.height()), shift),
             Hit::FileX(i) => {
                 if i < self.files.len() {
                     self.files.remove(i);
@@ -1654,7 +1709,7 @@ impl ChatView {
             return p != b;
         }
         let top = H - EDGE - self.edit.height();
-        self.edit.drag(x - EX, y - top)
+        self.edit.drag(x - self.shift() - EX, y - top)
     }
 
     pub fn up(&mut self) {
@@ -1693,7 +1748,7 @@ impl ChatView {
 
     pub fn wheel(&mut self, x: f32, y: f32, delta: i32) -> bool {
         let d = delta as f32 * 0.6;
-        if x < SIDE {
+        if !self.hidden && x < SIDE {
             let old = self.side_goal;
             self.side_goal = (old - d).clamp(0.0, self.side_max());
             return self.side_goal != old;
@@ -1732,6 +1787,10 @@ impl ChatView {
         self.enter = false;
         if ctrl && k == VK_N {
             self.new_chat();
+            return true;
+        }
+        if ctrl && k == VK_B {
+            self.toggle_list();
             return true;
         }
         if ctrl && k == VK_F {
@@ -1804,6 +1863,7 @@ impl ChatView {
     pub fn animating(&self) -> bool {
         self.scroll != self.goal
             || self.side != self.side_goal
+            || self.fold != self.hidden as u8 as f32
             || self.down != self.down_to()
             || self.mark != self.mark_goal()
             || self.rows.iter().any(|r| !r.done())
@@ -1822,6 +1882,7 @@ impl ChatView {
         let d = dt as f32;
         motion::toward(&mut self.scroll, self.goal, 16.0, d);
         motion::toward(&mut self.side, self.side_goal, 18.0, d);
+        motion::toward(&mut self.fold, self.hidden as u8 as f32, 15.0, d);
         let to = self.down_to();
         motion::toward(&mut self.down, to, 16.0, d);
         let (y, a) = self.mark_goal();
@@ -1877,33 +1938,42 @@ impl ChatView {
     // ---------- рисование ----------
 
     pub fn draw(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
-        self.draw_side(g, k, ox, oy, hover, a);
-        let l = ox + MX;
-        k.fill_round(g, l, oy, MW, H, 18.0, PANE, a);
-        k.stroke_round(g, l, oy, MW, H, 18.0, PANE_BORDER, a);
+        let (l, mw) = (ox + self.left(), CONTENT_W - self.left());
+        if self.fold < 0.99 {
+            // список уезжает влево под карточку
+            unsafe {
+                g.ctx
+                    .PushAxisAlignedClip(&gfx::rect(ox - 1.0, oy - 1.0, l, oy + H + 1.0), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+            self.draw_side(g, k, ox - 40.0 * self.fold, oy, hover, a * (1.0 - self.fold));
+            unsafe { g.ctx.PopAxisAlignedClip() };
+        }
+        let cx0 = ox + self.shift();
+        k.fill_round(g, l, oy, mw, H, 18.0, PANE, a);
+        k.stroke_round(g, l, oy, mw, H, 18.0, PANE_BORDER, a);
         if self.welcome() {
-            self.draw_welcome(g, k, ox, oy, hover, a);
+            self.draw_welcome(g, k, cx0, oy, hover, a);
         } else {
             let (vt, vh) = self.view();
-            let view = ui::view(g, gfx::rect(l + 1.0, oy + vt, l + MW - 1.0, oy + vt + vh), self.scroll, self.max_scroll());
+            let view = ui::view(g, gfx::rect(l + 1.0, oy + vt, l + mw - 1.0, oy + vt + vh), self.scroll, self.max_scroll());
             for (i, r) in self.rows.iter().enumerate() {
                 let y = self.bubble(r).1;
                 if y < vt + vh && y + r.h > vt {
-                    self.draw_row(g, k, i, r, ox, oy, hover, a);
+                    self.draw_row(g, k, i, r, cx0, oy, hover, a);
                 }
             }
             drop(view);
             // лента уходит под шапку — их разделяет тонкая черта
             let under = (self.scroll / 12.0).clamp(0.0, 1.0);
-            k.fill_round(g, l + 1.0, oy + vt - 1.0, MW - 2.0, 1.0, 0.0, theme::CARD_BORDER, a * under);
+            k.fill_round(g, l + 1.0, oy + vt - 1.0, mw - 2.0, 1.0, 0.0, theme::CARD_BORDER, a * under);
             let max = self.max_scroll();
             if max > 0.0 {
-                edit::bar(g, k, l + MW - 10.0, oy + vt + 4.0, vh - 8.0, self.scroll.min(max), max, a);
+                edit::bar(g, k, l + mw - 10.0, oy + vt + 4.0, vh - 8.0, self.scroll.min(max), max, a);
             }
-            let r = gfx::rect(l + 20.0, oy, l + MW - 30.0 - self.chip_w, oy + HEAD);
+            let r = gfx::rect(l + 20.0 + 56.0 * self.fold, oy, l + mw - 30.0 - self.chip_w, oy + HEAD);
             k.text(g, &self.session.title, &self.f.bold, r, theme::FG, a);
             if self.down > 0.01 {
-                let (cx, cy) = (l + MW / 2.0, oy + vt + vh - 22.0 + (1.0 - self.down) * 8.0);
+                let (cx, cy) = (l + mw / 2.0, oy + vt + vh - 22.0 + (1.0 - self.down) * 8.0);
                 let on = hover == Some(Hit::Down);
                 k.circle(g, cx, cy, 16.0, if on { hex(0x3A3A44, 1.0) } else { theme::SEL_BG }, a * self.down);
                 k.stroke_round(g, cx - 16.0, cy - 16.0, 32.0, 32.0, 16.0, theme::CARD_BORDER, a * self.down);
@@ -1911,14 +1981,21 @@ impl ChatView {
             }
         }
         self.draw_chip(g, k, ox, oy, hover, a);
-        self.draw_composer(g, k, ox, oy, hover, a);
+        if self.fold > 0.01 {
+            // список спрятан — его кнопки переезжают в шапку
+            let a = a * self.fold;
+            for (n, (icon, h)) in [(&self.i.list, Hit::Fold), (&self.i.plus, Hit::New)].into_iter().enumerate() {
+                self.knob(g, k, icon, (l + 8.0 + n as f32 * 32.0, oy + 6.0), hover == Some(h), a);
+            }
+        }
+        self.draw_composer(g, k, cx0, oy, hover, a);
         if self.over {
             let (t, h) = (oy + 6.0, H - 12.0);
-            k.fill_round(g, l + 6.0, t, MW - 12.0, h, 14.0, hex(0x18181C, 0.95), a);
-            k.stroke_round(g, l + 6.0, t, MW - 12.0, h, 14.0, theme::accent(), a);
+            k.fill_round(g, l + 6.0, t, mw - 12.0, h, 14.0, hex(0x18181C, 0.95), a);
+            k.stroke_round(g, l + 6.0, t, mw - 12.0, h, 14.0, theme::accent(), a);
             let m = oy + H / 2.0;
-            k.icon(g, &self.i.drop, l + MW / 2.0 - 14.0, m - 32.0, 28.0, 1.75, theme::FG, a);
-            let r = gfx::rect(l, m + 6.0, l + MW, m + 26.0);
+            k.icon(g, &self.i.drop, l + mw / 2.0 - 14.0, m - 32.0, 28.0, 1.75, theme::FG, a);
+            let r = gfx::rect(l, m + 6.0, l + mw, m + 26.0);
             k.text(g, "Отпусти, чтобы прикрепить", &self.f.btn, r, theme::FG, a);
         }
     }
@@ -1938,16 +2015,26 @@ impl ChatView {
         k.text(g, &self.line, &self.f.small, gfx::rect(l + 22.0, t, r - 8.0, t + 24.0), c, a);
     }
 
+    /// Кнопка-значок 30×30.
+    fn knob(&self, g: &Gfx, k: &Kit, icon: &ID2D1PathGeometry, (x, y): (f32, f32), hover: bool, a: f32) {
+        if hover {
+            k.fill_round(g, x, y, 30.0, 30.0, 10.0, theme::CHIP_HOVER, a);
+        }
+        k.icon(g, icon, x + 7.0, y + 7.0, 16.0, 1.75, if hover { theme::FG } else { theme::MUTED }, a);
+    }
+
     fn draw_side(&self, g: &Gfx, k: &Kit, ox: f32, oy: f32, hover: Option<Hit>, a: f32) {
         let on = hover == Some(Hit::New);
-        k.fill_round(g, ox, oy, SIDE, NEW_H, 12.0, if on { CARD_HOVER } else { theme::CARD }, a);
-        k.stroke_round(g, ox, oy, SIDE, NEW_H, 12.0, theme::CARD_BORDER, a);
+        let w = SIDE - NEW_H - 6.0;
+        k.fill_round(g, ox, oy, w, NEW_H, 12.0, if on { CARD_HOVER } else { theme::CARD }, a);
+        k.stroke_round(g, ox, oy, w, NEW_H, 12.0, theme::CARD_BORDER, a);
+        self.knob(g, k, &self.i.list, (ox + SIDE - 34.0, oy + 4.0), hover == Some(Hit::Fold), a);
         k.icon(g, &self.i.plus, ox + 12.0, oy + 12.0, 14.0, 2.0, theme::accent(), a);
         k.text(
             g,
             "Новый разговор",
             &self.f.left,
-            gfx::rect(ox + 34.0, oy, ox + SIDE - 8.0, oy + NEW_H),
+            gfx::rect(ox + 34.0, oy, ox + w - 4.0, oy + NEW_H),
             theme::FG,
             a,
         );
@@ -2465,6 +2552,13 @@ impl ChatView {
                 self.search.set_text("как");
                 self.find();
             }
+            "folded" => {
+                self.toggle_list();
+                self.rows.clear();
+                self.sel = None;
+                self.fake("code");
+            }
+            "folded-new" => self.rows.clear(),
             _ => {}
         }
     }
