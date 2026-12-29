@@ -133,7 +133,13 @@ impl RichEdit {
         let x = para.list.as_ref().map_or(0.0, |l| (l.level + 1) as f32 * INDENT);
         let w = (self.inner().0 - x).max(40.0);
         unsafe {
-            let layout = self.dwrite.CreateTextLayout(&text, &self.fmt, w, 100_000.0).ok()?;
+            // ☑ Windows рисует цветным смайликом: прозрачная кисть его не прячет, и он ложится поверх кружка.
+            // Для раскладки берём обычный ☐ — заодно строка не прыгает вбок, когда дело отмечают
+            let mut shown = text.clone();
+            if task(&text).is_some() {
+                shown[0] = 0x2610;
+            }
+            let layout = self.dwrite.CreateTextLayout(&shown, &self.fmt, w, 100_000.0).ok()?;
             let align = match para.attrs.get("TextAlignment").map(String::as_str) {
                 Some("Center") => DWRITE_TEXT_ALIGNMENT_CENTER,
                 Some("Right") => DWRITE_TEXT_ALIGNMENT_TRAILING,
