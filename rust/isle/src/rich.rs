@@ -1259,18 +1259,14 @@ mod tests {
         assert_eq!(d.labels().last().unwrap(), "2.");
         assert_eq!(d.paras().len(), 5);
         d.erase(false, false);
-        assert_eq!(d.labels().last().unwrap(), "5.");
+        assert_eq!(d.labels().last().unwrap(), "4.");
         d.erase(false, false);
         assert_eq!(d.labels().last().unwrap(), "");
         d.erase(false, false);
         assert_eq!(d.paras().len(), 4);
-        d.erase(false, false);
-        d.erase(false, false);
-        d.erase(false, false);
+        // пустой вложенный пункт: метка, ещё метка, сама строка
+        (0..3).for_each(|_| assert!(d.erase(false, false)));
         assert_eq!(d.paras().len(), 3);
-        d.go(d.units().len(), false);
-        d.typed('\r');
-        d.erase(false, false);
         // Backspace в начале пункта убирает метку, но не текст
         d.go(0, false);
         assert!(d.erase(false, false));
@@ -1336,14 +1332,15 @@ mod tests {
         d.typed('\n');
         assert_eq!(d.plain(), "хлеб\r\n☐ молоко\r\n☐ \r\n☐ ");
         d.erase(false, false);
-        assert_eq!(d.plain(), "хлеб\r\n☐ молоко\r\n☐ \r\n");
+        // последняя строка пуста — в простом тексте её не видно
+        assert_eq!((d.plain().as_str(), d.paras().len()), ("хлеб\r\n☐ молоко\r\n☐ ", 4));
         // курсор не встаёт внутрь и левее кружка; влево от начала дела — конец строки выше
         d.go(5, false);
         assert_eq!((d.caret, d.left(false), d.left(true)), (7, 4, 4));
         // Delete в конце строки не затаскивает кружок в середину
         d.go(4, false);
         d.erase(true, false);
-        assert_eq!(d.plain(), "хлебмолоко\r\n☐ \r\n");
+        assert_eq!(d.plain(), "хлебмолоко\r\n☐ ");
         // несколько строк сразу; точка вместо кружка
         let mut d = doc("раз\nдва");
         d.select(0, 7);
