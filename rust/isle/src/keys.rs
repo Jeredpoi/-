@@ -195,7 +195,10 @@ impl App {
                     let (name, code) = language(id);
                     brief(&name, &code, crate::controls::KEYBOARD, true, 1200)
                 }
-                News::Volume(v, muted) => return self.show_brief(|t, g| t.volume(g, v, muted)),
+                News::Volume(v, muted) => {
+                    self.island.pill.volume(if muted { 0.0 } else { v });
+                    return self.show_brief(|t, g| t.volume(g, v, muted));
+                }
             };
             self.show_brief(|t, g| t.brief(g, s));
         }

@@ -219,7 +219,7 @@ impl App {
     }
 
     fn phone_add(&mut self, it: Item) {
-        self.island.pill.cheer();
+        self.island.pill.feel(crate::feel::Feel::Gift);
         self.island.panel.phone.add(Item {
             time: caldata::to_json_dt(caldata::now()),
             ..it

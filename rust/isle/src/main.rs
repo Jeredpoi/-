@@ -39,6 +39,7 @@ mod downloads;
 mod dragdrop;
 mod edge;
 mod edit;
+mod feel;
 mod fileindex;
 mod flight;
 mod games;
