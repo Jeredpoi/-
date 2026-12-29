@@ -991,7 +991,12 @@ fn snapshots() -> Result<()> {
         fmt(n, Fmt::Bullets);
         put(n, "Точка\rЕщё точка\r\r");
         fmt(n, Fmt::Check);
-        put(n, "Купить хлеб\r");
+        put(n, "Купить хлеб");
+        // отметить: у остальных абзацев кружка нет — щелчок их не трогает
+        for i in 0..20 {
+            n.press(notesview::Hit::Check(i), 0.0, 0.0, false, hwnd0);
+        }
+        put(n, "\rМолоко\r");
         fmt(n, Fmt::Check);
         put(n, "Позвонить маме");
         n.flush();
