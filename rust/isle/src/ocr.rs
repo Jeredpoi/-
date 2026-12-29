@@ -184,6 +184,21 @@ impl Reader {
     /// Прочитать одну строку: текст и уверенность от 0 до 1.
     fn line(&self, p: &Pic, a: Area, pool: &Arc<ThreadPool>) -> Result<(String, f32), String> {
         let mut words = self.words(p, a, pool)?;
+        // неуверенно — ещё раз с рамкой чуть теснее и чуть просторнее: бледную строку это часто спасает
+        if mean(&words) < 0.7 {
+            for d in [-0.12, 0.12] {
+                let d = a.h() * d;
+                let near = Area {
+                    y0: (a.y0 - d).max(0.0),
+                    y1: (a.y1 + d).min(p.h as f32),
+                    ..a
+                };
+                let again = self.words(p, near, pool)?;
+                if mean(&again) > mean(&words) + 0.02 && letters(&again) >= letters(&words) {
+                    words = again;
+                }
+            }
+        }
         // русское слово посреди английской строки модель пишет латиницей — такие перечитываем без соседей
         let mut i = 0;
         while i < words.len() {
@@ -210,7 +225,7 @@ impl Reader {
             i += run.max(1);
         }
         let ru = words.iter().any(|w| w.text.chars().any(cyrillic));
-        let text: Vec<String> = words.iter().map(|w| lone(&w.text, ru)).collect();
+        let text: Vec<String> = words.iter().map(|w| digits(&lone(&w.text, ru))).collect();
         Ok((text.join(" "), mean(&words)))
     }
 
@@ -304,7 +319,28 @@ impl Reader {
             let jobs: Vec<_> = (0..n).map(|_| s.spawn(work)).collect();
             jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err("поток чтения упал".into()))).collect()
         });
-        Ok(got?.into_iter().flatten().collect())
+        let mut got: Vec<_> = got?.into_iter().flatten().collect();
+        // точки и чёрточки мельче букв — соринки и маркеры, а не текст
+        let mut high: Vec<f32> = got.iter().map(|g| g.0.h()).collect();
+        high.sort_by(f32::total_cmp);
+        let usual = high.get(high.len() / 2).copied().unwrap_or(0.0);
+        got.retain(|(a, t)| a.h() > usual * 0.5 || t.chars().any(char::is_alphanumeric));
+        bullets(&mut got);
+        Ok(got)
+    }
+}
+
+/// Точку-маркер списка модель читает как «.»: возвращаем ей вид маркера.
+fn bullets(got: &mut [(Area, String)]) {
+    let list = got.iter().any(|(_, t)| t.starts_with(['•', '·', '●']) || t.starts_with(". "));
+    for (_, t) in got {
+        let Some(rest) = t.strip_prefix(['.', '·', '●', '•']) else { continue };
+        let mut c = rest.chars();
+        // «.Открыть» — маркер, если рядом список; «.NET» и «.gitignore» — нет
+        let word = c.next().is_some_and(char::is_uppercase) && c.next().is_some_and(char::is_lowercase);
+        if rest.starts_with(' ') || list && word {
+            *t = format!("• {}", rest.trim_start());
+        }
     }
 }
 
@@ -350,6 +386,17 @@ fn lone(w: &str, ru: bool) -> String {
         return format!("0x{hex}");
     }
     twin.iter().find(|t| ru && t.0 == w).map_or(w, |t| t.1).into()
+}
+
+/// Буква «О» среди цифр — ноль: «О.4» → «0.4».
+fn digits(w: &str) -> String {
+    let o = |c: char| matches!(c, 'O' | 'О' | 'о' | 'o');
+    let number = w.chars().all(|c| o(c) || c.is_ascii_digit() || ".,:%()-+".contains(c));
+    if number && w.chars().any(|c| c.is_ascii_digit()) {
+        w.chars().map(|c| if o(c) { '0' } else { c }).collect()
+    } else {
+        w.into()
+    }
 }
 
 /// Самая вероятная из подходящих букв шага.
@@ -428,7 +475,43 @@ fn join(mut all: Vec<Area>) -> Vec<Area> {
 }
 
 /// Куски, стоящие на одной высоте, — одна строка; далёкие друг от друга делит табуляция.
-fn rows(mut got: Vec<(Area, String)>) -> String {
+fn rows(got: Vec<(Area, String)>) -> String {
+    match gutter(&got) {
+        // боковое меню и страница рядом с ним — отдельно
+        Some(x) => {
+            let (l, r) = got.into_iter().partition(|g| g.0.x1 <= x);
+            format!("{}\r\n\r\n{}", rows(l), rows(r))
+        }
+        None => flat(got),
+    }
+}
+
+/// Пустая полоса сверху донизу, по сторонам которой строки стоят вразнобой: в таблице они были бы на одной высоте.
+fn gutter(got: &[(Area, String)]) -> Option<f32> {
+    let mut by: Vec<Area> = got.iter().map(|g| g.0).collect();
+    by.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let mut edge = f32::MIN;
+    for (i, a) in by.iter().enumerate() {
+        if i >= 3 && by.len() - i >= 3 && a.x0 - edge > a.h() * 1.5 {
+            let (l, r) = by.split_at(i);
+            let level = |a: &Area, b: &Area| ((a.y0 + a.y1) - (b.y0 + b.y1)).abs() / 2.0 < a.h().min(b.h()) * 0.3;
+            let (few, many) = if l.len() < r.len() { (l, r) } else { (r, l) };
+            let paired = few.iter().filter(|a| many.iter().any(|b| level(a, b))).count();
+            if paired * 2 <= few.len() {
+                return Some(edge);
+            }
+        }
+        edge = edge.max(a.x1);
+    }
+    None
+}
+
+/// Строка кода: по ней видно, что отступы важны.
+pub fn code(t: &str) -> bool {
+    t.ends_with([';', '{', '}']) || t.starts_with("//") || t.starts_with("/*")
+}
+
+fn flat(mut got: Vec<(Area, String)>) -> String {
     got.sort_by(|a, b| (a.0.y0 + a.0.y1).total_cmp(&(b.0.y0 + b.0.y1)));
     let mut rows: Vec<Vec<(Area, String)>> = Vec::new();
     for g in got {
@@ -445,20 +528,87 @@ fn rows(mut got: Vec<(Area, String)>) -> String {
             _ => rows.push(vec![g]),
         }
     }
-    let line = |mut r: Vec<(Area, String)>| {
+    for r in &mut rows {
         r.sort_by(|a, b| a.0.x0.total_cmp(&b.0.x0));
+    }
+    // код копируется с отступами
+    let is_code = rows.iter().filter(|r| r.len() == 1 && code(&r[0].1)).count() >= 2;
+    let edge = rows.iter().map(|r| r[0].0.x0).fold(f32::MAX, f32::min);
+    let (wide, long) = rows.iter().flatten().fold((0.0, 0), |s, (a, t)| (s.0 + a.x1 - a.x0, s.1 + t.chars().count()));
+    let letter = (wide / long.max(1) as f32).max(1.0);
+    let line = |r: &[(Area, String)]| {
         let mut s = String::new();
         let mut end = f32::MIN;
-        for (a, t) in r {
-            if !s.is_empty() {
+        if is_code {
+            s = " ".repeat(((r[0].0.x0 - edge) / letter).round() as usize);
+        }
+        for (i, (a, t)) in r.iter().enumerate() {
+            if i > 0 {
                 s.push(if a.x0 - end > a.h() * 1.5 { '\t' } else { ' ' });
             }
-            s.push_str(&t);
+            s.push_str(t);
             end = a.x1;
         }
         s
     };
-    rows.into_iter().map(line).collect::<Vec<_>>().join("\r\n")
+    // самый тесный шаг строк: заметно шире него — новый абзац
+    let step = |i: usize| rows[i][0].0.y0 - rows[i - 1][0].0.y0;
+    let tight = (1..rows.len()).map(step).fold(f32::MAX, f32::min);
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        if i > 0 {
+            let (a, b) = (rows[i - 1][0].0, rows[i][0].0);
+            if b.y0 - a.y1 > a.h().min(b.h()) * 0.55 && step(i) > tight * 1.35 {
+                out.push(String::new());
+            }
+        }
+        let n = columns(&rows[i..]);
+        if n > 1 {
+            // колонки текста читаются одна за другой, а не поперёк
+            for c in 0..rows[i].len() {
+                if c > 0 {
+                    out.push(String::new());
+                }
+                out.extend(rows[i..i + n].iter().filter_map(|r| r.get(c)).map(|x| x.1.clone()));
+            }
+        } else {
+            out.push(line(&rows[i]));
+        }
+        i += n;
+    }
+    out.join("\r\n")
+}
+
+/// Сколько строк подряд — текст в несколько колонок (1 — обычная строка). Таблица с короткими ячейками — не колонки.
+fn columns(rows: &[Vec<(Area, String)>]) -> usize {
+    let top = &rows[0];
+    if top.len() < 2 {
+        return 1;
+    }
+    let same = |r: &&Vec<(Area, String)>| {
+        // последняя строка у левой колонки может быть, а у правой уже кончиться
+        (2..=top.len()).contains(&r.len())
+            && r.iter().zip(top).all(|(a, b)| (a.0.x0 - b.0.x0).abs() < b.0.h())
+            && r.windows(2).all(|w| w[1].0.x0 - w[0].0.x1 > w[0].0.h() * 0.8)
+    };
+    let mut n = rows.iter().take_while(same).count().max(1);
+    let words = |c: usize| {
+        let mut v: Vec<usize> = rows[..n].iter().filter_map(|r| r.get(c)).map(|x| x.1.split(' ').count()).collect();
+        v.sort_unstable();
+        v[v.len() / 2]
+    };
+    if n < 2 || (0..top.len()).any(|c| words(c) < 4) {
+        return 1;
+    }
+    // хвост одной левой колонки
+    while rows.get(n).is_some_and(|r| {
+        let (a, b, up) = (r[0].0, top[0].0, rows[n - 1][0].0);
+        r.len() == 1 && (a.x0 - b.x0).abs() < b.h() && a.x1 < top[1].0.x0 && a.y0 - up.y1 < b.h() * 0.55
+    }) {
+        n += 1;
+    }
+    n
 }
 
 #[cfg(test)]
@@ -483,6 +633,36 @@ mod tests {
         ];
         assert_eq!(rows(got), "Процессор\t18 %\r\nПамять");
         assert_eq!(join(vec![a(0.0, 0.0, 20.0), a(24.0, 1.0, 50.0), a(80.0, 0.0, 90.0)]).len(), 2);
+    }
+
+    #[test]
+    fn колонки_и_абзацы() {
+        let a = |x0: f32, y0: f32, x1: f32, t: &str| (Area { x0, y0, x1, y1: y0 + 10.0 }, t.to_string());
+        let got = vec![
+            a(0.0, 0.0, 90.0, "раз два три четыре"),
+            a(120.0, 0.0, 220.0, "one two three four"),
+            a(0.0, 12.0, 90.0, "пять шесть семь восемь"),
+            a(120.0, 12.0, 220.0, "five six seven eight"),
+            a(0.0, 40.0, 60.0, "Конец"),
+        ];
+        assert_eq!(
+            rows(got),
+            "раз два три четыре\r\nпять шесть семь восемь\r\n\r\none two three four\r\nfive six seven eight\r\n\r\nКонец"
+        );
+    }
+
+    #[test]
+    fn мелкие_поправки() {
+        assert_eq!([digits("О.4"), digits("1О:3O"), digits("О"), digits("О2б")], ["0.4", "10:30", "О", "О2б"]);
+        let z = Area {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 1.0,
+            y1: 1.0,
+        };
+        let mut v: Vec<_> = [". Раз", ".Два", ".NET"].map(|t| (z, t.to_string())).into();
+        bullets(&mut v);
+        assert_eq!([&*v[0].1, &*v[1].1, &*v[2].1], ["• Раз", "• Два", ".NET"]);
     }
 
     /// Мелкий текст на тёмном: русский, латиница и цифры в одной строке.

@@ -44,10 +44,12 @@ pub struct Block {
     line: f32,
     lines: usize,
     pub text: String,
+    /// самая длинная строка и её ширина — по ним узнаётся размер букв
+    long: (String, f32),
 }
 
-/// Строки → абзацы: одна под другой, похожей высоты, с общим левым краем или серединой.
-fn group(mut got: Vec<(Area, String)>) -> Vec<Block> {
+/// Строки → абзацы: одна под другой, похожей высоты, с общим левым краем или серединой, одного цвета.
+fn group(mut got: Vec<(Area, String)>, ink: &dyn Fn(&Area) -> (Bgr, Bgr)) -> Vec<Block> {
     let h = |a: &Area| a.y1 - a.y0;
     // куски одной строки, стоящие рядом, — одно целое
     got.sort_by(|a, b| a.0.x0.total_cmp(&b.0.x0));
@@ -68,46 +70,95 @@ fn group(mut got: Vec<(Area, String)>) -> Vec<Block> {
         }
     }
     lines.sort_by(|a, b| a.0.y0.total_cmp(&b.0.y0));
-    // абзац и его последняя строка
-    let mut out: Vec<(Block, Area)> = Vec::new();
+    // столбики: строки одна под другой. Ширина столбика известна только целиком, поэтому абзацы — вторым проходом
+    let mut piles: Vec<Vec<(Area, String)>> = Vec::new();
     for (a, t) in lines {
-        let next = out.iter_mut().find(|(b, last)| {
-            let k = h(&a) / b.line;
+        let next = piles.iter_mut().find(|p| {
+            let last = &p[p.len() - 1].0;
+            let line = h(last).max(1.0);
             let gap = a.y0 - last.y1;
-            let left = (a.x0 - b.at.x0).abs() < b.line;
-            let mid = ((a.x0 + a.x1) - (b.at.x0 + b.at.x1)).abs() < b.line;
-            // первое слово не влезло бы в прошлую строку — значит, перенос, а не новый пункт
-            let first = t.split(' ').next().map_or(0, |w| w.chars().count()) as f32 / t.chars().count().max(1) as f32;
-            let full = last.x1 + (a.x1 - a.x0) * first + b.line * 0.8 >= b.at.x1.max(a.x1);
-            (0.7..1.4).contains(&k) && gap < b.line * 0.75 && gap > -b.line * 0.5 && (left && full || mid && !left) && !bullet(&t)
+            let left = (a.x0 - last.x0).abs() < line;
+            let mid = ((a.x0 + a.x1) - (last.x0 + last.x1)).abs() < line;
+            (0.7..1.4).contains(&(h(&a) / line)) && gap < line * 0.75 && gap > -line * 0.5 && (left || mid)
         });
         match next {
-            Some((b, last)) => {
-                b.line = (b.line * b.lines as f32 + h(&a)) / (b.lines + 1) as f32;
-                b.lines += 1;
-                b.at = join(&b.at, &a);
-                // слово, разорванное переносом
-                let torn = b.text.ends_with('-') && t.starts_with(char::is_lowercase);
-                if torn {
-                    b.text.pop();
-                } else {
-                    b.text.push(' ');
+            Some(p) => p.push((a, t)),
+            None => piles.push(vec![(a, t)]),
+        }
+    }
+    let mut out: Vec<Block> = Vec::new();
+    for p in piles {
+        let right = p.iter().map(|l| l.0.x1).fold(f32::MIN, f32::max);
+        // несколько строк, и каждая с большой буквы и без точки — это список
+        let item = |t: &str| t.starts_with(char::is_uppercase) && !t.ends_with(['.', ',', '!', '?', ':', ';', '-']);
+        let list = p.len() > 2 && p.iter().all(|l| item(&l.1));
+        let mut last: Option<(Area, String)> = None;
+        for (a, t) in p {
+            let goes = !list && last.as_ref().is_some_and(|l| follows(l, &(a, t.clone()), right) && alike(ink(&l.0), ink(&a)));
+            match out.last_mut().filter(|_| goes) {
+                Some(b) => {
+                    b.line = (b.line * b.lines as f32 + h(&a)) / (b.lines + 1) as f32;
+                    b.lines += 1;
+                    b.at = join(&b.at, &a);
+                    if a.x1 - a.x0 > b.long.1 {
+                        b.long = (t.clone(), a.x1 - a.x0);
+                    }
+                    // слово, разорванное переносом
+                    let torn = b.text.ends_with('-') && t.starts_with(char::is_lowercase);
+                    if torn {
+                        b.text.pop();
+                    } else {
+                        b.text.push(' ');
+                    }
+                    b.text.push_str(&t);
                 }
-                b.text.push_str(&t);
-                *last = a;
-            }
-            None => out.push((
-                Block {
+                None => out.push(Block {
                     at: a,
                     line: h(&a).max(1.0),
                     lines: 1,
-                    text: t,
-                },
-                a,
-            )),
+                    text: t.clone(),
+                    long: (t.clone(), a.x1 - a.x0),
+                }),
+            }
+            last = Some((a, t));
         }
     }
-    out.into_iter().map(|b| b.0).collect()
+    out.sort_by(|a, b| a.at.y0.total_cmp(&b.at.y0));
+    out
+}
+
+/// Один цвет букв и фона: ссылка, имя или подсказка другого цвета — уже не тот абзац.
+fn alike(a: (Bgr, Bgr), b: (Bgr, Bgr)) -> bool {
+    let far = |a: Bgr, b: Bgr| (0..3).map(|c| (a[c] as i32 - b[c] as i32).pow(2)).sum::<i32>();
+    far(a.0, b.0) < 40 * 40 && far(a.1, b.1) < 110 * 110
+}
+
+/// Строка `next` продолжает абзац, а не начинает новый пункт меню, списка или кода. `right` — правый край столбика.
+fn follows(last: &(Area, String), next: &(Area, String), right: f32) -> bool {
+    let ((la, lt), (a, t)) = (last, next);
+    let line = la.y1 - la.y0;
+    if bullet(t) || crate::ocr::code(lt) || crate::ocr::code(t) || a.y0 - la.y1 > line * 0.6 {
+        return false;
+    }
+    // время под сообщением, число под подписью
+    let word = |t: &str| t.chars().any(char::is_alphabetic);
+    if word(lt) != word(t) {
+        return false;
+    }
+    // короткие строки с большой буквы — меню или кнопки
+    let short = |t: &str| t.split(' ').count() <= 3;
+    let ended = lt.ends_with([',', '-', '–', '—', '(']);
+    if short(lt) && short(t) && !ended && t.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()) {
+        return false;
+    }
+    let shift = a.x0 - la.x0;
+    let mid = ((a.x0 + a.x1) - (la.x0 + la.x1)).abs() < line;
+    // у пункта списка вторая строка начинается под текстом, а не под точкой
+    let left = shift.abs() < line * 0.45 || bullet(lt) && (0.0..line * 1.5).contains(&shift);
+    // первое слово не влезло бы в прошлую строку — значит, это перенос
+    let first = t.split(' ').next().map_or(0, |w| w.chars().count()) as f32 / t.chars().count().max(1) as f32;
+    let full = la.x1 + (a.x1 - a.x0) * first + line * 0.6 >= right;
+    if left { full } else { mid }
 }
 
 fn join(a: &Area, b: &Area) -> Area {
@@ -442,7 +493,7 @@ fn work(shot: &Shot) -> News {
         }
     };
     let read = began.elapsed().as_millis();
-    let blocks = group(lines);
+    let blocks = group(lines, &|a| colours(shot, a));
     if blocks.iter().all(|b| letters(&b.text) == (0, 0)) {
         return News::Fail("Текст не найден".into(), "Выдели текст целиком, с небольшим полем вокруг".into());
     }
@@ -601,6 +652,7 @@ impl Over {
     /// Разложить перевод по местам исходного текста.
     fn put(&mut self, blocks: &[Block], out: Vec<Option<String>>, who: &str, russian: bool) {
         let k = self.area[2] / self.shot.w.max(1) as f32;
+        let sizes = self.sizes(blocks, k);
         for (i, b) in blocks.iter().enumerate() {
             let Some(t) = &out[i] else { continue };
             // место до соседей справа и снизу: русский текст длиннее английского
@@ -617,23 +669,37 @@ impl Over {
                 .map(|o| o.at.y0 - b.line * 0.1)
                 .fold(self.shot.h as f32, f32::min)
                 .max(b.at.y1);
+            // рамка чуть шире самих букв
+            let pad = b.line * 0.12;
             // абзац держит свою ширину, одиночная строка тянется вправо
             let w = if b.lines > 1 { (b.at.x1 - b.at.x0) * 1.04 } else { right - b.at.x0 };
-            let w = w.min(right - b.at.x0) * k;
+            let w = (w.min(right - b.at.x0) - pad) * k;
             let tall = (b.at.y1 - b.at.y0) * k;
-            let room = if b.lines > 1 { (below - b.at.y0) * k } else { tall };
-            let Some((lay, m)) = self.fit(t, w, tall.max(room.min(tall * 1.25)), b.line * k / 1.32) else {
+            let room = if b.lines > 1 { ((below - b.at.y0) * k).min(tall * 1.25) } else { tall };
+            let Some((lay, mut m)) = self.fit(t, w, room.max(tall).max(sizes[i] * 1.4), sizes[i]) else {
                 continue;
             };
+            let mut row = m.height / m.lineCount.max(1) as f32;
+            if b.lines > 1 && m.lineCount as usize <= b.lines {
+                // строк не больше, чем было, — держим прежний шаг между ними
+                let step = (b.at.y1 - b.at.y0 - b.line) / (b.lines - 1) as f32 * k;
+                if (row * 0.8..row * 2.0).contains(&step)
+                    && unsafe { lay.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, step, step * 0.5 + row * 0.3).is_ok() }
+                {
+                    let _ = unsafe { lay.GetMetrics(&mut m) };
+                    row = step;
+                }
+            }
             let (bg, fg) = colours(&self.shot, &b.at);
             let (x, y) = (b.at.x0 * k, b.at.y0 * k);
             let wide = m.width.max((b.at.x1 - b.at.x0) * k);
-            // одна строка — по середине своего места, абзац — от верха
-            let dy = if b.lines == 1 { (tall - m.height) / 2.0 } else { 0.0 };
+            // середина первой строки — там же, где была
+            let top = y + (b.line * k - row) / 2.0;
+            let fill = y.min(top) - 1.0;
             self.puts.push(Put {
                 lay,
-                at: (x, y + dy),
-                fill: [x - 2.0, y - 1.0, wide + 4.0, tall.max(m.height) + 2.0],
+                at: (x + pad * k, top),
+                fill: [x - 2.0, fill, wide + 4.0, (y + tall).max(top + m.height) + 1.0 - fill],
                 bg: rgba(bg),
                 fg: rgba(fg),
             });
@@ -646,6 +712,34 @@ impl Over {
             (_, false) => format!("На английский · {who}"),
         };
         self.ready = Some(Instant::now());
+    }
+
+    /// Размер букв каждого куска. Высота рамки гуляет от строки к строке, поэтому меряем по ширине исходной строки,
+    /// а почти одинаковые размеры сводим к одному — иначе соседние пункты меню вышли бы разными.
+    fn sizes(&self, blocks: &[Block], k: f32) -> Vec<f32> {
+        let one = |b: &Block| {
+            let rough = b.line * k / 1.25;
+            let (t, w) = &b.long;
+            let wide: Vec<u16> = t.encode_utf16().collect();
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let ok = self.g.text_format(20.0, DWRITE_FONT_WEIGHT_NORMAL).is_ok_and(|f| unsafe {
+                let l = self.g.dwrite.CreateTextLayout(&wide, &f, 1e5, 1e5);
+                l.is_ok_and(|l| l.GetMetrics(&mut m).is_ok())
+            });
+            if !ok || wide.len() < 3 || m.width < 1.0 {
+                return rough;
+            }
+            (20.0 * (w - b.line * 0.25) * k / m.width).clamp(rough * 0.8, rough * 1.3)
+        };
+        let raw: Vec<f32> = blocks.iter().map(one).collect();
+        raw.iter()
+            .map(|a| {
+                let near = raw.iter().zip(blocks).filter(|(b, _)| (*b / a - 1.0).abs() < 0.12);
+                // длинной строке веры больше
+                let (sum, n) = near.fold((0.0, 0.0), |s, (v, b)| (s.0 + v * b.long.1, s.1 + b.long.1));
+                if n > 0.0 { sum / n } else { *a }
+            })
+            .collect()
     }
 
     /// Самый крупный кегль не больше исходного, при котором текст помещается.
@@ -767,8 +861,10 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
         (240, 226, 26, "Release notes"),
         (40, 272, 26, "Version 0.4"),
     ];
-    let (shot, got) = page(w, h, &lines);
-    let blocks = group(got);
+    let dark = 0x0030_2020;
+    let lines = lines.map(|(x, y, size, t)| (x, y, size, dark, t));
+    let (shot, got) = page(w, h, 0x00F7_F4F2, &[], &lines);
+    let blocks = group(got, &|a| colours(&shot, a));
     assert_eq!(blocks.len(), 5, "{blocks:?}");
     let ru = [
         "Начало работы",
@@ -778,6 +874,13 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
         "Версия 0.4",
     ];
     let out: Vec<Option<String>> = ru.iter().map(|t| Some(t.to_string())).collect();
+    over(dir, "translate", w, h, shot, &blocks, out)?;
+    app(dir)
+}
+
+/// Окно перевода с готовым ответом: ожидание и итог.
+#[cfg(test)]
+fn over(dir: &std::path::Path, name: &str, w: i32, h: i32, shot: Shot, blocks: &[Block], out: Vec<Option<String>>) -> Result<()> {
     let at = RECT {
         left: 30,
         top: 30,
@@ -803,16 +906,74 @@ pub fn shoot(dir: &std::path::Path) -> Result<()> {
             g.ctx.EndDraw(None, None)
         })
     };
-    pic(&o, "translate-wait")?;
-    o.put(&blocks, out, "Groq", true);
-    assert_eq!(o.puts.len(), 5);
+    pic(&o, &format!("{name}-wait"))?;
+    let n = out.iter().flatten().count();
+    o.put(blocks, out, "Groq", true);
+    assert_eq!(o.puts.len(), n);
     o.ready = Instant::now().checked_sub(std::time::Duration::from_secs(1));
-    pic(&o, "translate-done")
+    pic(&o, &format!("{name}-done"))
 }
 
-/// Белая страница со строками (x, y, высота, текст) и их местами, как их нашло бы чтение.
+/// Тёмное окно с меню, абзацами, ссылкой и кнопками: текст читает сама нейросеть, как на настоящем экране.
 #[cfg(test)]
-fn page(w: i32, h: i32, lines: &[(i32, i32, i32, &str)]) -> (Shot, Vec<(Area, String)>) {
+fn app(dir: &std::path::Path) -> Result<()> {
+    let (w, h) = (960i32, 440i32);
+    // цвета — BGR, как в GDI
+    let (fg, dim, blue, gold) = (0x00E8_E6E6, 0x009A_9696, 0x00FF_B45A, 0x005E_D7FF);
+    // место, строка оригинала, цвет, размер и перевод абзаца (у продолжения пусто)
+    let all = [
+        (28, 30, 21, fg, "File", "Файл"),
+        (28, 66, 21, fg, "Recent projects", "Недавние проекты"),
+        (28, 102, 21, fg, "Preferences", "Настройки"),
+        (28, 138, 21, dim, "Exit", "Выход"),
+        (270, 22, 40, gold, "What's new in this version", "Что нового в этой версии"),
+        (
+            270,
+            92,
+            23,
+            fg,
+            "Your projects now open twice as fast, even when they contain",
+            "Проекты теперь открываются вдвое быстрее, даже если в них тысячи файлов. Изменения сохраняются автоматически каждые 30 секунд.",
+        ),
+        (270, 121, 23, fg, "thousands of files. Changes are saved automatically every", ""),
+        (270, 150, 23, fg, "30 seconds.", ""),
+        (270, 182, 20, blue, "Read the full list of changes", "Полный список изменений"),
+        (290, 230, 23, fg, "• Search works inside images", "• Поиск работает внутри картинок"),
+        (290, 260, 23, fg, "• Dark theme follows the system", "• Тёмная тема меняется вместе с системой"),
+        (290, 290, 23, fg, "• Fixed a crash when printing", "• Исправлен сбой при печати"),
+        (300, 362, 22, 0x0020_1408, "Update now", "Обновить"),
+        (470, 362, 22, fg, "Remind me later", "Напомнить позже"),
+        (690, 364, 18, dim, "Size: 84 MB", "Размер: 84 МБ"),
+    ];
+    let rects = [
+        ([0, 0, 240, h], 0x0026_2222),
+        ([276, 352, 430, 396], 0x00FF_B45A),
+        ([446, 352, 640, 396], 0x0044_3E3E),
+    ];
+    let lines = all.map(|(x, y, size, c, t, _)| (x, y, size, c, t));
+    let (shot, _) = page(w, h, 0x001C_1818, &rects, &lines);
+    let pic = Pic {
+        w: w as usize,
+        h: h as usize,
+        bgra: &shot.bgra,
+    };
+    let got = Reader::new().and_then(|r| r.lines(&pic)).unwrap();
+    let blocks = group(got, &|a| colours(&shot, a));
+    // рамка строки бывает и без маркера: тогда точка остаётся на картинке, а перевод встаёт рядом с ней
+    let ru = |b: &Block| {
+        let bare = |t: &str| t.trim_start_matches("• ").to_string();
+        let a = all.iter().find(|a| bare(&b.text).starts_with(&bare(a.4)))?;
+        Some(if b.text.starts_with('•') { a.5.to_string() } else { bare(a.5) })
+    };
+    let out: Vec<Option<String>> = blocks.iter().map(ru).collect();
+    let want = all.iter().filter(|a| !a.5.is_empty()).count();
+    assert!(out.iter().flatten().count() == want && blocks.len() == want, "{blocks:#?}");
+    over(dir, "translate-app", w, h, shot, &blocks, out)
+}
+
+/// Страница с прямоугольниками и строками (x, y, высота, цвет, текст) и их местами, как их нашло бы чтение.
+#[cfg(test)]
+fn page(w: i32, h: i32, paper: u32, rects: &[([i32; 4], u32)], lines: &[(i32, i32, i32, u32, &str)]) -> (Shot, Vec<(Area, String)>) {
     let mut bgra = vec![0u8; (w * h * 4) as usize];
     let mut got = Vec::new();
     unsafe {
@@ -837,11 +998,24 @@ fn page(w: i32, h: i32, lines: &[(i32, i32, i32, &str)]) -> (Shot, Vec<(Area, St
             right: w,
             bottom: h,
         };
-        let paper = CreateSolidBrush(COLORREF(0x00F7_F4F2));
-        FillRect(dc, &all, paper);
+        let fill = |r: &RECT, c: u32| {
+            let b = CreateSolidBrush(COLORREF(c));
+            FillRect(dc, r, b);
+            let _ = DeleteObject(b.into());
+        };
+        fill(&all, paper);
+        for ([left, top, right, bottom], c) in rects {
+            let r = RECT {
+                left: *left,
+                top: *top,
+                right: *right,
+                bottom: *bottom,
+            };
+            fill(&r, *c);
+        }
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, COLORREF(0x0030_2020));
-        for (x, y, size, t) in lines {
+        for (x, y, size, c, t) in lines {
+            SetTextColor(dc, COLORREF(*c));
             let font = CreateFontW(
                 *size,
                 0,
@@ -854,7 +1028,7 @@ fn page(w: i32, h: i32, lines: &[(i32, i32, i32, &str)]) -> (Shot, Vec<(Area, St
                 DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS,
                 CLIP_DEFAULT_PRECIS,
-                ANTIALIASED_QUALITY,
+                CLEARTYPE_QUALITY,
                 0,
                 w!("Segoe UI"),
             );
@@ -879,7 +1053,6 @@ fn page(w: i32, h: i32, lines: &[(i32, i32, i32, &str)]) -> (Shot, Vec<(Area, St
         std::ptr::copy_nonoverlapping(bits as *const u8, bgra.as_mut_ptr(), bgra.len());
         SelectObject(dc, old);
         let _ = DeleteObject(bmp.into());
-        let _ = DeleteObject(paper.into());
         let _ = DeleteDC(dc);
     }
     let shot = Shot {
@@ -900,7 +1073,7 @@ mod tests {
 
     #[test]
     fn абзацы_и_пункты() {
-        let texts = |v: Vec<(Area, String)>| group(v).into_iter().map(|b| b.text).collect::<Vec<_>>();
+        let texts = |v: Vec<(Area, String)>| group(v, &|_| ([0; 3], [255; 3])).into_iter().map(|b| b.text).collect::<Vec<_>>();
         // перенос строки, слово с дефисом и кусок той же строки рядом
         let v = vec![
             at(10.0, 32.0, 300.0, 52.0, "to read, espe-"),
@@ -917,6 +1090,15 @@ mod tests {
             at(10.0, 54.0, 160.0, 74.0, "1. First one"),
         ];
         assert_eq!(texts(v).len(), 4);
+        // список без маркеров и время под сообщением
+        let v = vec![
+            at(10.0, 10.0, 300.0, 30.0, "Open the task manager now"),
+            at(10.0, 32.0, 200.0, 52.0, "Go to the startup tab"),
+            at(10.0, 54.0, 260.0, 74.0, "Disable what you don't need"),
+        ];
+        assert_eq!(texts(v).len(), 3);
+        let v = vec![at(10.0, 10.0, 300.0, 30.0, "we start at 8:30"), at(10.0, 32.0, 50.0, 52.0, "19:42")];
+        assert_eq!(texts(v).len(), 2);
         // заголовок крупнее текста под ним
         let v = vec![at(10.0, 10.0, 300.0, 50.0, "Title"), at(10.0, 55.0, 300.0, 75.0, "Text")];
         assert_eq!(texts(v), ["Title", "Text"]);
@@ -924,7 +1106,7 @@ mod tests {
 
     #[test]
     fn на_какой_язык() {
-        let b = |t: &str| group(vec![at(0.0, 0.0, 100.0, 20.0, t)]);
+        let b = |t: &str| group(vec![at(0.0, 0.0, 100.0, 20.0, t)], &|_| ([0; 3], [255; 3]));
         assert!(to_russian(&b("Hello, world")));
         assert!(to_russian(&b("今日は")));
         assert!(!to_russian(&b("Привет, как дела в Isle")));
