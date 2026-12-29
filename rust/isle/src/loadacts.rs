@@ -35,9 +35,10 @@ impl App {
                 News::Done(d) if self.island.state == State::Collapsed && self.island.pill.has_room() => {
                     self.loads.done_at = Some(Instant::now());
                     self.island.pill.set_load(&self.gfx, Some(d));
-                    self.island.pill.cheer();
+                    self.island.pill.feel(crate::feel::Feel::Gift);
                 }
                 News::Done(d) => {
+                    self.island.pill.feel(crate::feel::Feel::Gift);
                     let title = if d.steam() {
                         "Загружено в Steam"
                     } else {

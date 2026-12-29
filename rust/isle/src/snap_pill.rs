@@ -54,6 +54,18 @@ pub fn sheets(g: &Gfx, dir: &Path) -> Result<()> {
         .collect();
     sheet(g, dir, "clawd-acts", 7, 5, &acts)?;
 
+    let mut feels = Vec::new();
+    for (name, f) in crate::feel::Feel::ALL {
+        for t in [0.35, 0.65, 1.2, 2.0] {
+            let mut c = Character::new(5);
+            run(&mut c, 1.0, &calm);
+            c.feel(f);
+            run(&mut c, t, &calm);
+            feels.push((name.to_string(), c));
+        }
+    }
+    sheet(g, dir, "clawd-feels", 8, 6, &feels)?;
+
     let music = Input {
         mood: Mood::Music,
         bpm: 120.0,

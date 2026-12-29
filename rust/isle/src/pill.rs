@@ -7,6 +7,7 @@
 use crate::badge::Badges;
 use crate::character::{self, Character, Input, Mood, Outfit};
 use crate::downloads::Down;
+use crate::feel::Feel;
 use crate::gfx::{self, Gfx};
 use crate::ink::{Form, Ink, Shape};
 use crate::lyrics::Lines;
@@ -340,6 +341,15 @@ pub struct Pill {
     next_work: f64,
     claude_check: f64,
     attention: f64,
+    /// реакция, которая ждёт, пока чёлка освободится
+    feels: Option<(Feel, Instant)>,
+    /// до следующей погодной сценки
+    next_sky: f64,
+    loudness: Option<f32>,
+    /// есть ли сеть, когда смотрели и сколько раз подряд ответ был другим
+    net: Option<bool>,
+    net_at: Option<Instant>,
+    net_odd: u8,
     blink_at: f64,
     t: f64,
     rnd: character::Rng,
@@ -347,6 +357,44 @@ pub struct Pill {
     screen: (f32, f32),
     /// где нарисован Клоди: середина и клетка, в точках окна
     place: Cell<(f32, f32)>,
+}
+
+/// Реакция на погоду за окном.
+fn sky(code: i32, temp: f64) -> Option<Feel> {
+    match code {
+        95.. => Some(Feel::Thunder),
+        _ if temp <= -10.0 => Some(Feel::Cold),
+        _ if temp >= 30.0 => Some(Feel::Hot),
+        _ => None,
+    }
+}
+
+/// Батарея была и стала: процент и идёт ли зарядка.
+fn power_news(was: (u8, bool), now: (u8, bool)) -> Option<Feel> {
+    let low = |v: u8| [20, 10, 5].iter().filter(|l| v <= **l).count();
+    if now.1 {
+        (!was.1).then_some(Feel::Zap)
+    } else {
+        (low(now.0) > low(was.0)).then_some(Feel::Weak)
+    }
+}
+
+/// Человек вернулся: сколько секунд его не было и сколько прошло сейчас.
+fn welcome_back(was: f64, now: f64, hour: u16) -> Option<Feel> {
+    if now > 2.0 || was < 600.0 {
+        None
+    } else if (5..11).contains(&hour) && was > 3.0 * 3600.0 {
+        Some(Feel::Morning)
+    } else {
+        Some(Feel::Hello)
+    }
+}
+
+/// Есть ли дорога в интернет — по таблице маршрутов, без единого запроса наружу.
+fn online() -> bool {
+    use windows::Win32::NetworkManagement::IpHelper::GetBestInterface;
+    let mut i = 0;
+    cfg!(test) || unsafe { GetBestInterface(u32::from_ne_bytes([8, 8, 8, 8]), &mut i) } == 0
 }
 
 /// Запущен ли Claude — тогда Клоди чаще садится за ноутбук.
@@ -522,6 +570,12 @@ impl Pill {
             next_work: 40.0,
             claude_check: 0.0,
             attention: 0.0,
+            feels: None,
+            next_sky: 45.0,
+            loudness: None,
+            net: None,
+            net_at: None,
+            net_odd: 0,
             blink_at: 4.0,
             t: 0.0,
             rnd: character::Rng::new(unsafe { GetTickCount() as u64 }),
@@ -612,6 +666,66 @@ impl Pill {
         self.attention = 1.6;
     }
 
+    /// Случилось что-то заметное: Клоди отзовётся, как только чёлка будет на виду.
+    pub fn feel(&mut self, f: Feel) {
+        if self.buddy == Buddy::Pixel {
+            self.feels = Some((f, Instant::now()));
+        }
+    }
+
+    /// Громкость поменяли: у краёв шкалы Клоди отзывается, посередине молчит.
+    pub fn volume(&mut self, v: f32) {
+        let was = self.loudness.replace(v);
+        match was {
+            _ if v < 0.005 && was.is_none_or(|w| w >= 0.005) => self.feel(Feel::Hush),
+            _ if v >= 0.9 && was.is_none_or(|w| w < 0.9) => self.feel(Feel::Loud),
+            // передумали, пока плашка ещё висела
+            _ if (0.005..0.9).contains(&v) => self.feels = self.feels.filter(|f| !matches!(f.0, Feel::Hush | Feel::Loud)),
+            _ => {}
+        }
+    }
+
+    /// Дождалась ли реакция своего часа. Занятого, спящего и встревоженного Клоди не отвлекаем.
+    fn react(&mut self, dt: f64) {
+        self.feels = self.feels.filter(|(_, at)| at.elapsed().as_secs() < 15);
+        let mood = self.mood();
+        if matches!(mood, Mood::Thinking | Mood::Listening | Mood::Attention | Mood::Sleep) || self.timer.warn() || self.done_until.is_some() {
+            return;
+        }
+        if let Some((f, _)) = self.feels.take() {
+            self.clawd.feel(f);
+            return;
+        }
+        // погода за окном напоминает о себе раз в пару минут
+        if mood == Mood::Idle && self.row == Row::Idle {
+            self.next_sky -= dt;
+            if self.next_sky <= 0.0 {
+                self.next_sky = 90.0 + self.rnd.f() * 120.0;
+                if let Some(f) = self.weather.as_ref().and_then(|w| sky(w.code, w.temp)) {
+                    self.clawd.feel(f);
+                }
+            }
+        }
+    }
+
+    /// Раз в пару секунд: есть ли сеть. Одиночный провал не считается.
+    fn check_net(&mut self) {
+        if self.net_at.is_some_and(|t| t.elapsed().as_secs() < 2) {
+            return;
+        }
+        self.net_at = Some(Instant::now());
+        let on = online();
+        let Some(was) = self.net else {
+            self.net = Some(on);
+            return;
+        };
+        self.net_odd = if on == was { 0 } else { self.net_odd + 1 };
+        if self.net_odd >= 2 {
+            (self.net, self.net_odd) = (Some(on), 0);
+            self.feel(if on { Feel::Online } else { Feel::Lost });
+        }
+    }
+
     /// Снимок готов, файл лёг на полку.
     pub fn cheer(&mut self) {
         self.clawd.cheer();
@@ -651,18 +765,26 @@ impl Pill {
                 ..Default::default()
             };
             if GetLastInputInfo(&mut l).as_bool() {
-                self.idle_secs = GetTickCount().wrapping_sub(l.dwTime) as f64 / 1000.0;
+                let was = std::mem::replace(&mut self.idle_secs, GetTickCount().wrapping_sub(l.dwTime) as f64 / 1000.0);
+                if let Some(f) = welcome_back(was, self.idle_secs, self.hour) {
+                    self.feel(f);
+                }
             }
             let mut p = SYSTEM_POWER_STATUS::default();
             let ok = GetSystemPowerStatus(&mut p).is_ok();
             // 128 — батареи нет, 255 — неизвестно
             let has = ok && p.BatteryFlag & 128 == 0 && p.BatteryLifePercent <= 100;
             let now = has.then_some((p.BatteryLifePercent, p.ACLineStatus == 1));
-            if now != self.battery.map(|b| (b.0, b.1)) {
+            let old = self.battery.map(|b| (b.0, b.1));
+            if now != old {
+                if let Some(f) = old.zip(now).and_then(|(a, b)| power_news(a, b)) {
+                    self.feel(f);
+                }
                 self.battery = now.map(|(v, c)| (v, c, self.measure(&battery_text(v), &self.f.small)));
                 news = true;
             }
         }
+        self.check_net();
         news
     }
 
@@ -956,6 +1078,7 @@ impl Pill {
             clock: self.timer.running.then_some(self.timer.left),
             signs: None,
         };
+        self.react(dt);
         self.clawd.step(dt, &input);
         self.words(d);
     }
@@ -1852,6 +1975,23 @@ mod tests {
         assert_eq!(clock_text(9, 5, None, true), "09:05");
         assert_eq!(clock_text(0, 5, None, false), "12:05");
         assert_eq!(clock_text(21, 5, Some(7), false), "9:05:07");
+    }
+
+    #[test]
+    fn на_что_отзывается_клоди() {
+        assert_eq!(power_news((50, false), (50, true)), Some(Feel::Zap));
+        assert_eq!(power_news((21, false), (20, false)), Some(Feel::Weak));
+        assert_eq!(power_news((20, false), (19, false)), None);
+        assert_eq!(power_news((11, false), (10, false)), Some(Feel::Weak));
+        assert_eq!(power_news((9, true), (10, true)), None);
+        assert_eq!(welcome_back(700.0, 0.1, 14), Some(Feel::Hello));
+        assert_eq!(welcome_back(30_000.0, 0.1, 8), Some(Feel::Morning));
+        assert_eq!(welcome_back(300.0, 0.1, 8), None);
+        assert_eq!(welcome_back(700.0, 700.2, 8), None);
+        assert_eq!(
+            [sky(96, 20.0), sky(0, -15.0), sky(0, 31.0), sky(3, 10.0)],
+            [Some(Feel::Thunder), Some(Feel::Cold), Some(Feel::Hot), None]
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! Танцы считаются в долях музыки, а не в секундах, поэтому попадают в ритм; смена занятия, танца
 //! и настроения всегда идёт через плавное перетекание позы.
 
+use crate::feel::{Eyes, Feel};
 use crate::ink::{self, Ink};
 use crate::wardrobe;
 use std::f32::consts::{PI, TAU};
@@ -351,25 +352,25 @@ impl Rng {
 
 /// Поза: всё, что плавно перетекает при смене занятия.
 #[derive(Clone, Copy, Debug)]
-struct Pose {
-    dx: f32,
+pub struct Pose {
+    pub dx: f32,
     /// минус — в воздухе, плюс — присел (ножки короче, ступни на месте)
-    dy: f32,
+    pub dy: f32,
     /// наклон от ступней, градусы
-    tilt: f32,
+    pub tilt: f32,
     /// кувырок вокруг середины тела, градусы
-    turn: f32,
+    pub turn: f32,
     /// поворот вокруг вертикали, градусы: 180 — спиной
-    yaw: f32,
+    pub yaw: f32,
     /// сжатие к полу: плюс — приплюснут, минус — вытянут
-    squash: f32,
+    pub squash: f32,
     /// ручки: (наружу, по вертикали; минус — выше)
-    arm: [(f32, f32); 2],
+    pub arm: [(f32, f32); 2],
     /// ступни: (вправо, приподнята)
-    foot: [(f32, f32); 4],
+    pub foot: [(f32, f32); 4],
 }
 
-const STILL: Pose = Pose {
+pub const STILL: Pose = Pose {
     dx: 0.0,
     dy: 0.0,
     tilt: 0.0,
@@ -380,7 +381,7 @@ const STILL: Pose = Pose {
     foot: [(0.0, 0.0); 4],
 };
 
-fn lerp(a: f32, b: f32, k: f32) -> f32 {
+pub fn lerp(a: f32, b: f32, k: f32) -> f32 {
     a + (b - a) * k
 }
 
@@ -415,12 +416,12 @@ impl Pose {
         }
     }
 
-    fn both(&mut self, out: f32, y: f32) {
+    pub fn both(&mut self, out: f32, y: f32) {
         self.arm = [(out, y); 2];
     }
 
     /// Ступни врозь (плюс) — крайние пары в свою сторону.
-    fn apart(&mut self, d: f32) {
+    pub fn apart(&mut self, d: f32) {
         for (f, s) in self.foot.iter_mut().zip([-1.0, -0.4, 0.4, 1.0]) {
             f.0 = s * d;
         }
@@ -432,12 +433,12 @@ impl Pose {
 }
 
 /// Синус в оборотах: полный цикл на 1.
-fn wave(x: f32) -> f32 {
+pub fn wave(x: f32) -> f32 {
     (x.rem_euclid(1.0) * TAU).sin()
 }
 
 /// Прыжок на каждую единицу: 0 на целых, 1 посередине.
-fn hop(x: f32) -> f32 {
+pub fn hop(x: f32) -> f32 {
     (x.rem_euclid(1.0) * PI).sin()
 }
 
@@ -459,7 +460,7 @@ pub fn smooth(x: f32) -> f32 {
 }
 
 /// Быстрое начало, мягкая остановка.
-fn out(x: f32) -> f32 {
+pub fn out(x: f32) -> f32 {
     1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3)
 }
 
@@ -1059,6 +1060,8 @@ pub struct Character {
     cheer: f32,
     poke: f32,
     poke_kind: Poke,
+    /// реакция на событие и сколько она уже идёт
+    feel: Option<(Feel, f32)>,
     pokes: Vec<f64>,
     dizzy: f32,
     bob: f32,
@@ -1129,6 +1132,7 @@ impl Character {
             cheer: 0.0,
             poke: 0.0,
             poke_kind: Poke::Hop,
+            feel: None,
             pokes: Vec::new(),
             dizzy: 0.0,
             bob: 0.0,
@@ -1167,6 +1171,16 @@ impl Character {
     /// Короткая радость: снимок готов, файл на полке, задача сделана.
     pub fn cheer(&mut self) {
         self.cheer = 1.0;
+    }
+
+    /// Что-то случилось — разыграть сценку. Вещи прошлого занятия уходят из рук.
+    pub fn feel(&mut self, f: Feel) {
+        self.flow();
+        if self.act != Act::Stand {
+            self.start(Act::Stand, 0.0);
+        }
+        self.next_act = self.next_act.max(self.t + f.len() as f64 + 4.0);
+        self.feel = Some((f, 0.0));
     }
 
     /// По Клоди кликнули: каждый раз своя реакция; 4 клика за 2,5 с — закружится голова.
@@ -1219,6 +1233,7 @@ impl Character {
     /// Спокойно стоит — хватает двенадцати: он только дышит, меньше точки экрана за кадр.
     pub fn fps(&self, max: f64) -> f64 {
         let rush = self.mix < 1.0
+            || self.feel.is_some()
             || self.cheer > 0.0
             || self.poke > 0.0
             || self.dizzy > 0.0
@@ -1255,6 +1270,7 @@ impl Character {
         self.old_at += dt;
         let was = std::mem::replace(&mut self.inp, *inp);
         let mood = inp.mood;
+        self.feel = self.feel.map(|(f, a)| (f, a + dt as f32)).filter(|(f, a)| *a < f.len());
         if was.mood != mood {
             self.flow();
             // вещи прошлого занятия не остаются в руках: танцует, спит или печатает уже без них
@@ -1416,6 +1432,9 @@ impl Character {
     /// Куда смотреть по настроению и занятию: цель и скорость (доля пути за 1/30 с).
     fn look_to(&mut self) -> ((f32, f32), f64) {
         let (t, at) = (self.t as f32, self.at as f32);
+        if let Some((f, a)) = self.feel {
+            return (f.look(a), 0.35);
+        }
         match self.inp.mood {
             Mood::Thinking => return (((t * 1.6).sin() * 0.9, -0.8), 0.28),
             Mood::Sleep => return ((0.0, 0.6), 0.28),
@@ -1500,7 +1519,7 @@ impl Character {
             self.last_cursor = c;
             // курсор подлетел издалека — машет «привет»
             let dist = c.0.hypot(c.1);
-            if dist < 160.0 && self.cursor_far && self.inp.mood == Mood::Idle && self.t >= self.next_greet {
+            if dist < 160.0 && self.cursor_far && self.feel.is_none() && self.inp.mood == Mood::Idle && self.t >= self.next_greet {
                 self.start(Act::Wave, 1.8);
                 self.next_greet = self.t + 25.0;
             }
@@ -1604,6 +1623,9 @@ impl Character {
                 p.both(0.5 * y, -3.0 * smooth(y * 1.6));
                 p.squash = -0.25 * y;
             }
+        }
+        if let Some((f, a)) = self.feel {
+            p = p.mix(f.pose(a), f.weight(a));
         }
         if self.cheer > 0.0 {
             let c = 1.0 - self.cheer;
@@ -1987,12 +2009,17 @@ impl Character {
         let a = self.at as f32;
         let sip = idle && self.act == Act::Coffee && wardrobe::sip(a) > 0.6;
         let treat = idle && self.act == Act::IceCream && wardrobe::bite(a, 1.6) > 0.6;
+        let (eyes, open) = match self.feel {
+            Some((f, a)) if self.poke <= 0.0 && self.cheer <= 0.0 => (f.eyes(a), f.mouth(a)),
+            _ => (Eyes::Plain, (0.0, 0.0)),
+        };
+        let happy = happy || eyes == Eyes::Happy;
         let arcs = happy
             || sip
             || treat
             || (idle && self.act == Act::Cube && wardrobe::solved(a))
             || (mood == Mood::Music && matches!(self.dance, 10 | 15 | 32 | 41) && self.bob > 0.75);
-        let wide = self.poke > 0.35 && self.poke_kind == Poke::Startle || mood == Mood::Attention;
+        let wide = self.poke > 0.35 && self.poke_kind == Poke::Startle || mood == Mood::Attention || eyes == Eyes::Wide;
         let wink = idle && self.act == Act::Wink && a > 0.08;
         // место на «цилиндре» головы: при повороте глаза уезжают вбок и прячутся сзади
         let on_head = |x: f32| {
@@ -2035,6 +2062,11 @@ impl Character {
                 if wide {
                     (hw, h) = (hw * 1.3, h * 1.2);
                 }
+                match eyes {
+                    Eyes::Shut => h = 0.0,
+                    Eyes::Low => h = h.min(1.0),
+                    _ => {}
+                }
                 if h < 0.4 {
                     // закрыт: чёрточка у нижнего века
                     ink.rect(EYE, x - 0.65 * w, y + 0.3, 1.3 * w, 0.36);
@@ -2054,6 +2086,8 @@ impl Character {
                 ink.round(EYE, mx - w / 2.0, 4.9 - h / 2.0, w, h, 0.4);
                 ink.round(0xF2788C, mx - w * 0.3, 4.9 + h * 0.12, w * 0.6, h * 0.3, 0.2);
             }
+        } else if open.1 > 0.15 && mc > 0.3 {
+            ink.round(EYE, mx - open.0 / 2.0, 5.0 - open.1 / 2.0, open.0, open.1, 0.3);
         } else if wide && mc > 0.3 {
             ink.oval(EYE, mx, 5.0, 0.45, 0.55);
         } else if idle && self.act == Act::Snack && wardrobe::bite(a, 1.3) < 0.3 {
@@ -2066,8 +2100,16 @@ impl Character {
     fn signs(&self, ink: &mut Ink, p: &Pose) {
         let t = self.t as f32;
         let mood = self.inp.mood;
+        if let Some((f, a)) = self.feel {
+            f.signs(ink, a, f.weight(a));
+            // пока идёт сценка, остальные знаки не мешают
+            if self.poke <= 0.0 && self.cheer <= 0.0 && self.dizzy <= 0.0 {
+                return;
+            }
+        }
         ink.with(ink::shift(p.dx, p.dy.min(0.0)), |ink| {
             match mood {
+                _ if self.feel.is_some() => {}
                 Mood::Thinking => {
                     for i in 0..3 {
                         let k = (t * 5.0 - i as f32 * 0.9).sin().max(0.0);
@@ -2284,6 +2326,14 @@ mod tests {
         };
         let mut bad = Vec::new();
         let mut c = Character::new(5);
+        for (name, f) in Feel::ALL {
+            c.feel(f);
+            let w = worst(&mut c, &Input::default(), 6.0);
+            if w > 0.5 {
+                bad.push((name, w));
+            }
+            assert!(c.feel.is_none(), "{name} не кончилась");
+        }
         for (name, a) in Act::ALL {
             c.force_act(a);
             let w = worst(&mut c, &Input::default(), 6.0);

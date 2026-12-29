@@ -22,6 +22,7 @@
 |---|---|
 | Остров, раскрытие, вкладки | `island.rs`, `panel.rs`, `motion.rs`, `look.rs`, `spring.rs` |
 | Чёлка с Клоди: занятия, танцы, одежда, спектр музыки, текст песни, таймер | `pill.rs`, `character.rs`, `wardrobe.rs`, `ink.rs`, `spectrum.rs`, `lyrics.rs` |
+| Реакции Клоди на события: сценки, а когда играть — `pill.rs` (`feel`, `react`) | `feel.rs` |
 | Уведомления: счётчик, стопка, текст белеет под курсором, открытие нужного чата | `toast.rs`, `notify.rs`, `noteopen.rs`, `banners.rs` |
 | «Главная», «Буфер», «Полка», «Текст» | `home.rs`, `cliptab.rs`, `shelf.rs`, `textview.rs` |
 | «Заметка», таймер, напоминания, звонок | `notesview.rs`, `notedata.rs`, `timer.rs`, `remind.rs`, `alarm.rs` |
