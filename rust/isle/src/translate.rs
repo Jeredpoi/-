@@ -44,6 +44,8 @@ pub struct Block {
     line: f32,
     lines: usize,
     pub text: String,
+    /// самая длинная строка и её ширина — по ним узнаётся размер букв
+    long: (String, f32),
 }
 
 /// Строки → абзацы: одна под другой, похожей высоты, с общим левым краем или серединой, одного цвета.
@@ -98,6 +100,9 @@ fn group(mut got: Vec<(Area, String)>, ink: &dyn Fn(&Area) -> (Bgr, Bgr)) -> Vec
                     b.line = (b.line * b.lines as f32 + h(&a)) / (b.lines + 1) as f32;
                     b.lines += 1;
                     b.at = join(&b.at, &a);
+                    if a.x1 - a.x0 > b.long.1 {
+                        b.long = (t.clone(), a.x1 - a.x0);
+                    }
                     // слово, разорванное переносом
                     let torn = b.text.ends_with('-') && t.starts_with(char::is_lowercase);
                     if torn {
@@ -112,6 +117,7 @@ fn group(mut got: Vec<(Area, String)>, ink: &dyn Fn(&Area) -> (Bgr, Bgr)) -> Vec
                     line: h(&a).max(1.0),
                     lines: 1,
                     text: t.clone(),
+                    long: (t.clone(), a.x1 - a.x0),
                 }),
             }
             last = Some((a, t));
@@ -646,6 +652,7 @@ impl Over {
     /// Разложить перевод по местам исходного текста.
     fn put(&mut self, blocks: &[Block], out: Vec<Option<String>>, who: &str, russian: bool) {
         let k = self.area[2] / self.shot.w.max(1) as f32;
+        let sizes = self.sizes(blocks, k);
         for (i, b) in blocks.iter().enumerate() {
             let Some(t) = &out[i] else { continue };
             // место до соседей справа и снизу: русский текст длиннее английского
@@ -662,23 +669,37 @@ impl Over {
                 .map(|o| o.at.y0 - b.line * 0.1)
                 .fold(self.shot.h as f32, f32::min)
                 .max(b.at.y1);
+            // рамка чуть шире самих букв
+            let pad = b.line * 0.12;
             // абзац держит свою ширину, одиночная строка тянется вправо
             let w = if b.lines > 1 { (b.at.x1 - b.at.x0) * 1.04 } else { right - b.at.x0 };
-            let w = w.min(right - b.at.x0) * k;
+            let w = (w.min(right - b.at.x0) - pad) * k;
             let tall = (b.at.y1 - b.at.y0) * k;
-            let room = if b.lines > 1 { (below - b.at.y0) * k } else { tall };
-            let Some((lay, m)) = self.fit(t, w, tall.max(room.min(tall * 1.25)), b.line * k / 1.32) else {
+            let room = if b.lines > 1 { ((below - b.at.y0) * k).min(tall * 1.25) } else { tall };
+            let Some((lay, mut m)) = self.fit(t, w, room.max(tall).max(sizes[i] * 1.4), sizes[i]) else {
                 continue;
             };
+            let mut row = m.height / m.lineCount.max(1) as f32;
+            if b.lines > 1 && m.lineCount as usize <= b.lines {
+                // строк не больше, чем было, — держим прежний шаг между ними
+                let step = (b.at.y1 - b.at.y0 - b.line) / (b.lines - 1) as f32 * k;
+                if (row * 0.8..row * 2.0).contains(&step)
+                    && unsafe { lay.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, step, step * 0.5 + row * 0.3).is_ok() }
+                {
+                    let _ = unsafe { lay.GetMetrics(&mut m) };
+                    row = step;
+                }
+            }
             let (bg, fg) = colours(&self.shot, &b.at);
             let (x, y) = (b.at.x0 * k, b.at.y0 * k);
             let wide = m.width.max((b.at.x1 - b.at.x0) * k);
-            // одна строка — по середине своего места, абзац — от верха
-            let dy = if b.lines == 1 { (tall - m.height) / 2.0 } else { 0.0 };
+            // середина первой строки — там же, где была
+            let top = y + (b.line * k - row) / 2.0;
+            let fill = y.min(top) - 1.0;
             self.puts.push(Put {
                 lay,
-                at: (x, y + dy),
-                fill: [x - 2.0, y - 1.0, wide + 4.0, tall.max(m.height) + 2.0],
+                at: (x + pad * k, top),
+                fill: [x - 2.0, fill, wide + 4.0, (y + tall).max(top + m.height) + 1.0 - fill],
                 bg: rgba(bg),
                 fg: rgba(fg),
             });
@@ -691,6 +712,34 @@ impl Over {
             (_, false) => format!("На английский · {who}"),
         };
         self.ready = Some(Instant::now());
+    }
+
+    /// Размер букв каждого куска. Высота рамки гуляет от строки к строке, поэтому меряем по ширине исходной строки,
+    /// а почти одинаковые размеры сводим к одному — иначе соседние пункты меню вышли бы разными.
+    fn sizes(&self, blocks: &[Block], k: f32) -> Vec<f32> {
+        let one = |b: &Block| {
+            let rough = b.line * k / 1.25;
+            let (t, w) = &b.long;
+            let wide: Vec<u16> = t.encode_utf16().collect();
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let ok = self.g.text_format(20.0, DWRITE_FONT_WEIGHT_NORMAL).is_ok_and(|f| unsafe {
+                let l = self.g.dwrite.CreateTextLayout(&wide, &f, 1e5, 1e5);
+                l.is_ok_and(|l| l.GetMetrics(&mut m).is_ok())
+            });
+            if !ok || wide.len() < 3 || m.width < 1.0 {
+                return rough;
+            }
+            (20.0 * (w - b.line * 0.25) * k / m.width).clamp(rough * 0.8, rough * 1.3)
+        };
+        let raw: Vec<f32> = blocks.iter().map(one).collect();
+        raw.iter()
+            .map(|a| {
+                let near = raw.iter().zip(blocks).filter(|(b, _)| (*b / a - 1.0).abs() < 0.12);
+                // длинной строке веры больше
+                let (sum, n) = near.fold((0.0, 0.0), |s, (v, b)| (s.0 + v * b.long.1, s.1 + b.long.1));
+                if n > 0.0 { sum / n } else { *a }
+            })
+            .collect()
     }
 
     /// Самый крупный кегль не больше исходного, при котором текст помещается.
