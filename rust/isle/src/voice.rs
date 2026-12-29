@@ -509,6 +509,99 @@ mod tests {
         assert_eq!(&w[36..44], b"data\x04\0\0\0");
     }
 
+    /// Говорить `secs` секунд с паузами; вернуть высоты столбиков: в словах и в конце пауз.
+    fn talk(w: &mut Wave, fps: usize, secs: usize, gain: f32, room: f32) -> (Vec<f32>, Vec<f32>) {
+        let (mut words, mut pauses) = (Vec::new(), Vec::new());
+        for i in 0..secs * fps {
+            let t = i as f32 / fps as f32;
+            // слоги по 0,22 с, слова 1,8 с, пауза 0,7 с
+            let (at, syllable) = (t % 2.5, [1.0, 0.25, 0.6, 0.12][(t / 0.22) as usize % 4]);
+            w.step(if at < 1.8 { (gain * syllable).max(room) } else { room }, 1.0 / fps as f32);
+            match at {
+                0.3..1.8 => words.push(w.lv[BARS - 1]),
+                2.2..2.5 => pauses.push(w.lv[BARS - 1]),
+                _ => {}
+            }
+        }
+        words.sort_by(f32::total_cmp);
+        (words, pauses)
+    }
+
+    /// Полоски живые: тихие слоги заметно ниже громких, в потолок упирается меньшинство, паузы у пола.
+    fn alive(name: &str, (words, pauses): (Vec<f32>, Vec<f32>)) {
+        let at = |p: usize| words[words.len() * p / 100];
+        let full = words.iter().filter(|v| **v > 0.95).count() * 100 / words.len();
+        let pause = pauses.iter().fold(0.0f32, |a, b| a.max(*b));
+        assert!(at(95) > 0.6, "{name}: громкие слоги низкие, {}", at(95));
+        assert!(at(95) - at(10) > 0.3, "{name}: слоги одной высоты, {}..{}", at(10), at(95));
+        assert!(full < 50, "{name}: в потолке {full} %");
+        assert!(pause < 0.2, "{name}: пауза высотой {pause}");
+    }
+
+    #[test]
+    fn волна_живая_у_любого_микрофона() {
+        for (gain, room) in [(0.9, 0.0), (0.9, 0.0015), (0.9, 0.008), (0.2, 0.0), (0.2, 0.0015), (0.05, 0.0), (0.05, 0.001)] {
+            let mut w = Wave::default();
+            // микрофон просыпается, потом секунда тишины
+            (0..12).for_each(|_| w.step(0.0, 1.0 / 60.0));
+            (0..60).for_each(|_| w.step(room, 1.0 / 60.0));
+            alive(&format!("голос {gain}, комната {room}"), talk(&mut w, 60, 15, gain, room));
+        }
+    }
+
+    #[test]
+    fn волна_живая_если_заговорить_сразу() {
+        for wake in [0, 12] {
+            let mut w = Wave::default();
+            (0..wake).for_each(|_| w.step(0.0, 1.0 / 60.0));
+            alive(&format!("спали {wake} кадров"), talk(&mut w, 60, 5, 0.3, 0.0015));
+        }
+    }
+
+    #[test]
+    fn волна_не_зависит_от_частоты_монитора() {
+        let mean = |fps| {
+            let (words, pauses) = talk(&mut Wave::default(), fps, 15, 0.3, 0.0015);
+            let m = words.iter().sum::<f32>() / words.len() as f32;
+            alive(&format!("{fps} кадров"), (words, pauses));
+            m
+        };
+        let base = mean(60);
+        for fps in [30, 144, 240] {
+            assert!((mean(fps) - base).abs() < 0.08, "{fps}: {} против {base}", mean(fps));
+        }
+    }
+
+    #[test]
+    fn волна_живая_до_конца_долгой_диктовки() {
+        let mut w = Wave::default();
+        talk(&mut w, 60, 300, 0.3, 0.002);
+        alive("шестая минута", talk(&mut w, 60, 15, 0.3, 0.002));
+    }
+
+    #[test]
+    fn волна_приходит_в_себя_после_кашля() {
+        let mut w = Wave::default();
+        talk(&mut w, 60, 5, 0.1, 0.0015);
+        (0..15).for_each(|_| w.step(1.0, 1.0 / 60.0));
+        talk(&mut w, 60, 5, 0.1, 0.0015);
+        alive("после кашля", talk(&mut w, 60, 10, 0.1, 0.0015));
+    }
+
+    #[test]
+    fn в_тишине_волна_лежит() {
+        for room in [0.0, 0.0005, 0.002, 0.006] {
+            let mut w = Wave::default();
+            // первые секунды волна привыкает к комнате
+            (0..300).for_each(|_| w.step(room, 1.0 / 60.0));
+            let top = (0..300).fold(0.0f32, |a, i| {
+                w.step(room * if i % 7 < 3 { 1.0 } else { 0.8 }, 1.0 / 60.0);
+                a.max(w.lv[BARS - 1])
+            });
+            assert!(top < 0.1 && w.now() < 0.05, "комната {room}: {top} {}", w.now());
+        }
+    }
+
     #[test]
     fn волна_растёт_от_голоса() {
         // громкость: шёпот, речь и крик различимы, в том числе после шумодава с нулевым фоном
