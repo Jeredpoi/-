@@ -528,15 +528,15 @@ impl Panel {
         }
     }
 
-    /// Кнопку мыши отпустили. `true` — надо перерисовать.
-    pub fn mouse_up(&mut self) -> bool {
+    /// Кнопку мыши отпустили.
+    pub fn mouse_up(&mut self) {
         self.shelf.up();
         self.text.edit.up();
         self.weather.edit.up();
         self.calendar.up();
         self.chat.up();
         self.controls.up();
-        self.notes.up()
+        self.notes.up();
     }
 
     /// По элементу под курсором щёлкнули.

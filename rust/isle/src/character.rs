@@ -297,6 +297,8 @@ pub struct Input {
     pub hour: u16,
     /// идёт таймер: сколько секунд осталось
     pub clock: Option<f32>,
+    /// занят вопросом: что всплывает над головой
+    pub signs: Option<[char; 2]>,
 }
 
 impl Default for Input {
@@ -316,6 +318,7 @@ impl Default for Input {
             screen: (1920.0, 1080.0),
             hour: 14,
             clock: None,
+            signs: None,
         }
     }
 }
@@ -341,7 +344,7 @@ impl Rng {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+    pub fn pick<T: Copy>(&mut self, of: &[T]) -> T {
         of[(self.f() * of.len() as f64) as usize % of.len()]
     }
 }
@@ -1074,6 +1077,20 @@ pub struct Character {
 /// Занятие, доигранное до позы: сколько кадров в секунду нужно, чтобы движение было гладким.
 const CALM_FPS: f64 = 12.0;
 const SLEEP_FPS: f64 = 20.0;
+
+/// Знак над головой: «?», «!», «+», «=», лампочка, сердце, строки письма, пар.
+fn sign(c: char) -> &'static [&'static str] {
+    match c {
+        '?' => &["xxx", "..x", ".xx", "...", ".x."],
+        '+' => &["...", ".x.", "xxx", ".x."],
+        '=' => &["...", "xxx", "...", "xxx"],
+        'i' => &[".xxx.", "x...x", "x...x", ".xxx.", ".xxx."],
+        'v' => &["xx.xx", "xxxxx", ".xxx.", "..x.."],
+        '~' => &["xxxxx", ".....", "xxxx.", ".....", "xxxxx"],
+        's' => &[".x", "x.", ".x", "x."],
+        _ => &[".x.", ".x.", ".x.", "...", ".x."],
+    }
+}
 
 impl Character {
     pub fn new(seed: u64) -> Self {
@@ -2109,6 +2126,18 @@ impl Character {
                         let x = 6.5 + side * (6.0 + ph * 1.2) + 0.3 * wave(ph * 2.0);
                         ink.dim(0.8 * smooth(ph * 8.0) * smooth((1.0 - ph) * 1.8), |ink| {
                             wardrobe::note(ink, x, 1.6 - ph * 4.0, 0.8, n as i32 % 2 == 0)
+                        });
+                    }
+                }
+                // занят вопросом: знаки по теме всплывают над головой
+                Mood::Idle => {
+                    for (i, c) in self.inp.signs.into_iter().flatten().enumerate() {
+                        let ph = (t * 0.42 + i as f32 * 0.5).fract();
+                        let x = if i == 0 { 3.2 - ph * 1.2 } else { 7.6 + ph * 1.2 };
+                        let y = -3.4 - ph * 2.6;
+                        ink.dim(smooth(ph * 5.0) * smooth((1.0 - ph) * 2.5), |ink| match c {
+                            'n' => wardrobe::note(ink, x + 1.0, y + 2.4, 0.9, i == 1),
+                            _ => ink.sprite(LIGHT, sign(c), x, y, 0.56),
                         });
                     }
                 }

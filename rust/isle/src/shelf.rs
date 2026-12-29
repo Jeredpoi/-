@@ -68,6 +68,8 @@ pub enum Act {
 enum Pic {
     Wait,
     None,
+    /// папка, у которой системный значок не нашёлся
+    Folder,
     Ready(Arc<Cover>),
 }
 
@@ -115,6 +117,14 @@ pub fn name_of(path: &str) -> &str {
 fn is_gone(path: &str) -> bool {
     let p = Path::new(path.trim_end_matches('\\'));
     !p.exists() && p.parent().is_some_and(Path::is_dir)
+}
+
+/// Папка. Диск не ответил (спит, отключён, нет прав) — судим по имени: без расширения это почти всегда папка.
+fn is_folder(path: &str) -> bool {
+    match std::fs::metadata(path) {
+        Ok(m) => m.is_dir(),
+        Err(_) => badge::ext_of(path.trim_end_matches('\\')).is_empty(),
+    }
 }
 
 /// Добавить пути без повторов (регистр не важен). Сколько добавилось.
@@ -202,14 +212,30 @@ impl Shelf {
         std::thread::spawn(move || unsafe {
             let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
             for p in todo {
-                let pic = if badge::prefers(&p) && !Path::new(&p).is_dir() {
+                // хвостовая косая черта мешает Windows найти значок (кроме корня диска)
+                let clean = if p.len() > 3 { p.trim_end_matches('\\') } else { &p };
+                let dir = is_folder(&p);
+                let icon = || {
+                    // значок папки Windows иногда отдаёт не с первого раза
+                    let again = || {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        shell_icon(clean).ok()
+                    };
+                    shell_icon(clean).ok().or_else(|| dir.then(again).flatten())
+                };
+                let pic = if badge::prefers(&p) && !dir {
                     Pic::None
                 } else {
-                    match shell_icon(&p) {
-                        Ok(c) => Pic::Ready(Arc::new(c)),
-                        Err(_) => Pic::None,
+                    match icon() {
+                        Some(c) => Pic::Ready(Arc::new(c)),
+                        None if dir => Pic::Folder,
+                        None => Pic::None,
                     }
                 };
+                if dir {
+                    let how = if matches!(pic, Pic::Folder) { "свой" } else { "системный" };
+                    crate::journal::debug("shelf", &format!("значок папки: {how}"));
+                }
                 post(&icons, |m| {
                     m.insert(p, pic);
                 });
@@ -474,6 +500,7 @@ impl Shelf {
                     }
                 }
             }
+            Pic::Folder => self.badges.folder(g, k, ix, iy, 36.0, a),
             Pic::None if badge::prefers(p) => self.badges.draw(g, k, p, ix, iy, 36.0, a),
             Pic::None => {
                 // системного значка нет — плитка с расширением
@@ -582,5 +609,6 @@ mod tests {
         assert!(is_gone(dir.join("isle-нет-такого-файла").to_str().unwrap()));
         assert!(!is_gone(dir.to_str().unwrap()));
         assert!(!is_gone(r"Q:\нет\такого\диска"));
+        assert!(is_folder(dir.to_str().unwrap()) && is_folder(r"Q:\Fraps\") && !is_folder(r"Q:\нет.txt"));
     }
 }

@@ -58,14 +58,14 @@ impl App {
     }
 
     pub fn set_volume(&mut self, v: f32) {
-        self.volume = v.clamp(0.0, 1.0);
+        self.volume = quiet(v);
         for s in &self.vols {
             unsafe {
                 let _ = s.SetMasterVolume(self.volume, std::ptr::null());
             }
         }
-        // подняли громкость у выключенной программы — снимаем «выключено»
-        if self.muted && self.volume > 0.0 {
+        // на нуле — тишина, подняли — снимаем «выключено»
+        if self.muted != (self.volume == 0.0) {
             self.toggle_mute();
         }
     }
@@ -84,6 +84,11 @@ impl App {
         let raw = self.meters.iter().filter_map(|m| unsafe { m.GetPeakValue().ok() }).fold(0.0, f32::max);
         self.peak = if self.muted { 0.0 } else { raw.min(1.0) * self.volume };
     }
+}
+
+/// Громкость в пределах 0…1; то, что на экране уже «0 %», — ровно ноль.
+fn quiet(v: f32) -> f32 {
+    if v < 0.005 { 0.0 } else { v.min(1.0) }
 }
 
 pub fn exe_of(pid: u32) -> Option<String> {
@@ -245,12 +250,16 @@ impl Audio {
     }
 
     pub fn set_level(&mut self, v: f32) {
-        let v = v.clamp(0.0, 1.0);
+        let v = quiet(v);
         if let Some(vol) = &self.vol {
             unsafe {
                 let _ = vol.SetMasterVolumeLevelScalar(v, &crate::volume::OURS);
             }
             self.level = v;
+            // ноль у многих устройств — лишь «очень тихо»: Windows на нуле ещё и выключает звук, делаем так же
+            if self.muted != (v == 0.0) {
+                self.toggle_mute();
+            }
         }
     }
 
@@ -307,5 +316,19 @@ fn friendly_name(d: &IMMDevice) -> String {
             }
             Err(_) => String::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn на_нуле_тишина() {
+        let mut a = App::fake("плеер", 0.4, 0.0);
+        a.set_volume(0.004);
+        assert!(a.muted && a.volume == 0.0);
+        a.set_volume(0.02);
+        assert!(!a.muted);
     }
 }

@@ -11,6 +11,8 @@ pub enum Kind {
     /// «✓ Напомню завтра» — остров что-то сделал; «✗ …» — не вышло
     Done,
     Fail,
+    /// «==2 + 2 = 4==» — итог, ради которого спрашивали
+    Final,
     Rule,
 }
 
@@ -149,6 +151,22 @@ pub fn parse(md: &str) -> Vec<Block> {
             });
             continue;
         }
+        if let Some(x) = answer(t) {
+            flush(&mut para, &mut out);
+            // итог один; остальное, что модель пометила, — просто жирным
+            let kind = if out.iter().any(|b| b.kind == Kind::Final) { Kind::Text } else { Kind::Final };
+            let mut b = Block::rich(kind, "", 0, x);
+            if kind == Kind::Text {
+                let end = b.text.encode_utf16().count();
+                b.spans.push(Span {
+                    a: 0,
+                    b: end,
+                    mark: Mark::Bold,
+                });
+            }
+            out.push(b);
+            continue;
+        }
         if let Some((sign, rest)) = item(t) {
             flush(&mut para, &mut out);
             let pad = line
@@ -205,6 +223,13 @@ pub fn join(blocks: &[Block]) -> String {
         out += &b.text;
     }
     out
+}
+
+/// Строка целиком в «==…==» и недлинная — итог ответа.
+fn answer(t: &str) -> Option<&str> {
+    let t = t.strip_prefix("**").and_then(|t| t.strip_suffix("**")).unwrap_or(t);
+    let x = t.strip_prefix("==")?.strip_suffix("==")?.trim();
+    (!x.is_empty() && !x.contains("==") && x.chars().count() <= 120).then_some(x)
 }
 
 /// Общий отступ кода убираем: он остался от списка, внутри которого стоял код.
@@ -301,6 +326,7 @@ fn inline(s: &str, out: &mut String, n: &mut usize, spans: &mut Vec<Span>) {
         let pair = [
             ("**", Mark::Bold),
             ("__", Mark::Bold),
+            ("==", Mark::Bold),
             ("~~", Mark::Strike),
             ("*", Mark::Italic),
             ("_", Mark::Italic),
@@ -458,6 +484,19 @@ mod tests {
             ]
         );
         assert_eq!(join(&b[2..5]), "• раз\n  • два\n1. три");
+    }
+
+    #[test]
+    fn итог_отдельной_плашкой() {
+        let b = parse("Складываем.\n==2 + 2 = **4**==\n==ещё==");
+        let k: Vec<_> = b.iter().map(|b| (b.kind, b.text.as_str())).collect();
+        assert_eq!(k, [(Kind::Text, "Складываем."), (Kind::Final, "2 + 2 = 4"), (Kind::Text, "ещё")]);
+        assert_eq!(plain("==Рим=="), "Рим");
+        // внутри строки — просто жирным, а сравнение в тексте не трогаем
+        assert_eq!(one("Это ==важно== тут"), ("Это важно тут".into(), vec![span(4, 9, Mark::Bold)]));
+        for s in ["a == b", "====", "a==b==c"] {
+            assert_eq!(one(s), (s.into(), vec![]), "{s}");
+        }
     }
 
     #[test]
