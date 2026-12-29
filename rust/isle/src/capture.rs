@@ -88,6 +88,7 @@ pub enum Mode {
     Ocr,
     Qr,
     Pipette,
+    Translate,
 }
 
 impl Mode {
@@ -95,6 +96,7 @@ impl Mode {
         match self {
             Mode::Region => "Выдели область или кликни по окну · Enter — весь экран · Ctrl — лупа · Esc — отмена",
             Mode::Ocr => "Выдели текст для распознавания · Esc — отмена",
+            Mode::Translate => "Выдели текст — переведу прямо на экране · Esc — отмена",
             Mode::Qr => "Выдели QR-код · Esc — отмена",
             Mode::Pipette => "Наведи и кликни, чтобы скопировать цвет · Esc — отмена",
         }

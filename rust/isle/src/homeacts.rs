@@ -5,12 +5,10 @@ use std::path::Path;
 use crate::capture::Mode;
 use crate::island::State;
 use crate::shots::{self, Tool};
-use crate::{App, appcatalog, clip, home, journal, launcher, media, panel, theme, toast};
+use crate::{App, appcatalog, home, journal, launcher, media, panel, theme, toast};
 use serde_json::{Map, Value};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
-use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
-use windows::Win32::System::Ole::CF_DIB;
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_PublicDesktop, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, KF_FLAG_DEFAULT,
@@ -19,7 +17,6 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED};
 use windows::core::{GUID, PCWSTR, PWSTR, w};
 
-const ERASER: &str = "M9 19.5h10.5M5 13.5l8-8a1.5 1.5 0 0 1 2.1 0l3.4 3.4a1.5 1.5 0 0 1 0 2.1L11 19.5H9l-4-4a1.4 1.4 0 0 1 0-2zM9 9.5l5 5";
 pub const RECORD: &str = "M4.5 6.5h9A1.5 1.5 0 0 1 15 8v8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 3 16V8a1.5 1.5 0 0 1 1.5-1.5zM15 10.5l6-3.5v10l-6-3.5";
 const SPEAKER: &str = "M4 9.5h3l4.5-4v13L7 14.5H4zM15 9a4 4 0 0 1 0 6M17.8 6.5a7.5 7.5 0 0 1 0 11";
 /// Ярлыков в нижней строке — не больше.
@@ -195,32 +192,13 @@ impl App {
             2 => shot(self, Tool::Area(Mode::Ocr)),
             3 => shot(self, Tool::Area(Mode::Qr)),
             4 => shot(self, Tool::Area(Mode::Pipette)),
-            5 => self.clean_text(),
+            5 => shot(self, Tool::Area(Mode::Translate)),
             6 => self.record(),
             _ => {
                 self.collapse();
                 launcher::show();
             }
         }
-    }
-
-    /// «Чистый текст»: в буфере остаётся только текст, без шрифтов и цветов.
-    fn clean_text(&mut self) {
-        let text = clip::paste_text(self.hwnd).filter(|t| !t.is_empty());
-        let (title, sub, ok) = match text {
-            Some(t) if clip::copy_text(self.hwnd, &t) => ("Форматирование убрано", format!("{} симв. — вставляй", t.chars().count()), true),
-            Some(_) => ("Буфер обмена занят", "Другая программа его не отпускает — попробуй ещё раз".into(), false),
-            None => (
-                if unsafe { IsClipboardFormatAvailable(CF_DIB.0 as u32) }.is_ok() {
-                    "В буфере картинка"
-                } else {
-                    "В буфере нет текста"
-                },
-                "Скопируй текст и нажми снова — шрифты и цвета уберутся".into(),
-                false,
-            ),
-        };
-        self.said(title, &sub, ERASER, ok);
     }
 
     /// Плашка-итог: получилось или нет. Панель сворачивается — плашка видна сразу.

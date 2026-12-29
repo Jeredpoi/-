@@ -280,6 +280,11 @@ impl Reader {
 
     /// Весь текст картинки сверху вниз, слева направо.
     pub fn read(&self, p: &Pic) -> Result<String, String> {
+        Ok(rows(self.lines(p)?))
+    }
+
+    /// Строки как есть: где стоит и что написано.
+    pub fn lines(&self, p: &Pic) -> Result<Vec<(Area, String)>, String> {
         let all = self.find(p)?;
         let next = AtomicUsize::new(0);
         let n = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(all.len().max(1));
@@ -299,7 +304,7 @@ impl Reader {
             let jobs: Vec<_> = (0..n).map(|_| s.spawn(work)).collect();
             jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err("поток чтения упал".into()))).collect()
         });
-        Ok(rows(got?.into_iter().flatten().collect()))
+        Ok(got?.into_iter().flatten().collect())
     }
 }
 

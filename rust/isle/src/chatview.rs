@@ -9,8 +9,9 @@ use std::time::Instant;
 
 use crate::ai;
 use crate::aiacts::Action;
-use crate::character::{Character, Input, Mood};
+use crate::character::{Act as BuddyAct, Character, Input, Mood, Rng};
 use crate::chatdata::{self, History, Msg, Session};
+use crate::chatlife::{self, Deed, Picks};
 use crate::chatmd::{self, Block, Kind, Mark};
 use crate::clip::{self, Got};
 use crate::clipimg::{self, Out, Worker};
@@ -101,6 +102,8 @@ const PANE: Rgba = hex(0x0B0B0D, 1.0);
 const PANE_BORDER: Rgba = hex(0xFFFFFF, 0x0D as f32 / 255.0);
 const DANGER: Rgba = theme::status::ERROR;
 const INK: Rgba = hex(0x08080A, 1.0);
+/// текст итога: зелёный, но светлый — читается на тёмном
+const GREEN: Rgba = hex(0xA7F3C4, 1.0);
 
 const SEND: &str = "M12 19V5M6 11l6-6 6 6";
 const FILE: &str = "M6.5 3.5h7l4 4v12a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1zM13.5 3.5v4h4";
@@ -112,25 +115,6 @@ const AGAIN: &str = "M4.5 12a7.5 7.5 0 0 1 13-5l2 2M19.5 4.5V9H15M19.5 12a7.5 7.
 const LIST: &str = "M5 5h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM9.5 5v14";
 const DOWN: &str = "M12 5v14M6 13l6 6 6-6";
 
-/// С чего начать: что умеет, вопрос целиком, значок.
-const IDEAS: [(&str, &str, &str); 4] = [
-    (
-        "Напомнить",
-        "Напомни через час сделать перерыв",
-        "M6 16V11a6 6 0 1 1 12 0v5l1.5 2H4.5zM10.5 21h3",
-    ),
-    (
-        "Разобраться",
-        "Объясни просто, как работает VPN",
-        "M9 18h6M10.5 21h3M9 15.2a6 6 0 1 1 6 0V18H9z",
-    ),
-    ("Написать", "Напиши письмо о переносе встречи", "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"),
-    (
-        "Придумать",
-        "Придумай пять идей на выходные",
-        "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6",
-    ),
-];
 const IDEA: (f32, f32) = (296.0, 54.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -221,6 +205,10 @@ pub enum News {
 }
 
 const RETRY_W: f32 = 104.0;
+/// строка ожидания: крупный Клоди и место для знаков над ним
+const WAIT_H: f32 = 42.0;
+/// отступы текста в плашке итога: слева (там галочка), сверху; справа
+const FINAL: (f32, f32, f32) = (40.0, 10.0, 18.0);
 
 /// Где на экране буквы `a..b` раскладки.
 fn rects(l: &IDWriteTextLayout, a: usize, b: usize) -> Vec<D2D_RECT_F> {
@@ -257,6 +245,8 @@ impl Piece {
     fn text(&self) -> (f32, f32) {
         if self.b.kind == Kind::Code {
             (self.x + CODE_PAD, self.y + CODE_TOP + 8.0)
+        } else if self.b.kind == Kind::Final {
+            (self.x + FINAL.0, self.y + FINAL.1)
         } else {
             (self.x, self.y)
         }
@@ -424,7 +414,19 @@ pub struct ChatView {
     pub world: Input,
     buddy: RefCell<Character>,
     face: Character,
+    /// хозяин последнего ответа: занят вопросом, пока ждём, а потом живёт рядом
     thinker: Character,
+    /// чем он занят по этому вопросу и с какого времени
+    deed: Deed,
+    since: f64,
+    /// чем занят после ответа и когда сменить занятие
+    act: BuddyAct,
+    act_to: f64,
+    /// пока думает — крупнее, 0…1
+    big: f32,
+    /// карточки «с чего начать»
+    picks: Picks,
+    rnd: Rng,
     t: f64,
     enter: bool,
     tx: Sender<News>,
@@ -501,6 +503,13 @@ impl ChatView {
             buddy: RefCell::new(Character::new(5)),
             face,
             thinker: Character::new(7),
+            deed: chatlife::PLAIN,
+            since: 0.0,
+            act: BuddyAct::Stand,
+            act_to: 0.0,
+            big: 0.0,
+            picks: chatlife::FIRST,
+            rnd: Rng::new(std::time::UNIX_EPOCH.elapsed().map_or(1, |d| d.as_nanos() as u64)),
             t: 0.0,
             enter: false,
             tx,
@@ -539,7 +548,7 @@ impl ChatView {
                 again: ui::geo(g, AGAIN)?,
                 down: ui::geo(g, DOWN)?,
                 list: ui::geo(g, LIST)?,
-                ideas: IDEAS.iter().map(|i| ui::geo(g, i.2)).collect::<Result<_>>()?,
+                ideas: chatlife::TOPICS.iter().map(|t| ui::geo(g, t.icon)).collect::<Result<_>>()?,
             },
         })
     }
@@ -602,8 +611,24 @@ impl ChatView {
         self.chip_w = (m.width.ceil() + 34.0).min(260.0);
     }
 
+    /// Ширина короткой подписи.
+    fn wide(&self, s: &str) -> f32 {
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            if let Ok(l) = self.dwrite.CreateTextLayout(&wide, &self.f.left, 1e4, 24.0) {
+                let _ = l.GetMetrics(&mut m);
+            }
+        }
+        m.width.ceil()
+    }
+
     /// Вкладку показали.
     pub fn shown(&mut self) {
+        if self.welcome() && self.act_to == 0.0 {
+            self.act_to = 0.1;
+            self.deal();
+        }
         self.renamed(false);
         self.leave_search();
         self.edit.focus(true);
@@ -674,14 +699,18 @@ impl ChatView {
     /// Кусок текста, разложенный по строкам шириной не больше `max`.
     fn piece(&self, b: Block, x: f32, max: f32) -> Piece {
         let f = match b.kind {
-            Kind::Head => &self.f.head,
+            Kind::Head | Kind::Final => &self.f.head,
             Kind::Code => &self.f.code,
             _ => &self.f.text,
         };
         let wide: Vec<u16> = b.text.encode_utf16().collect();
         let (mut chips, mut links) = (Vec::new(), Vec::new());
         let mut m = DWRITE_TEXT_METRICS::default();
-        let room = if b.kind == Kind::Code { max - 2.0 * CODE_PAD } else { max };
+        let room = match b.kind {
+            Kind::Code => max - 2.0 * CODE_PAD,
+            Kind::Final => max - FINAL.0 - FINAL.2,
+            _ => max,
+        };
         let lay = unsafe { self.dwrite.CreateTextLayout(&wide, f, room, 1e6) }.ok();
         if let Some(l) = &lay {
             unsafe {
@@ -718,6 +747,7 @@ impl ChatView {
         let (w, h) = match b.kind {
             Kind::Code => (max, m.height.ceil() + CODE_TOP + 18.0),
             Kind::Rule => (max, 1.0),
+            Kind::Final => (m.width.ceil() + FINAL.0 + FINAL.2, m.height.ceil() + 2.0 * FINAL.1),
             _ => (m.widthIncludingTrailingWhitespace.min(max).ceil(), m.height.ceil()),
         };
         Piece {
@@ -845,7 +875,7 @@ impl ChatView {
                 let gap = if ph > 0.0 && th > 0.0 { 6.0 } else { 0.0 };
                 (r.tw.max(pw) + 2.0 * BUBBLE_X, ph + gap + th + 2.0 * BUBBLE_Y)
             } else if r.wait.is_some() {
-                (SAY_W, 22.0)
+                (SAY_W, WAIT_H)
             } else if r.ask.is_some() {
                 (SAY_W, BOX + 24.0 + r.th + 12.0 + 30.0 + BOX)
             } else if r.bad {
@@ -1010,6 +1040,7 @@ impl ChatView {
     /// Разговор из ленты — сервису; в ленте появляется «думает».
     fn dispatch(&mut self) {
         self.busy = true;
+        self.ponder();
         self.turn += 1;
         let list = chatdata::wire(&self.msgs());
         let mut wait = self.row(false, String::new(), vec![]);
@@ -1020,6 +1051,35 @@ impl ChatView {
             let r = ai::ask(&s, &list, &|a, b| say(News::Limit(a, b)));
             say(News::Answer(turn, r));
         });
+    }
+
+    /// Клоди берётся за вопрос: занятие — по его теме.
+    fn ponder(&mut self) {
+        let q = self.rows.iter().rfind(|r| r.user);
+        let pic = q.is_some_and(|r| r.files.iter().any(|f| chatdata::is_image(f)));
+        self.deed = chatlife::about(q.map_or("", |r| &r.text), pic);
+        self.since = self.t;
+    }
+
+    /// Чем Клоди отзовётся на пришедший ответ.
+    fn react(&mut self, text: &str, failed: bool, asks: bool) {
+        let end = text.trim_end().trim_end_matches(['*', '_', ')', '»']);
+        self.act = match () {
+            _ if failed => BuddyAct::Sit,
+            // ИИ спросил сам или ждёт «Выполнить» — машет: твой ход
+            _ if asks || end.ends_with('?') => BuddyAct::Wave,
+            _ => BuddyAct::Hop,
+        };
+        self.act_to = self.t + if failed { 6.0 } else { 2.0 };
+        if !failed {
+            self.thinker.cheer();
+        }
+    }
+
+    /// Реплика, у которой сидит живой Клоди: первая из последних ответов подряд.
+    fn host(&self) -> Option<usize> {
+        self.rows.last().filter(|r| !r.user)?;
+        Some(self.rows.iter().rposition(|r| r.user).map_or(0, |i| i + 1))
     }
 
     pub fn is_now(&self, turn: u64) -> bool {
@@ -1035,6 +1095,7 @@ impl ChatView {
         let failed = chatdata::service_error(&text);
         // ИИ прислал одни команды: кнопка «Выполнить» скажет всё сама
         let bare = text.trim().is_empty() && !ask.is_empty();
+        self.react(&text, failed, !ask.is_empty());
         let text = if text.trim().is_empty() { "(пустой ответ)".into() } else { text };
         if !bare {
             let r = self.row(false, text.clone(), vec![]);
@@ -1175,6 +1236,8 @@ impl ChatView {
             self.rows.push(r);
         }
         self.session = s;
+        self.act_to = 0.0;
+        self.deal();
         self.swap = 0.0;
         self.copied = None;
         self.find();
@@ -1190,6 +1253,13 @@ impl ChatView {
         }
         self.save();
         self.reset(s);
+    }
+
+    /// Новые карточки «с чего начать»; на снимках они всегда одни и те же.
+    fn deal(&mut self) {
+        if !cfg!(test) {
+            self.picks = chatlife::shuffle(&self.picks, &mut self.rnd);
+        }
     }
 
     fn new_chat(&mut self) {
@@ -1643,7 +1713,7 @@ impl ChatView {
                     Hit::Pane
                 };
             }
-            let on = (0..IDEAS.len()).find(|&i| {
+            let on = (0..self.picks.len()).find(|&i| {
                 let (l, t) = Self::idea_at(i, low);
                 (l..l + IDEA.0).contains(&x) && (t..t + IDEA.1).contains(&y)
             });
@@ -1797,7 +1867,7 @@ impl ChatView {
             }
             Hit::ChatX(i) => return self.delete(i),
             Hit::Name => self.name.down(x, y - self.name_y(), shift),
-            Hit::Idea(i) => self.ask(IDEAS[i.min(3)].1, vec![]),
+            Hit::Idea(i) => self.ask(chatlife::ask(self.picks[i.min(3)]), vec![]),
             Hit::Text(i) => {
                 let p = self.at(i, x, y);
                 let double = self.click.0 == i && self.click.1.elapsed().as_millis() < unsafe { GetDoubleClickTime() } as u128;
@@ -2129,10 +2199,57 @@ impl ChatView {
         if self.welcome() {
             self.buddy.borrow_mut().step(dt, &Input { mood, ..self.world });
         }
-        if self.busy {
-            let mood = Mood::Thinking;
-            self.thinker.step(dt, &Input { mood, ..Input::default() });
+        if self.host().is_some() {
+            self.host_live(dt);
         }
+    }
+
+    /// Клоди у последнего ответа: пока ждём — занят вопросом, потом — своими делами, а когда пишут — следит за текстом.
+    fn host_live(&mut self, dt: f64) {
+        motion::toward(&mut self.big, self.busy as u8 as f32, 9.0, dt as f32);
+        let mut inp = Input {
+            hour: self.world.hour,
+            screen: (1000.0, 1000.0),
+            ..Input::default()
+        };
+        if self.busy {
+            let act = chatlife::phase(self.t - self.since).map(|n| self.deed.acts[n]);
+            inp.mood = match act {
+                None => Mood::Thinking,
+                Some(None) => Mood::Working,
+                Some(Some(_)) => Mood::Idle,
+            };
+            inp.signs = Some(self.deed.signs);
+            self.thinker.step(dt, &inp);
+            if let Some(Some(a)) = act {
+                self.thinker.force_act(a);
+            }
+            return;
+        }
+        let typed = self.edit.text().chars().count();
+        if typed > 0 {
+            // глаза идут за набором
+            inp.cursor = Some((300.0 + (typed % 60) as f32 * 8.0, 900.0));
+            self.act_to = self.act_to.min(self.t + 1.0);
+        }
+        if self.t >= self.act_to {
+            (self.act, self.act_to) = if typed > 0 {
+                (BuddyAct::Stand, self.t + 1.0)
+            } else {
+                (self.rnd.pick(&chatlife::REST), self.t + 7.0 + self.rnd.f() * 8.0)
+            };
+        }
+        self.thinker.step(dt, &inp);
+        self.thinker.force_act(self.act);
+    }
+
+    /// Живого Клоди видно на экране, а не пролистали.
+    fn host_seen(&self) -> bool {
+        let (top, h) = self.view();
+        self.host().is_some_and(|i| {
+            let y = self.bubble(&self.rows[i]).1;
+            y + 40.0 > top && y < top + h
+        })
     }
 
     /// Через сколько секунд после прошлого кадра нужен следующий.
@@ -2140,7 +2257,8 @@ impl ChatView {
         let fps: f64 = match self.rec {
             Rec::On(_) => 60.0,
             _ if self.welcome() => self.buddy.borrow().fps(60.0),
-            _ if self.busy => 30.0,
+            _ if self.busy => self.thinker.fps(60.0).max(30.0),
+            _ if self.host_seen() => self.thinker.fps(60.0),
             _ => return None,
         };
         Some(1.0 / fps)
@@ -2514,14 +2632,19 @@ impl ChatView {
         }
         // Клоди — у первой реплики подряд
         if i == 0 || self.rows[i - 1].user {
-            let c = if r.wait.is_some() { &self.thinker } else { &self.face };
-            self.clawd(g, k, c, ox + FACE_X, y + 1.0, 2.0, a * first);
+            if self.host() == Some(i) {
+                let b = self.big;
+                self.clawd(g, k, &self.thinker, ox + FACE_X, y + 1.0 + 13.0 * b, 2.0 + 0.6 * b, a * first);
+            } else {
+                self.clawd(g, k, &self.face, ox + FACE_X, y + 1.0, 2.0, a * first);
+            }
         }
         if let Some(t0) = r.wait {
-            let s = if t0.elapsed().as_secs() >= 8 { "Ещё думаю" } else { "Думаю" };
+            let s = if t0.elapsed().as_secs() >= 10 { "Ещё думаю" } else { self.deed.say };
             let glow = 0.75 + 0.25 * (self.t as f32 * 3.0).sin();
-            k.text(g, s, &self.f.left, gfx::rect(x, y, x + 90.0, y + 20.0), theme::MUTED, a * first * glow);
-            let l = x + if t0.elapsed().as_secs() >= 8 { 74.0 } else { 48.0 };
+            let (x, y) = (x + 16.0, y + 17.0);
+            k.text(g, s, &self.f.left, gfx::rect(x, y, x + 200.0, y + 20.0), theme::MUTED, a * first * glow);
+            let l = x + self.wide(s) + 9.0;
             for n in 0..3 {
                 let p = (self.t as f32 * 5.0 - n as f32 * 0.8).sin() * 0.5 + 0.5;
                 let (cx, cy) = (l + n as f32 * 7.0, y + 12.5 - p * 2.5);
@@ -2617,6 +2740,13 @@ impl ChatView {
                     k.icon(g, icon, l - 22.0, top + 5.0, 10.0, 2.0, c, a);
                 }
                 Kind::Rule => k.fill_round(g, l, top, p.w, 1.0, 0.0, theme::CARD_BORDER, a),
+                Kind::Final => {
+                    let c = theme::status::SUCCESS;
+                    k.fill_round(g, l, top, p.w, p.h, 14.0, (c.0, c.1, c.2, 0.13), a);
+                    k.stroke_round(g, l, top, p.w, p.h, 14.0, (c.0, c.1, c.2, 0.45), a);
+                    k.circle(g, l + 21.0, top + FINAL.1 + 11.5, 9.0, c, a);
+                    k.icon(g, &self.i.check, l + 15.5, top + FINAL.1 + 6.0, 11.0, 2.4, INK, a);
+                }
                 Kind::Code => {
                     k.fill_round(g, l, top, p.w, p.h, 12.0, theme::CARD, a);
                     k.stroke_round(g, l, top, p.w, p.h, 12.0, theme::CARD_BORDER, a);
@@ -2655,7 +2785,11 @@ impl ChatView {
                     edit::highlight(g, k, lay, s, e, tx, ty, a);
                 }
             }
-            let fg = if p.b.kind == Kind::Quote { theme::CHIP_FG } else { theme::FG };
+            let fg = match p.b.kind {
+                Kind::Quote => theme::CHIP_FG,
+                Kind::Final => GREEN,
+                _ => theme::FG,
+            };
             unsafe {
                 self.ink.SetColor(&g.srgb(link.0, link.1, link.2, a));
                 // цветные смайлики
@@ -2692,7 +2826,7 @@ impl ChatView {
             k.fill_round(g, mid - 80.0, y, 160.0, 34.0, 14.0, c, a);
             return k.text(g, "Подключить ИИ", &self.f.btn, line(y, 34.0), INK, a);
         }
-        for (i, (name, ask, _)) in IDEAS.iter().enumerate() {
+        for (i, pick) in self.picks.iter().enumerate() {
             let (l, y) = Self::idea_at(i, low);
             let (l, y) = (ox + l, oy + y);
             let on = hover == Some(Hit::Idea(i));
@@ -2700,14 +2834,28 @@ impl ChatView {
             k.stroke_round(g, l, y, IDEA.0, IDEA.1, 14.0, theme::CARD_BORDER, a);
             k.fill_round(g, l + 11.0, y + 11.0, 32.0, 32.0, 10.0, theme::SEL_BG, a);
             let c = if on { theme::accent() } else { theme::CHIP_FG };
-            k.icon(g, &self.i.ideas[i], l + 18.0, y + 18.0, 18.0, 1.7, c, a);
+            k.icon(g, &self.i.ideas[pick.0], l + 18.0, y + 18.0, 18.0, 1.7, c, a);
             let r = |t: f32| gfx::rect(l + 54.0, y + t, l + IDEA.0 - 12.0, y + t + 18.0);
-            k.text(g, name, &self.f.bold, r(9.0), theme::FG, a);
-            k.text(g, ask, &self.f.small, r(27.0), theme::MUTED, a);
+            k.text(g, chatlife::TOPICS[pick.0].name, &self.f.bold, r(9.0), theme::FG, a);
+            k.text(g, chatlife::ask(*pick), &self.f.small, r(27.0), theme::MUTED, a);
         }
     }
 
     // ---------- для снимков ----------
+
+    #[cfg(test)]
+    fn ask_fake(&mut self, q: &str) {
+        self.session.ai_title = true;
+        self.edit.set_text("");
+        self.fit_edit();
+        let r = self.row(true, q.into(), vec![]);
+        self.push(r);
+        self.busy = true;
+        self.ponder();
+        let mut wait = self.row(false, String::new(), vec![]);
+        wait.wait = Some(Instant::now());
+        self.push(wait);
+    }
 
     #[cfg(test)]
     pub fn fake(&mut self, what: &str) {
@@ -2761,17 +2909,7 @@ impl ChatView {
                 }
             }
             // для видео: вопрос ушёл, ИИ думает — без сети
-            "asked" => {
-                self.session.ai_title = true;
-                self.edit.set_text("");
-                self.fit_edit();
-                let r = self.row(true, "Напомни завтра в 9 позвонить маме".into(), vec![]);
-                self.push(r);
-                self.busy = true;
-                let mut wait = self.row(false, String::new(), vec![]);
-                wait.wait = Some(Instant::now());
-                self.push(wait);
-            }
+            "asked" => self.ask_fake("Напомни завтра в 9 позвонить маме"),
             "retry" => {
                 self.rows.clear();
                 self.sel = None;
@@ -2828,6 +2966,30 @@ impl ChatView {
                 self.fake("code");
             }
             "folded-new" => self.rows.clear(),
+            // итог зелёной плашкой, рядом живой Клоди
+            "final" => {
+                self.toggle_list();
+                self.rows.clear();
+                self.busy = false;
+                for (u, t) in [
+                    (true, "Сколько будет 17 % от 4300?"),
+                    (false, "==17 % от 4300 = 731==\n\nСчитаем так: 4300 × 0,17."),
+                    (true, "Столица Италии?"),
+                    (false, "==Рим=="),
+                ] {
+                    let r = self.row(u, t.into(), vec![]);
+                    self.push(r);
+                }
+                self.react("Рим", false, false);
+                (0..30).for_each(|_| self.live(1.0 / 60.0));
+            }
+            // ждём ответа: Клоди занят темой вопроса
+            q if q.starts_with("think:") => {
+                self.busy = false;
+                self.rows.clear();
+                self.ask_fake(&q[6..]);
+                (0..200).for_each(|_| self.live(1.0 / 60.0));
+            }
             _ => {}
         }
     }

@@ -89,7 +89,7 @@ const FMTS: [(Fmt, &str, &str); 6] = [
     (Fmt::Strike, STRIKE, "Зачеркнуть"),
     (Fmt::Bullets, BULLETS, "Список"),
     (Fmt::Numbers, NUMBERS, "Нумерованный список"),
-    (Fmt::Check, CHECKS, "Чек-лист: ☐ / ☑"),
+    (Fmt::Check, CHECKS, "Чек-лист"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -99,6 +99,8 @@ pub enum Hit {
     Search,
     Add,
     Editor,
+    /// кружок дела в заметке: номер абзаца
+    Check(usize),
     Fmt(Fmt),
     Remind,
     Copy,
@@ -263,7 +265,7 @@ impl NotesView {
     }
 
     pub fn animating(&self) -> bool {
-        self.opened.elapsed().as_millis() < 220
+        self.opened.elapsed().as_millis() < 220 || self.editor.animating()
     }
 
     fn open(&mut self, i: usize) {
@@ -624,7 +626,7 @@ impl NotesView {
             return (x >= LEFT_W - BTN).then_some(Hit::Add);
         }
         if (EDIT_Y..EDIT_Y + EDIT_H).contains(&y) {
-            return Some(Hit::Editor);
+            return Some(self.editor.box_at(x, y - EDIT_Y).map_or(Hit::Editor, Hit::Check));
         }
         if y < BAR_Y {
             return None;
@@ -669,6 +671,7 @@ impl NotesView {
             Hit::Add => self.add(),
             Hit::Search => self.search.down(x - SEARCH_X, y - ROW_Y, shift),
             Hit::Editor => self.editor.down(x, y - EDIT_Y, shift),
+            Hit::Check(i) => self.editor.check(i),
             Hit::Own => self.own.down(x - RX - COL_X, y - RY - OWN_Y, shift),
             Hit::RemInput => self.rem.down(x - RX, y - RY - REM_Y, shift),
             Hit::Fmt(f) => {
@@ -721,14 +724,12 @@ impl NotesView {
             || self.rem.drag(x - RX, y - RY - REM_Y)
     }
 
-    /// Кнопку мыши отпустили. `true` — переключили галочку, надо перерисовать.
-    pub fn up(&mut self) -> bool {
+    /// Кнопку мыши отпустили.
+    pub fn up(&mut self) {
         self.search.up();
         self.own.up();
         self.rem.up();
-        let checked = self.editor.up();
-        self.after_edit();
-        checked
+        self.editor.up();
     }
 
     /// Правая кнопка в поле ввода — меню.
@@ -737,7 +738,7 @@ impl NotesView {
             self.focus(Some(h));
         }
         match h {
-            Hit::Editor => self.editor.menu(hwnd),
+            Hit::Editor | Hit::Check(_) => self.editor.menu(hwnd),
             Hit::Search => self.search.menu(hwnd),
             Hit::Own => self.own.menu(hwnd),
             Hit::RemInput => self.rem.menu(hwnd),
@@ -812,7 +813,11 @@ impl NotesView {
         } else {
             motion::out((self.opened.elapsed().as_secs_f32() / 0.18).min(1.0))
         };
-        self.editor.draw(g, k, ox, oy + EDIT_Y, a * p);
+        let hot = match hover {
+            Some(Hit::Check(i)) => Some(i),
+            _ => None,
+        };
+        self.editor.draw(g, k, ox, oy + EDIT_Y, hot, a * p);
 
         let by = oy + BAR_Y;
         for (i, (f, _, _)) in FMTS.iter().enumerate() {

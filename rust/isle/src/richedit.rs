@@ -26,6 +26,10 @@ const GAP: f32 = 4.0;
 const INDENT: f32 = 22.0;
 /// место метки левее текста пункта
 const LABEL_W: f32 = 60.0;
+/// поперечник кружка дела
+const CIRCLE: f32 = 16.0;
+/// сколько секунд «пружинит» отмеченный кружок
+const POP: f32 = 0.22;
 
 /// Раскладка одного абзаца. Правка одного абзаца не пересобирает остальные.
 /// Абзац — дело с галочкой? Сделано ли оно.
@@ -76,8 +80,8 @@ pub struct RichEdit {
     page: RefCell<Page>,
     dragging: bool,
     clicks: (u32, Instant, f32, f32),
-    /// щелчок пришёлся на начало строки, где может быть галочка
-    box_click: Option<usize>,
+    /// какое дело только что отметили — кружок «пружинит»
+    popped: Option<(usize, Instant)>,
     goal: Option<f32>,
     blink: Instant,
     shown: Cell<bool>,
@@ -104,7 +108,7 @@ impl RichEdit {
             page: RefCell::default(),
             dragging: false,
             clicks: (0, Instant::now(), 0.0, 0.0),
-            box_click: None,
+            popped: None,
             goal: None,
             blink: Instant::now(),
             shown: Cell::new(false),
@@ -117,6 +121,7 @@ impl RichEdit {
         self.page = RefCell::default();
         self.scroll = 0.0;
         self.dragging = false;
+        self.popped = None;
         self.goal = None;
     }
 
@@ -333,9 +338,6 @@ impl RichEdit {
         let n = if again { n % 3 + 1 } else { 1 };
         self.clicks = (n, Instant::now(), x, y);
         self.goal = None;
-        // галочка переключается, только если попали по самому тексту, а не правее него
-        let (end, top, h) = self.caret_at(pos);
-        self.box_click = (lx <= end + 8.0 && ly >= top && ly <= top + h).then_some(pos);
         match n {
             2 => {
                 let (a, b) = tb::word_at(self.doc.units(), pos);
@@ -362,7 +364,6 @@ impl RichEdit {
         if pos == self.doc.caret {
             return false;
         }
-        self.box_click = None;
         self.doc.go(pos, true);
         self.touched();
         true
@@ -372,10 +373,31 @@ impl RichEdit {
         self.dragging
     }
 
-    /// Кнопку отпустили. `true` — щёлкнули по ☐ / ☑, текст изменился.
-    pub fn up(&mut self) -> bool {
+    pub fn up(&mut self) {
         self.dragging = false;
-        self.box_click.take().is_some_and(|p| self.doc.click_check(p))
+    }
+
+    /// Кружок дела под мышью — номер абзаца. Попасть можно и чуть мимо: вся высота строки и место до текста.
+    pub fn box_at(&self, x: f32, y: f32) -> Option<usize> {
+        let (lx, ly) = self.local(x, y);
+        let p = self.page();
+        let i = p.at.partition_point(|a| a.1 <= ly).checked_sub(1)?;
+        let b = p.blocks.get(i)?;
+        task(&b.text)?;
+        let m = *Self::spans(b, 0, 1, b.x, p.at[i].1).first()?;
+        let near = (m.left - 6.0..m.left + CIRCLE + 4.0).contains(&lx) && (m.top - 2.0..m.top + m.height + 2.0).contains(&ly);
+        near.then_some(i)
+    }
+
+    /// Щёлкнули по кружку: дело сделано или снова нет. Курсор и выделение не трогаем.
+    pub fn check(&mut self, i: usize) {
+        if self.doc.check(i) {
+            self.popped = Some((i, Instant::now()));
+        }
+    }
+
+    pub fn animating(&self) -> bool {
+        self.popped.is_some_and(|p| p.1.elapsed().as_secs_f32() < POP)
     }
 
     pub fn wheel(&mut self, delta: i32) -> bool {
@@ -470,19 +492,36 @@ impl RichEdit {
     }
 
     /// Кружок дела: пустой или с галочкой.
-    fn circle(&self, g: &Gfx, k: &Kit, m: &DWRITE_HIT_TEST_METRICS, done: bool, alpha: f32) {
-        let (cx, cy) = (m.left + 8.0, m.top + m.height / 2.0);
+    fn circle(&self, g: &Gfx, k: &Kit, m: &DWRITE_HIT_TEST_METRICS, i: usize, done: bool, hot: bool, alpha: f32) {
+        let r = CIRCLE / 2.0;
+        let (cx, cy) = (m.left + r, m.top + m.height / 2.0);
+        let t = match self.popped {
+            Some((n, at)) if n == i => (at.elapsed().as_secs_f32() / POP).min(1.0),
+            _ => 1.0,
+        };
+        // сначала меньше, потом чуть больше нужного — и на место
+        let s = 1.0 + (t * std::f32::consts::TAU).sin() * -0.16 * (1.0 - t);
         if done {
-            k.fill_round(g, cx - 8.0, cy - 8.0, 16.0, 16.0, 8.0, theme::accent(), alpha);
+            k.fill_round(g, cx - r * s, cy - r * s, CIRCLE * s, CIRCLE * s, r * s, theme::accent(), alpha);
             let ink = theme::hex(0x08080A, 1.0);
-            k.line(g, (cx - 3.4, cy + 0.3), (cx - 0.9, cy + 2.9), 1.8, ink, alpha);
-            k.line(g, (cx - 0.9, cy + 2.9), (cx + 3.7, cy - 2.6), 1.8, ink, alpha);
+            let (a, b, c) = ((cx - 3.4 * s, cy + 0.3 * s), (cx - 0.9 * s, cy + 2.9 * s), (cx + 3.7 * s, cy - 2.6 * s));
+            // галочка прочерчивается: короткая черта, затем длинная
+            let on = |f: (f32, f32), to: (f32, f32), p: f32| (f.0 + (to.0 - f.0) * p, f.1 + (to.1 - f.1) * p);
+            k.line(g, a, on(a, b, (t / 0.4).min(1.0)), 1.8, ink, alpha);
+            if t > 0.4 {
+                k.line(g, b, on(b, c, (t - 0.4) / 0.6), 1.8, ink, alpha);
+            }
         } else {
-            k.ring(g, cx, cy, 7.3, 1.4, 1.0, theme::MUTED, theme::MUTED, alpha);
+            let c = if hot { theme::accent() } else { theme::MUTED };
+            if hot {
+                k.fill_round(g, cx - r, cy - r, CIRCLE, CIRCLE, r, theme::accent(), alpha * 0.18);
+            }
+            k.ring(g, cx, cy, 7.3 * s, 1.4, 1.0, c, c, alpha);
         }
     }
 
-    pub fn draw(&self, g: &Gfx, k: &Kit, x: f32, y: f32, alpha: f32) {
+    /// `hot` — дело, над чьим кружком мышь.
+    pub fn draw(&self, g: &Gfx, k: &Kit, x: f32, y: f32, hot: Option<usize>, alpha: f32) {
         k.fill_round(g, x, y, self.w, self.h, 12.0, theme::CARD, alpha);
         k.stroke_round(g, x, y, self.w, self.h, 12.0, theme::CARD_BORDER, alpha);
         let (w, h) = self.inner();
@@ -494,7 +533,7 @@ impl RichEdit {
             k.text(g, self.hint, &self.fmt, gfx::rect(tx, ty, tx + w, ty + h), theme::MUTED, alpha * 0.75);
         }
         let page = self.page();
-        for (b, &(start, top)) in page.blocks.iter().zip(&page.at) {
+        for (i, (b, &(start, top))) in page.blocks.iter().zip(&page.at).enumerate() {
             let (ox, oy) = (tx + b.x, ty + top - self.scroll);
             if oy + b.h < y || oy > y + self.h {
                 continue;
@@ -509,7 +548,10 @@ impl RichEdit {
             }
             let end = start + b.text.len();
             if sa < sb && sa <= end && sb > start {
-                let (from, to) = (sa.max(start) - start, sb.min(end) - start);
+                // кружок дела не выделяется — только текст за ним
+                let head = if task(&b.text).is_some() { 2 } else { 0 };
+                let to = sb.min(end) - start;
+                let from = (sa.max(start) - start).max(head).min(to);
                 for m in Self::spans(b, from, to, ox, oy) {
                     // у пустой строки виден хотя бы узкий след выделения
                     let r = gfx::rect(m.left, m.top, m.left + m.width.max(4.0), m.top + m.height);
@@ -534,7 +576,7 @@ impl RichEdit {
                 }
                 if let Some(done) = task(&b.text) {
                     if let Some(m) = Self::spans(b, 0, 1, ox, oy).first() {
-                        self.circle(g, k, m, done, alpha);
+                        self.circle(g, k, m, i, done, hot == Some(i), alpha);
                     }
                     if let Ok(none) = g.ctx.CreateSolidColorBrush(&g.srgb(0.0, 0.0, 0.0, 0.0), None) {
                         let _ = b.layout.SetDrawingEffect(&none, DWRITE_TEXT_RANGE { startPosition: 0, length: 1 });
@@ -606,11 +648,11 @@ impl Field for RichEdit {
             self.goal = None;
         }
         match vk {
-            VK_LEFT if ctrl => self.doc.go(tb::word_left(self.doc.units(), caret), shift),
+            VK_LEFT if ctrl => self.doc.go(self.doc.left(true), shift),
             VK_RIGHT if ctrl => self.doc.go(tb::word_right(self.doc.units(), caret), shift),
             VK_LEFT if a != b && !shift => self.doc.go(a, false),
             VK_RIGHT if a != b && !shift => self.doc.go(b, false),
-            VK_LEFT => self.doc.go(tb::prev(self.doc.units(), caret), shift),
+            VK_LEFT => self.doc.go(self.doc.left(false), shift),
             VK_RIGHT => self.doc.go(tb::next(self.doc.units(), caret), shift),
             VK_HOME if ctrl => self.doc.go(0, shift),
             VK_END if ctrl => self.doc.go(end, shift),

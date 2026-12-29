@@ -237,6 +237,13 @@ pub fn start_tool(tool: Tool, delay: u64) {
                     Ok(o) => push(Done::Shot(o)),
                     Err(_) => crate::journal::error("capture", "снимок не сохранён: сбой при записи"),
                 }
+            } else if mode == Mode::Translate {
+                p.close();
+                // перевод висит, сколько захочется, — новые снимки ему не мешают
+                drop(busy);
+                if let Some(s) = crate::translate::run(p.shot.clone(), p.at) {
+                    say(s);
+                }
             } else {
                 p.close();
                 say(match mode {

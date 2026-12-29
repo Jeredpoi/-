@@ -623,6 +623,7 @@ fn snapshots() -> Result<()> {
         let mut isle = Island::new(&g)?;
         crate::menu::shoot(&dir)?;
         crate::recpick::shoot(&dir)?;
+        crate::translate::shoot(&dir)?;
         crate::launcher::shoot(&dir)?;
         crate::snap_pill::sheets(&g, &dir)?;
         crate::snap_pill::states(&g, &mut isle, &dir)?;
@@ -892,10 +893,23 @@ fn snapshots() -> Result<()> {
             ("rename", Some(Ch::Name)),
             ("folded", Some(Ch::Fold)),
             ("folded-new", None),
+            ("final", None),
         ] {
             isle.panel.chat.fake(what);
             isle.panel.set_hover(hover.map(panel::Target::Chat));
             save(&g, &mut isle, &dir, &format!("chat-{what}"))?;
+        }
+        for (n, q) in [
+            "Напиши письмо о переносе встречи",
+            "Сколько будет 2+2?",
+            "Почему мы видим сны?",
+            "Напиши код на Python",
+        ]
+        .iter()
+        .enumerate()
+        {
+            isle.panel.chat.fake(&format!("think:{q}"));
+            save(&g, &mut isle, &dir, &format!("chat-think{n}"))?;
         }
 
         // движение: рамка ввода растёт под файл и вторую строку, строки списка расходятся

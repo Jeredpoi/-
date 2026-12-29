@@ -233,6 +233,22 @@ pub enum Source {
     Pixels(Vec<u8>, u32, u32),
 }
 
+/// Картинка из буфера — в PNG как есть. Поток может быть и без COM.
+pub fn png(bgra: &[u8], w: u32, h: u32, path: &Path) -> bool {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let made = unsafe {
+        CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).and_then(|f| write_png(&f, bgra, w, h, path))
+    };
+    if let Err(e) = &made {
+        crate::journal::error("phone", &format!("картинка из буфера не записалась ({})", e.code()));
+        let _ = std::fs::remove_file(path);
+    }
+    made.is_ok()
+}
+
 /// Копия картинки для ИИ: не больше 1568 точек по стороне, JPEG на белом. Возвращает путь.
 pub fn shrink(src: Source, dir: &Path) -> Option<String> {
     const MAX: u32 = 1568;

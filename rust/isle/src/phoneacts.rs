@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::caldata;
+use crate::clip::Got;
 use crate::island::State;
 use crate::phonelink::{self, News};
 use crate::phoneview::{Act, Item, LINK, Notice, PHONE, size};
@@ -35,6 +36,17 @@ fn said(title: &str, sub: &str, icon: &'static str, accent: theme::Rgba, ms: u64
         action: Action::None,
         ms,
         important: true,
+    }
+}
+
+/// Картинки из буфера нужны недолго: убираем те, что старше суток.
+fn forget_old(dir: &Path) {
+    let day = Duration::from_secs(24 * 3600);
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if old.is_some_and(|t| t > day) {
+            let _ = std::fs::remove_file(f.path());
+        }
     }
 }
 
@@ -135,6 +147,14 @@ impl App {
                     self.show_status(said(what, "", textview::COPY, theme::accent(), 1200));
                 }
                 News::Copied(false, _) => self.phone_busy(),
+                News::Picture(Some(p)) => {
+                    self.phone_offer(&[p]);
+                    self.phone_sent("Фото из буфера");
+                }
+                News::Picture(None) => {
+                    let s = said("Фото из буфера не читается", "Скопируй его ещё раз", PHONE, theme::status::ERROR, 3000);
+                    self.show_status(s);
+                }
             }
         }
         self.wake();
@@ -271,15 +291,64 @@ impl App {
                     self.phone_offer(&files);
                 }
             }
-            Act::Clip => match clip::paste_text(self.hwnd).filter(|t| !t.trim().is_empty()) {
-                Some(t) => {
-                    self.phone_start();
-                    phonelink::offer_text(&t);
-                    self.island.panel.phone.refresh();
-                }
-                None => self.show_status(said("В буфере нет текста", "", textview::COPY, theme::status::ERROR, 2000)),
-            },
+            Act::Clip => self.phone_paste(),
         }
+    }
+
+    /// Всё, что лежит в буфере, — на страничку телефона: файлы, фото или текст. Кнопка «Буфер» и Ctrl+V.
+    pub fn phone_paste(&mut self) {
+        self.dirty = true;
+        match clip::for_chat(self.hwnd) {
+            Some(Got::Files(files)) if files.iter().any(|f| Path::new(f).is_file()) => {
+                self.phone_offer(&files);
+                self.phone_sent(if files.len() == 1 {
+                    "Файл из буфера"
+                } else {
+                    "Файлы из буфера"
+                });
+                return;
+            }
+            Some(Got::Files(_)) => {
+                let s = said("Папку отправить нельзя", "Скопируй файлы внутри неё", PHONE, theme::status::ERROR, 3000);
+                self.show_status(s);
+                return;
+            }
+            Some(Got::Image(px, w, h)) => {
+                // большой снимок сжимается долго — не в потоке окна
+                std::thread::spawn(move || {
+                    let dir = crate::storage::dir().join("to-phone");
+                    forget_old(&dir);
+                    let t = caldata::now();
+                    let (h24, min) = t.hm();
+                    let sec = t.0.rem_euclid(60);
+                    let name = format!("Фото {:02}-{:02} {h24:02}.{min:02}.{sec:02}.png", t.day(), t.month());
+                    let path = dir.join(name);
+                    let ok = crate::clipimg::png(&px, w, h, &path);
+                    phonelink::pictured(ok.then(|| path.to_string_lossy().into_owned()));
+                });
+                return;
+            }
+            _ => {}
+        }
+        match clip::paste_text(self.hwnd).filter(|t| !t.trim().is_empty()) {
+            Some(t) => {
+                self.phone_start();
+                phonelink::offer_text(&t);
+                self.island.panel.phone.refresh();
+                self.phone_sent("Текст из буфера");
+            }
+            None => self.show_status(said(
+                "В буфере пусто",
+                "Скопируй фото, файл или текст",
+                textview::COPY,
+                theme::status::ERROR,
+                2000,
+            )),
+        }
+    }
+
+    fn phone_sent(&mut self, what: &str) {
+        self.show_status(said(what, "Ждёт на странице телефона", PHONE, theme::status::SUCCESS, 2000));
     }
 
     fn phone_has(&mut self, p: &str) -> bool {

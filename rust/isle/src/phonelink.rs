@@ -36,6 +36,8 @@ pub enum News {
     Changed,
     /// файл положен в буфер обмена (вышло ли, фото ли)
     Copied(bool, bool),
+    /// картинка из буфера записана в файл — путь к нему
+    Picture(Option<String>),
 }
 
 /// Файл, который компьютер предлагает телефону.
@@ -192,6 +194,11 @@ pub fn idle() -> Duration {
 /// Итог копирования файла из фонового потока.
 pub fn copied(ok: bool, photo: bool) {
     tell(News::Copied(ok, photo));
+}
+
+/// Картинка из буфера записана в файл (или не вышло).
+pub fn pictured(path: Option<String>) {
+    tell(News::Picture(path));
 }
 
 pub fn running() -> bool {

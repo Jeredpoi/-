@@ -115,6 +115,8 @@ pub struct Badges {
     tail: ID2D1PathGeometry,
     play: ID2D1PathGeometry,
     round: ID2D1StrokeStyle1,
+    back: ID2D1PathGeometry,
+    front: ID2D1PathGeometry,
 }
 
 impl Badges {
@@ -131,6 +133,8 @@ impl Badges {
             shine: geo("M26,2 L34,10 H28 A2,2 0 0 1 26,8 Z")?,
             tail: geo("M21.5,14 C26,15 27.5,17.5 26.5,22 C26,19.5 24,18.5 21.5,18.5 Z")?,
             play: geo("M16,16 L27.5,24 L16,32 Z")?,
+            back: geo("M5,7 H14.5 L18.5,11 H35 A2.5,2.5 0 0 1 37.5,13.5 V31 A3,3 0 0 1 34.5,34 H5.5 A3,3 0 0 1 2.5,31 V9.5 A2.5,2.5 0 0 1 5,7 Z")?,
+            front: geo("M5.5,15.5 H34.5 A3,3 0 0 1 37.5,18.5 V31 A3,3 0 0 1 34.5,34 H5.5 A3,3 0 0 1 2.5,31 V18.5 A3,3 0 0 1 5.5,15.5 Z")?,
             round: unsafe { g.factory.CreateStrokeStyle(&props, None)? },
         })
     }
@@ -167,6 +171,20 @@ impl Badges {
                     g.ctx.SetTransform(&base);
                     self.label(g, k, &label, ink, 30.0, 11.0, a);
                 }
+            }
+            g.ctx.SetTransform(&old);
+        }
+    }
+
+    /// Папка — когда системного значка нет.
+    pub fn folder(&self, g: &Gfx, k: &Kit, x: f32, y: f32, size: f32, a: f32) {
+        unsafe {
+            let mut old = Matrix3x2::default();
+            g.ctx.GetTransform(&mut old);
+            g.ctx.SetTransform(&(scale(size / 40.0, x, y) * old));
+            g.ctx.FillGeometry(&self.back, k.color(g, hex(0xE0A126, 1.0), a), None);
+            if let Ok(b) = linear(g, &[(0.0, hex(0xFFDC7C, 1.0), a), (1.0, hex(0xF6BE3F, 1.0), a)], (0.0, 15.0), (0.0, 34.0)) {
+                g.ctx.FillGeometry(&self.front, &b, None);
             }
             g.ctx.SetTransform(&old);
         }

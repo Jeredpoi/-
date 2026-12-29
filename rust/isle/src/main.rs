@@ -23,6 +23,7 @@ mod capture;
 mod character;
 mod chatacts;
 mod chatdata;
+mod chatlife;
 mod chatmd;
 mod chatview;
 mod claude;
@@ -117,6 +118,7 @@ mod theme;
 mod timer;
 mod tiny;
 mod toast;
+mod translate;
 mod tray;
 mod ui;
 mod update;
@@ -517,7 +519,7 @@ impl App {
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                self.dirty |= self.island.panel.mouse_up();
+                self.island.panel.mouse_up();
                 if let Some(e) = &mut self.island.toasts.typing {
                     e.up();
                 }
@@ -547,6 +549,8 @@ impl App {
             Ev::Key(k) if self.toast_key(k, false) => {}
             Ev::Char(c) if self.toast_char(c) => {}
             Ev::CtrlKey(k) if self.edit_key(k, true) => {}
+            // Ctrl+V на «Телефоне» — фото, файлы или текст из буфера уходят на телефон
+            Ev::CtrlKey(k) if k == b'V' as u16 && self.island.state == State::Expanded && self.island.panel.current == panel::PHONE => self.phone_paste(),
             Ev::Key(k) if self.edit_key(k, false) => {}
             // Ctrl+I и подобные приходят управляющими символами — это не набор текста
             Ev::Char(c) if c.is_control() && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => {}

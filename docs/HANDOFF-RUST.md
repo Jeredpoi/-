@@ -27,10 +27,11 @@
 | «Заметка», таймер, напоминания, звонок | `notesview.rs`, `notedata.rs`, `timer.rs`, `remind.rs`, `alarm.rs` |
 | «Календарь»: форма события, подключённые .ics, напоминания | `calendar.rs`, `calform.rs`, `calsync.rs`, `caldata.rs`, `agenda.rs` |
 | «Погода»: города, анимации, предупреждения, осадки, запасной источник | `weather.rs`, `weather_view.rs` |
-| «Чат» с ИИ, голос в текст, голосовая команда | `chatview.rs` (вид), `chatmd.rs` (разметка ответов), `chatacts.rs`, `chatdata.rs`, `ai.rs`, `aiacts.rs`, `voice*.rs` |
+| «Чат» с ИИ, голос в текст, голосовая команда | `chatview.rs` (вид), `chatmd.rs` (разметка ответов), `chatlife.rs` (карточки и занятия Клоди), `chatacts.rs`, `chatdata.rs`, `ai.rs`, `aiacts.rs`, `voice*.rs` |
 | «Телефон»: QR, http и https, файлы и текст в обе стороны, уведомления телефона | `phone*.rs`, `phone.html`, `qr.rs` |
 | «Управление»: сеть, Bluetooth, тема, звук, питание | `controls.rs`, `sysctl.rs` |
 | Снимок экрана: пометки на месте, лупа по делу, полёт в остров | `capture.rs`, `shots.rs`, `markup.rs`, `flight.rs`, `screentools.rs` |
+| Перевод прямо на экране: чтение, перевод, окно поверх места | `translate.rs`, `ocr.rs`, `ai.rs` |
 | Запись экрана в MP4 и OBS | `recorder.rs`, `recpick.rs`, `recacts.rs`, `obs.rs` |
 | Командная строка Alt+Пробел: программы, файлы, действия, калькулятор | `launcher.rs`, `appcatalog.rs`, `fileindex.rs` |
 | Плашки громкости и батареи устройств (Bluetooth, G HUB) | `volume.rs`, `devbat.rs`, `toast.rs` |

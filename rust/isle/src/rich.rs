@@ -426,18 +426,9 @@ impl Doc {
         let (a, b) = self.sel();
         if c == '\r' || c == '\n' {
             let i = self.para_of(a);
-            let (s, e) = self.para_bounds(a);
-            // Enter в пустом пункте заканчивает список
-            if a == b && s == e && self.p.paras[i].list.is_some() {
-                self.outdent();
-                return;
-            }
-            // после дела с галочкой — новое дело; в пустом Enter галочку убирает
+            let s = self.para_bounds(a).0;
+            // Enter всегда даёт следующий пункт, даже после пустого; список заканчивает Backspace в пустом пункте
             let boxed = a >= s + 2 && self.boxed(s).is_some();
-            if boxed && a == b && e == s + 2 {
-                self.toggle_check();
-                return;
-            }
             self.remember(Last::Other);
             let mut p = self.piece(if boxed { "\n☐ " } else { "\n" }, st);
             let mut next = self.p.paras[i].clone();
@@ -504,9 +495,17 @@ impl Doc {
                 self.outdent();
                 return true;
             }
+            // Backspace сразу после кружка убирает его целиком, а не один пробел за ним
+            let s = self.para_bounds(a).0;
+            if !forward && a == s + 2 && self.boxed(s).is_some() {
+                self.uncheck();
+                return true;
+            }
             match (forward, word) {
                 (false, false) => a = tb::prev(t, a),
-                (false, true) => a = tb::word_left(t, a),
+                (false, true) => a = tb::word_left(t, a).max(if self.boxed(s).is_some() { s + 2 } else { 0 }),
+                // Delete в конце строки подтягивает следующее дело без его кружка
+                (true, _) if t.get(b) == Some(&NL) && self.boxed(b + 1).is_some() => b += 3,
                 (true, false) => b = tb::next(t, b),
                 (true, true) => b = tb::word_right(t, b),
             }
@@ -525,7 +524,26 @@ impl Doc {
     // ---------- курсор ----------
 
     pub fn go(&mut self, pos: usize, keep: bool) {
-        self.caret = pos.min(self.p.text.len());
+        self.place(self.past_box(pos.min(self.p.text.len())), keep);
+    }
+
+    /// Место для курсора: внутрь и левее кружка он не встаёт.
+    fn past_box(&self, pos: usize) -> usize {
+        let s = self.para_bounds(pos).0;
+        if self.boxed(s).is_some() { pos.max(s + 2) } else { pos }
+    }
+
+    /// Куда ведёт стрелка влево: от начала дела — в конец строки выше.
+    pub fn left(&self, word: bool) -> usize {
+        let (t, s) = (&self.p.text, self.para_bounds(self.caret).0);
+        if self.boxed(s).is_some() && self.caret <= s + 2 {
+            return s.saturating_sub(1);
+        }
+        if word { tb::word_left(t, self.caret) } else { tb::prev(t, self.caret) }
+    }
+
+    fn place(&mut self, pos: usize, keep: bool) {
+        self.caret = pos;
         if !keep {
             self.anchor = self.caret;
         }
@@ -534,8 +552,9 @@ impl Doc {
     }
 
     pub fn select(&mut self, a: usize, b: usize) {
-        self.go(a, false);
-        self.go(b, true);
+        let n = self.p.text.len();
+        self.place(a.min(n), false);
+        self.place(b.min(n), true);
     }
 
     // ---------- оформление ----------
@@ -590,6 +609,10 @@ impl Doc {
         let off = self.p.paras[r.clone()].iter().all(same);
         // сразу под таким же списком — продолжаем его, а не начинаем новый
         let mut join = *r.start() > 0 && same(&self.p.paras[*r.start() - 1]);
+        if !off {
+            // точка или номер вместо кружка, а не рядом с ним
+            self.boxes(false);
+        }
         for p in &mut self.p.paras[r] {
             if off {
                 p.list = None;
@@ -665,31 +688,52 @@ impl Doc {
         self.rev += 1;
     }
 
-    /// Поставить или убрать «☐ » в начале текущей строки. Курсор остаётся на своём месте в тексте.
+    /// Чек-лист у выделенных строк: поставить кружки или убрать. Курсор остаётся на своём месте в тексте.
     pub fn toggle_check(&mut self) {
         self.remember(Last::Other);
-        let (caret, anchor) = (self.caret, self.anchor);
-        let (a, b) = self.para_bounds(caret);
-        let head = &self.p.text[a..b.min(a + 2)];
-        let boxed = head.len() == 2 && is_box(head[0]) && head[1] == b' ' as u16;
-        let shift = |p: usize| {
-            if p < a {
-                p
-            } else if boxed {
-                a.max(p.saturating_sub(2))
-            } else {
-                p + 2
+        let bounds = self.bounds();
+        let r = self.sel_paras();
+        let on = !bounds[r.clone()].iter().all(|b| self.boxed(b.0).is_some());
+        if on {
+            for p in &mut self.p.paras[r] {
+                p.list = None;
             }
-        };
-        if boxed {
-            self.splice(a, a + 2, Piece::empty());
-        } else {
-            let st = if a < b { self.p.st[a] } else { self.typing() };
-            let p = self.piece("☐ ", st);
-            self.splice(a, a, p);
+            self.fix_lists();
         }
-        self.caret = shift(caret);
-        self.anchor = shift(anchor);
+        self.boxes(on);
+        self.rev += 1;
+    }
+
+    /// Убрать кружок у строки с курсором.
+    fn uncheck(&mut self) {
+        self.remember(Last::Other);
+        self.boxes(false);
+    }
+
+    /// Кружки у выделенных строк: поставить там, где их нет, или убрать все.
+    fn boxes(&mut self, on: bool) {
+        let (mut caret, mut anchor) = (self.caret, self.anchor);
+        let bounds = self.bounds();
+        // снизу вверх: места строк выше не сдвигаются
+        for &(a, b) in bounds[self.sel_paras()].iter().rev() {
+            if self.boxed(a).is_some() == on {
+                continue;
+            }
+            if on {
+                let st = if a < b { self.p.st[a] } else { self.typing() };
+                let p = self.piece("☐ ", st);
+                self.splice(a, a, p);
+            } else {
+                self.splice(a, a + 2, Piece::empty());
+            }
+            for p in [&mut caret, &mut anchor] {
+                if *p >= a {
+                    *p = if on { *p + 2 } else { a.max(p.saturating_sub(2)) };
+                }
+            }
+        }
+        self.caret = caret;
+        self.anchor = anchor;
     }
 
     /// Строка с галочкой, которая начинается в `a`: сделано ли дело.
@@ -698,14 +742,12 @@ impl Doc {
         (is_box(t[0]) && t[1] == b' ' as u16).then_some(t[0] == 0x2611)
     }
 
-    /// Щелчок у начала строки: ☐ ↔ ☑. `true` — переключили.
-    pub fn click_check(&mut self, pos: usize) -> bool {
-        let (a, b) = self.para_bounds(pos.min(self.p.text.len()));
-        if a == b || pos > a + 2 || !is_box(self.p.text[a]) {
-            return false;
-        }
+    /// Отметить дело в абзаце `i` или снять отметку. `true` — переключили.
+    pub fn check(&mut self, i: usize) -> bool {
+        let Some(&(a, _)) = self.bounds().get(i) else { return false };
+        let Some(done) = self.boxed(a) else { return false };
         self.remember(Last::Other);
-        self.p.text[a] = if self.p.text[a] == 0x2610 { 0x2611 } else { 0x2610 };
+        self.p.text[a] = if done { 0x2610 } else { 0x2611 };
         self.rev += 1;
         true
     }
@@ -1212,12 +1254,19 @@ mod tests {
         assert!(d.indent());
         assert_eq!(d.labels().last().unwrap(), "1.");
         assert!(!d.indent(), "глубже одного уровня под пунктом нельзя");
-        // Enter в пустом пункте: на уровень выше, потом — конец списка
+        // Enter в пустом пункте — ещё один пункт; Backspace — на уровень выше, потом конец списка
         d.typed('\r');
+        assert_eq!(d.labels().last().unwrap(), "2.");
+        assert_eq!(d.paras().len(), 5);
+        d.erase(false, false);
         assert_eq!(d.labels().last().unwrap(), "4.");
-        d.typed('\r');
+        d.erase(false, false);
         assert_eq!(d.labels().last().unwrap(), "");
+        d.erase(false, false);
         assert_eq!(d.paras().len(), 4);
+        // пустой вложенный пункт: метка, ещё метка, сама строка
+        (0..3).for_each(|_| assert!(d.erase(false, false)));
+        assert_eq!(d.paras().len(), 3);
         // Backspace в начале пункта убирает метку, но не текст
         d.go(0, false);
         assert!(d.erase(false, false));
@@ -1271,17 +1320,37 @@ mod tests {
         d.toggle_check();
         assert_eq!((d.plain().as_str(), d.caret), ("хлеб\r\n☐ молоко", 9));
         assert_eq!(d.line(), "молоко");
-        assert!(d.click_check(5) && d.plain().contains('☑'));
-        assert!(!d.click_check(9) && !d.click_check(0));
+        assert!(d.check(1) && d.plain().contains('☑'));
+        assert!(!d.check(0) && !d.check(7));
         d.toggle_check();
         assert_eq!((d.plain().as_str(), d.caret), ("хлеб\r\nмолоко", 7));
-        // Enter продолжает список дел, а в пустом деле — заканчивает
+        // Enter продолжает список дел и после пустого; Backspace убирает кружок целиком
         d.toggle_check();
         d.go(13, false);
         d.typed('\n');
         assert_eq!(d.plain(), "хлеб\r\n☐ молоко\r\n☐ ");
         d.typed('\n');
-        assert_eq!(d.plain(), "хлеб\r\n☐ молоко");
+        assert_eq!(d.plain(), "хлеб\r\n☐ молоко\r\n☐ \r\n☐ ");
+        d.erase(false, false);
+        // последняя строка пуста — в простом тексте её не видно
+        assert_eq!((d.plain().as_str(), d.paras().len()), ("хлеб\r\n☐ молоко\r\n☐ ", 4));
+        // курсор не встаёт внутрь и левее кружка; влево от начала дела — конец строки выше
+        d.go(5, false);
+        assert_eq!((d.caret, d.left(false), d.left(true)), (7, 4, 4));
+        // Delete в конце строки не затаскивает кружок в середину
+        d.go(4, false);
+        d.erase(true, false);
+        assert_eq!(d.plain(), "хлебмолоко\r\n☐ ");
+        // несколько строк сразу; точка вместо кружка
+        let mut d = doc("раз\nдва");
+        d.select(0, 7);
+        d.toggle_check();
+        assert_eq!((d.plain().as_str(), d.sel()), ("☐ раз\r\n☐ два", (2, 11)));
+        d.toggle_list("Disc");
+        assert_eq!((d.labels(), d.units().len()), (vec!["•".to_string(), "•".to_string()], 7));
+        d.toggle_check();
+        assert_eq!(d.labels(), ["", ""]);
+        check(&d);
     }
 
     #[test]

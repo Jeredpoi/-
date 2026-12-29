@@ -954,6 +954,7 @@ impl Pill {
             screen: self.screen,
             hour: self.hour,
             clock: self.timer.running.then_some(self.timer.left),
+            signs: None,
         };
         self.clawd.step(dt, &input);
         self.words(d);
