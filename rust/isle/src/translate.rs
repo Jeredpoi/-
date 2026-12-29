@@ -910,7 +910,12 @@ fn app(dir: &std::path::Path) -> Result<()> {
     };
     let got = Reader::new().and_then(|r| r.lines(&pic)).unwrap();
     let blocks = group(got, &|a| colours(&shot, a));
-    let ru = |b: &Block| all.iter().find(|a| b.text.starts_with(a.4)).map(|a| a.5.to_string());
+    // рамка строки бывает и без маркера: тогда точка остаётся на картинке, а перевод встаёт рядом с ней
+    let ru = |b: &Block| {
+        let bare = |t: &str| t.trim_start_matches("• ").to_string();
+        let a = all.iter().find(|a| bare(&b.text).starts_with(&bare(a.4)))?;
+        Some(if b.text.starts_with('•') { a.5.to_string() } else { bare(a.5) })
+    };
     let out: Vec<Option<String>> = blocks.iter().map(ru).collect();
     let want = all.iter().filter(|a| !a.5.is_empty()).count();
     assert!(out.iter().flatten().count() == want && blocks.len() == want, "{blocks:#?}");
