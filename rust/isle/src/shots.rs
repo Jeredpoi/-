@@ -110,6 +110,8 @@ static KEYS: AtomicU32 = AtomicU32::new(0);
 static WIN_AT: AtomicU32 = AtomicU32::new(0);
 /// Потоку перехвата: настройки сменились.
 const WM_SYNC: u32 = WM_APP + 0x51;
+/// Потоку перехвата: вперёд вышло другое окно.
+const WM_FRONT: u32 = WM_APP + 0x53;
 const HK_PRINT: i32 = 1;
 /// Как часто сверяться, мс, и на каком по счёту разе ставить перехват заново.
 /// В тестах сверка только по просьбе, иначе перехват вернулся бы раньше, чем проверят работу без него.
@@ -347,6 +349,16 @@ fn listen() {
         };
         keys.sync();
         SetTimer(None, 0, CHECK, None);
+        use windows::Win32::UI::Accessibility::SetWinEventHook;
+        let _ = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(fronted),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
         // невидимое окно: ему Windows говорит о новом в буфере
         match CreateWindowExW(
             Default::default(),
@@ -374,6 +386,14 @@ fn listen() {
                 }
                 WM_SYNC => keys.sync(),
                 WM_CLIPBOARDUPDATE => buffer_changed(),
+                // Удалённый стол, виртуальные машины и часть обычных программ ставят свой перехват, когда выходят вперёд, и
+                // забирают клавишу раньше нас. Первым спрашивают последний — встаём за ними: сразу и ещё раз на ближайшем такте.
+                WM_FRONT => {
+                    keys.tick = RENEW;
+                    keys.sync();
+                    keys.look();
+                    keys.tick = RENEW - 1;
+                }
                 #[cfg(test)]
                 tests::WM_LOSE => keys.unhook(),
                 WM_SHOT => pressed("перехват"),
@@ -382,6 +402,10 @@ fn listen() {
             }
         }
     }
+}
+
+extern "system" fn fronted(_: windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_FRONT, WPARAM(0), LPARAM(0)) };
 }
 
 /// Нажали PrintScreen. Мимо главного потока: он может быть занят, а снимок нужен сейчас.
@@ -924,6 +948,25 @@ mod tests {
         std::thread::spawn(listen);
         wait(500);
         assert_eq!(press(), ["перехват"]);
+        // программа вышла вперёд и забирает клавишу себе: встаём перед ней
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            extern "system" fn greedy(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+                let print = code >= 0 && unsafe { (*(lp.0 as *const KBDLLHOOKSTRUCT)).vkCode } == VK_SNAPSHOT.0 as u32;
+                if print { LRESULT(1) } else { unsafe { CallNextHookEx(None, code, wp, lp) } }
+            }
+            let hmod = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+            let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(greedy), hmod, 0).unwrap();
+            tx.send(GetCurrentThreadId()).unwrap();
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+            let _ = UnhookWindowsHookEx(h);
+        });
+        let greedy = rx.recv().unwrap();
+        assert!(press().is_empty(), "чужой перехват ничего не забрал — проверять нечего");
+        tell(WM_FRONT);
+        assert_eq!(press(), ["перехват"], "клавишу забрала программа впереди");
+        unsafe { PostThreadMessageW(greedy, WM_QUIT, WPARAM(0), LPARAM(0)) }.unwrap();
         // настройку Windows трогаем только на сборочной машине
         if std::env::var_os("CI").is_some() {
             snipping(false);
@@ -943,8 +986,6 @@ mod tests {
                 }
             });
             ENABLED.store(true, Ordering::Relaxed);
-            snipping(true);
-            assert!(snipping_takes_it());
             println!("{said}");
             assert!(said.contains("прав меньше: true"), "{said}");
             assert!(said.contains("нажатия: [\"буфер обмена\"]"), "{said}");
@@ -955,6 +996,11 @@ mod tests {
         ENABLED.store(false, Ordering::Relaxed);
         tell(WM_SYNC);
         assert!(press().is_empty(), "выключено, а клавишу всё равно забрали");
+        // только теперь: раньше последнее нажатие открыло бы настоящие «Ножницы», и они висели бы на экране
+        if std::env::var_os("CI").is_some() {
+            snipping(true);
+            assert!(snipping_takes_it());
+        }
     }
 
     const REPORT: &str = "ISLE_TEST_REPORT";
