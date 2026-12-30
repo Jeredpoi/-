@@ -105,6 +105,8 @@ impl Mode {
 
 enum After {
     Nothing,
+    /// нарисовать кадр сразу
+    Paint,
     /// тянем: мышь нужна и за краем окна
     Capture,
     Release,
@@ -242,6 +244,26 @@ impl Edit {
     }
 }
 
+/// Чаще этого слой за мышью не перерисовываем.
+const FRAME: Duration = Duration::from_millis(3);
+
+/// Плавность слоя для журнала: паузы между кадрами, пока он движется.
+#[derive(Default)]
+struct Pace {
+    n: u32,
+    sum: Duration,
+    worst: Duration,
+}
+
+impl Pace {
+    /// Долгая пауза — мышь стояла, это не рывок.
+    fn add(&mut self, gap: Duration) {
+        if gap < Duration::from_millis(100) {
+            (self.n, self.sum, self.worst) = (self.n + 1, self.sum + gap, self.worst.max(gap));
+        }
+    }
+}
+
 struct Overlay {
     hwnd: HWND,
     mode: Mode,
@@ -271,6 +293,9 @@ struct Overlay {
     keys_at: Option<Instant>,
     esc_was_down: bool,
     esc_armed: bool,
+    /// когда нарисован последний кадр и как часто они шли
+    drawn: Instant,
+    pace: Pace,
 }
 
 thread_local! {
@@ -382,6 +407,11 @@ fn open(mode: Mode, src: Option<Arc<Shot>>) -> Option<Picked> {
             DispatchMessageW(&msg);
         }
         let ov = OV.with(|o| o.borrow_mut().take());
+        if let Some(p) = ov.as_ref().map(|o| &o.pace).filter(|p| p.n > 0) {
+            let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+            let text = format!("слой: {} кадров, в среднем {:.1} мс, худший {:.0} мс", p.n, ms(p.sum / p.n), ms(p.worst));
+            crate::journal::debug("capture", &text);
+        }
         let Some((shot, r)) = ov.and_then(|o| o.result) else {
             crate::journal::info("capture", "выделение отменено");
             close(hwnd, prev);
@@ -542,7 +572,8 @@ pub fn force_foreground(hwnd: HWND) {
         let fg = GetForegroundWindow();
         let ft = GetWindowThreadProcessId(fg, None);
         let me = GetCurrentThreadId();
-        let attached = ft != 0 && ft != me && AttachThreadInput(me, ft, true).as_bool();
+        // к зависшему окну не цепляемся: повисли бы вместе с ним
+        let attached = ft != 0 && ft != me && !IsHungAppWindow(fg).as_bool() && AttachThreadInput(me, ft, true).as_bool();
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
         if attached {
@@ -559,6 +590,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             Some((v, after)) => {
                 match after {
                     After::Nothing => {}
+                    After::Paint => {
+                        let _ = UpdateWindow(hwnd);
+                    }
                     After::Capture => {
                         SetCapture(hwnd);
                     }
@@ -648,6 +682,8 @@ impl Overlay {
             keys_at: None,
             esc_was_down: true,
             esc_armed: false,
+            drawn: Instant::now(),
+            pace: Pace::default(),
         };
         ov.hover = ov.window_at(cursor.0, cursor.1);
         Ok(ov)
@@ -700,7 +736,9 @@ impl Overlay {
                     self.hover = self.window_at(self.cursor.0, self.cursor.1);
                 }
                 self.invalidate();
-                done
+                // WM_PAINT ждёт, пока очередь опустеет, а при резком движении мышь шлёт сообщения без пауз: лупа отставала бы
+                let due = self.drawn.elapsed() >= FRAME;
+                Some((0, if due { After::Paint } else { After::Nothing }))
             }
             WM_LBUTTONDOWN => {
                 self.cursor = pos();
@@ -789,6 +827,8 @@ impl Overlay {
                 unsafe {
                     let _ = ValidateRect(Some(self.hwnd), None);
                 }
+                self.pace.add(self.drawn.elapsed());
+                self.drawn = Instant::now();
                 if let Err(e) = self.draw() {
                     crate::journal::debug("capture", &format!("кадр слоя не нарисован ({})", e.code()));
                     if e.code() == D2DERR_RECREATE_TARGET {

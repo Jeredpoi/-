@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -20,12 +20,13 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::CF_DIB;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LWIN, VK_RWIN, VK_SNAPSHOT};
+use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_LWIN, VK_RWIN, VK_SNAPSHOT};
 use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHCreateMemStream, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
-/// Сообщение главному окну. wParam: 0 — нажали PrintScreen (открыть выделение), 1 — снимок готов (итог в `take`).
+/// Сообщение главному окну: снимок готов (итог в `take`). Оно же потоку перехвата — нажали PrintScreen.
 pub const WM_SHOT: u32 = WM_APP + 0x50;
 
 /// Картинка: строки сверху вниз, 4 байта на пиксель (B, G, R, 255).
@@ -92,10 +93,88 @@ static DONE: Mutex<VecDeque<Done>> = Mutex::new(VecDeque::new());
 pub fn apply(s: &crate::settings::Settings) {
     let flag = |k: &str, d: bool| s.rest.get(k).and_then(serde_json::Value::as_bool).unwrap_or(d);
     ENABLED.store(flag("PrintScreenIsle", false), Ordering::Relaxed);
+    let thread = KEYS.load(Ordering::Relaxed);
+    if thread != 0 {
+        let _ = unsafe { PostThreadMessageW(thread, WM_SYNC, WPARAM(0), LPARAM(0)) };
+    }
     SHOW.store(flag("ShowInCaptures", false), Ordering::Relaxed);
     settle();
     SAVE.store(flag("SaveScreenshots", true), Ordering::Relaxed);
     BY_APP.store(flag("ShotsByApp", false), Ordering::Relaxed);
+}
+
+/// поток перехвата клавиатуры
+static KEYS: AtomicU32 = AtomicU32::new(0);
+/// когда нажали Win (мс с запуска Windows), 0 — отпущена
+static WIN_AT: AtomicU32 = AtomicU32::new(0);
+/// Потоку перехвата: настройки сменились.
+const WM_SYNC: u32 = WM_APP + 0x51;
+const HK_PRINT: i32 = 1;
+/// Как часто сверяться, мс, и на каком по счёту разе ставить перехват заново.
+const CHECK: u32 = 2000;
+const RENEW: u32 = 8;
+/// Зажатая Win повторяется сама, поэтому нажатие старше этого — залипшее (например, после Win+L).
+const WIN_HOLD: u32 = 3000;
+
+/// PrintScreen ловится дважды. Первым — перехват клавиатуры: он забирает клавишу у «Ножниц». Но Windows молча снимает его,
+/// если компьютер подвис, и не зовёт, пока впереди окно от администратора. Тогда срабатывает обычное сочетание, а сам
+/// перехват время от времени ставится заново. Пока он жив, до сочетания клавиша не доходит — двух снимков не будет.
+struct Keys {
+    hook: Option<HHOOK>,
+    hot: bool,
+    /// о занятой клавише пишем один раз
+    said: bool,
+    tick: u32,
+}
+
+impl Keys {
+    fn sync(&mut self) {
+        if !ENABLED.load(Ordering::Relaxed) {
+            self.unhook();
+            if std::mem::take(&mut self.hot) {
+                let _ = unsafe { UnregisterHotKey(None, HK_PRINT) };
+            }
+            self.said = false;
+            return;
+        }
+        if !self.hot {
+            match unsafe { RegisterHotKey(None, HK_PRINT, MOD_NOREPEAT, VK_SNAPSHOT.0 as u32) } {
+                Ok(()) => self.hot = true,
+                Err(e) if !self.said => {
+                    self.said = true;
+                    crate::journal::warn("capture", &format!("запасной PrintScreen занят другой программой ({})", e.code()));
+                }
+                Err(_) => {}
+            }
+        }
+        if self.hook.is_none() || self.tick >= RENEW {
+            self.renew();
+        }
+    }
+
+    /// Новый перехват ставим до снятия старого: ни одно нажатие не проскочит.
+    fn renew(&mut self) {
+        self.tick = 0;
+        let hmod = unsafe { GetModuleHandleW(None) }.ok().map(|m| HINSTANCE(m.0));
+        match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), hmod, 0) } {
+            Ok(h) => {
+                if self.hook.is_none() {
+                    crate::journal::debug("capture", "перехват клавиатуры поставлен");
+                }
+                self.unhook();
+                self.hook = Some(h);
+            }
+            Err(e) => crate::journal::warn("capture", &format!("перехват клавиатуры не поставлен ({})", e.code())),
+        }
+    }
+
+    fn unhook(&mut self) {
+        if let Some(h) = self.hook.take()
+            && unsafe { UnhookWindowsHookEx(h) }.is_err()
+        {
+            crate::journal::info("capture", "Windows сняла перехват клавиатуры, ставлю заново");
+        }
+    }
 }
 
 /// Запустить перехват клавиатуры в отдельном потоке со своим циклом сообщений: если главный поток занят
@@ -103,36 +182,79 @@ pub fn apply(s: &crate::settings::Settings) {
 pub fn start(hwnd: HWND, s: &crate::settings::Settings) {
     MAIN.store(hwnd.0 as isize, Ordering::Relaxed);
     apply(s);
-    let _ = std::thread::Builder::new().name("isle-kbhook".into()).spawn(|| unsafe {
-        let hmod = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
-        let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), hmod, 0) {
-            Ok(h) => h,
-            Err(e) => {
-                crate::journal::warn("capture", &format!("перехват клавиатуры не поставлен ({})", e.code()));
-                return;
-            }
-        };
-        crate::journal::debug("capture", "перехват клавиатуры поставлен");
+    let _ = std::thread::Builder::new().name("isle-kbhook".into()).spawn(listen);
+}
+
+fn listen() {
+    unsafe {
+        // не успеть с ответом под нагрузкой — значит лишиться перехвата
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
-        let _ = UnhookWindowsHookEx(hook);
+        // у потока появляется очередь: дальше ему можно слать сообщения
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        KEYS.store(GetCurrentThreadId(), Ordering::Relaxed);
+        let mut keys = Keys {
+            hook: None,
+            hot: false,
+            said: false,
+            tick: 0,
+        };
+        keys.sync();
+        SetTimer(None, 0, CHECK, None);
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            match msg.message {
+                WM_TIMER => {
+                    keys.tick += 1;
+                    keys.sync();
+                }
+                WM_SYNC => keys.sync(),
+                #[cfg(test)]
+                tests::WM_LOSE => keys.unhook(),
+                WM_SHOT => pressed("перехват"),
+                WM_HOTKEY if ENABLED.load(Ordering::Relaxed) => pressed("запасное сочетание"),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Нажали PrintScreen. Мимо главного потока: он может быть занят, а снимок нужен сейчас.
+#[cfg(not(test))]
+fn pressed(how: &'static str) {
+    let _ = std::thread::Builder::new().name("isle-print".into()).spawn(move || {
+        crate::journal::debug("capture", &format!("нажат PrintScreen: {how}"));
+        start_tool(Tool::Area(Mode::Region), 0);
     });
+}
+
+#[cfg(test)]
+fn pressed(how: &'static str) {
+    tests::PRESSED.lock().unwrap().push(how);
+}
+
+/// Держат ли Win на самом деле: `down` — что говорит Windows, `at` — когда нажали (0 — отпущена).
+fn win_held(down: bool, at: u32, now: u32) -> bool {
+    down && at != 0 && now.wrapping_sub(at) < WIN_HOLD
 }
 
 extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if code >= 0 && ENABLED.load(Ordering::Relaxed) {
             let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
-            let alt = k.flags.0 & LLKHF_ALTDOWN.0 != 0;
-            let win = GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
-            // Alt+PrintScreen и Win+PrintScreen работают как в Windows
-            if k.vkCode == VK_SNAPSHOT.0 as u32 && !alt && !win {
-                let m = wp.0 as u32;
-                if m == WM_KEYDOWN || m == WM_SYSKEYDOWN {
-                    let main = HWND(MAIN.load(Ordering::Relaxed) as *mut _);
-                    let _ = PostMessageW(Some(main), WM_SHOT, WPARAM(0), LPARAM(0));
+            let m = wp.0 as u32;
+            let press = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+            if k.vkCode == VK_LWIN.0 as u32 || k.vkCode == VK_RWIN.0 as u32 {
+                WIN_AT.store(if press { k.time.max(1) } else { 0 }, Ordering::Relaxed);
+            } else if k.vkCode == VK_SNAPSHOT.0 as u32 {
+                let alt = k.flags.0 & LLKHF_ALTDOWN.0 != 0;
+                let down = GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
+                // Alt+PrintScreen и Win+PrintScreen работают как в Windows
+                if !alt && !win_held(down, WIN_AT.load(Ordering::Relaxed), k.time) {
+                    if press {
+                        let _ = PostThreadMessageW(GetCurrentThreadId(), WM_SHOT, WPARAM(0), LPARAM(0));
+                    }
+                    return LRESULT(1); // Windows клавишу уже не увидит — «Ножницы» не откроются
                 }
-                return LRESULT(1); // Windows клавишу уже не увидит — «Ножницы» не откроются
             }
         }
         CallNextHookEx(None, code, wp, lp)
@@ -246,6 +368,8 @@ pub fn start_tool(tool: Tool, delay: u64) {
                 }
             } else {
                 p.close();
+                // текст ещё читается, а снимать уже можно
+                drop(busy);
                 say(match mode {
                     Mode::Ocr => crate::screentools::ocr(main, &p.shot),
                     Mode::Qr => crate::screentools::qr(main, &p.shot),
@@ -576,6 +700,57 @@ fn global_of(bytes: &[u8]) -> Result<HGLOBAL> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Потоку перехвата: сделать вид, что Windows его сняла.
+    pub const WM_LOSE: u32 = WM_APP + 0x52;
+    pub static PRESSED: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+    #[test]
+    fn залипшая_win_не_мешает_снимку() {
+        assert!(win_held(true, 1000, 1200));
+        assert!(!win_held(true, 0, 1200), "Win отпустили");
+        assert!(!win_held(true, 1000, 60_000), "залипла после Win+L");
+        assert!(!win_held(false, 1000, 1200));
+        assert!(win_held(true, u32::MAX - 100, 50), "счётчик Windows пошёл по кругу");
+    }
+
+    /// Настоящее нажатие через Windows: с перехватом, без него и снова с ним.
+    #[test]
+    fn принтскрин_не_теряется() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let key = |up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_SNAPSHOT,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                    ..Default::default()
+                },
+            },
+        };
+        let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+        let press = || {
+            PRESSED.lock().unwrap().clear();
+            unsafe { SendInput(&[key(false), key(true)], size_of::<INPUT>() as i32) };
+            wait(400);
+            PRESSED.lock().unwrap().clone()
+        };
+        let tell = |m| {
+            unsafe { PostThreadMessageW(KEYS.load(Ordering::Relaxed), m, WPARAM(0), LPARAM(0)) }.unwrap();
+            wait(100);
+        };
+        ENABLED.store(true, Ordering::Relaxed);
+        std::thread::spawn(listen);
+        wait(500);
+        assert_eq!(press(), ["перехват"]);
+        tell(WM_LOSE);
+        assert_eq!(press(), ["запасное сочетание"], "перехвата нет, а нажатие пропало");
+        tell(WM_SYNC);
+        assert_eq!(press(), ["перехват"], "перехват не вернулся");
+        ENABLED.store(false, Ordering::Relaxed);
+        tell(WM_SYNC);
+        assert!(press().is_empty(), "выключено, а клавишу всё равно забрали");
+    }
 
     fn shot(w: u32, h: u32) -> Shot {
         let mut bgra = Vec::new();
