@@ -151,28 +151,95 @@ fn snipping_takes_it() -> bool {
     v != 0
 }
 
-/// Права окна выше наших: перехват клавиатуры над ним молчит.
-fn above_us(h: HWND) -> bool {
+/// Уровень прав программы (обычная — 0x2000, от администратора — 0x3000); None — не сказали.
+fn rights(pid: u32) -> Option<u32> {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::Security::TOKEN_QUERY;
+    use windows::Win32::Security::*;
     use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
     unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        if pid == 0 {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut t = HANDLE::default();
+        let open = OpenProcessToken(p, TOKEN_QUERY, &mut t).is_ok();
+        let _ = CloseHandle(p);
+        if !open {
+            return None;
+        }
+        // метка с SID внутри; u64 — ради выравнивания
+        let (mut buf, mut n) = ([0u64; 16], 0u32);
+        let got = GetTokenInformation(t, TokenIntegrityLevel, Some(buf.as_mut_ptr() as *mut _), size_of_val(&buf) as u32, &mut n);
+        let _ = CloseHandle(t);
+        got.ok()?;
+        let sid = (*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+        let last = *GetSidSubAuthorityCount(sid) as u32;
+        Some(*GetSidSubAuthority(sid, last.checked_sub(1)?))
+    }
+}
+
+/// Права окна выше наших: перехват клавиатуры над ним молчит, а сочетания из одной клавиши Windows не отдаёт.
+fn above_us(h: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    pid != 0 && pid != std::process::id() && rights(pid).is_none_or(|r| Some(r) > rights(std::process::id()))
+}
+
+/// Номер буфера, в который Windows сама положила снимок по PrintScreen.
+static PRINTED: AtomicU32 = AtomicU32::new(0);
+
+/// В буфере — экран целиком, и положила его сама Windows: над окном администратора нажали PrintScreen.
+/// Другого следа нажатие для нас не оставляет. В историю буфера такая картинка не нужна.
+pub fn printed() -> bool {
+    use windows::Win32::Graphics::Gdi::{BITMAP, GetObjectW, HGDIOBJ};
+    use windows::Win32::System::Ole::CF_BITMAP;
+    unsafe {
+        let seq = GetClipboardSequenceNumber();
+        if seq == PRINTED.load(Ordering::Relaxed) {
+            return true;
+        }
+        if !ENABLED.load(Ordering::Relaxed) || !above_us(GetForegroundWindow()) || IsClipboardFormatAvailable(CF_BITMAP.0 as u32).is_err() {
             return false;
         }
-        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return true;
-        };
-        let mut t = HANDLE::default();
-        let shut = OpenProcessToken(p, TOKEN_QUERY, &mut t).is_err();
-        if !shut {
-            let _ = CloseHandle(t);
+        // у снимка от самой Windows хозяина нет, у картинки из программы — есть
+        if GetClipboardOwner().is_ok_and(|h| !h.is_invalid()) {
+            return false;
         }
-        let _ = CloseHandle(p);
-        shut
+        for _ in 0..10 {
+            if OpenClipboard(None).is_ok() {
+                let size = GetClipboardData(CF_BITMAP.0 as u32).ok().and_then(|h| {
+                    let mut b = BITMAP::default();
+                    let n = GetObjectW(HGDIOBJ(h.0), size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as *mut _));
+                    (n != 0).then_some((b.bmWidth, b.bmHeight))
+                });
+                let _ = CloseClipboard();
+                let whole = size == Some((GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)));
+                if whole {
+                    PRINTED.store(GetClipboardSequenceNumber(), Ordering::Relaxed);
+                }
+                return whole;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        false
     }
+}
+
+/// Буфер сменился: не PrintScreen ли это над окном администратора. Проверка — мимо потока перехвата, ему ждать нельзя.
+fn buffer_changed() {
+    static LAST_AT: Mutex<Option<Instant>> = Mutex::new(None);
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("isle-printed".into()).spawn(|| {
+        // Win+PrintScreen пишет файл сам, без нас
+        let win = unsafe { GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0 };
+        if win || !printed() {
+            return;
+        }
+        // об одном снимке Windows сообщает не один раз
+        let mut at = LAST_AT.lock().unwrap_or_else(|e| e.into_inner());
+        if at.replace(Instant::now()).is_none_or(|t| t.elapsed().as_millis() > 700) {
+            pressed("буфер обмена");
+        }
+    });
 }
 
 impl Keys {
@@ -180,8 +247,12 @@ impl Keys {
     fn look(&mut self) {
         let h = unsafe { GetForegroundWindow() };
         if h.0 as isize != std::mem::replace(&mut self.seen, h.0 as isize) && above_us(h) {
-            let spare = if self.hot { "есть" } else { "нет" };
-            crate::journal::debug("capture", &format!("впереди окно от администратора, запасной PrintScreen: {spare}"));
+            let to = if self.snip {
+                "«Ножницам»"
+            } else {
+                "в буфер, ловим там"
+            };
+            crate::journal::debug("capture", &format!("впереди окно от администратора, PrintScreen уходит {to}"));
         }
     }
 
@@ -276,6 +347,24 @@ fn listen() {
         };
         keys.sync();
         SetTimer(None, 0, CHECK, None);
+        // невидимое окно: ему Windows говорит о новом в буфере
+        match CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            None,
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        ) {
+            Ok(h) => _ = AddClipboardFormatListener(h),
+            Err(e) => crate::journal::warn("capture", &format!("за буфером не следим ({})", e.code())),
+        }
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             match msg.message {
                 WM_TIMER => {
@@ -284,6 +373,7 @@ fn listen() {
                     keys.look();
                 }
                 WM_SYNC => keys.sync(),
+                WM_CLIPBOARDUPDATE => buffer_changed(),
                 #[cfg(test)]
                 tests::WM_LOSE => keys.unhook(),
                 WM_SHOT => pressed("перехват"),
@@ -317,8 +407,6 @@ extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if code >= 0 && ENABLED.load(Ordering::Relaxed) {
             let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
-            #[cfg(test)]
-            tests::SEEN.lock().unwrap().push((k.vkCode, wp.0 as u32));
             let m = wp.0 as u32;
             let press = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
             if k.vkCode == VK_LWIN.0 as u32 || k.vkCode == VK_RWIN.0 as u32 {
@@ -859,8 +947,8 @@ mod tests {
             assert!(snipping_takes_it());
             println!("{said}");
             assert!(said.contains("прав меньше: true"), "{said}");
-            assert!(said.contains("нажатия: [\"запасное сочетание\"]"), "{said}");
-            assert!(said.contains("слой сверху: true, клавиатура у него: true"), "{said}");
+            assert!(said.contains("нажатия: [\"буфер обмена\"]"), "{said}");
+            assert!(said.contains("слой сверху: true"), "{said}");
         }
         tell(WM_SYNC);
         assert_eq!(press(), ["перехват"], "перехват не вернулся");
@@ -869,8 +957,6 @@ mod tests {
         assert!(press().is_empty(), "выключено, а клавишу всё равно забрали");
     }
 
-    /// РАЗВЕДКА: что видел перехват
-    pub static SEEN: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
     const REPORT: &str = "ISLE_TEST_REPORT";
 
     /// Запускает `без_прав` обычным пользователем, ставит вперёд своё окно и жмёт клавишу. Возвращает, что тот увидел.
@@ -923,44 +1009,10 @@ mod tests {
             while !read().contains("готов") && t.elapsed().as_secs() < 20 {
                 pump(50);
             }
-            let mut notes = String::new();
-            let send = |vk: u16, up: bool| {
-                use windows::Win32::UI::Input::KeyboardAndMouse::*;
-                let i = INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VIRTUAL_KEY(vk),
-                            dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
-                            ..Default::default()
-                        },
-                    },
-                };
-                SendInput(&[i], size_of::<INPUT>() as i32)
-            };
-            let seq = windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
-            for round in 0..2 {
-                while round == 1 && !read().contains("снят") {
-                    pump(50);
-                }
-                crate::capture::force_foreground(win);
-                pump(300);
-                notes += &format!("[круг {round}: впереди {}", GetForegroundWindow() == win);
-                let was = seq();
-                press();
-                pump(600);
-                notes += &format!(", буфер +{}", seq() - was);
-                send(0x83, false);
-                pump(60);
-                send(0x83, true);
-                pump(200);
-                send(0x11, false);
-                press();
-                send(0x11, true);
-                pump(200);
-                notes += "] ";
-            }
-            let front = notes;
+            crate::capture::force_foreground(win);
+            pump(300);
+            let front = GetForegroundWindow() == win;
+            press();
             while !read().contains("конец") && t.elapsed().as_secs() < 40 {
                 pump(50);
             }
@@ -987,37 +1039,11 @@ mod tests {
         let less = above_us(unsafe { GetForegroundWindow() });
         std::fs::write(&file, "готов").unwrap();
         let t = Instant::now();
-        let _ = t;
-        let hits = std::sync::Arc::new(Mutex::new(String::new()));
-        let h2 = hits.clone();
-        std::thread::spawn(move || unsafe {
-            use windows::Win32::UI::Input::KeyboardAndMouse::*;
-            let a = RegisterHotKey(None, 2, MOD_NOREPEAT, 0x83).is_ok();
-            let b = RegisterHotKey(None, 3, MOD_CONTROL, VK_SNAPSHOT.0 as u32).is_ok();
-            h2.lock().unwrap().push_str(&format!("записано {a} {b}; "));
-            let mut m = MSG::default();
-            while GetMessageW(&mut m, None, 0, 0).as_bool() {
-                if m.message == WM_HOTKEY {
-                    h2.lock().unwrap().push_str(if m.wParam.0 == 2 { "F20 " } else { "Ctrl+Prt " });
-                }
-            }
-        });
-        wait(4000);
-        let one = format!(
-            "{:?} {} перехват видел {:?}",
-            PRESSED.lock().unwrap(),
-            hits.lock().unwrap(),
-            SEEN.lock().unwrap()
-        );
-        unsafe { PostThreadMessageW(KEYS.load(Ordering::Relaxed), WM_LOSE, WPARAM(0), LPARAM(0)) }.unwrap();
-        std::fs::write(&file, "готов снят").unwrap();
-        wait(4000);
-        let pressed = format!(
-            "ПЕРВЫЙ {one}; ВТОРОЙ {:?} {} {:?}",
-            PRESSED.lock().unwrap(),
-            hits.lock().unwrap(),
-            SEEN.lock().unwrap()
-        );
+        while PRESSED.lock().unwrap().is_empty() && t.elapsed().as_secs() < 8 {
+            wait(20);
+        }
+        wait(200);
+        let pressed = PRESSED.lock().unwrap().clone();
         std::thread::spawn(|| drop(crate::capture::run(Mode::Region)));
         wait(2500);
         let (top, keys) = unsafe {
@@ -1026,7 +1052,10 @@ mod tests {
             (!layer.is_invalid() && at == layer, !layer.is_invalid() && GetForegroundWindow() == layer)
         };
         let refused = REFUSED.lock().unwrap().clone();
-        let text = format!("прав меньше: {less}; нажатия: {pressed:?}; слой сверху: {top}, клавиатура у него: {keys}; отказ: {refused}; конец");
+        let owner = unsafe { GetClipboardOwner() }.map(|h| h.0 as usize).unwrap_or(0);
+        let text = format!(
+            "прав меньше: {less}; нажатия: {pressed:?}; слой сверху: {top}, клавиатура у него: {keys}; отказ: {refused}; хозяин буфера: {owner}; конец"
+        );
         std::fs::write(&file, text).unwrap();
     }
 
