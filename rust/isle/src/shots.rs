@@ -717,6 +717,65 @@ mod tests {
         assert!(win_held(true, u32::MAX - 100, 50), "счётчик Windows пошёл по кругу");
     }
 
+    /// ВРЕМЕННО: какие нажатия Windows отдаёт обычному сочетанию.
+    #[test]
+    fn разведка_сочетаний() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let mut out = String::new();
+        for (name, vk, scan, gap, mods) in [
+            ("F20", VK_F20, 0u16, 0u64, MOD_NOREPEAT),
+            ("F20 пауза", VK_F20, 0, 60, MOD_NOREPEAT),
+            ("print", VK_SNAPSHOT, 0, 0, MOD_NOREPEAT),
+            ("print пауза", VK_SNAPSHOT, 0, 60, MOD_NOREPEAT),
+            ("print скан", VK_SNAPSHOT, 0x37, 60, MOD_NOREPEAT),
+            ("print скан без norepeat", VK_SNAPSHOT, 0x37, 60, HOT_KEY_MODIFIERS(0)),
+            ("print ctrl", VK_SNAPSHOT, 0x37, 60, MOD_CONTROL),
+        ] {
+            let got = std::thread::spawn(move || unsafe {
+                let mut msg = MSG::default();
+                let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                let reg = RegisterHotKey(None, 9, mods, vk.0 as u32);
+                let send = |vk: VIRTUAL_KEY, scan: u16, up: bool| {
+                    let mut f = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
+                    if scan != 0 {
+                        f |= KEYEVENTF_EXTENDEDKEY;
+                    }
+                    let i = INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: vk,
+                                wScan: scan,
+                                dwFlags: f,
+                                ..Default::default()
+                            },
+                        },
+                    };
+                    SendInput(&[i], size_of::<INPUT>() as i32)
+                };
+                let ctrl = mods == MOD_CONTROL;
+                if ctrl {
+                    send(VK_CONTROL, 0, false);
+                }
+                let n = send(vk, scan, false);
+                std::thread::sleep(std::time::Duration::from_millis(gap));
+                let m = send(vk, scan, true);
+                if ctrl {
+                    send(VK_CONTROL, 0, true);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let mut hits = 0;
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    hits += (msg.message == WM_HOTKEY) as u32;
+                }
+                let _ = UnregisterHotKey(None, 9);
+                format!("{reg:?} ввод {n}/{m} сочетаний {hits}")
+            });
+            out += &format!("{name}: {}\n", got.join().unwrap());
+        }
+        panic!("РАЗВЕДКА\n{out}");
+    }
+
     /// Настоящее нажатие через Windows: с перехватом, без него и снова с ним.
     #[test]
     fn принтскрин_не_теряется() {
@@ -742,6 +801,7 @@ mod tests {
             unsafe { PostThreadMessageW(KEYS.load(Ordering::Relaxed), m, WPARAM(0), LPARAM(0)) }.unwrap();
             wait(100);
         };
+        wait(8000);
         ENABLED.store(true, Ordering::Relaxed);
         std::thread::spawn(listen);
         wait(500);
