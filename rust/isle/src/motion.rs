@@ -184,8 +184,79 @@ impl Flow {
     }
 }
 
+/// Доля, которая приходит рывками (загрузка меряется раз в 0,5–2 с), а на экране растёт ровно: до новой цифры едет
+/// столько же, сколько её ждали.
+#[derive(Clone, Copy)]
+pub struct Glide {
+    pub at: f32,
+    to: f32,
+    since: f32,
+    every: f32,
+    speed: f32,
+}
+
+impl Default for Glide {
+    fn default() -> Self {
+        Self {
+            at: 0.0,
+            to: 0.0,
+            since: 0.0,
+            every: 0.6,
+            speed: 0.0,
+        }
+    }
+}
+
+impl Glide {
+    pub fn step(&mut self, to: f32, dt: f32) {
+        self.since += dt;
+        if to != self.to {
+            self.every += (self.since.clamp(0.1, 3.0) - self.every) * 0.5;
+            (self.to, self.since) = (to, 0.0);
+            // чуть с запасом: новая цифра застанет в пути, а не на месте
+            self.speed = (to - self.at).abs() / (self.every * 1.15);
+            if to >= 1.0 {
+                self.speed = self.speed.max((to - self.at) / 0.3); // готово — не тянем
+            }
+        }
+        let left = self.to - self.at;
+        self.at += left.clamp(-self.speed * dt, self.speed * dt);
+        if left.abs() < 1e-4 {
+            self.at = self.to;
+        }
+    }
+
+    pub fn moving(&self, to: f32) -> bool {
+        self.at != to
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn кольцо_растёт_ровно() {
+        for every in [0.5f32, 1.0, 2.0] {
+            let (mut g, mut t, mut steps) = (super::Glide::default(), 0.0f32, Vec::new());
+            while t < 20.0 * every {
+                let was = g.at;
+                // цифра меняется рывком, на 2 % за раз
+                g.step((t / every).floor() * 0.02, 1.0 / 60.0);
+                if t > 6.0 * every {
+                    steps.push(g.at - was);
+                }
+                t += 1.0 / 60.0;
+            }
+            let mean = steps.iter().sum::<f32>() / steps.len() as f32;
+            let still = steps.iter().filter(|s| **s < mean * 0.3).count();
+            let worst = steps.iter().fold(0.0f32, |a, b| a.max(*b));
+            assert_eq!(still, 0, "раз в {every} с: кольцо замирает");
+            assert!(worst < mean * 1.6, "раз в {every} с: рывок {worst} при среднем {mean}");
+        }
+        let mut g = super::Glide::default();
+        (0..30).for_each(|_| g.step(1.0, 1.0 / 60.0));
+        assert!(!g.moving(1.0), "готовая загрузка не замкнула кольцо");
+    }
+
     use super::*;
 
     #[test]
