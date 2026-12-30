@@ -317,6 +317,8 @@ extern "system" fn kb_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if code >= 0 && ENABLED.load(Ordering::Relaxed) {
             let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+            #[cfg(test)]
+            tests::SEEN.lock().unwrap().push((k.vkCode, wp.0 as u32));
             let m = wp.0 as u32;
             let press = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
             if k.vkCode == VK_LWIN.0 as u32 || k.vkCode == VK_RWIN.0 as u32 {
@@ -867,6 +869,8 @@ mod tests {
         assert!(press().is_empty(), "выключено, а клавишу всё равно забрали");
     }
 
+    /// РАЗВЕДКА: что видел перехват
+    pub static SEEN: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
     const REPORT: &str = "ISLE_TEST_REPORT";
 
     /// Запускает `без_прав` обычным пользователем, ставит вперёд своё окно и жмёт клавишу. Возвращает, что тот увидел.
@@ -919,10 +923,44 @@ mod tests {
             while !read().contains("готов") && t.elapsed().as_secs() < 20 {
                 pump(50);
             }
-            crate::capture::force_foreground(win);
-            pump(300);
-            let front = GetForegroundWindow() == win;
-            press();
+            let mut notes = String::new();
+            let send = |vk: u16, up: bool| {
+                use windows::Win32::UI::Input::KeyboardAndMouse::*;
+                let i = INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VIRTUAL_KEY(vk),
+                            dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                            ..Default::default()
+                        },
+                    },
+                };
+                SendInput(&[i], size_of::<INPUT>() as i32)
+            };
+            let seq = windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+            for round in 0..2 {
+                while round == 1 && !read().contains("снят") {
+                    pump(50);
+                }
+                crate::capture::force_foreground(win);
+                pump(300);
+                notes += &format!("[круг {round}: впереди {}", GetForegroundWindow() == win);
+                let was = seq();
+                press();
+                pump(600);
+                notes += &format!(", буфер +{}", seq() - was);
+                send(0x83, false);
+                pump(60);
+                send(0x83, true);
+                pump(200);
+                send(0x11, false);
+                press();
+                send(0x11, true);
+                pump(200);
+                notes += "] ";
+            }
+            let front = notes;
             while !read().contains("конец") && t.elapsed().as_secs() < 40 {
                 pump(50);
             }
@@ -949,11 +987,37 @@ mod tests {
         let less = above_us(unsafe { GetForegroundWindow() });
         std::fs::write(&file, "готов").unwrap();
         let t = Instant::now();
-        while PRESSED.lock().unwrap().is_empty() && t.elapsed().as_secs() < 8 {
-            wait(20);
-        }
-        wait(200);
-        let pressed = PRESSED.lock().unwrap().clone();
+        let _ = t;
+        let hits = std::sync::Arc::new(Mutex::new(String::new()));
+        let h2 = hits.clone();
+        std::thread::spawn(move || unsafe {
+            use windows::Win32::UI::Input::KeyboardAndMouse::*;
+            let a = RegisterHotKey(None, 2, MOD_NOREPEAT, 0x83).is_ok();
+            let b = RegisterHotKey(None, 3, MOD_CONTROL, VK_SNAPSHOT.0 as u32).is_ok();
+            h2.lock().unwrap().push_str(&format!("записано {a} {b}; "));
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                if m.message == WM_HOTKEY {
+                    h2.lock().unwrap().push_str(if m.wParam.0 == 2 { "F20 " } else { "Ctrl+Prt " });
+                }
+            }
+        });
+        wait(4000);
+        let one = format!(
+            "{:?} {} перехват видел {:?}",
+            PRESSED.lock().unwrap(),
+            hits.lock().unwrap(),
+            SEEN.lock().unwrap()
+        );
+        unsafe { PostThreadMessageW(KEYS.load(Ordering::Relaxed), WM_LOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+        std::fs::write(&file, "готов снят").unwrap();
+        wait(4000);
+        let pressed = format!(
+            "ПЕРВЫЙ {one}; ВТОРОЙ {:?} {} {:?}",
+            PRESSED.lock().unwrap(),
+            hits.lock().unwrap(),
+            SEEN.lock().unwrap()
+        );
         std::thread::spawn(|| drop(crate::capture::run(Mode::Region)));
         wait(2500);
         let (top, keys) = unsafe {
