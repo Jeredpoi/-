@@ -773,7 +773,8 @@ impl App {
             }
             Ev::Notify => self.on_notes(),
             Ev::Clipboard => {
-                if let Some(p) = self.island.panel.clip.history.capture(self.hwnd, &self.settings)
+                if !shots::printed()
+                    && let Some(p) = self.island.panel.clip.history.capture(self.hwnd, &self.settings)
                     && let Some(w) = self.island.panel.clip.worker()
                 {
                     w.save(p.bgra, p.w, p.h, clip::images_dir(), p.source);

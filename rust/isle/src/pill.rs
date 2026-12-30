@@ -299,8 +299,8 @@ pub struct Pill {
     load_seen: Down,
     load_art: Option<(ID2D1Bitmap1, ID2D1BitmapBrush1)>,
     load_speed_w: f32,
-    /// кольцо догоняет настоящую долю; без размера — крутится
-    load_p: f32,
+    /// кольцо плавно идёт за настоящей долей; без размера — крутится
+    load_p: crate::motion::Glide,
     /// сколько прошло с конца загрузки, 0…1
     load_done: f32,
     game: Option<sysctl::Load>,
@@ -357,6 +357,11 @@ pub struct Pill {
     screen: (f32, f32),
     /// где нарисован Клоди: середина и клетка, в точках окна
     place: Cell<(f32, f32)>,
+}
+
+/// Докуда должно дойти кольцо загрузки.
+fn load_part(d: &Down) -> f32 {
+    if d.done { 1.0 } else { d.progress.unwrap_or(0.0) as f32 }
 }
 
 /// Реакция на погоду за окном.
@@ -538,7 +543,7 @@ impl Pill {
             load_seen: Down::default(),
             load_art: None,
             load_speed_w: 0.0,
-            load_p: 0.0,
+            load_p: Default::default(),
             load_done: 0.0,
             game: None,
             game_seen: Default::default(),
@@ -829,7 +834,7 @@ impl Pill {
         if let Some(d) = &d {
             let (was, had) = (&self.load_seen, self.load.is_some());
             if !had || was.name != d.name || was.done && !d.done {
-                self.load_p = 0.0;
+                self.load_p = Default::default();
             }
             if !d.done || !was.done || !had {
                 self.load_done = 0.0;
@@ -1119,7 +1124,7 @@ impl Pill {
             }
         }
         if let Some(l) = &self.load {
-            self.load_p += (l.progress.unwrap_or(0.0) as f32 - self.load_p) * (d * 4.0).min(1.0);
+            self.load_p.step(load_part(l), d);
             if l.done {
                 self.load_done = (self.load_done + d / 0.65).min(1.0);
             }
@@ -1206,13 +1211,13 @@ impl Pill {
             fps = fps.max(if alive || self.slot.line.is_some() { max } else { 4.0 });
         }
         if let (Row::Load, Some(l)) = (self.row, &self.load) {
-            let moves = l.progress.is_none_or(|p| (p as f32 - self.load_p).abs() > 0.002) || l.done && self.load_done < 1.0;
+            let moves = l.progress.is_none() || self.load_p.moving(load_part(l)) || l.done && self.load_done < 1.0;
             fps = fps.max(if moves {
                 max
             } else if l.done {
                 0.0
             } else {
-                20.0
+                max.min(60.0) // «дышит» стрелка
             });
         }
         if self.buddy == Buddy::Eyes && self.row == Row::Idle && self.t >= self.blink_at {
@@ -1521,7 +1526,7 @@ impl Pill {
         let mix = |a: f32, b: f32| a + (b - a) * done;
         let c = (mix(theme::FG.0, CHARGE.0), mix(theme::FG.1, CHARGE.1), mix(theme::FG.2, CHARGE.2), 1.0);
         let old = turn(g, if d.progress.is_none() { self.t as f32 * 300.0 % 360.0 } else { 0.0 }, cx, cy);
-        let part = if d.done { 1.0 } else { d.progress.map_or(0.28, |_| self.load_p.max(0.01)) };
+        let part = if d.done || d.progress.is_some() { self.load_p.at.max(0.01) } else { 0.28 };
         k.ring(g, cx, cy, 17.75, 2.5, part, theme::CHIP_BG, c, a);
         unsafe { g.ctx.SetTransform(&old) };
         k.circle(g, cx, cy, 14.5, DARK, a);

@@ -372,7 +372,7 @@ pub struct Toasts {
     /// где полоска громкости сейчас: доезжает плавно
     bar: f32,
     /// докуда дошло кольцо скачивания (плавно)
-    arc: f32,
+    arc: motion::Glide,
     /// сколько ещё ждёт: «стопка» под плашкой (плавно)
     stack: f32,
     pub hover: Option<Btn>,
@@ -448,7 +448,7 @@ impl Toasts {
             quiet: false,
             cross_a: 0.0,
             bar: 0.0,
-            arc: 0.0,
+            arc: Default::default(),
             stack: 0.0,
             hover: None,
             typing: None,
@@ -719,7 +719,7 @@ impl Toasts {
         motion::toward(&mut self.stack, stack, 11.0, dt);
         motion::toward(&mut self.bar, bar, 22.0, dt);
         if let Some(p) = self.cur.as_ref().and_then(|c| c.ring) {
-            motion::toward(&mut self.arc, p, 7.0, dt);
+            self.arc.step(p, dt);
         }
     }
 
@@ -781,7 +781,7 @@ impl Toasts {
     /// Плашка скачивания обновления с кольцом. `true` — сейчас ничего не показывается.
     pub fn load_start(&mut self, g: &Gfx, title: String, icon: &str) -> bool {
         self.load_end();
-        self.arc = 0.0;
+        self.arc = Default::default();
         let mut n = Shown {
             key: LOAD.into(),
             title,
@@ -1274,7 +1274,7 @@ impl Toasts {
         };
         self.measure(g, &mut s, false);
         if state == Sending::Going {
-            self.arc = 0.0;
+            self.arc = Default::default();
         }
         let size = (s.w, s.h);
         // сообщение сперва гаснет, а итог сменяет «Отправляю…» на месте
@@ -1682,8 +1682,8 @@ impl Toasts {
             let (cx, cy) = (tl + TILE / 2.0, tt + TILE / 2.0);
             let secs = self.since.elapsed().as_secs_f32() % 3600.0;
             // байт ещё нет или уже идёт установка — дуга бежит по кругу; качается — кольцо растёт, стрелка «дышит»
-            let runs = p <= 0.0 || p >= 1.0 && self.arc > 0.995;
-            let (turn, part) = if runs { (secs * 300.0 % 360.0, 0.28) } else { (0.0, self.arc.max(0.02)) };
+            let runs = p <= 0.0 || p >= 1.0 && self.arc.at > 0.995;
+            let (turn, part) = if runs { (secs * 300.0 % 360.0, 0.28) } else { (0.0, self.arc.at.max(0.02)) };
             placed(g, 1.0, turn, (cx, cy), (0.0, 0.0), || {
                 k.ring(g, cx, cy, TILE / 2.0 - 1.5, 2.5, part, theme::CHIP_BG, theme::status::SUCCESS, alpha);
             });

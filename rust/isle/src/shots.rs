@@ -110,6 +110,8 @@ static KEYS: AtomicU32 = AtomicU32::new(0);
 static WIN_AT: AtomicU32 = AtomicU32::new(0);
 /// Потоку перехвата: настройки сменились.
 const WM_SYNC: u32 = WM_APP + 0x51;
+/// Потоку перехвата: вперёд вышло другое окно.
+const WM_FRONT: u32 = WM_APP + 0x53;
 const HK_PRINT: i32 = 1;
 /// Как часто сверяться, мс, и на каком по счёту разе ставить перехват заново.
 /// В тестах сверка только по просьбе, иначе перехват вернулся бы раньше, чем проверят работу без него.
@@ -129,6 +131,8 @@ struct Keys {
     /// о занятой клавише пишем один раз
     said: bool,
     tick: u32,
+    /// окно впереди, о котором уже знаем
+    seen: isize,
 }
 
 /// Отдаёт ли Windows голый PrintScreen «Ножницам». Тогда до запасного сочетания он не доходит, хотя оно и записано за нами.
@@ -149,7 +153,111 @@ fn snipping_takes_it() -> bool {
     v != 0
 }
 
+/// Уровень прав программы (обычная — 0x2000, от администратора — 0x3000); None — не сказали.
+fn rights(pid: u32) -> Option<u32> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::*;
+    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut t = HANDLE::default();
+        let open = OpenProcessToken(p, TOKEN_QUERY, &mut t).is_ok();
+        let _ = CloseHandle(p);
+        if !open {
+            return None;
+        }
+        // метка с SID внутри; u64 — ради выравнивания
+        let (mut buf, mut n) = ([0u64; 16], 0u32);
+        let got = GetTokenInformation(t, TokenIntegrityLevel, Some(buf.as_mut_ptr() as *mut _), size_of_val(&buf) as u32, &mut n);
+        let _ = CloseHandle(t);
+        got.ok()?;
+        let sid = (*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+        let last = *GetSidSubAuthorityCount(sid) as u32;
+        Some(*GetSidSubAuthority(sid, last.checked_sub(1)?))
+    }
+}
+
+/// Права окна выше наших: перехват клавиатуры над ним молчит, а сочетания из одной клавиши Windows не отдаёт.
+fn above_us(h: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    pid != 0 && pid != std::process::id() && rights(pid).is_none_or(|r| Some(r) > rights(std::process::id()))
+}
+
+/// Номер буфера, в который Windows сама положила снимок по PrintScreen.
+static PRINTED: AtomicU32 = AtomicU32::new(0);
+
+/// В буфере — экран целиком, и положила его сама Windows: над окном администратора нажали PrintScreen.
+/// Другого следа нажатие для нас не оставляет. В историю буфера такая картинка не нужна.
+pub fn printed() -> bool {
+    use windows::Win32::Graphics::Gdi::{BITMAP, GetObjectW, HGDIOBJ};
+    use windows::Win32::System::Ole::CF_BITMAP;
+    unsafe {
+        let seq = GetClipboardSequenceNumber();
+        if seq == PRINTED.load(Ordering::Relaxed) {
+            return true;
+        }
+        if !ENABLED.load(Ordering::Relaxed) || !above_us(GetForegroundWindow()) || IsClipboardFormatAvailable(CF_BITMAP.0 as u32).is_err() {
+            return false;
+        }
+        // у снимка от самой Windows хозяина нет, у картинки из программы — есть
+        if GetClipboardOwner().is_ok_and(|h| !h.is_invalid()) {
+            return false;
+        }
+        for _ in 0..10 {
+            if OpenClipboard(None).is_ok() {
+                let size = GetClipboardData(CF_BITMAP.0 as u32).ok().and_then(|h| {
+                    let mut b = BITMAP::default();
+                    let n = GetObjectW(HGDIOBJ(h.0), size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as *mut _));
+                    (n != 0).then_some((b.bmWidth, b.bmHeight))
+                });
+                let _ = CloseClipboard();
+                let whole = size == Some((GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)));
+                if whole {
+                    PRINTED.store(GetClipboardSequenceNumber(), Ordering::Relaxed);
+                }
+                return whole;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        false
+    }
+}
+
+/// Буфер сменился: не PrintScreen ли это над окном администратора. Проверка — мимо потока перехвата, ему ждать нельзя.
+fn buffer_changed() {
+    static LAST_AT: Mutex<Option<Instant>> = Mutex::new(None);
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("isle-printed".into()).spawn(|| {
+        // Win+PrintScreen пишет файл сам, без нас
+        let win = unsafe { GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0 };
+        if win || !printed() {
+            return;
+        }
+        // об одном снимке Windows сообщает не один раз
+        let mut at = LAST_AT.lock().unwrap_or_else(|e| e.into_inner());
+        if at.replace(Instant::now()).is_none_or(|t| t.elapsed().as_millis() > 700) {
+            pressed("буфер обмена");
+        }
+    });
+}
+
 impl Keys {
+    /// В журнал — когда вперёд вышло окно, над которым работает только запасной способ.
+    fn look(&mut self) {
+        let h = unsafe { GetForegroundWindow() };
+        if h.0 as isize != std::mem::replace(&mut self.seen, h.0 as isize) && above_us(h) {
+            let to = if self.snip {
+                "«Ножницам»"
+            } else {
+                "в буфер, ловим там"
+            };
+            crate::journal::debug("capture", &format!("впереди окно от администратора, PrintScreen уходит {to}"));
+        }
+    }
+
     fn sync(&mut self) {
         if !ENABLED.load(Ordering::Relaxed) {
             self.unhook();
@@ -237,16 +345,55 @@ fn listen() {
             snip: false,
             said: false,
             tick: 0,
+            seen: 0,
         };
         keys.sync();
         SetTimer(None, 0, CHECK, None);
+        use windows::Win32::UI::Accessibility::SetWinEventHook;
+        let _ = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(fronted),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        // невидимое окно: ему Windows говорит о новом в буфере
+        match CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            None,
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        ) {
+            Ok(h) => _ = AddClipboardFormatListener(h),
+            Err(e) => crate::journal::warn("capture", &format!("за буфером не следим ({})", e.code())),
+        }
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             match msg.message {
                 WM_TIMER => {
                     keys.tick += 1;
                     keys.sync();
+                    keys.look();
                 }
                 WM_SYNC => keys.sync(),
+                WM_CLIPBOARDUPDATE => buffer_changed(),
+                // Удалённый стол, виртуальные машины и часть обычных программ ставят свой перехват, когда выходят вперёд, и
+                // забирают клавишу раньше нас. Первым спрашивают последний — встаём за ними: сразу и ещё раз на ближайшем такте.
+                WM_FRONT => {
+                    keys.tick = RENEW;
+                    keys.sync();
+                    keys.look();
+                    keys.tick = RENEW - 1;
+                }
                 #[cfg(test)]
                 tests::WM_LOSE => keys.unhook(),
                 WM_SHOT => pressed("перехват"),
@@ -255,6 +402,10 @@ fn listen() {
             }
         }
     }
+}
+
+extern "system" fn fronted(_: windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_FRONT, WPARAM(0), LPARAM(0)) };
 }
 
 /// Нажали PrintScreen. Мимо главного потока: он может быть занят, а снимок нужен сейчас.
@@ -797,6 +948,25 @@ mod tests {
         std::thread::spawn(listen);
         wait(500);
         assert_eq!(press(), ["перехват"]);
+        // программа вышла вперёд и забирает клавишу себе: встаём перед ней
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            extern "system" fn greedy(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+                let print = code >= 0 && unsafe { (*(lp.0 as *const KBDLLHOOKSTRUCT)).vkCode } == VK_SNAPSHOT.0 as u32;
+                if print { LRESULT(1) } else { unsafe { CallNextHookEx(None, code, wp, lp) } }
+            }
+            let hmod = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+            let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(greedy), hmod, 0).unwrap();
+            tx.send(GetCurrentThreadId()).unwrap();
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+            let _ = UnhookWindowsHookEx(h);
+        });
+        let greedy = rx.recv().unwrap();
+        assert!(press().is_empty(), "чужой перехват ничего не забрал — проверять нечего");
+        tell(WM_FRONT);
+        assert_eq!(press(), ["перехват"], "клавишу забрала программа впереди");
+        unsafe { PostThreadMessageW(greedy, WM_QUIT, WPARAM(0), LPARAM(0)) }.unwrap();
         // настройку Windows трогаем только на сборочной машине
         if std::env::var_os("CI").is_some() {
             snipping(false);
@@ -805,14 +975,134 @@ mod tests {
             tell(WM_LOSE);
             assert_eq!(press(), ["запасное сочетание"], "перехвата нет, а нажатие пропало: {}", REFUSED.lock().unwrap());
             assert!(!snipping_takes_it());
-            snipping(true);
-            assert!(snipping_takes_it());
+            // а теперь как у людей: Isle без прав, впереди — окно с правами администратора
+            tell(WM_LOSE);
+            ENABLED.store(false, Ordering::Relaxed);
+            tell(WM_SYNC);
+            let said = over_admin(&|| {
+                for up in [false, true] {
+                    unsafe { SendInput(&[key(up)], size_of::<INPUT>() as i32) };
+                    wait(60);
+                }
+            });
+            ENABLED.store(true, Ordering::Relaxed);
+            println!("{said}");
+            assert!(said.contains("прав меньше: true"), "{said}");
+            assert!(said.contains("нажатия: [\"буфер обмена\"]"), "{said}");
+            assert!(said.contains("слой сверху: true"), "{said}");
         }
         tell(WM_SYNC);
         assert_eq!(press(), ["перехват"], "перехват не вернулся");
         ENABLED.store(false, Ordering::Relaxed);
         tell(WM_SYNC);
         assert!(press().is_empty(), "выключено, а клавишу всё равно забрали");
+        // только теперь: раньше последнее нажатие открыло бы настоящие «Ножницы», и они висели бы на экране
+        if std::env::var_os("CI").is_some() {
+            snipping(true);
+            assert!(snipping_takes_it());
+        }
+    }
+
+    const REPORT: &str = "ISLE_TEST_REPORT";
+
+    /// Запускает `без_прав` обычным пользователем, ставит вперёд своё окно и жмёт клавишу. Возвращает, что тот увидел.
+    fn over_admin(press: &dyn Fn()) -> String {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Security::*;
+        use windows::Win32::System::Threading::*;
+        let pump = |ms: u64| unsafe {
+            let (t, mut m) = (Instant::now(), MSG::default());
+            while t.elapsed().as_millis() < ms as u128 {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let file = std::env::temp_dir().join(format!("isle-print-{}.txt", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        unsafe {
+            std::env::set_var(REPORT, &file);
+            let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+            let win = CreateWindowExW(WS_EX_TOPMOST, w!("STATIC"), w!("admin"), style, 0, 0, 700, 500, None, None, None, None).unwrap();
+            crate::capture::force_foreground(win);
+            pump(300);
+            // копия своего же пропуска, но со средним уровнем — как у программы, запущенной двойным щелчком
+            let (mut own, mut low) = (HANDLE::default(), HANDLE::default());
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own).unwrap();
+            DuplicateTokenEx(own, TOKEN_ALL_ACCESS, None, SecurityImpersonation, TokenPrimary, &mut low).unwrap();
+            let mut sid = [0u8; 68];
+            let mut n = sid.len() as u32;
+            let psid = PSID(sid.as_mut_ptr() as *mut _);
+            CreateWellKnownSid(WinMediumLabelSid, None, Some(psid), &mut n).unwrap();
+            let label = TOKEN_MANDATORY_LABEL {
+                Label: SID_AND_ATTRIBUTES { Sid: psid, Attributes: 0x20 },
+            };
+            let size = size_of::<TOKEN_MANDATORY_LABEL>() as u32 + n;
+            SetTokenInformation(low, TokenIntegrityLevel, &label as *const _ as *const _, size).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let line = format!("\"{}\" --exact shots::tests::без_прав --ignored", exe.display());
+            let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
+            let si = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
+            let mut pi = PROCESS_INFORMATION::default();
+            let text = Some(windows::core::PWSTR(line.as_mut_ptr()));
+            CreateProcessAsUserW(Some(low), None, text, None, None, false, CREATE_NO_WINDOW, None, None, &si, &mut pi).unwrap();
+            let read = || std::fs::read_to_string(&file).unwrap_or_default();
+            let t = Instant::now();
+            while !read().contains("готов") && t.elapsed().as_secs() < 20 {
+                pump(50);
+            }
+            crate::capture::force_foreground(win);
+            pump(300);
+            let front = GetForegroundWindow() == win;
+            press();
+            while !read().contains("конец") && t.elapsed().as_secs() < 40 {
+                pump(50);
+            }
+            let _ = TerminateProcess(pi.hProcess, 0);
+            for h in [pi.hProcess, pi.hThread, own, low] {
+                let _ = CloseHandle(h);
+            }
+            let _ = DestroyWindow(win);
+            let out = format!("окно администратора впереди: {front}; {}", read());
+            let _ = std::fs::remove_file(&file);
+            out
+        }
+    }
+
+    /// Вторая половина `принтскрин_не_теряется`: сам по себе ничего не проверяет, его запускает `over_admin`.
+    #[test]
+    #[ignore]
+    fn без_прав() {
+        let Some(file) = std::env::var_os(REPORT) else { return };
+        let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+        ENABLED.store(true, Ordering::Relaxed);
+        std::thread::spawn(listen);
+        wait(700);
+        let less = above_us(unsafe { GetForegroundWindow() });
+        std::fs::write(&file, "готов").unwrap();
+        let t = Instant::now();
+        while PRESSED.lock().unwrap().is_empty() && t.elapsed().as_secs() < 8 {
+            wait(20);
+        }
+        wait(200);
+        let pressed = PRESSED.lock().unwrap().clone();
+        std::thread::spawn(|| drop(crate::capture::run(Mode::Region)));
+        wait(2500);
+        let (top, keys) = unsafe {
+            let layer = FindWindowW(w!("IsleCaptureOverlay"), None).unwrap_or_default();
+            let at = WindowFromPoint(windows::Win32::Foundation::POINT { x: 200, y: 200 });
+            (!layer.is_invalid() && at == layer, !layer.is_invalid() && GetForegroundWindow() == layer)
+        };
+        let refused = REFUSED.lock().unwrap().clone();
+        let owner = unsafe { GetClipboardOwner() }.map(|h| h.0 as usize).unwrap_or(0);
+        let text = format!(
+            "прав меньше: {less}; нажатия: {pressed:?}; слой сверху: {top}, клавиатура у него: {keys}; отказ: {refused}; хозяин буфера: {owner}; конец"
+        );
+        std::fs::write(&file, text).unwrap();
     }
 
     fn shot(w: u32, h: u32) -> Shot {
