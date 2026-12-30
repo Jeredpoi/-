@@ -112,7 +112,8 @@ static WIN_AT: AtomicU32 = AtomicU32::new(0);
 const WM_SYNC: u32 = WM_APP + 0x51;
 const HK_PRINT: i32 = 1;
 /// Как часто сверяться, мс, и на каком по счёту разе ставить перехват заново.
-const CHECK: u32 = 2000;
+/// В тестах сверка только по просьбе, иначе перехват вернулся бы раньше, чем проверят работу без него.
+const CHECK: u32 = if cfg!(test) { 600_000 } else { 2000 };
 const RENEW: u32 = 8;
 /// Зажатая Win повторяется сама, поэтому нажатие старше этого — залипшее (например, после Win+L).
 const WIN_HOLD: u32 = 3000;
@@ -784,9 +785,9 @@ mod tests {
         assert_eq!(press(), ["перехват"]);
         // настройку Windows трогаем только на сборочной машине
         if std::env::var_os("CI").is_some() {
-            tell(WM_LOSE);
             snipping(false);
             wait(1500);
+            tell(WM_LOSE);
             assert_eq!(press(), ["запасное сочетание"], "перехвата нет, а нажатие пропало: {}", REFUSED.lock().unwrap());
             assert!(!snipping_takes_it());
             snipping(true);
