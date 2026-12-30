@@ -142,6 +142,8 @@ impl Keys {
                 Ok(()) => self.hot = true,
                 Err(e) if !self.said => {
                     self.said = true;
+                    #[cfg(test)]
+                    tests::REFUSED.lock().unwrap().push_str(&format!("{e:?}"));
                     crate::journal::warn("capture", &format!("запасной PrintScreen занят другой программой ({})", e.code()));
                 }
                 Err(_) => {}
@@ -703,6 +705,7 @@ mod tests {
 
     /// Потоку перехвата: сделать вид, что Windows его сняла.
     pub const WM_LOSE: u32 = WM_APP + 0x52;
+    pub static REFUSED: Mutex<String> = Mutex::new(String::new());
     pub static PRESSED: Mutex<Vec<&str>> = Mutex::new(Vec::new());
 
     #[test]
@@ -744,7 +747,7 @@ mod tests {
         wait(500);
         assert_eq!(press(), ["перехват"]);
         tell(WM_LOSE);
-        assert_eq!(press(), ["запасное сочетание"], "перехвата нет, а нажатие пропало");
+        assert_eq!(press(), ["запасное сочетание"], "перехвата нет, а нажатие пропало: {}", REFUSED.lock().unwrap());
         tell(WM_SYNC);
         assert_eq!(press(), ["перехват"], "перехват не вернулся");
         ENABLED.store(false, Ordering::Relaxed);
