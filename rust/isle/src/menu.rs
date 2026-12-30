@@ -510,7 +510,6 @@ impl Menu {
                         return 0;
                     }
                     // снимок экрана делается вместе с открытым меню
-                    crate::shots::WM_SHOT if msg.wParam.0 == 0 => crate::shots::start_tool(crate::shots::Tool::Area(crate::capture::Mode::Region), 0),
                     WM_HOTKEY if msg.wParam.0 as i32 == crate::hotkeys::HK_SHOT => {
                         crate::shots::start_tool(crate::shots::Tool::Area(crate::capture::Mode::Region), 0)
                     }

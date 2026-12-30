@@ -221,8 +221,8 @@ enum Ev {
     Devices,
     /// действие из командной строки
     Bar,
-    /// снимок экрана: 0 — PrintScreen, 1 — снимок готов
-    Shot(usize),
+    /// снимок экрана готов
+    Shot,
 }
 
 /// Медиа-поток сообщает: состояние плеера изменилось.
@@ -327,7 +327,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         settings_window::WM_LIVE => push(Ev::Live),
         update::WM_UPDATE => push(Ev::Update(wp.0 == 1)),
         welcome::WM_WELCOME => push(Ev::Welcome(wp.0 == 1)),
-        shots::WM_SHOT => push(Ev::Shot(wp.0)),
+        shots::WM_SHOT => push(Ev::Shot),
         tray::WM_TRAY => match (lp.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => push(Ev::TrayClick),
             WM_RBUTTONUP | WM_CONTEXTMENU => push(Ev::TrayMenu),
@@ -639,7 +639,7 @@ impl App {
                 }
             }
             Ev::Hotkey(hotkeys::HK_BAR) => launcher::toggle(),
-            Ev::Hotkey(hotkeys::HK_SHOT) => self.handle(Ev::Shot(0)),
+            Ev::Hotkey(hotkeys::HK_SHOT) => shots::start_tool(shots::Tool::Area(capture::Mode::Region), 0),
             Ev::Hotkey(hotkeys::HK_CLIPBOARD) => {
                 // повторное нажатие на открытом буфере сворачивает
                 if self.island.state == State::Expanded && self.island.panel.current == panel::CLIP {
@@ -852,11 +852,7 @@ impl App {
             }
             Ev::Settings => self.apply_settings(),
             Ev::Live => self.live_setting(),
-            Ev::Shot(0) => {
-                // остров не сворачиваем: слой ляжет поверх него
-                shots::start_tool(shots::Tool::Area(capture::Mode::Region), 0);
-            }
-            Ev::Shot(_) => {
+            Ev::Shot => {
                 for d in shots::take() {
                     let o = match d {
                         shots::Done::Shot(o) => {
