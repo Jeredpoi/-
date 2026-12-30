@@ -20,6 +20,7 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::CF_DIB;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_LWIN, VK_RWIN, VK_SNAPSHOT};
 use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHCreateMemStream, SHGetKnownFolderPath};
@@ -127,6 +128,24 @@ struct Keys {
     tick: u32,
 }
 
+/// Отдаёт ли Windows голый PrintScreen «Ножницам». Тогда до запасного сочетания он не доходит, хотя оно и записано за нами.
+/// Настройки нет — значит, отдаёт.
+fn snipping_takes_it() -> bool {
+    let (mut v, mut n) = (1u32, 4u32);
+    let _ = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Control Panel\\Keyboard"),
+            w!("PrintScreenKeyForSnippingEnabled"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut _),
+            Some(&mut n),
+        )
+    };
+    v != 0
+}
+
 impl Keys {
     fn sync(&mut self) {
         if !ENABLED.load(Ordering::Relaxed) {
@@ -139,7 +158,15 @@ impl Keys {
         }
         if !self.hot {
             match unsafe { RegisterHotKey(None, HK_PRINT, MOD_NOREPEAT, VK_SNAPSHOT.0 as u32) } {
-                Ok(()) => self.hot = true,
+                Ok(()) => {
+                    self.hot = true;
+                    if snipping_takes_it() {
+                        crate::journal::info(
+                            "capture",
+                            "PrintScreen отдан «Ножницам» в параметрах Windows: в окнах от администратора откроются они",
+                        );
+                    }
+                }
                 Err(e) if !self.said => {
                     self.said = true;
                     #[cfg(test)]
@@ -717,67 +744,13 @@ mod tests {
         assert!(win_held(true, u32::MAX - 100, 50), "счётчик Windows пошёл по кругу");
     }
 
-    /// ВРЕМЕННО: какие нажатия Windows отдаёт обычному сочетанию.
-    #[test]
-    fn разведка_сочетаний() {
-        use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        use windows::Win32::UI::Input::*;
-        let reg = |args: &[&str]| {
-            let o = std::process::Command::new("reg").args(args).output().unwrap();
-            String::from_utf8_lossy(&o.stdout).split_whitespace().collect::<Vec<_>>().join(" ")
-        };
-        let probe = || {
-            std::thread::spawn(|| unsafe {
-                let mut msg = MSG::default();
-                let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-                let h = CreateWindowExW(Default::default(), w!("STATIC"), w!("x"), WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
-                let raw = RAWINPUTDEVICE {
-                    usUsagePage: 1,
-                    usUsage: 6,
-                    dwFlags: RIDEV_INPUTSINK,
-                    hwndTarget: h,
-                };
-                let r = RegisterRawInputDevices(&[raw], size_of::<RAWINPUTDEVICE>() as u32);
-                let hot = RegisterHotKey(None, 9, MOD_NOREPEAT, VK_SNAPSHOT.0 as u32);
-                for up in [false, true] {
-                    let i = INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        Anonymous: INPUT_0 {
-                            ki: KEYBDINPUT {
-                                wVk: VK_SNAPSHOT,
-                                wScan: 0x37,
-                                dwFlags: KEYEVENTF_EXTENDEDKEY | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
-                                ..Default::default()
-                            },
-                        },
-                    };
-                    SendInput(&[i], size_of::<INPUT>() as i32);
-                    std::thread::sleep(std::time::Duration::from_millis(60));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                let (mut hits, mut raws) = (0, 0);
-                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    hits += (msg.message == WM_HOTKEY) as u32;
-                    raws += (msg.message == WM_INPUT) as u32;
-                }
-                let _ = UnregisterHotKey(None, 9);
-                format!("{r:?} {hot:?} сочетаний {hits}, напрямую {raws}")
-            })
-            .join()
-            .unwrap()
-        };
+    /// Настройка Windows «PrintScreen открывает "Ножницы"».
+    fn snipping(on: bool) {
+        let v = if on { "1" } else { "0" };
         let key = r"HKCU\Control Panel\Keyboard";
-        let mut out = format!("настройка: {}\n", reg(&["query", key, "/v", "PrintScreenKeyForSnippingEnabled"]));
-        out += &format!("как есть: {}\n", probe());
-        for v in ["0", "1"] {
-            reg(&["add", key, "/v", "PrintScreenKeyForSnippingEnabled", "/t", "REG_DWORD", "/d", v, "/f"]);
-            unsafe {
-                SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 500, None);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            out += &format!("ножницы {v}: {}\n", probe());
-        }
-        panic!("РАЗВЕДКА\n{out}");
+        let args = ["add", key, "/v", "PrintScreenKeyForSnippingEnabled", "/t", "REG_DWORD", "/d", v, "/f"];
+        assert!(std::process::Command::new("reg").args(args).status().unwrap().success());
+        unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 500, None) };
     }
 
     /// Настоящее нажатие через Windows: с перехватом, без него и снова с ним.
@@ -805,13 +778,20 @@ mod tests {
             unsafe { PostThreadMessageW(KEYS.load(Ordering::Relaxed), m, WPARAM(0), LPARAM(0)) }.unwrap();
             wait(100);
         };
-        wait(14000);
         ENABLED.store(true, Ordering::Relaxed);
         std::thread::spawn(listen);
         wait(500);
         assert_eq!(press(), ["перехват"]);
-        tell(WM_LOSE);
-        assert_eq!(press(), ["запасное сочетание"], "перехвата нет, а нажатие пропало: {}", REFUSED.lock().unwrap());
+        // настройку Windows трогаем только на сборочной машине
+        if std::env::var_os("CI").is_some() {
+            tell(WM_LOSE);
+            snipping(false);
+            wait(1500);
+            assert_eq!(press(), ["запасное сочетание"], "перехвата нет, а нажатие пропало: {}", REFUSED.lock().unwrap());
+            assert!(!snipping_takes_it());
+            snipping(true);
+            assert!(snipping_takes_it());
+        }
         tell(WM_SYNC);
         assert_eq!(press(), ["перехват"], "перехват не вернулся");
         ENABLED.store(false, Ordering::Relaxed);
