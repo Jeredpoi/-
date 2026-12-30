@@ -124,6 +124,8 @@ const WIN_HOLD: u32 = 3000;
 struct Keys {
     hook: Option<HHOOK>,
     hot: bool,
+    /// отдавала ли Windows клавишу «Ножницам», когда сочетание записывали
+    snip: bool,
     /// о занятой клавише пишем один раз
     said: bool,
     tick: u32,
@@ -157,11 +159,17 @@ impl Keys {
             self.said = false;
             return;
         }
+        // записанное при включённых «Ножницах» молчит и после их выключения — записываем заново
+        let snip = snipping_takes_it();
+        if snip != self.snip && std::mem::take(&mut self.hot) {
+            let _ = unsafe { UnregisterHotKey(None, HK_PRINT) };
+        }
+        self.snip = snip;
         if !self.hot {
             match unsafe { RegisterHotKey(None, HK_PRINT, MOD_NOREPEAT, VK_SNAPSHOT.0 as u32) } {
                 Ok(()) => {
                     self.hot = true;
-                    if snipping_takes_it() {
+                    if snip {
                         crate::journal::info(
                             "capture",
                             "PrintScreen отдан «Ножницам» в параметрах Windows: в окнах от администратора откроются они",
@@ -226,6 +234,7 @@ fn listen() {
         let mut keys = Keys {
             hook: None,
             hot: false,
+            snip: false,
             said: false,
             tick: 0,
         };
@@ -763,7 +772,8 @@ mod tests {
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: VK_SNAPSHOT,
-                    dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                    wScan: 0x37,
+                    dwFlags: KEYEVENTF_EXTENDEDKEY | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
                     ..Default::default()
                 },
             },
@@ -771,7 +781,11 @@ mod tests {
         let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
         let press = || {
             PRESSED.lock().unwrap().clear();
-            unsafe { SendInput(&[key(false), key(true)], size_of::<INPUT>() as i32) };
+            // как живой палец: нажал, подержал, отпустил
+            for up in [false, true] {
+                unsafe { SendInput(&[key(up)], size_of::<INPUT>() as i32) };
+                wait(60);
+            }
             wait(400);
             PRESSED.lock().unwrap().clone()
         };
@@ -787,6 +801,7 @@ mod tests {
         if std::env::var_os("CI").is_some() {
             snipping(false);
             wait(1500);
+            tell(WM_SYNC);
             tell(WM_LOSE);
             assert_eq!(press(), ["запасное сочетание"], "перехвата нет, а нажатие пропало: {}", REFUSED.lock().unwrap());
             assert!(!snipping_takes_it());
