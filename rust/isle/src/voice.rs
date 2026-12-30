@@ -391,6 +391,10 @@ pub fn preview(t: &str) -> String {
 const BARS: usize = 44;
 /// новый столбик раз в столько секунд
 const STEP: f32 = 0.11;
+/// тише этого фон комнаты не считаем, дБ
+const QUIET: f32 = -60.0;
+/// насколько громкие слоги выше обычных
+const CURVE: f32 = 1.9;
 
 /// Столбики громкости: чем громче, тем выше; плывут справа налево.
 pub struct Wave {
@@ -412,7 +416,7 @@ impl Default for Wave {
             acc: 0.0,
             grow: 0.0,
             loud: 0.0,
-            top: -30.0,
+            top: -36.0,
             floor: None,
         }
     }
@@ -425,21 +429,27 @@ impl Wave {
         while self.acc >= STEP {
             self.acc -= STEP;
             self.lv.copy_within(1.., 0);
-            // громкость — в децибелах, от фона микрофона до недавнего пика речи; пик держится минимум на 18 дБ выше фона
+            // громкость — в децибелах. Фон комнаты ползёт вверх медленно, вниз падает сразу. Ноль до первого звука —
+            // микрофон ещё не проснулся, фон по нему не меряем; ноль после — это шумодав, то есть тишина
             let db = 20.0 * self.pending.max(1e-5).log10();
-            let floor = match self.floor {
-                Some(f) if db >= f => f + if db - f < 12.0 { 0.35 } else { 0.03 },
-                _ => db,
-            };
-            self.floor = Some(floor);
+            self.floor = match self.floor {
+                None if self.pending <= 0.0 => None,
+                // могли заговорить сразу, поэтому первый звук — фон не громче этого
+                None => Some(db.min(-52.0)),
+                Some(f) if db >= f => Some(f + if db - f < 16.0 { 0.35 } else { 0.03 }),
+                _ => Some(db),
+            }
+            .map(|f| f.max(QUIET));
+            let floor = self.floor.unwrap_or(QUIET);
             // пики над фоном комнаты: шёпот — 10–15 дБ, речь — около 36, крик — за 50; шумодав делает фон нулевым, отсюда предел
             let over = (db - floor.max(-52.0) - 8.0) / 44.0;
             self.loud += (over.clamp(0.0, 1.0) - self.loud) * 0.6;
-            self.top = if db > self.top { db } else { self.top - 1.2 };
-            let (top, bottom) = (self.top.max(floor + 18.0), floor + 5.0);
-            let v = ((db - bottom) / (top - bottom).max(6.0)).clamp(0.0, 1.0);
-            let v = 1.0 - (1.0 - v) * (1.0 - v);
-            self.lv[BARS - 1] = self.lv[BARS - 2] * 0.45 + v * 0.55;
+            // верх шкалы — самое громкое за последнее время; спадает медленно, иначе и тихий слог упрётся в потолок
+            self.top = if db > self.top { db } else { self.top - 0.15 };
+            let bottom = floor + 4.0;
+            self.top = self.top.max(bottom + 17.0);
+            let v = ((db - bottom) / (self.top + 1.0 - bottom)).clamp(0.0, 1.0).powf(CURVE);
+            self.lv[BARS - 1] = self.lv[BARS - 2] * 0.2 + v * 0.8;
             self.pending = 0.0;
         }
         self.grow += (self.lv[BARS - 1] - self.grow) * (1.0 - (-13.0 * dt).exp());
@@ -499,6 +509,99 @@ mod tests {
         assert_eq!(&w[36..44], b"data\x04\0\0\0");
     }
 
+    /// Говорить `secs` секунд с паузами; вернуть высоты столбиков: в словах и в конце пауз.
+    fn talk(w: &mut Wave, fps: usize, secs: usize, gain: f32, room: f32) -> (Vec<f32>, Vec<f32>) {
+        let (mut words, mut pauses) = (Vec::new(), Vec::new());
+        for i in 0..secs * fps {
+            let t = i as f32 / fps as f32;
+            // слоги по 0,22 с, слова 1,8 с, пауза 0,7 с
+            let (at, syllable) = (t % 2.5, [1.0, 0.25, 0.6, 0.12][(t / 0.22) as usize % 4]);
+            w.step(if at < 1.8 { (gain * syllable).max(room) } else { room }, 1.0 / fps as f32);
+            match at {
+                0.3..1.8 => words.push(w.lv[BARS - 1]),
+                2.2..2.5 => pauses.push(w.lv[BARS - 1]),
+                _ => {}
+            }
+        }
+        words.sort_by(f32::total_cmp);
+        (words, pauses)
+    }
+
+    /// Полоски живые: тихие слоги заметно ниже громких, в потолок упирается меньшинство, паузы у пола.
+    fn alive(name: &str, (words, pauses): (Vec<f32>, Vec<f32>)) {
+        let at = |p: usize| words[words.len() * p / 100];
+        let full = words.iter().filter(|v| **v > 0.95).count() * 100 / words.len();
+        let pause = pauses.iter().fold(0.0f32, |a, b| a.max(*b));
+        assert!(at(95) > 0.6, "{name}: громкие слоги низкие, {}", at(95));
+        assert!(at(95) - at(10) > 0.3, "{name}: слоги одной высоты, {}..{}", at(10), at(95));
+        assert!(full < 50, "{name}: в потолке {full} %");
+        assert!(pause < 0.2, "{name}: пауза высотой {pause}");
+    }
+
+    #[test]
+    fn волна_живая_у_любого_микрофона() {
+        for (gain, room) in [(0.9, 0.0), (0.9, 0.0015), (0.9, 0.008), (0.2, 0.0), (0.2, 0.0015), (0.05, 0.0), (0.05, 0.001)] {
+            let mut w = Wave::default();
+            // микрофон просыпается, потом секунда тишины
+            (0..12).for_each(|_| w.step(0.0, 1.0 / 60.0));
+            (0..60).for_each(|_| w.step(room, 1.0 / 60.0));
+            alive(&format!("голос {gain}, комната {room}"), talk(&mut w, 60, 15, gain, room));
+        }
+    }
+
+    #[test]
+    fn волна_живая_если_заговорить_сразу() {
+        for wake in [0, 12] {
+            let mut w = Wave::default();
+            (0..wake).for_each(|_| w.step(0.0, 1.0 / 60.0));
+            alive(&format!("спали {wake} кадров"), talk(&mut w, 60, 5, 0.3, 0.0015));
+        }
+    }
+
+    #[test]
+    fn волна_не_зависит_от_частоты_монитора() {
+        let mean = |fps| {
+            let (words, pauses) = talk(&mut Wave::default(), fps, 15, 0.3, 0.0015);
+            let m = words.iter().sum::<f32>() / words.len() as f32;
+            alive(&format!("{fps} кадров"), (words, pauses));
+            m
+        };
+        let base = mean(60);
+        for fps in [30, 144, 240] {
+            assert!((mean(fps) - base).abs() < 0.08, "{fps}: {} против {base}", mean(fps));
+        }
+    }
+
+    #[test]
+    fn волна_живая_до_конца_долгой_диктовки() {
+        let mut w = Wave::default();
+        talk(&mut w, 60, 300, 0.3, 0.002);
+        alive("шестая минута", talk(&mut w, 60, 15, 0.3, 0.002));
+    }
+
+    #[test]
+    fn волна_приходит_в_себя_после_кашля() {
+        let mut w = Wave::default();
+        talk(&mut w, 60, 5, 0.1, 0.0015);
+        (0..15).for_each(|_| w.step(1.0, 1.0 / 60.0));
+        talk(&mut w, 60, 5, 0.1, 0.0015);
+        alive("после кашля", talk(&mut w, 60, 10, 0.1, 0.0015));
+    }
+
+    #[test]
+    fn в_тишине_волна_лежит() {
+        for room in [0.0, 0.0005, 0.002, 0.006] {
+            let mut w = Wave::default();
+            // первые секунды волна привыкает к комнате
+            (0..300).for_each(|_| w.step(room, 1.0 / 60.0));
+            let top = (0..300).fold(0.0f32, |a, i| {
+                w.step(room * if i % 7 < 3 { 1.0 } else { 0.8 }, 1.0 / 60.0);
+                a.max(w.lv[BARS - 1])
+            });
+            assert!(top < 0.1 && w.now() < 0.05, "комната {room}: {top} {}", w.now());
+        }
+    }
+
     #[test]
     fn волна_растёт_от_голоса() {
         // громкость: шёпот, речь и крик различимы, в том числе после шумодава с нулевым фоном
@@ -511,6 +614,23 @@ mod tests {
             let (hush, low, talk, shout) = (hear(room), hear(0.01), hear(0.15), hear(0.95));
             assert!(hush < 0.05 && low < 0.3 && low < talk, "{hush} {low} {talk}");
             assert!((0.45..0.75).contains(&talk) && shout > 0.9, "{talk} {shout}");
+        }
+        // микрофон отдаёт звук не сразу, шумодав в паузах даёт ноль: слоги всё равно разной высоты, пауза — у пола
+        for (gain, room) in [(0.9, 0.0), (0.2, 0.0015), (0.03, 0.0015), (0.2, 0.008)] {
+            let mut w = Wave::default();
+            (0..20).for_each(|_| w.step(0.0, 0.016));
+            let mut seen = Vec::new();
+            for i in 0..600 {
+                let word = i % 150 < 110;
+                let syllable = [1.0, 0.25, 0.6, 0.12][i / 14 % 4];
+                w.step(if word { gain * syllable } else { room }, 0.016);
+                if i > 150 {
+                    seen.push(w.lv[BARS - 1]);
+                }
+            }
+            seen.sort_by(f32::total_cmp);
+            let at = |p: usize| seen[seen.len() * p / 100];
+            assert!(at(10) < 0.1 && at(50) < 0.85 && at(97) > 0.6, "{gain} {room}: {} {} {}", at(10), at(50), at(97));
         }
         let mut w = Wave::default();
         (0..60).for_each(|_| w.step(0.001, 0.016));
