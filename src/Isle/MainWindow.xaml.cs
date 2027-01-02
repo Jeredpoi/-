@@ -515,6 +515,7 @@ namespace Isle
             }
             catch (Exception ex) { Journal.Error("snow", ex); }
             ApplyPrintScreenHook();
+            ApplyPrintScreenHotkey();
         }
 
         /// <summary>Вызвать снежный бульдозер: сгребёт снег с низа экрана и с окон.</summary>
@@ -562,6 +563,19 @@ namespace Isle
                 _kbThread = null;
                 _kbHook = IntPtr.Zero;
             }
+        }
+
+        /// <summary>
+        /// Запасной путь для PrintScreen. Пока впереди окно, запущенное от администратора, Windows не показывает
+        /// перехвату клавиатуры ни одной клавиши — и сама клала в буфер снимок всего экрана. Горячая клавиша
+        /// приходит и тогда. В обычных окнах перехват съедает нажатие раньше, поэтому дважды снимок не откроется.
+        /// </summary>
+        private void ApplyPrintScreenHotkey()
+        {
+            if (_registeredHotkeys.Remove(HkPrint)) Win32.UnregisterHotKey(_hwnd, HkPrint);
+            if (!AppSettings.Current.PrintScreenIsle) return;
+            if (Win32.RegisterHotKey(_hwnd, HkPrint, Win32.MOD_NOREPEAT, 0x2C /* VK_SNAPSHOT */)) _registeredHotkeys.Add(HkPrint);
+            else Journal.Warn("hotkey", "PrintScreen не удалось зарегистрировать (занято другой программой) — поверх окон администратора снимок сделает Windows");
         }
 
         private volatile bool _capsKeyDown;
@@ -826,6 +840,7 @@ namespace Isle
             ApplyPrintScreenHook();
             bool ok = !on || _kbHook != IntPtr.Zero;
             if (!ok) AppSettings.Current.PrintScreenIsle = false;
+            ApplyPrintScreenHotkey();
             AppSettings.Current.Save();
             return ok;
         }
