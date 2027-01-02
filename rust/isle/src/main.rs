@@ -334,6 +334,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             _ => {}
         },
         WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => push(Ev::Escape),
+        // Alt+F4 на открытой панели сворачивает её, а не закрывает Isle без сохранения
+        WM_SYSCOMMAND if wp.0 & 0xFFF0 == SC_CLOSE as usize => push(Ev::Escape),
         WM_KEYDOWN => push(Ev::Key(wp.0 as u16)),
         WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16) as u16 as i16)),
         WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE => push(Ev::Deactivated),
@@ -835,6 +837,8 @@ impl App {
                     self.remove_shortcut(i as usize);
                 }
             }
+            // пишут ответ — промах правой кнопкой его не выбрасывает
+            Ev::Right if self.island.state == State::Toast && self.island.toasts.typing.is_some() => {}
             // правый клик по плашке — убрать её
             Ev::Right if self.island.toasts.listening() => self.voice_cancel(),
             Ev::Right if self.island.state == State::Toast && !self.island.toasts.ringing() => {
@@ -1252,6 +1256,8 @@ impl App {
         let text = self.island.toasts.typing.as_ref().map(|e| e.text().trim().to_string()).unwrap_or_default();
         if !text.is_empty() {
             self.toast_say(text);
+            // отправленное — уже не черновик
+            self.island.toasts.draft = None;
         }
     }
 
@@ -2188,6 +2194,10 @@ impl App {
         });
         if ticks {
             self.winter_tick();
+            // таймер и напоминания звонят и при открытом меню; раскрытую панель под ним не трогаем
+            if self.island.state != State::Expanded {
+                self.alarms();
+            }
             if self.island.state == State::Expanded {
                 // подсказка кнопки под меню не нужна
                 self.island.panel.set_hover(None);

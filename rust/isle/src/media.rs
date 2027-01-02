@@ -139,6 +139,8 @@ struct Worker {
     key: String,
     // оптимистичное состояние после нажатия: Windows сообщает о паузе с опозданием и на миг вернула бы старое
     hold: Option<(Instant, bool)>,
+    /// когда перечитать обложку: плеер мог прислать новое название раньше новой картинки
+    recheck: Option<Instant>,
     preferred: Option<String>,
     /// названия треков остальных источников — для меню
     titles: std::collections::HashMap<String, String>,
@@ -232,6 +234,7 @@ impl Worker {
             msg,
             key: String::new(),
             hold: None,
+            recheck: None,
             preferred: None,
             titles: Default::default(),
         };
@@ -420,7 +423,14 @@ impl Worker {
             }
         }
         // сначала текст и время, обложку догружаем следом — не ждём её
-        let need_cover = info.cover.is_none() && thumb.is_some();
+        if changed {
+            self.recheck = Some(Instant::now() + Duration::from_secs(2));
+        }
+        let again = self.recheck.is_some_and(|t| Instant::now() >= t);
+        if again {
+            self.recheck = None;
+        }
+        let need_cover = (info.cover.is_none() || again) && thumb.is_some();
         self.publish(info.clone());
         if changed {
             // название трека в журнал не пишем (пользовательские данные) — только плеер и состояние
@@ -441,6 +451,7 @@ impl Worker {
                 Ok(c) => {
                     if let Ok(mut cur) = self.shared.lock()
                         && cur.title == info.title
+                        && cur.cover.as_ref().is_none_or(|o| o.bgra != c.bgra)
                     {
                         cur.cover = Some(Arc::new(c));
                     }

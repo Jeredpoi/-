@@ -989,7 +989,9 @@ impl Home {
         }
         if inr(57.0, LAUNCH_IN_T, self.shortcuts_r() - 57.0, 38.0) {
             let i = ((x - 57.0) / SHORT_STEP) as usize;
-            return (i < self.shortcuts.len() && (x - 57.0) % SHORT_STEP < 38.0).then_some(Hit::Shortcut(i as u8));
+            // ярлык, который не влез целиком, не рисуется — и не нажимается
+            let whole = 57.0 + i as f32 * SHORT_STEP + 38.0 <= self.shortcuts_r();
+            return (whole && i < self.shortcuts.len() && (x - 57.0) % SHORT_STEP < 38.0).then_some(Hit::Shortcut(i as u8));
         }
         if !(0.0..CARD_W).contains(&x) || !(0.0..CARD_H).contains(&y) {
             return None;
@@ -1240,12 +1242,12 @@ impl Home {
         let tr = gfx::rect(ox + sl + 25.0, oy + st + 1.0, ox + sl + sw, oy + st + sh - 1.0);
         k.text(g, &self.sources_text(), &self.f.count, tr, theme::FG, sa);
 
-        // обложка и подписи: столбик по центру верхнего ряда; не влез — обрезается по ряду, как в WPF
+        // обложка и подписи: столбик по центру верхнего ряда; не влез — низ обрезается по ряду, а верх обложки и тень целы
         let head_h: f32 = 84.0 + 10.0 + 15.0 * LH + 2.0 + 12.0 * LH + 3.0 + 9.0 * LH;
         let top = oy + IN + (HEAD_B - IN - head_h) / 2.0;
         unsafe {
             g.ctx
-                .PushAxisAlignedClip(&gfx::rect(ox + IN, oy + IN, ox + IN + cw, oy + HEAD_B), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE)
+                .PushAxisAlignedClip(&gfx::rect(ox + IN, oy + 1.0, ox + IN + cw, oy + HEAD_B), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE)
         };
         let small = self.player == Player::Compact;
         let side = if small { 72.0 } else { 84.0 };

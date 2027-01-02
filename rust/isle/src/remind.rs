@@ -63,10 +63,16 @@ impl Reminders {
     pub fn sync(&mut self) -> bool {
         let now = crate::storage::mtime(FILE);
         let changed = now.is_some() && now != self.seen;
-        if changed {
-            *self = Self::load();
+        if !changed {
+            return false;
         }
-        changed
+        let new = Self::load();
+        // файл занят: список в памяти прежний, в следующий раз попробуем снова
+        if crate::storage::is_blocked(FILE) {
+            return false;
+        }
+        *self = new;
+        true
     }
 
     fn save(&mut self) {

@@ -74,12 +74,24 @@ mod code {
 /// Переезд в цифрах: (было, стало, подпись). «Было» 0 — считаем с нуля.
 pub const STATS: [(u32, u32, &str); 6] = [
     (0, 55_335, "строк было на C#"),
-    (0, code::LINES, "строк стало на Rust"),
+    (0, code::LINES, "строк на Rust"),
     (0, code::FILES, "файлов кода с нуля"),
     (0, code::TESTS, "проверок в каждой сборке"),
     (230, 5, "МБ на диске"),
     (236, 94, "МБ памяти"),
 ];
+
+/// Числа сборки меняются сами — первое слово подписи подстраивается: «324 проверки», «325 проверок».
+pub fn counted(n: u32, what: &str) -> String {
+    let (word, rest) = what.split_once(' ').unwrap_or((what, ""));
+    let word = match word {
+        "строк" => crate::texttools::plural(n as usize, "строка", "строки", "строк"),
+        "файлов" => crate::texttools::plural(n as usize, "файл", "файла", "файлов"),
+        "проверок" => crate::texttools::plural(n as usize, "проверка", "проверки", "проверок"),
+        w => w,
+    };
+    format!("{word} {rest}")
+}
 
 /// Граница сезона `SnowFrom` или `SnowTo` как «15.12».
 pub fn snow_date(m: &serde_json::Map<String, serde_json::Value>, key: &str) -> String {
@@ -473,14 +485,7 @@ pub fn sections() -> Vec<Section> {
                 group("ТЕКСТ ПЕСНИ"),
                 flag(TEXT, "LyricsEnabled", true, "Текст песни", "Строки в такт музыке"),
                 flag(LAYERS, "LyricsOnHome", true, "На Главной", "Справа от обложки").under("LyricsEnabled"),
-                text(
-                    KEY,
-                    "SpicyKeyProtected",
-                    "Ключ Spicy Lyrics",
-                    "Запасной источник текстов, можно без своего",
-                    "Вставь ключ",
-                )
-                .under("LyricsEnabled"),
+                text(KEY, "SpicyKeyProtected", "Ключ Spicy Lyrics", "Запасные тексты, не обязателен", "Вставь ключ").under("LyricsEnabled"),
                 group("SPOTIFY · ПО ЖЕЛАНИЮ"),
                 text(KEY, "SpotifyClientId", "Client ID", "Из своего приложения Spotify", "Вставь Client ID"),
                 press(Press::SpotifyUri),

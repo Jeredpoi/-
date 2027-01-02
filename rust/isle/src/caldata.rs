@@ -422,6 +422,10 @@ pub fn expand(e: &Event, from: Dt, to: Dt) -> Vec<(Dt, Dt)> {
         if s > to || r.until.is_some_and(|u| s > u) {
             break;
         }
+        // «каждый день по будням»: остальные дни не повтор, в счёт COUNT не входят
+        if r.freq == Freq::Daily && !r.by_day.is_empty() && !r.by_day.contains(&s.dow()) {
+            continue;
+        }
         // 31-е число в коротком месяце пропускаем, как делают календари (и в счёт COUNT оно не входит)
         if r.freq == Freq::Monthly && s.day() != e.start.day() {
             continue;
@@ -712,6 +716,9 @@ pub mod ics {
         let mut cur: Option<Event> = None;
         let mut has_start = false;
         let mut in_alarm = false;
+        let mut cancelled = false;
+        // день начала в поясе самого календаря: по нему считаны дни недели в повторе
+        let mut raw_day: Option<i64> = None;
         let mut end: Option<Dt> = None;
         let mut duration: Option<i64> = None;
         for (name, prms, value) in lines(text) {
@@ -721,6 +728,8 @@ pub mod ics {
                     ..Default::default()
                 });
                 has_start = false;
+                cancelled = false;
+                raw_day = None;
                 end = None;
                 duration = None;
                 continue;
@@ -749,6 +758,15 @@ pub mod ics {
                     if !e.all_day && e.reminder.is_none() {
                         e.reminder = Some(10);
                     }
+                    // STATUS бывает и раньше SUMMARY — помечаем, когда прочитано всё
+                    if cancelled {
+                        e.title = format!("✕ {}", e.title);
+                    }
+                    // «вторник 19:00» в Нью-Йорке — здесь уже среда
+                    if let (Some(r), Some(raw)) = (&mut e.rule, raw_day) {
+                        let shift = e.start.days() - raw;
+                        r.by_day.iter_mut().for_each(|d| *d = (*d as i64 + shift).rem_euclid(7) as u32);
+                    }
                     list.push(e);
                 }
                 cur = None;
@@ -772,6 +790,7 @@ pub mod ics {
                     if let Some((s, all)) = date(&value, &prms) {
                         e.start = s;
                         e.all_day = all;
+                        raw_day = value.trim().get(..8).and_then(|d| date(d, &Params::new())).map(|d| d.0.days());
                         has_start = true;
                     }
                 }
@@ -790,7 +809,7 @@ pub mod ics {
                     }
                 }
                 "RECURRENCE-ID" => e.rid = date(&value, &prms).map(|d| d.0),
-                "STATUS" if value == "CANCELLED" => e.title = format!("✕ {}", e.title),
+                "STATUS" if value == "CANCELLED" => cancelled = true,
                 _ => {}
             }
         }
@@ -1180,5 +1199,16 @@ mod tests {
         assert_eq!(list[0].rule.as_ref().map(|r| r.freq), Some(Freq::Yearly));
         assert_eq!(list[1].title, "Долгая");
         assert_eq!(list[1].end, Dt::new(2026, 12, 21, 9, 45, 0));
+    }
+
+    #[test]
+    fn отменённый_повтор_и_дни_недели() {
+        let head = "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261201T233000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=TU\r\nSUMMARY:x\r\nEND:VEVENT\r\n";
+        // STATUS раньше SUMMARY — так пишет Google
+        let gone = "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261208T233000Z\r\nRECURRENCE-ID:20261208T233000Z\r\nSTATUS:CANCELLED\r\nSUMMARY:x\r\nEND:VEVENT\r\n";
+        let l = ics::parse(&format!("{head}{gone}"), "f");
+        assert_eq!((l.len(), l[0].ex.len(), l[0].title.as_str()), (1, 1, "x"));
+        // в каком бы поясе ни стоял ПК, день повтора — день самого события
+        assert_eq!(l[0].rule.as_ref().unwrap().by_day, [l[0].start.dow()]);
     }
 }

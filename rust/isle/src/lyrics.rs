@@ -7,8 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::DirectWrite::{DWRITE_HIT_TEST_METRICS, IDWriteTextLayout};
-use windows::Win32::Networking::WinHttp::*;
-use windows::core::{HSTRING, PCWSTR, w};
 
 /// Строка песни: с какой секунды и что поют. Пустой текст — проигрыш.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -621,64 +619,17 @@ pub fn enc(s: &str) -> String {
     o
 }
 
-/// HTTPS GET через WinHTTP (системный прокси). Ответы с разметкой бывают по нескольку мегабайт.
+/// Запрос к LRCLIB. Отказ (429, 5xx) — не «текста нет»: иначе песня запомнилась бы без текста.
 fn http_get(host: &str, path: &str) -> Option<Vec<u8>> {
-    struct H(*mut core::ffi::c_void);
-    impl Drop for H {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    let _ = WinHttpCloseHandle(self.0);
-                }
-            }
-        }
+    // сервис просит в заголовке имя, версию и адрес; через VPN 10 с не хватало
+    const AGENT: &str = concat!("Isle/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Jeredpoi/-)");
+    let s = crate::http::Session::new(AGENT, 30_000).ok()?;
+    let (status, body) = s.bytes(&format!("https://{host}{path}"), &[], &mut |_| {}).ok()?;
+    if status != 200 {
+        crate::journal::debug("lyrics", &format!("lrclib ответил кодом {status}"));
+        return None;
     }
-    unsafe {
-        let s = H(WinHttpOpen(
-            w!("Isle/0.4 (desktop island app)"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        ));
-        if s.0.is_null() {
-            return None;
-        }
-        // через VPN 10 с не хватало
-        let _ = WinHttpSetTimeouts(s.0, 30000, 30000, 30000, 30000);
-        let c = H(WinHttpConnect(s.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0));
-        if c.0.is_null() {
-            return None;
-        }
-        let r = H(WinHttpOpenRequest(
-            c.0,
-            w!("GET"),
-            &HSTRING::from(path),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        ));
-        if r.0.is_null() {
-            return None;
-        }
-        WinHttpSendRequest(r.0, None, None, 0, 0, 0).ok()?;
-        WinHttpReceiveResponse(r.0, std::ptr::null_mut()).ok()?;
-        let mut out = Vec::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let mut n = 0u32;
-            WinHttpReadData(r.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n).ok()?;
-            if n == 0 {
-                break;
-            }
-            out.extend_from_slice(&buf[..n as usize]);
-            if out.len() > 32 * 1024 * 1024 {
-                return None;
-            }
-        }
-        Some(out)
-    }
+    Some(body)
 }
 
 #[cfg(test)]

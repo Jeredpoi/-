@@ -319,9 +319,10 @@ fn answer(s: &Settings, history: &[Msg], warn: &impl Fn(String, String)) -> std:
             match parse(&r) {
                 Ok(v) => break openai_text(&v) + cut_note(&v),
                 // «Request too large … Limit 1000» — короче ответ и короче история
-                Err(e) if tries < 2 => {
+                // кончился лимит (429) — повтор не поможет, только потратит его дальше
+                Err(e) if tries < 2 && (r.status == 413 || e.contains("too large")) => {
                     let Some(limit) = limit_of(&e) else { return Err(e) };
-                    max = (limit - 150).max(150);
+                    max = (limit - 150).clamp(150, max);
                     let cut = msgs.len().saturating_sub(4).min(6);
                     msgs.drain(..cut);
                     tries += 1;

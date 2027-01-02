@@ -50,7 +50,7 @@ const VERBS: [&str; 24] = [
     "оформ",
 ];
 // …и с чем: с текстом или сообщением в поле
-const WHAT: [&str; 16] = [
+const WHAT: [&str; 14] = [
     "текст",
     "сообщени",
     "написанн",
@@ -60,9 +60,7 @@ const WHAT: [&str; 16] = [
     "предложени",
     "письм",
     "фраз",
-    "пост",
     "комментари",
-    "в поле",
     "выделенн",
     "написал",
     "напечатал",
@@ -73,7 +71,10 @@ const WHAT: [&str; 16] = [
 fn is_edit(t: &str) -> bool {
     let t = t.to_lowercase();
     let verb = t.split(|c: char| !c.is_alphanumeric()).any(|w| VERBS.iter().any(|v| w.starts_with(v)));
-    verb && WHAT.iter().any(|w| t.contains(w))
+    // «пост» — только целым словом: иначе «поставь на паузу» сочли бы правкой и переписали чужое поле
+    let post = ["пост", "поста", "посту", "постом", "посте", "посты"];
+    let what = |w: &str| post.contains(&w) || WHAT.iter().any(|x| w.starts_with(x));
+    verb && (t.contains("в поле") || t.split(|c: char| !c.is_alphanumeric()).any(what))
 }
 
 pub fn short(t: &str, n: usize) -> String {
@@ -260,10 +261,17 @@ fn rewrite(s: &crate::settings::Settings, request: &str, hwnd: HWND, say: &dyn F
         return Err(("Не нашёл текст", "Поставь курсор в поле с текстом и повтори команду".into()));
     }
     let old = clip::paste_text(hwnd);
+    // текста нет — там могла быть картинка или файлы
+    let other = if old.is_none() { clip::for_chat(hwnd) } else { None };
     let restore = || {
         clip::ignore(1000);
         if let Some(o) = &old {
             clip::copy_text(hwnd, o);
+        }
+        match &other {
+            Some(clip::Got::Files(f)) => _ = clip::copy_files(hwnd, f),
+            Some(clip::Got::Image(px, w, h)) => _ = clip::copy_image(hwnd, px, *w, *h, None),
+            _ => {}
         }
     };
     let text = clip::grab(hwnd).or_else(|| {
@@ -316,6 +324,9 @@ mod tests {
     fn правка_текста_или_команда() {
         assert!(is_edit("Сделай этот текст официальнее"));
         assert!(is_edit("исправь ошибки в сообщении"));
+        assert!(is_edit("Сократи пост"));
+        assert!(!is_edit("убери звук и поставь на паузу"));
+        assert!(!is_edit("замени таймер, поставь на 10 минут"));
         assert!(!is_edit("Открой телеграм"));
         assert!(!is_edit("Сделай громкость тридцать"));
         assert_eq!(short("привет", 3), "при…");

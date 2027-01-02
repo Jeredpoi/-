@@ -376,7 +376,7 @@ impl WeatherView {
             cloud: fill_geo(g, CLOUD)?,
             bolt: fill_geo(g, BOLT)?,
             moon_big: crescent(g, 12.0, 12.0, 1.0)?,
-            moon_small: crescent(g, 15.5, 8.5, 0.7)?,
+            moon_small: crescent(g, 18.0, 5.6, 0.75)?,
             refresh: ui::geo(g, REFRESH)?,
             pin: ui::geo(g, PIN)?,
         };

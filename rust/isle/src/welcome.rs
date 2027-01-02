@@ -433,7 +433,7 @@ impl Win {
             bits: Vec::new(),
             rng: Rng::new(std::process::id() as u64),
             found,
-            key: key.replace('+', " + "),
+            key: key.replace('+', " + ").replace("Space", "Пробел"),
             hello,
             mouse: (-1.0, -1.0),
             glow: [0.0; 2],

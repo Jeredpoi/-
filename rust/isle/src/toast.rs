@@ -378,6 +378,8 @@ pub struct Toasts {
     pub hover: Option<Btn>,
     /// поле ответа текущей плашки
     pub typing: Option<Edit>,
+    /// недописанный ответ, который перебила другая плашка: чей и что
+    pub draft: Option<(String, String)>,
     /// кнопки проявляются, когда нашлись
     acts_a: f32,
     /// секунд с появления кнопок или поля ответа и откуда поле вырастает
@@ -452,6 +454,7 @@ impl Toasts {
             stack: 0.0,
             hover: None,
             typing: None,
+            draft: None,
             acts_a: 0.0,
             grow: GROW,
             seed: (0.0, 0.0, REPLY_W),
@@ -477,6 +480,8 @@ impl Toasts {
             }
             // «Снимок скопирован» и так про последний: счётчик ни к чему
             s.count = 1;
+            // подпись «Снимок» повторяла заголовок и пряталась под кнопкой
+            s.source.clear();
             s.edit = Some((o.shot, o.saved));
         })
     }
@@ -603,6 +608,10 @@ impl Toasts {
     pub fn write(&mut self, g: &Gfx) -> Option<(f64, f64)> {
         let mut e = Edit::new(g, true, 13.0, REPLY_W, SEND, (11.0, 8.0), "Ответ…").ok()?;
         e.focus(true);
+        // начатый ответ этому же человеку
+        if let Some((_, t)) = self.draft.take_if(|d| self.cur.as_ref().is_some_and(|c| c.key == d.0)) {
+            e.insert(&t, false);
+        }
         self.typing = Some(e);
         (self.acts_a, self.grow) = (0.0, 0.0);
         if let Some(c) = &self.cur {
@@ -678,7 +687,12 @@ impl Toasts {
     /// Сменить плашку: прежняя начинает гаснуть, новая — появляться.
     fn change(&mut self, s: Option<Shown>, calm: bool) {
         if s.as_ref().map(|s| &s.key) != self.cur.as_ref().map(|c| &c.key) {
-            self.typing = None;
+            if let (Some(e), Some(c)) = (self.typing.take(), &self.cur) {
+                let t = e.text();
+                if !t.trim().is_empty() {
+                    self.draft = Some((c.key.clone(), t));
+                }
+            }
             (self.acts_a, self.grow) = (1.0, GROW);
         }
         self.old = std::mem::replace(&mut self.cur, s);
@@ -874,8 +888,16 @@ impl Toasts {
             Some(VOICE) => return true,
             // итог ответа важнее раскладки, а «Отправляю…» из очереди вернулось бы уже неправдой
             Some(k) if k.starts_with(ANSWER) => return true,
+            // вопрос Claude ждёт ответа недолго — не отодвигаем
+            Some(_) if self.cur.as_ref().is_some_and(Shown::asked) => return true,
             // пропущенное напоминание вернёт в очередь `next`
-            Some(_) => self.queue.extend(self.cur.clone().filter(|c| !c.missed)),
+            Some(_) => {
+                self.queue.extend(self.cur.clone().filter(|c| !c.missed));
+                // плашка ещё вернётся — из центра уведомлений Windows её не убираем
+                if let Some(c) = self.cur.as_mut().filter(|c| !c.missed) {
+                    c.read = false;
+                }
+            }
             None => {}
         }
         self.queue.push_front(n);
@@ -898,7 +920,9 @@ impl Toasts {
                 "Кнопка справа выключит его во всей системе"
             }
             .into(),
-            glyph: ui::geo(g, MIC_ON).ok().map(|i| (i, if off { theme::status::ERROR } else { MIC_C })),
+            glyph: ui::geo(g, if off { MIC_OFF } else { MIC_ON })
+                .ok()
+                .map(|i| (i, if off { theme::status::ERROR } else { MIC_C })),
             mic: Some(off),
             dur: Duration::from_secs(5),
             ..blank()
@@ -1438,7 +1462,8 @@ impl Toasts {
             });
         }
         if src_w > 0.0 {
-            let r = gfx::rect(right - src_w + 14.0, top + td, right, top + td + HEAD_H);
+            // точка запаса: ровно по мерке текст порой обрезается многоточием
+            let r = gfx::rect(right - src_w + 13.0, top + td, right, top + td + HEAD_H);
             k.text(g, &c.source, &self.src_fmt, r, theme::MUTED, ta * (1.0 - cross * 1.6).max(0.0));
         }
         if cross > 0.01 && c.alarm.is_none() {
@@ -1977,7 +2002,9 @@ fn build(n: Note, key: String, count: u32) -> Shown {
     let foreign = !n.app_id.is_empty() || n.id != 0 && !app.is_empty();
     // клик по плашке всегда ведёт в саму программу, ссылка и код — отдельной кнопкой
     let action = match &url {
-        None if code.is_none() && notify::is_download(&all) => Action::Folder(std::env::var("USERPROFILE").map(|p| p + "\\Downloads").unwrap_or_default()),
+        None if code.is_none() && (notify::is_download(&title) || n.app_id.is_empty() && notify::is_download(&all)) => {
+            Action::Folder(std::env::var("USERPROFILE").map(|p| p + "\\Downloads").unwrap_or_default())
+        }
         _ if !n.app_id.is_empty() => Action::App(n.app_id.clone(), app.clone()),
         Some(u) => Action::Url(u.clone()),
         None if foreign => Action::App(String::new(), app.clone()),
@@ -2036,6 +2063,11 @@ mod tests {
             matches!(&b("", "Привет").action, Action::App(a, n) if a.is_empty() && n == "Почта"),
             "хозяин неизвестен — ищем по имени"
         );
+        assert!(
+            matches!(b("mail", "I downloaded it, ok?").action, Action::App(..)),
+            "слово в переписке — не загрузка"
+        );
+        assert!(matches!(b("", "Загрузка завершена").action, Action::Folder(_)));
         assert_eq!(b("mail", "Привет").mono.map(|m| m.0).as_deref(), Some("П"));
     }
 

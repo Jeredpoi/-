@@ -112,8 +112,12 @@ impl Store {
         if now.is_none() || now == self.seen {
             return false;
         }
-        self.seen = now;
         let d: Data = storage::load(FILE);
+        // файл занят — попробуем в следующий раз
+        if storage::is_blocked(FILE) {
+            return false;
+        }
+        self.seen = now;
         merge(&mut self.notes, d.notes, &self.gone, busy)
     }
 

@@ -2524,7 +2524,8 @@ impl Win {
             k.fill_round(g, x + 4.0, t + 4.0, w - 8.0, h - 8.0, 10.0, TILE, a);
             let c = if from > 0 { theme::status::SUCCESS } else { theme::accent() };
             k.text(g, &grouped(n.round() as u32), &f.big, gfx::rect(x, t + 10.0, x + w, t + 44.0), c, a);
-            let what = if from > 0 { format!("{what}, было {from}") } else { what.into() };
+            let what = list::counted(to, what);
+            let what = if from > 0 { format!("{what}, было {from}") } else { what };
             k.text(g, &what, &f.under, gfx::rect(x + 8.0, t + 44.0, x + w - 8.0, t + 64.0), DIM, a);
         }
     }
