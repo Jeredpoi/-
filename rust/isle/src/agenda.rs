@@ -85,9 +85,15 @@ impl Agenda {
 /// Какие напоминания этого события сейчас уместны.
 fn due_of(e: &Event, o: &Occ, now: Dt) -> Vec<(Kind, String)> {
     if e.all_day {
-        // одна плашка утром: в 9:00 или сразу, если Isle запустили позже
-        let today = o.start.date() == now.date() && now.hm().0 >= 9;
-        return if today { vec![(Kind::Day, "Сегодня".into())] } else { Vec::new() };
+        // одна плашка утром: в 9:00 или сразу, если Isle запустили позже; «за день» — ещё и накануне
+        if now.hm().0 < 9 {
+            return Vec::new();
+        }
+        if o.start.date() == now.date() {
+            return vec![(Kind::Day, "Сегодня".into())];
+        }
+        let eve = e.reminder >= Some(1440) && o.start.date() == now.date().add_days(1);
+        return if eve { vec![(Kind::Before, "Завтра".into())] } else { Vec::new() };
     }
     let mut v = Vec::new();
     if let Some(m) = e.reminder.filter(|m| *m > 0)
@@ -186,5 +192,11 @@ mod tests {
         assert!(kinds(&x, at(8, 59)).is_empty());
         assert_eq!(kinds(&x, at(9, 0)), [Kind::Day]);
         assert!(kinds(&x, at(9, 0).add_days(1)).is_empty());
+        assert!(kinds(&x, at(9, 0).add_days(-1)).is_empty());
+        // «за день» — накануне утром
+        let x = event(at(0, 0), Some(1440), true);
+        assert!(kinds(&x, at(8, 59).add_days(-1)).is_empty());
+        assert_eq!(kinds(&x, at(9, 0).add_days(-1)), [Kind::Before]);
+        assert!(kinds(&x, at(9, 0).add_days(-2)).is_empty());
     }
 }

@@ -376,6 +376,8 @@ impl NotesView {
         self.flush();
         if self.note().blank() {
             self.store.notes[self.cur].text = text.into();
+            // от стёртого текста осталось пустое оформление — открылось бы оно, а не новый текст
+            self.store.notes[self.cur].xaml.clear();
             self.store.notes[self.cur].updated = caldata::to_json_dt(caldata::now());
             self.open(self.cur);
         } else {

@@ -252,12 +252,27 @@ fn memory(src: &[&str], russian: bool) -> std::result::Result<Vec<String>, Strin
         let r = http.send("GET", &url, &[], &[]).map_err(crate::ai::offline)?;
         memory_text(&r.body)
     };
-    src.iter()
-        .map(|t| {
-            let parts: std::result::Result<Vec<String>, String> = pieces(t, 450).into_iter().map(one).collect();
-            parts.map(|p| p.join(" "))
-        })
-        .collect()
+    partly(src, |t| {
+        let parts: std::result::Result<Vec<String>, String> = pieces(t, 450).into_iter().map(one).collect();
+        parts.map(|p| p.join(" "))
+    })
+}
+
+/// Перевести по куску. Сервис отказал на полпути — готовое не выбрасываем: остальные куски пустые, они останутся как есть.
+fn partly(src: &[&str], one: impl Fn(&str) -> std::result::Result<String, String>) -> std::result::Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(src.len());
+    for t in src {
+        match one(t) {
+            Ok(x) => out.push(x),
+            Err(e) if out.is_empty() => return Err(e),
+            Err(_) => {
+                crate::journal::warn("translate", &format!("переведено кусков: {} из {}", out.len(), src.len()));
+                break;
+            }
+        }
+    }
+    out.resize(src.len(), String::new());
+    Ok(out)
 }
 
 fn memory_text(body: &str) -> std::result::Result<String, String> {
@@ -1166,5 +1181,18 @@ mod tests {
             y1: 15.0,
         };
         assert_eq!(colours(&s, &a), ([200, 210, 220], [10, 20, 30]));
+    }
+
+    #[test]
+    fn лимит_на_полпути_не_выбрасывает_готовое() {
+        let one = |t: &str| {
+            if t == "стоп" {
+                Err("лимит".to_string())
+            } else {
+                Ok(t.to_uppercase())
+            }
+        };
+        assert_eq!(partly(&["а", "стоп", "б"], one).unwrap(), ["А", "", ""]);
+        assert!(partly(&["стоп", "б"], one).is_err());
     }
 }

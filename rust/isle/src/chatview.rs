@@ -374,6 +374,7 @@ pub struct ChatView {
     files: Vec<String>,
     /// номер запроса: ответ на отменённый не нужен
     turn: u64,
+    last_turn: u64,
     /// разговоры, из которых ушли, не дождавшись ответа: номер запроса и чей он
     away: Vec<(u64, String)>,
     /// «Очистить историю» нажали первый раз
@@ -475,6 +476,7 @@ impl ChatView {
             rows: Vec::new(),
             files: Vec::new(),
             turn: 0,
+            last_turn: 0,
             away: Vec::new(),
             sure: false,
             busy: false,
@@ -1020,8 +1022,10 @@ impl ChatView {
     /// Последний ответ можно попросить заново — если по нему остров ничего не сделал: иначе напоминание поставилось бы дважды.
     fn can_again(&self, i: usize) -> bool {
         let r = &self.rows[i];
-        let acted = r.pieces.iter().any(|p| matches!(p.b.kind, Kind::Done | Kind::Fail));
-        i + 1 == self.rows.len() && !self.busy && !r.user && !r.bad && r.ask.is_none() && !acted && self.rows.iter().any(|r| r.user)
+        let Some(q) = self.rows.iter().rposition(|r| r.user) else { return false };
+        // ответ бывает из нескольких строк: сделанное и то, что ждало подтверждения
+        let acted = |r: &Row| r.ask.is_some() || r.pieces.iter().any(|p| matches!(p.b.kind, Kind::Done | Kind::Fail));
+        i + 1 == self.rows.len() && !self.busy && !r.user && !r.bad && !self.rows[q..].iter().any(acted)
     }
 
     /// Не ждать ответа.
@@ -1030,18 +1034,24 @@ impl ChatView {
             return;
         }
         self.busy = false;
-        self.turn += 1;
+        self.next_turn();
         self.rows.retain(|r| r.wait.is_none());
         let r = self.row(false, chatdata::STOPPED.into(), vec![]);
         self.push(r);
         self.save();
     }
 
+    /// Новый номер вопроса. Номера не повторяются: вернувшись в разговор, берём его прежний номер.
+    fn next_turn(&mut self) {
+        self.last_turn += 1;
+        self.turn = self.last_turn;
+    }
+
     /// Разговор из ленты — сервису; в ленте появляется «думает».
     fn dispatch(&mut self) {
         self.busy = true;
         self.ponder();
-        self.turn += 1;
+        self.next_turn();
         let list = chatdata::wire(&self.msgs());
         let mut wait = self.row(false, String::new(), vec![]);
         wait.wait = Some(Instant::now());
@@ -1122,13 +1132,6 @@ impl ChatView {
     pub fn late(&mut self, turn: u64, text: String) -> bool {
         let Some(i) = self.away.iter().position(|a| a.0 == turn) else { return false };
         let id = self.away.remove(i).1;
-        // успели вернуться
-        if id == self.session.id {
-            let r = self.row(false, text, vec![]);
-            self.push(r);
-            self.save();
-            return true;
-        }
         self.history.sync();
         let Some(mut s) = self.history.chats.iter().find(|c| c.id == id).cloned() else {
             return false;
@@ -1222,18 +1225,34 @@ impl ChatView {
         self.find();
     }
 
+    /// Сохранить, если есть новое: разговор, который только открывали посмотреть, вверх списка не поднимается.
+    fn keep(&mut self) {
+        if self.msgs() != self.session.msgs {
+            self.save();
+        }
+    }
+
     fn reset(&mut self, s: Session) {
         if self.busy {
             self.away.push((self.turn, self.session.id.clone()));
         }
         self.busy = false;
-        self.turn += 1;
+        self.next_turn();
         self.sel = None;
         self.rows.clear();
         for m in s.msgs.clone() {
             let mut r = self.row(m.user, m.text, m.files);
             r.age = r.life();
             self.rows.push(r);
+        }
+        // вернулись, а ответ ещё идёт: снова ждём его, иначе он встал бы под следующим вопросом
+        if let Some(i) = self.away.iter().position(|a| a.1 == s.id) {
+            self.turn = self.away.remove(i).0;
+            self.busy = true;
+            self.ponder();
+            let mut wait = self.row(false, String::new(), vec![]);
+            wait.wait = Some(Instant::now());
+            self.rows.push(wait);
         }
         self.session = s;
         self.act_to = 0.0;
@@ -1251,7 +1270,7 @@ impl ChatView {
         if s.id == self.session.id && !self.rows.is_empty() {
             return;
         }
-        self.save();
+        self.keep();
         self.reset(s);
     }
 
@@ -1263,7 +1282,7 @@ impl ChatView {
     }
 
     fn new_chat(&mut self) {
-        self.save();
+        self.keep();
         self.reset(Session::new());
         self.leave_search();
     }
@@ -2468,7 +2487,14 @@ impl ChatView {
         };
         k.stroke_round(g, l, t, CW, h, 22.0, border, a);
         if let Some(s) = self.hint() {
-            k.text(g, s, &self.f.small, gfx::rect(l + 16.0, t + 6.0, l + CW - 16.0, t + 24.0), theme::MUTED, a);
+            k.text(
+                g,
+                s,
+                &self.f.small,
+                gfx::rect(l + 16.0, t + 6.0, l + CW - 16.0, t + 24.0),
+                theme::MUTED,
+                a * ((h - EDIT_MIN) / 22.0).clamp(0.0, 1.0),
+            );
         }
         // рамка ещё растёт — всё, что внутри, за её край не выходит
         unsafe {

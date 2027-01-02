@@ -38,6 +38,11 @@ fn blocked() -> MutexGuard<'static, BTreeSet<String>> {
     BLOCKED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Файл есть, но прочитать его не удалось.
+pub fn is_blocked(name: &str) -> bool {
+    blocked().contains(name)
+}
+
 /// Прочитать файл целиком. Занят другой программой (вторая версия Isle, антивирус, облако) — подождать и повторить.
 pub fn read(path: &Path) -> io::Result<String> {
     for pause in [20, 40, 80, 160, 300] {

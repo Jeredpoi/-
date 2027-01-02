@@ -280,7 +280,8 @@ pub fn wifi_join(n: &WifiNet) -> bool {
     let Ok(w) = Wlan::open() else { return false };
     match &n.profile {
         Some(p) => w.connect(n, p) && w.wait(n, 12),
-        None if !n.secured => wifi_login(n, "").is_ok(),
+        // OWE шифрует без пароля
+        None if !n.secured || n.auth == Some("OWE") => wifi_login(n, "").is_ok(),
         None => false,
     }
 }

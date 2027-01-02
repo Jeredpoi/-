@@ -63,6 +63,10 @@ impl App {
         if obs::running() {
             return obs::press(self.hwnd, &self.settings);
         }
+        // установщик закроет Isle и оборвал бы запись
+        if crate::update::loading() {
+            return self.status("Ставлю обновление", "Запись — после перезапуска", crate::INFO, 5000);
+        }
         self.rec_pick(None);
     }
 

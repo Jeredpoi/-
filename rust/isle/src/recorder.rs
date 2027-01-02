@@ -727,17 +727,30 @@ impl Writer {
 
 /// Микрофон или то, что играет компьютер: 48 кГц, стерео, 16 бит — пересчёт делает сама Windows.
 struct Source {
+    /// идентификатор устройства: сменили устройство по умолчанию — переходим на новое
+    id: String,
     client: IAudioClient,
     cap: IAudioCaptureClient,
     /// ещё не записанное: левый, правый, левый…
     fifo: VecDeque<i16>,
 }
 
+/// Устройство по умолчанию и его идентификатор.
+fn endpoint(mic: bool) -> Result<(IMMDevice, String)> {
+    unsafe {
+        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let dev = en.GetDefaultAudioEndpoint(if mic { eCapture } else { eRender }, eConsole)?;
+        let p = dev.GetId()?;
+        let id = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0 as *const _));
+        Ok((dev, id))
+    }
+}
+
 impl Source {
     fn open(mic: bool) -> Result<Self> {
         unsafe {
-            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let dev = en.GetDefaultAudioEndpoint(if mic { eCapture } else { eRender }, eConsole)?;
+            let (dev, id) = endpoint(mic)?;
             let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
             let f = WAVEFORMATEX {
                 wFormatTag: 1, // PCM
@@ -756,6 +769,7 @@ impl Source {
             let cap = client.GetService()?;
             client.Start()?;
             Ok(Self {
+                id,
                 client,
                 cap,
                 fifo: VecDeque::new(),
@@ -804,6 +818,8 @@ struct Mixer {
     quiet: [bool; 2],
     /// когда снова пробовать открыть отвалившееся устройство
     retry: i64,
+    /// когда снова сверить устройства с теми, что сейчас по умолчанию
+    check: i64,
     /// отсчётов уже в файле
     out: i64,
 }
@@ -812,6 +828,15 @@ impl Mixer {
     /// Включить то, что попросили; выключенное молчит, но остаётся открытым.
     fn follow(&mut self, rec: &Rec) {
         self.quiet = [!rec.sys(), !rec.mic()];
+        // прежнее устройство не отваливается, а просто молчит: смену замечаем сами
+        if now() >= self.check {
+            self.check = now() + SEC;
+            for (slot, mic) in [(&mut self.sys, false), (&mut self.mic, true)] {
+                if slot.as_ref().is_some_and(|s| endpoint(mic).is_ok_and(|(_, id)| id != s.id)) {
+                    *slot = None;
+                }
+            }
+        }
         let need = [self.sys.is_none() && rec.sys(), self.mic.is_none() && rec.mic()];
         if (need[0] || need[1]) && now() >= self.retry {
             for (slot, mic) in [(&mut self.sys, false), (&mut self.mic, true)] {

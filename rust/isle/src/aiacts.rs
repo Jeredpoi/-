@@ -178,7 +178,9 @@ pub fn extract(answer: &str) -> (String, Vec<Action>) {
     while let Some(a) = rest.find("[[") {
         let (before, tail) = rest.split_at(a);
         out.push_str(before);
-        let end = tail.find(']').filter(|&e| tail[e..].starts_with("]]"));
+        // скобка в конце самой команды («x[i]») — её часть: закрывают последние две
+        let end = tail.find("]]").map(|e| e + tail[e..].bytes().take_while(|&b| b == b']').count() - 2);
+        let end = end.filter(|&e| !tail[2..e].contains("[["));
         let cmd = end.and_then(|e| {
             let body = &tail[2..e];
             let (name, arg) = body.split_once(':').unwrap_or((body, ""));
@@ -640,6 +642,9 @@ mod tests {
         assert_eq!(a.len(), 2);
         assert_eq!((a[1].name.as_str(), a[1].arg.as_str()), ("timer", "10m"));
         assert_eq!(extract("[[lock]]").1[0].name, "lock");
+        assert_eq!(extract("[[copy: a[0] + 1]]").1[0].arg, "a[0] + 1");
+        let (t, a) = extract("[[copy: x[i]]] готово");
+        assert_eq!((t.as_str(), a[0].arg.as_str()), ("готово", "x[i]"));
         assert_eq!(extract("[[open: без конца").1.len(), 0);
     }
 

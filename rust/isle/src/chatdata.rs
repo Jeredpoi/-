@@ -160,7 +160,7 @@ impl History {
         self.chats.retain(|c| c.id != s.id);
         self.chats.push(s.clone());
         self.chats.sort_by_key(|c| std::cmp::Reverse(c.updated));
-        trim(&mut self.chats);
+        trim(&mut self.chats, &s.id);
         self.write();
     }
 
@@ -178,12 +178,12 @@ impl History {
     }
 }
 
-/// Лишние старые разговоры уходят, закреплённые остаются.
-fn trim(chats: &mut Vec<Session>) {
+/// Лишние старые разговоры уходят; закреплённые и только что сохранённый (`keep`) остаются.
+fn trim(chats: &mut Vec<Session>, keep: &str) {
     let mut n = 0;
     chats.retain(|c| {
         n += !c.pinned as usize;
-        c.pinned || n <= KEEP
+        c.pinned || n <= KEEP || c.id == keep
     });
 }
 
@@ -373,7 +373,7 @@ mod tests {
     fn закреплённые_не_вытесняются() {
         let mut v: Vec<Session> = (0..KEEP + 3).map(|_| Session::new()).collect();
         v[KEEP + 2].pinned = true;
-        trim(&mut v);
+        trim(&mut v, "");
         assert_eq!(v.len(), KEEP + 1);
         assert!(v[KEEP].pinned);
     }
