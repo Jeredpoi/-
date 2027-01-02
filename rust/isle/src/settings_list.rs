@@ -489,7 +489,7 @@ pub fn sections() -> Vec<Section> {
                     KEY,
                     "SpicyKeyProtected",
                     "Ключ Spicy Lyrics",
-                    "Запасной источник, можно без него",
+                    "Запасные тексты, не обязателен",
                     "Вставь ключ",
                 )
                 .under("LyricsEnabled"),
